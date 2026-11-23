@@ -2606,20 +2606,46 @@ mod overlap_tests {
     fn snapped_roundings_that_fit_can_be_applied_and_undone() {
         let mut d = owners_ten_walls();
         let before = d.to_map_text();
-        let draft = d.preview_corner_join_options(owners_settings()).unwrap();
+        // The same radii overlap on grid 1 after snapping. A half-unit grid fits.
+        let rounding = Rounding {
+            snap: Some(0.5),
+            ..owners_settings()
+        };
+        let draft = d.preview_corner_join_options(rounding).unwrap();
         assert_eq!(draft.corners, 10);
         no_overlap(&draft.after_all);
-        assert!(d.corner_join_refusal(owners_settings()).is_none());
-        d.join_corner_options(draft.revision, owners_settings())
-            .unwrap();
+        assert!(d.corner_join_refusal(rounding).is_none());
+        d.join_corner_options(draft.revision, rounding).unwrap();
         no_overlap(
             &node::brushes(d.tree_world())
                 .into_iter()
                 .cloned()
                 .collect::<Vec<_>>(),
         );
+        let after = d.to_map_text();
         d.undo();
         assert_eq!(d.to_map_text(), before);
+        d.redo();
+        assert_eq!(d.to_map_text(), after);
+    }
+
+    #[test]
+    fn coarse_grid_rounding_is_refused_without_changing_the_map() {
+        let mut d = owners_ten_walls();
+        let before = d.to_map_text();
+        let history = d.history.undo_len();
+        let rounding = owners_settings();
+        let error = d
+            .preview_corner_join_options(rounding)
+            .err()
+            .expect("coarse snapping overlaps");
+        assert!(
+            error.contains("once their new corners are snapped to the grid"),
+            "{error}"
+        );
+        assert!(d.join_corner_options(d.revision(), rounding).is_err());
+        assert_eq!(d.to_map_text(), before);
+        assert_eq!(d.history.undo_len(), history);
     }
 
     #[test]
@@ -2627,7 +2653,7 @@ mod overlap_tests {
         let mut d = owners_ten_walls();
         let before = d.to_map_text();
         // These fans fit before snapping; grid rounding tips their wedges into
-        // each other on the short wall. Radius 13 with nine segments still fits.
+        // each other on the short wall. Finer-grid acceptance is tested separately.
         let rounding = Rounding {
             inner: Some((15.0, 6)),
             ..owners_settings()
