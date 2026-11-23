@@ -3840,9 +3840,12 @@ fn an_edit_to_one_linked_group_reaches_the_others_on_its_own() {
     document.select_only(node::contents_of(&document.tree.world, copy_id)[0]);
     let copy_z_before = document.selection_bounds().unwrap().center().z();
 
-    // Move one of the source's brushes up -- with no call to sync.
+    // Move the source contents up with no call to sync.
     let source_brush = node::contents_of(&document.tree.world, source_id)[0];
     document.select_only(source_brush);
+    // Open the group to edit its contents; moving a closed instance keeps peers in place.
+    document.open_group = Some(source_id);
+    document.select_all();
     document.translate_selection(Vec3d::new(0.0, 0.0, 32.0));
 
     // The copy followed the same 32 units.
@@ -3881,6 +3884,9 @@ fn the_automatic_linked_sync_is_part_of_the_same_undo_step() {
     document.select_only(brush);
 
     let brushes_before = node::brushes_with_ids(&document.tree.world).len();
+    // Open the group to edit its contents; moving a closed instance keeps peers in place.
+    document.open_group = Some(source_id);
+    document.select_all();
     document.translate_selection(Vec3d::new(0.0, 0.0, 32.0));
     assert_eq!(
         node::brushes_with_ids(&document.tree.world).len(),
@@ -3979,6 +3985,8 @@ fn a_linked_set_at_a_turn_turns_its_entities_facings_too() {
     // Edit the source -- with no call to sync.
     let source_brush = node::contents_of(&document.tree.world, source_id)[0];
     document.select_only(source_brush);
+    document.open_group = Some(source_id);
+    document.select_all();
     document.translate_selection(Vec3d::new(0.0, 0.0, 16.0));
 
     let copy_id = node::groups_with_ids(&document.tree.world)
@@ -4011,6 +4019,8 @@ fn a_linked_set_related_only_by_a_shift_leaves_facings_alone() {
 
     let source_brush = node::contents_of(&document.tree.world, source_id)[0];
     document.select_only(source_brush);
+    document.open_group = Some(source_id);
+    document.select_all();
     document.translate_selection(Vec3d::new(0.0, 0.0, 16.0));
 
     let copy_id = node::groups_with_ids(&document.tree.world)
@@ -4093,6 +4103,8 @@ fn a_protected_property_stays_the_copys_own_through_a_linked_sync() {
     // An edit to the source rebuilds the copy.
     let source_brush = node::contents_of(&document.tree.world, source_id)[0];
     document.select_only(source_brush);
+    document.open_group = Some(source_id);
+    document.select_all();
     document.translate_selection(Vec3d::new(0.0, 0.0, 32.0));
 
     let copy_id = node::groups_with_ids(&document.tree.world)
@@ -5970,9 +5982,12 @@ fn a_linked_sync_rebuilds_only_the_copies_of_what_changed() {
     };
     let before = corners(&document, copy_id);
 
-    // Move the source's brushes (a click selects the whole closed group): their copies
+    // Move the source contents: their copies
     // follow piecewise, keeping their ids, rather than being rebuilt as new nodes.
     document.select_only(node::contents_of(&document.tree.world, source_id)[0]);
+    // Open the group to edit its contents; moving a closed instance keeps peers in place.
+    document.open_group = Some(source_id);
+    document.select_all();
     assert!(document.translate_selection(Vec3d::new(0.0, 0.0, 32.0)));
     let after = corners(&document, copy_id);
     assert_eq!(

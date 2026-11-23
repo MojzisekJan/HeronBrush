@@ -1,7 +1,8 @@
 //! Document operations for entities.
 
 use super::{
-    node, DefaultProperties, Document, Edit, EntityNode, EntityUnder, Node, NodeId, NodeKind, Vec3d,
+    node, DefaultProperties, Document, Edit, EntityNode, EntityUnder, HashSet, Node, NodeId,
+    NodeKind, Vec3d,
 };
 
 impl Document {
@@ -41,56 +42,113 @@ impl Document {
             })
     }
 
-    /// Moves the selected brushes and patches sitting straight on a layer into the given
+    /// Moves the selected brushes and patches beside an entity into the given
     /// brush entity.
     ///
     /// `moveToEntity` with the entity `findNewParentEntityForNodes` picks, which the menu
     /// works out from what the pointer is over. The brushes stay selected; one undo step
-    /// puts them back on the layer. Returns how many moved.
+    /// puts them back in their original group or layer. Returns how many moved.
     pub fn move_selection_to_entity(&mut self, target: NodeId) -> usize {
         let Some(layer) = node::layer_of(&self.tree.world, target) else {
             return 0;
         };
-        let Some(before) = node::find_node(&self.tree.world, target).cloned() else {
-            return 0;
-        };
-        if !matches!(before.kind, NodeKind::Entity(_)) {
+        if !matches!(
+            node::find_node(&self.tree.world, target).map(|n| &n.kind),
+            Some(NodeKind::Entity(_))
+        ) {
             return 0;
         }
-
-        let taken: Vec<Node> = self.tree.world.layers[layer]
-            .children
+        // Restrict the move to the entity's immediate siblings. A brush inside a
+        // different entity or group must keep its existing owner.
+        fn parent_group(nodes: &[Node], target: NodeId) -> Option<NodeId> {
+            for node in nodes {
+                if let NodeKind::Group(group) = &node.kind {
+                    if group.children.iter().any(|n| n.id == target) {
+                        return Some(node.id);
+                    }
+                    if let Some(parent) = parent_group(&group.children, target) {
+                        return Some(parent);
+                    }
+                }
+            }
+            None
+        }
+        let parent = parent_group(&self.tree.world.layers[layer].children, target);
+        let siblings = match parent.and_then(|id| node::find_node(&self.tree.world, id)) {
+            Some(Node {
+                kind: NodeKind::Group(group),
+                ..
+            }) => &group.children,
+            _ => &self.tree.world.layers[layer].children,
+        };
+        let taken: Vec<_> = siblings
             .iter()
-            .filter(|node| {
-                self.selection.contains(&node.id)
-                    && matches!(node.kind, NodeKind::Brush(_) | NodeKind::Patch(_))
+            .filter(|n| {
+                self.selection.contains(&n.id)
+                    && matches!(n.kind, NodeKind::Brush(_) | NodeKind::Patch(_))
             })
             .cloned()
             .collect();
         if taken.is_empty() {
             return 0;
         }
-        let moved_ids: Vec<NodeId> = taken.iter().map(|node| node.id).collect();
+        let moved_ids: HashSet<_> = taken.iter().map(|n| n.id).collect();
         let count = moved_ids.len();
-
-        let mut after = before.clone();
-        if let NodeKind::Entity(entity) = &mut after.kind {
-            entity.children.extend(taken.iter().cloned());
-        }
-
-        // The brushes leave the layer, then the entity gains them: undo does the reverse,
-        // taking them back off the entity and dropping them onto the layer.
-        self.apply_and_record(Edit::Batch(vec![
-            Edit::Removed {
-                layer,
-                nodes: taken,
-            },
-            Edit::Changed {
+        if let Some(parent) = parent {
+            let before = node::find_node(&self.tree.world, parent)
+                .expect("parent was found")
+                .clone();
+            let mut after = before.clone();
+            let NodeKind::Group(group) = &mut after.kind else {
+                unreachable!()
+            };
+            group.children.retain(|n| !moved_ids.contains(&n.id));
+            let entity = group
+                .children
+                .iter_mut()
+                .find(|n| n.id == target)
+                .expect("target is a sibling");
+            let NodeKind::Entity(entity) = &mut entity.kind else {
+                unreachable!()
+            };
+            entity.children.extend(taken);
+            self.apply_and_record(Edit::Changed {
                 before: vec![before],
                 after: vec![after],
-            },
-        ]));
-        self.selection = moved_ids.into_iter().collect();
+            });
+        } else {
+            let before = node::find_node(&self.tree.world, target)
+                .expect("target was found")
+                .clone();
+            let mut after = before.clone();
+            let NodeKind::Entity(entity) = &mut after.kind else {
+                unreachable!()
+            };
+            entity.children.extend(taken.iter().cloned());
+            let original: Vec<_> = siblings.iter().map(|n| n.id).collect();
+            let retained = original
+                .iter()
+                .copied()
+                .filter(|id| !moved_ids.contains(id))
+                .collect();
+            self.apply_and_record(Edit::Batch(vec![
+                Edit::Reordered {
+                    layer,
+                    before: original,
+                    after: retained,
+                },
+                Edit::Removed {
+                    layer,
+                    nodes: taken,
+                },
+                Edit::Changed {
+                    before: vec![before],
+                    after: vec![after],
+                },
+            ]));
+        }
+        self.selection = moved_ids;
+        self.face_selection.clear();
         self.mark_changed();
         count
     }
@@ -209,46 +267,48 @@ impl Document {
     ///
     /// Controls how default properties are applied.
     pub fn set_default_properties(&mut self, mode: DefaultProperties) -> usize {
-        let selected: Vec<NodeId> = self
-            .selected_entities()
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
+        // Gather all changes before applying any: a linked rebuild may replace sibling
+        // entity IDs, and one user action should remain one Undo step.
+        let mut before = Vec::new();
+        let mut after = Vec::new();
         let mut written = 0;
-
-        for id in selected {
-            let Some(NodeKind::Entity(entity)) =
-                node::find_node(&self.tree.world, id).map(|node| &node.kind)
-            else {
-                continue;
-            };
+        for (id, entity) in self.selected_entities() {
             let Some(definition) = entity
                 .classname()
                 .and_then(|name| self.definitions.as_ref()?.find(name))
             else {
                 continue;
             };
-
-            // What to write, gathered before anything is: the entity is borrowed from the
-            // tree the write goes into.
-            let defaults: Vec<(String, String)> = definition
-                .properties
-                .iter()
-                .filter_map(|property| Some((property.key.clone(), property.default.clone()?)))
-                .filter(|(key, _)| {
-                    let present = entity.property(key).is_some();
-                    match mode {
-                        DefaultProperties::Existing => present,
-                        DefaultProperties::Missing => !present,
-                    }
-                })
-                .collect();
-
-            for (key, value) in defaults {
-                if self.set_entity_property(id, &key, &value) {
-                    written += 1;
+            let mut changed = entity.clone();
+            let mut count = 0;
+            for property in &definition.properties {
+                let Some(value) = &property.default else {
+                    continue;
+                };
+                let present = entity.property(&property.key);
+                let wanted = match mode {
+                    DefaultProperties::Existing => present.is_some(),
+                    DefaultProperties::Missing => present.is_none(),
+                };
+                if wanted && present != Some(value.as_str()) {
+                    changed.set_property(&property.key, value.clone());
+                    count += 1;
                 }
             }
+            if count > 0 {
+                before.push(Node {
+                    id,
+                    kind: NodeKind::Entity(entity.clone()),
+                });
+                after.push(Node {
+                    id,
+                    kind: NodeKind::Entity(changed),
+                });
+                written += count;
+            }
+        }
+        if written > 0 {
+            self.apply_and_record(Edit::Changed { before, after });
         }
         written
     }
@@ -483,69 +543,116 @@ impl Document {
     }
 
     /// Moves the selected brushes and patches out of any brush entity they are in and back
-    /// onto their layer -- `makeStructural` / "Move to World". A brush entity left with
+    /// beside the entity in its group or layer -- `makeStructural` / "Move to World".
+    /// A brush entity left with
     /// nothing goes too. One undo step. Returns how many objects moved.
     pub fn make_structural(&mut self) -> usize {
-        let mut changes: Vec<Edit> = Vec::new();
-        let mut additions: Vec<Edit> = Vec::new();
-        let mut moved_ids: Vec<NodeId> = Vec::new();
-
-        for layer_index in 0..self.tree.world.layers.len() {
-            let entity_ids: Vec<NodeId> = self.tree.world.layers[layer_index]
-                .children
-                .iter()
-                .filter(|node| matches!(&node.kind, NodeKind::Entity(e) if e.is_brush_entity()))
-                .map(|node| node.id)
-                .collect();
-
-            for entity_id in entity_ids {
-                let Some(node) = node::find_node(&self.tree.world, entity_id).cloned() else {
-                    continue;
-                };
-                let NodeKind::Entity(entity) = &node.kind else {
-                    continue;
-                };
-
-                let (leaving, staying): (Vec<Node>, Vec<Node>) = entity
-                    .children
-                    .iter()
-                    .cloned()
-                    .partition(|child| self.selection.contains(&child.id));
-                if leaving.is_empty() {
-                    continue;
+        // Rebuild only affected group branches. Released brushes stay beside their
+        // former entity, so groups (including linked groups) keep their contents.
+        fn release(
+            node: &Node,
+            selection: &HashSet<NodeId>,
+            moved: &mut Vec<NodeId>,
+        ) -> Option<Vec<Node>> {
+            match &node.kind {
+                NodeKind::Entity(entity) if entity.is_brush_entity() => {
+                    if !selection.contains(&node.id)
+                        && !entity.children.iter().any(|n| selection.contains(&n.id))
+                    {
+                        return None;
+                    }
+                    let (leaving, staying): (Vec<_>, Vec<_>) =
+                        entity.children.iter().cloned().partition(|child| {
+                            selection.contains(&node.id) || selection.contains(&child.id)
+                        });
+                    if leaving.is_empty() {
+                        return None;
+                    }
+                    moved.extend(leaving.iter().map(|n| n.id));
+                    let mut result = Vec::new();
+                    if !staying.is_empty() {
+                        let mut trimmed = node.clone();
+                        if let NodeKind::Entity(e) = &mut trimmed.kind {
+                            e.children = staying;
+                        }
+                        result.push(trimmed);
+                    }
+                    result.extend(leaving);
+                    Some(result)
                 }
-                moved_ids.extend(leaving.iter().map(|child| child.id));
-                additions.push(Edit::Added {
-                    layer: layer_index,
-                    nodes: leaving,
-                });
-
-                if staying.is_empty() {
-                    // The entity has nothing left; it goes with its brushes.
-                    changes.push(Edit::Removed {
-                        layer: layer_index,
-                        nodes: vec![node],
+                NodeKind::Group(group) => {
+                    let mut replacements = Vec::new();
+                    for (index, child) in group.children.iter().enumerate() {
+                        if let Some(nodes) = release(child, selection, moved) {
+                            replacements.push((index, nodes));
+                        }
+                    }
+                    if replacements.is_empty() {
+                        return None;
+                    }
+                    let mut after = node.clone();
+                    let NodeKind::Group(g) = &mut after.kind else {
+                        unreachable!()
+                    };
+                    for (index, nodes) in replacements.into_iter().rev() {
+                        g.children.splice(index..=index, nodes);
+                    }
+                    Some(vec![after])
+                }
+                _ => None,
+            }
+        }
+        let mut parts = Vec::new();
+        let mut moved = Vec::new();
+        for (layer, contents) in self.tree.world.layers.iter().enumerate() {
+            let mut edits = Vec::new();
+            let mut removed = HashSet::new();
+            for root in &contents.children {
+                let Some(mut replacements) = release(root, &self.selection, &mut moved) else {
+                    continue;
+                };
+                if replacements.first().is_some_and(|n| n.id == root.id) {
+                    let after = replacements.remove(0);
+                    edits.push(Edit::Changed {
+                        before: vec![root.clone()],
+                        after: vec![after],
                     });
                 } else {
-                    let mut trimmed = node.clone();
-                    if let NodeKind::Entity(e) = &mut trimmed.kind {
-                        e.children = staying;
-                    }
-                    changes.push(Edit::Changed {
-                        before: vec![node],
-                        after: vec![trimmed],
+                    removed.insert(root.id);
+                    edits.push(Edit::Removed {
+                        layer,
+                        nodes: vec![root.clone()],
+                    });
+                }
+                if !replacements.is_empty() {
+                    edits.push(Edit::Added {
+                        layer,
+                        nodes: replacements,
                     });
                 }
             }
+            if !removed.is_empty() {
+                let before: Vec<_> = contents.children.iter().map(|n| n.id).collect();
+                let after = before
+                    .iter()
+                    .copied()
+                    .filter(|id| !removed.contains(id))
+                    .collect();
+                parts.push(Edit::Reordered {
+                    layer,
+                    before,
+                    after,
+                });
+            }
+            parts.extend(edits);
         }
-
-        if moved_ids.is_empty() {
+        if moved.is_empty() {
             return 0;
         }
-        let count = moved_ids.len();
-        changes.append(&mut additions);
-        self.apply_and_record(Edit::Batch(changes));
-        self.selection = moved_ids.into_iter().collect();
+        let count = moved.len();
+        self.apply_and_record(Edit::Batch(parts));
+        self.selection = moved.into_iter().collect();
+        self.face_selection.clear();
         self.mark_changed();
         count
     }
@@ -555,85 +662,115 @@ impl Document {
     /// entity is fully back in step with its set. `clearProtectedEntityProperties`.
     /// Returns how many entities changed.
     pub fn clear_protected_properties(&mut self) -> usize {
-        // For every selected entity, the values its linked siblings hold for its protected
-        // keys -- gathered before the tree is edited.
-        let selected: Vec<NodeId> = self.selection.iter().copied().collect();
-        let mut plans: Vec<(NodeId, Vec<(String, String)>)> = Vec::new();
-        for id in &selected {
-            let Some(NodeKind::Entity(entity)) =
-                node::find_node(&self.tree.world, *id).map(|n| &n.kind)
-            else {
+        let selected: Vec<_> = self
+            .selected_entities()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for id in selected {
+            let Some(node) = node::find_node(&self.tree.world, id) else {
+                continue;
+            };
+            let NodeKind::Entity(entity) = &node.kind else {
                 continue;
             };
             let protected = entity.protected_properties();
             if protected.is_empty() {
                 continue;
             }
-            let restored: Vec<(String, String)> = protected
-                .iter()
-                .filter_map(|key| {
-                    self.linked_sibling_property(*id, key)
-                        .map(|v| (key.clone(), v))
-                })
-                .collect();
-            plans.push((*id, restored));
-        }
-        if plans.is_empty() {
-            return 0;
-        }
-
-        let mut changed = 0;
-        for (id, restored) in plans {
-            let did = self.change_entities(&[id], |entity| {
-                for (key, value) in &restored {
-                    entity.set_property(key, value.clone());
+            let mut replacement = node.clone();
+            let NodeKind::Entity(e) = &mut replacement.kind else {
+                unreachable!()
+            };
+            for key in protected {
+                if let Some(value) = self.linked_sibling_property(id, &key) {
+                    match value {
+                        Some(value) => e.set_property(&key, value),
+                        None => e.remove_property(&key),
+                    }
                 }
-                entity.set_protected_properties(&[]);
-            });
-            if did {
-                changed += 1;
             }
+            e.set_protected_properties(&[]);
+            before.push(node.clone());
+            after.push(replacement);
         }
-        changed
+        let count = before.len();
+        if count > 0 {
+            self.apply_and_record(Edit::Changed { before, after });
+        }
+        count
     }
 
-    /// The value a linked sibling of the given entity carries for `key` -- the entity at
-    /// the same position in another member of its linked set.
-    fn linked_sibling_property(&self, entity_id: NodeId, key: &str) -> Option<String> {
-        // The linked set and the group the entity sits in.
-        let (_, members) = self.linked_sets().into_iter().find(|(_, ids)| {
-            ids.iter()
-                .any(|group_id| node::contents_of(&self.tree.world, *group_id).contains(&entity_id))
-        })?;
-        let own_group = *members.iter().find(|group_id| {
-            node::contents_of(&self.tree.world, **group_id).contains(&entity_id)
-        })?;
-
-        let position = self.entity_position_in_group(own_group, entity_id)?;
-        for sibling_group in members.iter().filter(|id| **id != own_group) {
-            if let Some(NodeKind::Group(group)) =
-                node::find_node(&self.tree.world, *sibling_group).map(|n| &n.kind)
-            {
-                if let Some(NodeKind::Entity(sibling)) =
-                    group.children.get(position).map(|node| &node.kind)
-                {
-                    if let Some(value) = sibling.property(key) {
-                        return Some(value.to_string());
+    /// Read an unprotected sibling at the same path inside the nearest linked group.
+    /// `Some(None)` means the sibling has no such property, so it must be removed.
+    fn linked_sibling_property(&self, entity_id: NodeId, key: &str) -> Option<Option<String>> {
+        fn path_to(nodes: &[Node], id: NodeId) -> Option<Vec<usize>> {
+            for (index, node) in nodes.iter().enumerate() {
+                if node.id == id {
+                    return Some(vec![index]);
+                }
+                let children = match &node.kind {
+                    NodeKind::Group(g) => &g.children,
+                    _ => continue,
+                };
+                if let Some(mut path) = path_to(children, id) {
+                    path.insert(0, index);
+                    return Some(path);
+                }
+            }
+            None
+        }
+        let mut candidates = Vec::new();
+        for (_, members) in self.linked_sets() {
+            for own in &members {
+                let Some(Node {
+                    kind: NodeKind::Group(g),
+                    ..
+                }) = node::find_node(&self.tree.world, *own)
+                else {
+                    continue;
+                };
+                if let Some(path) = path_to(&g.children, entity_id) {
+                    candidates.push((path, *own, members.clone()));
+                    break;
+                }
+            }
+        }
+        candidates.sort_by_key(|(path, own, _)| (path.len(), *own));
+        for (path, own, members) in candidates {
+            for sibling in members.into_iter().filter(|id| *id != own) {
+                let Some(Node {
+                    kind: NodeKind::Group(g),
+                    ..
+                }) = node::find_node(&self.tree.world, sibling)
+                else {
+                    continue;
+                };
+                let mut children = &g.children;
+                let mut found = None;
+                for (depth, index) in path.iter().enumerate() {
+                    let Some(child) = children.get(*index) else {
+                        break;
+                    };
+                    if depth + 1 == path.len() {
+                        if let NodeKind::Entity(e) = &child.kind {
+                            found = Some(e);
+                        }
+                    } else if let NodeKind::Group(g) = &child.kind {
+                        children = &g.children;
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(entity) = found {
+                    if !entity.protected_properties().iter().any(|k| k == key) {
+                        return Some(entity.property(key).map(ToString::to_string));
                     }
                 }
             }
         }
         None
-    }
-
-    /// Which child of `group_id` the entity is, by position.
-    fn entity_position_in_group(&self, group_id: NodeId, entity_id: NodeId) -> Option<usize> {
-        match node::find_node(&self.tree.world, group_id).map(|n| &n.kind) {
-            Some(NodeKind::Group(group)) => group
-                .children
-                .iter()
-                .position(|child| child.id == entity_id),
-            _ => None,
-        }
     }
 }

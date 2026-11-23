@@ -352,6 +352,24 @@ impl Document {
             .filter(|node| !matches!(node.kind, super::NodeKind::Brush(_)))
             .cloned()
             .collect();
+        // A drag also changes instance placement and whole brush-entity properties,
+        // even though the selection normally names their contents rather than owners.
+        whole.extend(self.selected_group_placements().into_iter().cloned());
+        whole.extend(
+            node::entities_with_ids(&self.tree.world)
+                .into_iter()
+                .filter(|(id, entity)| {
+                    !self.selection.contains(id)
+                        && !entity.children.is_empty()
+                        && entity
+                            .children
+                            .iter()
+                            .all(|child| self.selection.contains(&child.id))
+                })
+                .filter_map(|(id, _)| node::find_node(&self.tree.world, id).cloned()),
+        );
+        whole.sort_by_key(|node| node.id);
+        whole.dedup_by_key(|node| node.id);
         // A node inside another one that is kept whole is already in it.
         let inside: std::collections::HashSet<NodeId> = whole
             .iter()
@@ -640,7 +658,7 @@ impl Document {
 
     /// Whether `edit` can go to a live session's other participants; always outside one.
     /// Says why not when it cannot.
-    fn fits_session(&self, edit: &Edit) -> bool {
+    pub(super) fn fits_session(&self, edit: &Edit) -> bool {
         if self.on_edit.is_none() || crate::collab::net::edit_fits(edit, &self.layer_ids()) {
             return true;
         }
@@ -860,7 +878,23 @@ impl Document {
 /// The nodes an edit changed, as they were before it, by id.
 fn collect_before<'a>(edit: &'a Edit, into: &mut HashMap<NodeId, &'a Node>) {
     match edit {
-        Edit::Changed { before, .. } => into.extend(before.iter().map(|node| (node.id, node))),
+        Edit::Changed { before, .. } => {
+            fn add<'a>(node: &'a Node, into: &mut HashMap<NodeId, &'a Node>) {
+                into.insert(node.id, node);
+                let children = match &node.kind {
+                    node::NodeKind::Group(group) => &group.children,
+                    node::NodeKind::Entity(entity) => &entity.children,
+                    node::NodeKind::Layer(layer) => &layer.children,
+                    _ => return,
+                };
+                for child in children {
+                    add(child, into);
+                }
+            }
+            for node in before {
+                add(node, into);
+            }
+        }
         Edit::Batch(parts) => parts.iter().for_each(|part| collect_before(part, into)),
         Edit::Added { .. }
         | Edit::Removed { .. }

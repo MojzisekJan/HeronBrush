@@ -2,8 +2,8 @@
 
 use super::{
     brush_node, deep_renumber, identity_transformation, mat_ext, node, parse_transformation,
-    preserve_protected_properties, transform_node, translate_paste, translation_transformation,
-    Document, Edit, EntityNode, Group, HashMap, HashSet, Mat4x4d, Node, NodeId, NodeKind, Vec3d,
+    preserve_protected_properties, transform_node, translate_paste, Document, Edit, EntityNode,
+    Group, HashMap, HashSet, Mat4x4d, Node, NodeId, NodeKind, Vec3d,
 };
 
 impl Document {
@@ -18,31 +18,43 @@ impl Document {
         if self.selection.is_empty() {
             return None;
         }
-
-        // The selected nodes that sit directly on a layer -- what can be grouped. A brush
-        // inside an entity is not one of them; nor is one already in a group.
-        let mut by_layer: Vec<(usize, Vec<Node>)> = Vec::new();
-        for (index, layer) in self.tree.world.layers.iter().enumerate() {
-            let taken: Vec<Node> = layer
+        let parent = self
+            .open_group
+            .and_then(|id| node::find_node(&self.tree.world, id))
+            .cloned();
+        let mut by_layer = Vec::new();
+        let members = if let Some(Node {
+            kind: NodeKind::Group(group),
+            ..
+        }) = &parent
+        {
+            group
                 .children
                 .iter()
-                .filter(|node| self.selection.contains(&node.id))
+                .filter(|n| wholly_selected(n, &self.selection))
                 .cloned()
-                .collect();
-            if !taken.is_empty() {
-                by_layer.push((index, taken));
+                .collect::<Vec<_>>()
+        } else {
+            for (index, layer) in self.tree.world.layers.iter().enumerate() {
+                let taken: Vec<_> = layer
+                    .children
+                    .iter()
+                    .filter(|n| wholly_selected(n, &self.selection))
+                    .cloned()
+                    .collect();
+                if !taken.is_empty() {
+                    by_layer.push((index, taken));
+                }
             }
-        }
-        let members: Vec<Node> = by_layer
-            .iter()
-            .flat_map(|(_, nodes)| nodes.iter().cloned())
-            .collect();
+            by_layer
+                .iter()
+                .flat_map(|(_, nodes)| nodes.iter().cloned())
+                .collect()
+        };
         if members.is_empty() {
             return None;
         }
-
-        let target_layer = self.current_layer().min(self.tree.world.layers.len() - 1);
-        let member_ids: Vec<NodeId> = members.iter().map(|node| node.id).collect();
+        let member_ids: HashSet<_> = members.iter().map(|n| n.id).collect();
         let group = Node::new(NodeKind::Group(Group {
             id: self.fresh_id(),
             name: name.into(),
@@ -51,20 +63,49 @@ impl Document {
             children: members,
         }));
         let group_id = group.id;
-
-        let mut parts: Vec<Edit> = by_layer
+        if let Some(before) = parent {
+            let mut after = before.clone();
+            let NodeKind::Group(g) = &mut after.kind else {
+                return None;
+            };
+            let position = g.children.iter().position(|n| member_ids.contains(&n.id))?;
+            g.children.retain(|n| !member_ids.contains(&n.id));
+            g.children.insert(position, group);
+            self.apply_and_record(Edit::Changed {
+                before: vec![before],
+                after: vec![after],
+            });
+        } else {
+            let mut parts = Vec::new();
+            for (layer, nodes) in by_layer {
+                let before: Vec<_> = self.tree.world.layers[layer]
+                    .children
+                    .iter()
+                    .map(|n| n.id)
+                    .collect();
+                let after = before
+                    .iter()
+                    .copied()
+                    .filter(|id| !member_ids.contains(id))
+                    .collect();
+                // Undo restores the original layer order after the members return.
+                parts.push(Edit::Reordered {
+                    layer,
+                    before,
+                    after,
+                });
+                parts.push(Edit::Removed { layer, nodes });
+            }
+            parts.push(Edit::Added {
+                layer: self.current_layer().min(self.tree.world.layers.len() - 1),
+                nodes: vec![group],
+            });
+            self.apply_and_record(Edit::Batch(parts));
+        }
+        self.selection = node::contents_of(&self.tree.world, group_id)
             .into_iter()
-            .map(|(layer, nodes)| Edit::Removed { layer, nodes })
             .collect();
-        parts.push(Edit::Added {
-            layer: target_layer,
-            nodes: vec![group],
-        });
-        self.apply_and_record(Edit::Batch(parts));
-
-        // The objects are the same objects, only what they hang from has changed, so what
-        // was selected stays selected -- `remove` cleared it as the nodes left the layer.
-        self.selection = member_ids.into_iter().collect();
+        self.face_selection.clear();
         self.mark_changed();
         Some(group_id)
     }
@@ -202,52 +243,115 @@ impl Document {
     /// stays selected, which is what makes ungrouping and regrouping a way of changing a
     /// group's membership.
     pub fn ungroup_selection(&mut self) -> usize {
-        // One walk finds every group with its contents and layer; asking per group was
-        // quadratic in the number of groups.
-        let entries: Vec<_> = node::groups_with_contents(&self.tree.world)
-            .into_iter()
-            .filter(|entry| {
-                !entry.contents.is_empty()
-                    && entry.contents.iter().all(|id| self.selection.contains(id))
-            })
-            .collect();
-        let dissolving: Vec<NodeId> = entries.iter().map(|entry| entry.id).collect();
-
-        // All the removals first, then all the re-adds -- both act on a layer's own
-        // children, so a group has to be gone before its contents land beside it.
-        let mut removals = Vec::new();
-        let mut additions = Vec::new();
-        let mut freed = Vec::new();
-        for entry in &entries {
-            let (node, group, layer) = (entry.node.clone(), entry.group, entry.layer);
-            freed.extend(group.children.iter().map(|child| child.id));
-            additions.push(Edit::Added {
-                layer,
-                nodes: group.children.clone(),
-            });
-            removals.push(Edit::Removed {
-                layer,
-                nodes: vec![node],
-            });
-        }
-        drop(entries);
-        if removals.is_empty() {
+        // Only groups directly in the current editing scope dissolve. Recursively
+        // dissolving their selected descendants duplicates nested groups and brushes.
+        let parent = self
+            .open_group
+            .and_then(|id| node::find_node(&self.tree.world, id))
+            .cloned();
+        let mut by_layer = Vec::new();
+        let groups = if let Some(Node {
+            kind: NodeKind::Group(g),
+            ..
+        }) = &parent
+        {
+            g.children
+                .iter()
+                .filter(|n| {
+                    matches!(n.kind, NodeKind::Group(_)) && wholly_selected(n, &self.selection)
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        } else {
+            for (layer, contents) in self.tree.world.layers.iter().enumerate() {
+                let taken: Vec<_> = contents
+                    .children
+                    .iter()
+                    .filter(|n| {
+                        matches!(n.kind, NodeKind::Group(_)) && wholly_selected(n, &self.selection)
+                    })
+                    .cloned()
+                    .collect();
+                if !taken.is_empty() {
+                    by_layer.push((layer, taken));
+                }
+            }
+            by_layer
+                .iter()
+                .flat_map(|(_, nodes)| nodes.iter().cloned())
+                .collect()
+        };
+        if groups.is_empty() {
             return 0;
         }
-
-        removals.append(&mut additions);
-        self.apply_and_record(Edit::Batch(removals));
-
-        // The group the user was editing may be one of the ones that just went.
-        if self
-            .open_group
-            .is_some_and(|open| dissolving.contains(&open))
-        {
-            self.open_group = None;
+        let count = groups.len();
+        let dissolving: HashSet<_> = groups.iter().map(|n| n.id).collect();
+        let mut selected = HashSet::new();
+        for group in &groups {
+            selected.extend(node::contents_of(&self.tree.world, group.id));
         }
-        self.selection = freed.into_iter().collect();
+        if let Some(before) = parent {
+            let mut after = before.clone();
+            let NodeKind::Group(g) = &mut after.kind else {
+                return 0;
+            };
+            g.children = std::mem::take(&mut g.children)
+                .into_iter()
+                .flat_map(|n| {
+                    if dissolving.contains(&n.id) {
+                        match n.kind {
+                            NodeKind::Group(g) => g.children,
+                            _ => unreachable!(),
+                        }
+                    } else {
+                        vec![n]
+                    }
+                })
+                .collect();
+            self.apply_and_record(Edit::Changed {
+                before: vec![before],
+                after: vec![after],
+            });
+        } else {
+            let mut parts = Vec::new();
+            for (layer, groups) in by_layer {
+                let before: Vec<_> = self.tree.world.layers[layer]
+                    .children
+                    .iter()
+                    .map(|n| n.id)
+                    .collect();
+                let after = before
+                    .iter()
+                    .copied()
+                    .filter(|id| !dissolving.contains(id))
+                    .collect();
+                parts.push(Edit::Reordered {
+                    layer,
+                    before,
+                    after,
+                });
+                let children: Vec<_> = groups
+                    .iter()
+                    .flat_map(|n| match &n.kind {
+                        NodeKind::Group(g) => g.children.iter().cloned(),
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                parts.push(Edit::Removed {
+                    layer,
+                    nodes: groups,
+                });
+                parts.push(Edit::Added {
+                    layer,
+                    nodes: children,
+                });
+            }
+            self.apply_and_record(Edit::Batch(parts));
+        }
+        self.selection = selected;
+        self.face_selection.clear();
         self.mark_changed();
-        dissolving.len()
+        count
     }
 
     /// Folds every selected group into one. `mergeSelectedGroupsWithGroup`: the contents
@@ -526,7 +630,9 @@ impl Document {
             let taken: Vec<Node> = layer
                 .children
                 .iter()
-                .filter(|node| self.selection.contains(&node.id))
+                .filter(|node| {
+                    wholly_selected(node, &self.selection) && !contains_node(node, group_id)
+                })
                 .cloned()
                 .collect();
             if !taken.is_empty() {
@@ -541,24 +647,40 @@ impl Document {
             return 0;
         }
         let moved = incoming.len();
-        let moved_ids: Vec<NodeId> = incoming.iter().map(|node| node.id).collect();
+        let moved_ids: HashSet<NodeId> = super::ids_under(&incoming);
 
         let mut new_group = group_node.clone();
         if let NodeKind::Group(group) = &mut new_group.kind {
             group.children.extend(incoming);
         }
 
-        let mut parts: Vec<Edit> = by_layer
-            .into_iter()
-            .map(|(layer, nodes)| Edit::Removed { layer, nodes })
-            .collect();
+        let mut parts = Vec::new();
+        for (layer, nodes) in by_layer {
+            let taken: HashSet<_> = nodes.iter().map(|n| n.id).collect();
+            let before: Vec<_> = self.tree.world.layers[layer]
+                .children
+                .iter()
+                .map(|n| n.id)
+                .collect();
+            let after = before
+                .iter()
+                .copied()
+                .filter(|id| !taken.contains(id))
+                .collect();
+            parts.push(Edit::Reordered {
+                layer,
+                before,
+                after,
+            });
+            parts.push(Edit::Removed { layer, nodes });
+        }
         parts.push(Edit::Changed {
             before: vec![group_node],
             after: vec![new_group],
         });
         self.apply_and_record(Edit::Batch(parts));
 
-        self.selection = moved_ids.into_iter().collect();
+        self.selection = moved_ids;
         self.mark_changed();
         moved
     }
@@ -583,12 +705,12 @@ impl Document {
             .children
             .iter()
             .cloned()
-            .partition(|child| self.selection.contains(&child.id));
+            .partition(|child| wholly_selected(child, &self.selection));
         if leaving.is_empty() {
             return 0;
         }
         let moved = leaving.len();
-        let leaving_ids: Vec<NodeId> = leaving.iter().map(|node| node.id).collect();
+        let leaving_ids = super::ids_under(&leaving);
 
         let mut new_group = group_node.clone();
         if let NodeKind::Group(g) = &mut new_group.kind {
@@ -607,7 +729,7 @@ impl Document {
             },
         ]));
 
-        self.selection = leaving_ids.into_iter().collect();
+        self.selection = leaving_ids;
         self.mark_changed();
         moved
     }
@@ -667,15 +789,11 @@ impl Document {
     /// them as a linked set and the views draw them apart. The copy is selected and its
     /// id returned.
     ///
-    /// Edits do not yet propagate between the members: this creates the set, and keeping
-    /// them in step afterwards is a regroup.
+    /// Content edits propagate between members while each instance keeps its placement.
     pub fn create_linked_duplicate(&mut self, grid_size: f64) -> Option<NodeId> {
         let (source_id, layer, source_node) = node::groups_with_contents(&self.tree.world)
             .into_iter()
-            .find(|entry| {
-                !entry.contents.is_empty()
-                    && entry.contents.iter().all(|c| self.selection.contains(c))
-            })
+            .find(|entry| wholly_selected(entry.node, &self.selection))
             .map(|entry| (entry.id, entry.layer, entry.node.clone()))?;
         let NodeKind::Group(source_group) = &source_node.kind else {
             return None;
@@ -689,11 +807,17 @@ impl Document {
         let delta = Vec3d::new(grid_size, 0.0, 0.0);
 
         // The copy: the same group with a fresh subtree, shifted, and its transformation
-        // set to the shift.
+        // composed with the source instance's existing placement.
         let mut copy_group = source_group.clone();
         copy_group.id = n.clone();
         copy_group.linked_group_id = Some(link_id.clone());
-        copy_group.transformation = Some(translation_transformation(delta));
+        let source_matrix = match source_group.transformation.as_deref() {
+            Some(value) => parse_transformation(value)?,
+            None => Mat4x4d::identity(),
+        };
+        copy_group.transformation = Some(super::write_transformation(
+            &(mat_ext::translation_matrix(delta) * source_matrix),
+        ));
         copy_group.children = source_group
             .children
             .iter()
@@ -746,91 +870,134 @@ impl Document {
     /// linked set of their own -- `extractLinkedGroups`. Every member of the original set
     /// loses those objects, and each gets a new sibling holding just them, at its own
     /// position. Returns the ids of the new groups, or `None` if the selection is not a
-    /// proper part of one member of a set of two or more.
+    /// proper part of an open member of a set of two or more. A partially selected
+    /// brush entity is split with its properties preserved on both parts.
     pub fn extract_linked_groups(&mut self) -> Option<Vec<NodeId>> {
-        // The linked set whose one member's direct children the selection is a proper,
-        // non-empty part of.
-        let is_selected = |child: &Node| {
-            self.selection.contains(&child.id)
-                || node::contents_of(&self.tree.world, child.id)
-                    .iter()
-                    .all(|c| self.selection.contains(c))
+        if self.in_transaction() || self.selection.is_empty() {
+            return None;
+        }
+        let reference = self.open_group?;
+        let source = node::find_node(&self.tree.world, reference)?;
+        let NodeKind::Group(source_group) = &source.kind else {
+            return None;
         };
+        let link = source_group.linked_group_id.as_ref()?;
+        let members = self.linked_sets().into_iter().find(|(id, _)| id == link)?.1;
+        if members.len() < 2
+            || wholly_selected(source, &self.selection)
+            || !self
+                .selection
+                .is_subset(&super::ids_under(std::slice::from_ref(source)))
+        {
+            return None;
+        }
 
-        let (_link_id, members) = self.linked_sets().into_iter().find(|(_, ids)| {
-            ids.len() >= 2
-                && ids.iter().any(|group_id| {
-                    match node::find_node(&self.tree.world, *group_id).map(|n| &n.kind) {
-                        Some(NodeKind::Group(group)) => {
-                            let flags: Vec<bool> =
-                                group.children.iter().map(&is_selected).collect();
-                            flags.iter().any(|f| *f) && !flags.iter().all(|f| *f)
-                        }
-                        _ => false,
+        // Selection is relative to the open group. Whole child objects move as they
+        // are; selected brushes of an entity split that entity into two owners.
+        enum Pick {
+            Whole,
+            Brushes(Vec<bool>),
+        }
+        let picks: Vec<_> = source_group
+            .children
+            .iter()
+            .map(|child| {
+                if wholly_selected(child, &self.selection) {
+                    return Some(Pick::Whole);
+                }
+                if let NodeKind::Entity(entity) = &child.kind {
+                    let flags: Vec<_> = entity
+                        .children
+                        .iter()
+                        .map(|n| self.selection.contains(&n.id))
+                        .collect();
+                    if flags.iter().any(|selected| *selected) {
+                        return Some(Pick::Brushes(flags));
                     }
+                }
+                None
+            })
+            .collect();
+        if !picks.iter().any(Option::is_some)
+            || source_group
+                .children
+                .iter()
+                .zip(&picks)
+                .any(|(child, pick)| {
+                    pick.is_none()
+                        && !self
+                            .selection
+                            .is_disjoint(&super::ids_under(std::slice::from_ref(child)))
                 })
-        })?;
+        {
+            return None;
+        }
 
-        // Which child positions come out, from the member the selection is inside.
-        let reference = *members.iter().find(|group_id| {
-            matches!(
-                node::find_node(&self.tree.world, **group_id).map(|n| &n.kind),
-                Some(NodeKind::Group(group)) if group.children.iter().any(&is_selected)
-            )
-        })?;
-        let extract_positions: Vec<usize> =
-            match &node::find_node(&self.tree.world, reference)?.kind {
-                NodeKind::Group(group) => group
-                    .children
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, child)| is_selected(child))
-                    .map(|(index, _)| index)
-                    .collect(),
-                _ => return None,
+        fn same_shape(a: &Node, b: &Node) -> bool {
+            let (a, b) = match (&a.kind, &b.kind) {
+                (NodeKind::Brush(_), NodeKind::Brush(_))
+                | (NodeKind::Patch(_), NodeKind::Patch(_)) => return true,
+                (NodeKind::Entity(a), NodeKind::Entity(b)) => (&a.children, &b.children),
+                (NodeKind::Group(a), NodeKind::Group(b)) => (&a.children, &b.children),
+                _ => return false,
             };
-        if extract_positions.is_empty() {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_shape(a, b))
+        }
+        // Validate every counterpart before building or applying any of the split.
+        // Child positions are the correspondence used by linked synchronization.
+        let originals: Vec<_> = members
+            .iter()
+            .map(|id| node::find_node(&self.tree.world, *id))
+            .collect::<Option<_>>()?;
+        let member_ids: HashSet<_> = members.iter().copied().collect();
+        if originals.iter().any(|other| !same_shape(source, other))
+            || originals.iter().any(|node| {
+                let mut descendants = super::ids_under(std::slice::from_ref(*node));
+                descendants.remove(&node.id);
+                !descendants.is_disjoint(&member_ids)
+            })
+        {
             return None;
         }
 
         let new_link = format!("link_{}", self.fresh_id());
-        let mut changes = Vec::new();
-        let mut additions = Vec::new();
+        let mut replacements = HashMap::new();
         let mut new_ids = Vec::new();
-
-        for group_id in &members {
-            let Some(node) = node::find_node(&self.tree.world, *group_id).cloned() else {
-                continue;
+        for original in originals {
+            let NodeKind::Group(group) = &original.kind else {
+                return None;
             };
-            let NodeKind::Group(group) = &node.kind else {
-                continue;
-            };
-            let Some(layer) = node::layer_of(&self.tree.world, *group_id) else {
-                continue;
-            };
-            if group.children.len() <= extract_positions.iter().copied().max().unwrap_or(0) {
-                continue; // the members disagree on their shape; nothing safe to do
-            }
-
-            let mut extracted = Vec::new();
             let mut kept = Vec::new();
-            for (index, child) in group.children.iter().cloned().enumerate() {
-                if extract_positions.contains(&index) {
-                    extracted.push(child);
-                } else {
-                    kept.push(child);
+            let mut extracted = Vec::new();
+            for (child, pick) in group.children.iter().zip(&picks) {
+                match pick {
+                    None => kept.push(child.clone()),
+                    Some(Pick::Whole) => extracted.push(child.clone()),
+                    Some(Pick::Brushes(flags)) => {
+                        let NodeKind::Entity(entity) = &child.kind else {
+                            return None;
+                        };
+                        let (leaving, staying): (Vec<_>, Vec<_>) = entity
+                            .children
+                            .iter()
+                            .cloned()
+                            .zip(flags)
+                            .partition(|(_, selected)| **selected);
+                        let remainder = EntityNode {
+                            properties: entity.properties.clone(),
+                            children: staying.into_iter().map(|(n, _)| n).collect(),
+                        };
+                        kept.push(Node::with_id(child.id, NodeKind::Entity(remainder)));
+                        // Clone each counterpart's own properties, including protected
+                        // keys and origin, rather than regenerating it from the source.
+                        extracted.push(Node::new(NodeKind::Entity(EntityNode {
+                            properties: entity.properties.clone(),
+                            children: leaving.into_iter().map(|(n, _)| n).collect(),
+                        })));
+                    }
                 }
             }
-
-            let mut trimmed = node.clone();
-            if let NodeKind::Group(g) = &mut trimmed.kind {
-                g.children = kept;
-            }
-            changes.push(Edit::Changed {
-                before: vec![node.clone()],
-                after: vec![trimmed],
-            });
-
+            let trimmed = with_children(original, kept);
             let new_group = Node::new(NodeKind::Group(Group {
                 id: self.fresh_id(),
                 name: group.name.clone(),
@@ -842,24 +1009,100 @@ impl Document {
                 children: extracted,
             }));
             new_ids.push(new_group.id);
-            additions.push(Edit::Added {
-                layer,
-                nodes: vec![new_group],
-            });
+            replacements.insert(original.id, (trimmed, new_group));
         }
 
-        if new_ids.is_empty() {
+        fn with_children(node: &Node, children: Vec<Node>) -> Node {
+            let NodeKind::Group(group) = &node.kind else {
+                unreachable!()
+            };
+            Node::with_id(
+                node.id,
+                NodeKind::Group(Group {
+                    id: group.id.clone(),
+                    name: group.name.clone(),
+                    linked_group_id: group.linked_group_id.clone(),
+                    transformation: group.transformation.clone(),
+                    children,
+                }),
+            )
+        }
+        fn expand_children(
+            nodes: &[Node],
+            replacements: &HashMap<NodeId, (Node, Node)>,
+        ) -> Option<Vec<Node>> {
+            let mut updated: Option<Vec<Node>> = None;
+            for (at, node) in nodes.iter().enumerate() {
+                let replacement = if let Some((kept, extracted)) = replacements.get(&node.id) {
+                    Some(vec![kept.clone(), extracted.clone()])
+                } else if let NodeKind::Group(group) = &node.kind {
+                    expand_children(&group.children, replacements)
+                        .map(|children| vec![with_children(node, children)])
+                } else {
+                    None
+                };
+                if let Some(replacement) = replacement {
+                    updated
+                        .get_or_insert_with(|| nodes[..at].to_vec())
+                        .extend(replacement);
+                } else if let Some(updated) = &mut updated {
+                    updated.push(node.clone());
+                }
+            }
+            updated
+        }
+        fn parent_group(nodes: &[Node], id: NodeId) -> Option<NodeId> {
+            for node in nodes {
+                if let NodeKind::Group(group) = &node.kind {
+                    if group.children.iter().any(|child| child.id == id) {
+                        return Some(node.id);
+                    }
+                    if let Some(parent) = parent_group(&group.children, id) {
+                        return Some(parent);
+                    }
+                }
+            }
+            None
+        }
+        let parent = self
+            .tree
+            .world
+            .layers
+            .iter()
+            .find_map(|layer| parent_group(&layer.children, reference));
+        let mut changes = Vec::new();
+        for (layer_index, layer) in self.tree.world.layers.iter().enumerate() {
+            for root in &layer.children {
+                if let Some((kept, extracted)) = replacements.get(&root.id) {
+                    changes.push(Edit::Changed {
+                        before: vec![root.clone()],
+                        after: vec![kept.clone()],
+                    });
+                    changes.push(Edit::Added {
+                        layer: layer_index,
+                        nodes: vec![extracted.clone()],
+                    });
+                } else if let NodeKind::Group(group) = &root.kind {
+                    if let Some(children) = expand_children(&group.children, &replacements) {
+                        changes.push(Edit::Changed {
+                            before: vec![root.clone()],
+                            after: vec![with_children(root, children)],
+                        });
+                    }
+                }
+            }
+        }
+        let edit = Edit::Batch(changes);
+        if !self.fits_session(&edit) {
             return None;
         }
-
-        changes.append(&mut additions);
-        let edit = Edit::Batch(changes);
+        // This edit already splits every member of the old set. Running automatic
+        // propagation here would rebuild the freshly split groups a second time.
         self.apply(&edit);
         self.record_edit(edit);
-
-        self.selection = new_ids
-            .iter()
-            .flat_map(|id| node::contents_of(&self.tree.world, *id))
+        self.open_group = parent;
+        self.selection = node::contents_of(&self.tree.world, new_ids[0])
+            .into_iter()
             .collect();
         self.face_selection.clear();
         self.mark_changed();
@@ -920,7 +1163,7 @@ impl Document {
                         .unwrap_or_default();
                     let facts = map_model::entity_rotation::EntityFacts {
                         classname: entity.classname().unwrap_or(""),
-                        point_entity: entity.origin().is_some(),
+                        point_entity: !entity.is_brush_entity(),
                         definition_bounds_center: definition
                             .and_then(|d| d.bounds)
                             .map_or_else(Vec3d::zero, |bounds| bounds.center()),
@@ -988,6 +1231,18 @@ impl Document {
                 continue;
             }
             let source_id = ids.iter().copied().find(|id| {
+                // A whole instance's placement is local to that instance. Rebuilding
+                // peers here would replace their child IDs despite unchanged contents.
+                if let (Some(was), Some((now, _))) =
+                    (previous.and_then(|old| old.get(id)), members.get(id))
+                {
+                    if let (NodeKind::Group(was), NodeKind::Group(now)) = (&was.kind, &now.kind) {
+                        if was.transformation != now.transformation {
+                            return false;
+                        }
+                    }
+                }
+
                 let now = members
                     .get(id)
                     .map(|(_, contents)| contents.as_slice())
@@ -1217,4 +1472,32 @@ impl Document {
         self.record_edit(edit);
         count
     }
+}
+
+/// A selected brush entity or closed group is a whole object only when all its
+/// contents are selected. Partial brush selections must not move unselected siblings.
+pub(super) fn wholly_selected(node: &Node, selected: &HashSet<NodeId>) -> bool {
+    if selected.contains(&node.id) {
+        return true;
+    }
+    let children = match &node.kind {
+        NodeKind::Group(g) => &g.children,
+        NodeKind::Entity(e) => &e.children,
+        _ => return false,
+    };
+    !children.is_empty() && children.iter().all(|n| wholly_selected(n, selected))
+}
+
+/// Whether an existing subtree contains a destination node; prevents reparenting cycles.
+pub(super) fn contains_node(node: &Node, id: NodeId) -> bool {
+    if node.id == id {
+        return true;
+    }
+    let children = match &node.kind {
+        NodeKind::Group(g) => &g.children,
+        NodeKind::Entity(e) => &e.children,
+        NodeKind::Layer(l) => &l.children,
+        _ => return false,
+    };
+    children.iter().any(|n| contains_node(n, id))
 }

@@ -40,8 +40,14 @@ impl Document {
         // through leaves the document as it was. The entities go first, for the reason
         // `transform_selection` gives.
         let translation = mat_ext::translation_matrix(delta);
-        let (mut before, mut after): (Vec<Node>, Vec<Node>) =
-            self.transformed_entities(&translation).into_iter().unzip();
+        let (mut before, mut after): (Vec<Node>, Vec<Node>) = self
+            .transformed_group_placements(&translation)
+            .into_iter()
+            .unzip();
+        for (was, now) in self.transformed_entities(&translation) {
+            before.push(was);
+            after.push(now);
+        }
         let (world_bounds, lock, materials) =
             (self.world_bounds, self.alignment_lock(), &self.materials);
         let Some(moved) = self.map_selected_brushes(|brush| {
@@ -144,6 +150,61 @@ impl Document {
             .collect()
     }
 
+    /// Update placement metadata for closed linked instances before their geometry.
+    /// Editing the contents of an open group intentionally keeps its placement fixed.
+    fn transformed_group_placements(&self, matrix: &Mat4x4d) -> Vec<(Node, Node)> {
+        fn update(node: &mut Node, matrix: &Mat4x4d) {
+            if let NodeKind::Group(group) = &mut node.kind {
+                if group.linked_group_id.is_some() || group.transformation.is_some() {
+                    let old = group
+                        .transformation
+                        .as_deref()
+                        .and_then(super::parse_transformation)
+                        .unwrap_or_else(Mat4x4d::identity);
+                    group.transformation = Some(super::write_transformation(&(*matrix * old)));
+                }
+                for child in &mut group.children {
+                    update(child, matrix);
+                }
+            }
+        }
+        self.selected_group_placements()
+            .into_iter()
+            .map(|node| {
+                let mut after = node.clone();
+                update(&mut after, matrix);
+                (node.clone(), after)
+            })
+            .collect()
+    }
+
+    /// Closed instances moved as whole objects, excluding ancestors of the open group.
+    pub(super) fn selected_group_placements(&self) -> Vec<&Node> {
+        fn walk<'a>(nodes: &'a [Node], document: &Document, out: &mut Vec<&'a Node>) {
+            for node in nodes {
+                let NodeKind::Group(group) = &node.kind else {
+                    continue;
+                };
+                let closed = !document
+                    .open_group
+                    .is_some_and(|open| super::groups::contains_node(node, open));
+                if closed
+                    && (group.linked_group_id.is_some() || group.transformation.is_some())
+                    && super::groups::wholly_selected(node, &document.selection)
+                {
+                    out.push(node);
+                } else {
+                    walk(&group.children, document, out);
+                }
+            }
+        }
+        let mut selected = Vec::new();
+        for layer in &self.tree.world.layers {
+            walk(&layer.children, self, &mut selected);
+        }
+        selected
+    }
+
     /// Every selected entity, before and after the given transformation.
     ///
     /// `Entity::transform`: a point entity's origin moves with the middle of the box it
@@ -157,16 +218,23 @@ impl Document {
 
         node::entities_with_ids(&self.tree.world)
             .into_iter()
-            .filter(|(id, _)| self.selection.contains(id))
+            .filter(|(id, entity)| {
+                self.selection.contains(id)
+                    || (!entity.children.is_empty()
+                        && entity
+                            .children
+                            .iter()
+                            .all(|n| self.selection.contains(&n.id)))
+            })
             .filter_map(|(id, entity)| {
                 let definition = entity
                     .classname()
                     .and_then(|name| self.definitions.as_ref()?.find(name));
-                let point_entity = entity.origin().is_some();
+                let point_entity = !entity.is_brush_entity();
                 let mut moved = entity.clone();
                 let mut changed = false;
 
-                if let Some(origin) = entity.origin() {
+                if let Some(origin) = entity.origin().filter(|_| point_entity) {
                     let offset = definition
                         .and_then(|d| d.bounds)
                         .map_or_else(Vec3d::zero, |bounds| bounds.center());
@@ -240,8 +308,14 @@ impl Document {
         // An entity node carries its own brushes, so putting one back puts back the
         // brushes it had. It goes in before them, so that a brush changed by the same
         // edit is the one that lands.
-        let (mut before, mut after): (Vec<Node>, Vec<Node>) =
-            self.transformed_entities(transform).into_iter().unzip();
+        let (mut before, mut after): (Vec<Node>, Vec<Node>) = self
+            .transformed_group_placements(transform)
+            .into_iter()
+            .unzip();
+        for (was, now) in self.transformed_entities(transform) {
+            before.push(was);
+            after.push(now);
+        }
 
         let (world_bounds, lock, materials) =
             (self.world_bounds, self.alignment_lock(), &self.materials);
@@ -369,7 +443,7 @@ impl Document {
                         properties: entity.properties.clone(),
                         children: Vec::new(),
                     };
-                    if let Some(origin) = moved.origin() {
+                    if let Some(origin) = moved.origin().filter(|_| !entity.is_brush_entity()) {
                         let origin = origin + delta;
                         if !document.world_bounds.contains_point(origin) {
                             return None;

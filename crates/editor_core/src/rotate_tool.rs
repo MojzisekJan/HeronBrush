@@ -56,6 +56,22 @@ impl RotateTool {
             }
         }
 
+        // A brush entity is normally selected through its brushes. Use its origin
+        // only when the whole entity, and nothing else, is selected.
+        let entities = document.selected_entities();
+        if let [(id, entity)] = entities.as_slice() {
+            let expected = entity.children.len() + usize::from(document.is_selected(*id));
+            if !entity.children.is_empty()
+                && document.selection_count() == expected
+                && entity.children.iter().all(|n| document.is_selected(n.id))
+            {
+                if let Some(origin) = entity.origin() {
+                    self.center = Some(origin);
+                    return;
+                }
+            }
+        }
+
         self.center = document
             .selection_bounds()
             .map(|bounds| grid.snap_point(bounds.center()));

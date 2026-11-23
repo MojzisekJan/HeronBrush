@@ -219,7 +219,7 @@ impl Document {
         let count = pasted.len();
         // Selection tracks editable group members, not the container node. Keep
         // these IDs before wrapping an asset so bounds and transforms work at once.
-        self.selection = pasted.iter().map(|node| node.id).collect();
+        self.selection = super::ids_under(&pasted);
         if let Some(name) = group_name {
             pasted = vec![Node::new(NodeKind::Group(Group {
                 id: self.fresh_id(),

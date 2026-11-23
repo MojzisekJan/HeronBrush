@@ -840,7 +840,7 @@ fn paste_bounds(nodes: &[Node]) -> Option<Bbox3d> {
                     points.extend(patch.control_points.iter().map(|p| p.position));
                 }
                 NodeKind::Entity(entity) => {
-                    if let Some(origin) = entity.origin() {
+                    if let Some(origin) = entity.origin().filter(|_| !entity.is_brush_entity()) {
                         points.push(origin);
                     }
                     visit(&entity.children, points);
@@ -885,7 +885,7 @@ fn translate_paste(node: &mut Node, delta: Vec3d, world_bounds: &Bbox3d) -> bool
             true
         }
         NodeKind::Entity(entity) => {
-            if let Some(origin) = entity.origin() {
+            if let Some(origin) = entity.origin().filter(|_| !entity.is_brush_entity()) {
                 let moved = origin + delta;
                 if (0..3).any(|axis| !moved[axis].is_finite())
                     || !world_bounds.contains_point(moved)
@@ -1007,16 +1007,6 @@ fn identity_transformation() -> String {
     "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1".to_string()
 }
 
-/// A pure translation as `_tb_transformation`'s sixteen numbers.
-fn translation_transformation(delta: Vec3d) -> String {
-    format!(
-        "1 0 0 {} 0 1 0 {} 0 0 1 {} 0 0 0 1",
-        delta.x(),
-        delta.y(),
-        delta.z()
-    )
-}
-
 /// Reads `_tb_transformation`'s sixteen row-major numbers back into a matrix.
 fn parse_transformation(text: &str) -> Option<Mat4x4d> {
     let n: Vec<f64> = text
@@ -1035,6 +1025,14 @@ fn parse_transformation(text: &str) -> Option<Mat4x4d> {
     ]))
 }
 
+/// Writes the row-major matrix used by `_tb_transformation`.
+fn write_transformation(matrix: &Mat4x4d) -> String {
+    (0..4)
+        .flat_map(|row| (0..4).map(move |column| matrix.v[column].v[row].to_string()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Transforms a node and everything under it by an affine matrix.
 fn transform_node(node: &mut Node, matrix: &Mat4x4d, world_bounds: &Bbox3d) {
     match &mut node.kind {
@@ -1049,7 +1047,7 @@ fn transform_node(node: &mut Node, matrix: &Mat4x4d, world_bounds: &Bbox3d) {
             }
         }
         NodeKind::Entity(entity) => {
-            if let Some(origin) = entity.origin() {
+            if let Some(origin) = entity.origin().filter(|_| !entity.is_brush_entity()) {
                 entity.set_origin(*matrix * origin);
             }
             for child in &mut entity.children {
@@ -3412,3 +3410,7 @@ pub(crate) mod quake_tests;
 #[cfg(test)]
 #[path = "document/history_sequence_tests.rs"]
 mod history_sequence_tests;
+
+#[cfg(test)]
+#[path = "document/selection_contract_tests.rs"]
+mod selection_contract_tests;
