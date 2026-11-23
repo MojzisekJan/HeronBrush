@@ -209,7 +209,11 @@ impl Document {
     ///
     /// Controls how default properties are applied.
     pub fn set_default_properties(&mut self, mode: DefaultProperties) -> usize {
-        let selected: Vec<NodeId> = self.selection.iter().copied().collect();
+        let selected: Vec<NodeId> = self
+            .selected_entities()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
         let mut written = 0;
 
         for id in selected {
@@ -353,21 +357,35 @@ impl Document {
         }
     }
 
-    /// The entities that are selected -- one, or several for a multi-entity property edit.
+    /// The selected entities, including the owners of selected brushes and patches.
+    /// Each entity appears once even when several of its children are selected.
     pub fn selected_entities(&self) -> Vec<(NodeId, &EntityNode)> {
-        // A walk of the tree per selected node is fine for a few; for thousands of
-        // selected lights it was a quarter of a second every frame the Entity tab showed.
-        if self.selection.len() > 8 {
-            return node::entities_with_ids(&self.tree.world)
-                .into_iter()
-                .filter(|(id, _)| self.selection.contains(id))
-                .collect();
+        if self.selection.is_empty() {
+            return Vec::new();
         }
-        self.selection
-            .iter()
-            .filter_map(|id| match &node::find_node(&self.tree.world, *id)?.kind {
-                NodeKind::Entity(entity) => Some((*id, entity)),
-                _ => None,
+        // Keep direct lookups for small point-entity selections. Brush selections need
+        // their owners, so resolve those in one tree walk rather than one per brush.
+        if self.selection.len() <= 8 {
+            let direct: Option<Vec<_>> = self
+                .selection
+                .iter()
+                .map(|id| match &node::find_node(&self.tree.world, *id)?.kind {
+                    NodeKind::Entity(entity) => Some((*id, entity)),
+                    _ => None,
+                })
+                .collect();
+            if let Some(entities) = direct {
+                return entities;
+            }
+        }
+        node::entities_with_ids(&self.tree.world)
+            .into_iter()
+            .filter(|(id, entity)| {
+                self.selection.contains(id)
+                    || entity
+                        .children
+                        .iter()
+                        .any(|child| self.selection.contains(&child.id))
             })
             .collect()
     }

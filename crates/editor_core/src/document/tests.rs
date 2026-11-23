@@ -7415,3 +7415,114 @@ fn temporary_section_picks_visible_surfaces_without_editing_or_hiding_flat_views
     assert!(document.undo().is_some());
     assert_eq!(document.brush_count(), 1, "section added an undo step");
 }
+
+#[test]
+fn entity_properties_resolve_selected_brushes_once_for_any_selection_size() {
+    for count in [1, 2, 8, 9, 20] {
+        let mut d = one_box();
+        let brush = node::brushes_with_ids(d.tree_world())[0].1.clone();
+        d.add_brushes(vec![brush; count - 1]);
+        d.select_all();
+        let entity = d.create_brush_entity("trigger_once").unwrap();
+        assert_eq!(d.selection_count(), count);
+        let selected = d.selected_entities();
+        assert_eq!(selected.len(), 1, "{count} brushes belong to one entity");
+        assert_eq!(selected[0].0, entity);
+        assert_eq!(selected[0].1.classname(), Some("trigger_once"));
+
+        let brush_id = node::brushes_with_ids(d.tree_world())[0].0;
+        d.clear_selection();
+        d.select_only(brush_id);
+        assert_eq!(d.selected_entities()[0].0, entity);
+        assert!(
+            d.selected_entity().is_none(),
+            "brush selection still offers solid classes"
+        );
+    }
+}
+
+#[test]
+fn entity_properties_edit_selected_brush_entities_and_points_with_undo() {
+    let mut d = one_box();
+    d.select_all();
+    d.group_selection("Triggers");
+    let first = d.create_brush_entity("trigger_once").unwrap();
+    let first_brush = node::brushes_with_ids(d.tree_world())[0].0;
+    let brush = d.brush(first_brush).unwrap().clone();
+    d.add_brushes(vec![brush.clone()]);
+    let second = d.create_brush_entity("trigger_once").unwrap();
+    let second_brush = node::brushes_with_ids(d.tree_world())
+        .into_iter()
+        .find(|(id, _)| *id != first_brush)
+        .unwrap()
+        .0;
+    let point = d.create_point_entity("info_player_start", Vec3d::zero());
+    d.add_brushes(vec![brush]);
+    let world_brush = node::brushes_with_ids(d.tree_world())
+        .into_iter()
+        .find(|(id, _)| *id != first_brush && *id != second_brush)
+        .unwrap()
+        .0;
+    d.select_nodes(&[first_brush, second_brush, point, world_brush])
+        .unwrap();
+    let ids: Vec<_> = d
+        .selected_entities()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert!(ids.contains(&first) && ids.contains(&second) && ids.contains(&point));
+    let before = d.to_map_text();
+    assert!(d.set_entity_property_on(&ids, "targetname", "test_target"));
+    for (_, entity) in d.selected_entities() {
+        assert_eq!(entity.property("targetname"), Some("test_target"));
+    }
+    let edited = d.to_map_text();
+    d.undo().unwrap();
+    assert_eq!(d.to_map_text(), before);
+    d.redo().unwrap();
+    assert_eq!(d.to_map_text(), edited);
+    d.select_only(world_brush);
+    assert!(d.selected_entities().is_empty());
+    d.select_only(point);
+    assert_eq!(d.selected_entities()[0].0, point);
+    d.clear_selection();
+    assert!(d.selected_entities().is_empty());
+}
+
+#[test]
+fn entity_properties_follow_brush_entity_creation_undo_redo_and_reload() {
+    let mut d = one_box();
+    d.select_all();
+    d.create_brush_entity("trigger_once").unwrap();
+    assert_eq!(d.selected_entities().len(), 1);
+    d.undo().unwrap();
+    d.select_all();
+    assert!(d.selected_entities().is_empty());
+    d.redo().unwrap();
+    d.select_all();
+    assert_eq!(d.selected_entities().len(), 1);
+    let map = read_map(&d.to_map_text(), None).unwrap();
+    let mut loaded = Document::from_map(&map, WorldBounds::default(), None);
+    loaded.select_all();
+    assert_eq!(
+        loaded.selected_entities()[0].1.classname(),
+        Some("trigger_once")
+    );
+}
+
+#[test]
+fn entity_properties_apply_defaults_to_selected_brush_owners() {
+    let mut d = one_box();
+    let fgd = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gamedata/Halflife/HalfLife.fgd");
+    d.load_definitions(&fgd).unwrap();
+    d.select_all();
+    let id = d.create_brush_entity("func_door").unwrap();
+    d.set_entity_property(id, "speed", "3");
+    d.remove_entity_property_on(&[id], "wait");
+    assert!(d.set_default_properties(DefaultProperties::Existing) > 0);
+    assert_eq!(d.selected_entities()[0].1.property("speed"), Some("100"));
+    assert_eq!(d.selected_entities()[0].1.property("wait"), None);
+    assert!(d.set_default_properties(DefaultProperties::Missing) > 0);
+    assert_eq!(d.selected_entities()[0].1.property("wait"), Some("4"));
+}
