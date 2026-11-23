@@ -393,6 +393,11 @@ impl Document {
     ///
     /// Creates duplicates at their final positions so duplication and movement form one undo step.
     pub fn duplicate_selection_by(&mut self, delta: Vec3d) -> usize {
+        self.duplicate_selection_by_mode(delta, true)
+    }
+
+    /// Arrays can explicitly request independent copies of linked groups.
+    pub(super) fn duplicate_selection_by_mode(&mut self, delta: Vec3d, keep_links: bool) -> usize {
         if self.selection.is_empty() || !delta.v.iter().all(|v| v.is_finite()) {
             return 0;
         }
@@ -442,6 +447,7 @@ impl Document {
             delta: Vec3d,
             selected: &mut HashSet<NodeId>,
             entity_members: &HashMap<NodeId, HashSet<NodeId>>,
+            keep_links: bool,
         ) -> Option<Node> {
             let id = NodeId::next();
             let kind = match &source.kind {
@@ -481,7 +487,9 @@ impl Document {
                                 .get(&source.id)
                                 .is_none_or(|members| members.contains(&child.id))
                         })
-                        .map(|child| copy_node(document, child, delta, selected, entity_members))
+                        .map(|child| {
+                            copy_node(document, child, delta, selected, entity_members, keep_links)
+                        })
                         .collect::<Option<_>>()?;
                     selected.insert(id);
                     NodeKind::Entity(moved)
@@ -489,16 +497,40 @@ impl Document {
                 NodeKind::Group(group) => {
                     // Copy children once; cloning the group first would clone its
                     // whole subtree again at every nesting level.
+                    let transformation = if keep_links
+                        && (group.linked_group_id.is_some() || group.transformation.is_some())
+                    {
+                        let matrix = match group.transformation.as_deref() {
+                            Some(text) => super::parse_transformation(text)?,
+                            None => Mat4x4d::identity(),
+                        };
+                        Some(super::write_transformation(
+                            &(mat_ext::translation_matrix(delta) * matrix),
+                        ))
+                    } else {
+                        None
+                    };
                     NodeKind::Group(node::Group {
                         id: document.fresh_id(),
                         name: group.name.clone(),
-                        linked_group_id: None,
-                        transformation: None,
+                        linked_group_id: if keep_links {
+                            group.linked_group_id.clone()
+                        } else {
+                            None
+                        },
+                        transformation,
                         children: group
                             .children
                             .iter()
                             .map(|child| {
-                                copy_node(document, child, delta, selected, entity_members)
+                                copy_node(
+                                    document,
+                                    child,
+                                    delta,
+                                    selected,
+                                    entity_members,
+                                    keep_links,
+                                )
                             })
                             .collect::<Option<_>>()?,
                     })
@@ -515,6 +547,7 @@ impl Document {
             delta: Vec3d,
             selected: &mut HashSet<NodeId>,
             entity_members: &HashMap<NodeId, HashSet<NodeId>>,
+            keep_links: bool,
         ) -> Option<Option<Node>> {
             let children = match &source.kind {
                 NodeKind::Group(g) => &g.children,
@@ -527,13 +560,20 @@ impl Document {
             let mut updated: Option<Vec<Node>> = None;
             for (index, child) in children.iter().enumerate() {
                 if roots.contains(&child.id) {
-                    let copy = copy_node(document, child, delta, selected, entity_members)?;
+                    let copy =
+                        copy_node(document, child, delta, selected, entity_members, keep_links)?;
                     let out = updated.get_or_insert_with(|| children[..index].to_vec());
                     out.push(child.clone());
                     out.push(copy);
-                } else if let Some(replacement) =
-                    duplicate_children(document, child, roots, delta, selected, entity_members)?
-                {
+                } else if let Some(replacement) = duplicate_children(
+                    document,
+                    child,
+                    roots,
+                    delta,
+                    selected,
+                    entity_members,
+                    keep_links,
+                )? {
                     updated
                         .get_or_insert_with(|| children[..index].to_vec())
                         .push(replacement);
@@ -576,8 +616,14 @@ impl Document {
             let mut additions = Vec::new();
             for source in &source_layer.children {
                 if roots.contains(&source.id) {
-                    let Some(copy) = copy_node(self, source, delta, &mut selected, &entity_members)
-                    else {
+                    let Some(copy) = copy_node(
+                        self,
+                        source,
+                        delta,
+                        &mut selected,
+                        &entity_members,
+                        keep_links,
+                    ) else {
                         return 0;
                     };
                     additions.push(copy);
@@ -589,6 +635,7 @@ impl Document {
                         delta,
                         &mut selected,
                         &entity_members,
+                        keep_links,
                     ) else {
                         return 0;
                     };
@@ -619,7 +666,7 @@ impl Document {
             Edit::Batch(edits)
         };
         self.apply_and_record(edit);
-        self.remember_repeatable(Repeatable::Duplicate(delta));
+        self.remember_repeatable(Repeatable::Duplicate { delta, keep_links });
         count
     }
 }

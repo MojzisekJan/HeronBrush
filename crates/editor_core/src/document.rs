@@ -114,7 +114,7 @@ enum Repeatable {
     /// A move, a turn, a scale or a shear -- everything `transformSelection` covers.
     Transform(Mat4x4d),
     /// A duplicate, offset by where it was put.
-    Duplicate(Vec3d),
+    Duplicate { delta: Vec3d, keep_links: bool },
 }
 
 /// Which of a class's default values a "set defaults" writes.

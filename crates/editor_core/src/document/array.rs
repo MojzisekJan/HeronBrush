@@ -357,7 +357,7 @@ impl Document {
                 let copied = if linked {
                     document.create_linked_duplicate(0.0).is_some()
                 } else {
-                    document.duplicate_selection_by(Vec3d::zero()) > 0
+                    document.duplicate_selection_by_mode(Vec3d::zero(), false) > 0
                 };
                 if !copied {
                     return Err(translation_key("The selection could not be copied."));

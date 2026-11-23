@@ -189,7 +189,9 @@ impl Document {
         for what in again {
             did |= match what {
                 Repeatable::Transform(transform) => self.transform_selection(&transform),
-                Repeatable::Duplicate(delta) => self.duplicate_selection_by(delta) > 0,
+                Repeatable::Duplicate { delta, keep_links } => {
+                    self.duplicate_selection_by_mode(delta, keep_links) > 0
+                }
             };
         }
         self.repeating = false;

@@ -1707,6 +1707,73 @@ fn selection_contract_subtraction_does_not_change_objects_outside_the_open_group
 }
 
 #[test]
+fn selection_contract_regular_duplicate_keeps_linked_group_membership_and_peer_ids() {
+    let mut d = scene();
+    let source = wrap(&mut d, "Assembly");
+    d.select_all();
+    let copy = d.create_linked_duplicate(128.).unwrap();
+    let old_ids = node::contents_of(d.tree_world(), source);
+    let old_bounds = group_bounds(&d, source);
+    let before = d.to_map_text();
+    assert!(d.duplicate_selection_by(Vec3d::new(64., 0., 0.)) > 0);
+    let next = node::groups_with_ids(d.tree_world())
+        .into_iter()
+        .find(|(id, _)| *id != source && *id != copy)
+        .unwrap()
+        .0;
+    let links: HashSet<_> = node::groups_with_ids(d.tree_world())
+        .into_iter()
+        .map(|(_, group)| group.linked_group_id.clone())
+        .collect();
+    assert_eq!(links.len(), 1);
+    assert!(!links.contains(&None));
+    assert_eq!(node::contents_of(d.tree_world(), source), old_ids);
+    assert_eq!(group_bounds(&d, source), old_bounds);
+    let NodeKind::Group(group) = &node::find_node(d.tree_world(), next).unwrap().kind else {
+        panic!()
+    };
+    let placement = parse_transformation(group.transformation.as_deref().unwrap()).unwrap();
+    assert_eq!(placement * Vec3d::zero(), Vec3d::new(192., 0., 0.));
+    round_trip(&mut d, &before);
+    d.open_group = Some(next);
+    d.selection = [node::contents_of(d.tree_world(), next)[0]]
+        .into_iter()
+        .collect();
+    let before = d.to_map_text();
+    assert!(d.translate_selection(Vec3d::new(0., 0., 16.)));
+    let now = group_bounds(&d, source);
+    assert!((now[0].min.z() - old_bounds[0].min.z() - 16.).abs() < 1e-8);
+    assert_eq!(now[1..], old_bounds[1..]);
+    round_trip(&mut d, &before);
+}
+
+#[test]
+fn selection_contract_unlinked_array_of_linked_group_keeps_copies_independent() {
+    let mut d = scene();
+    wrap(&mut d, "Assembly");
+    d.select_all();
+    d.create_linked_duplicate(128.).unwrap();
+    let before = d.to_map_text();
+    let settings = crate::document::array::ArrayParameters {
+        count: [3, 1, 1],
+        linked: false,
+        ..Default::default()
+    };
+    assert_eq!(d.begin_array_preview(settings), Ok(2));
+    d.finish_array_preview();
+    let groups = node::groups_with_ids(d.tree_world());
+    assert_eq!(groups.len(), 4);
+    assert_eq!(
+        groups
+            .iter()
+            .filter(|(_, g)| g.linked_group_id.is_some())
+            .count(),
+        2
+    );
+    round_trip(&mut d, &before);
+}
+
+#[test]
 fn selection_contract_csg_refuses_protected_operands_as_a_whole() {
     for operation in 0..3 {
         let mut d = scene();

@@ -1196,6 +1196,11 @@ impl Document {
                 continue;
             }
             let source_id = ids.iter().copied().find(|id| {
+                // Adding an instance does not edit the contents of the existing peers.
+                if pre.is_some_and(|snapshot| !snapshot.contains_key(id)) {
+                    return false;
+                }
+
                 // A whole instance's placement is local to that instance. Rebuilding
                 // peers here would replace their child IDs despite unchanged contents.
                 if let (Some(was), Some((now, _))) =
