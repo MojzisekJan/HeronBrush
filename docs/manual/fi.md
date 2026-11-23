@@ -19,6 +19,10 @@ Kun tallennetussa kartassa on tallentamattomia muutoksia, numeroidut varmuuskopi
 
 Jos avaat kartan, kun Heron Brush on jo käynnissä, kartta annetaan käynnissä olevalle ikkunalle, joka nousee etualalle. Käytä komentorivillä valitsinta `--new-instance`, kun haluat erillisen ikkunan (katso Komentorivi).
 
+Palautus suojaa myös nimettömiä karttoja tauon jälkeen. Tallentaminen tai hylkäys poistaa kopion. Palauta ja tallenna kaatumisen jälkeen; mallitiedostoja ei kopioida.
+
+**Asetukset** → **Yleiskatsaus** → **Muokkaus** → **Säilytä palautuskopiot kaatumisen varalta**; **Palautuskopion väli (s)**: 30 s; `recovery/`.
+
 # Käyttöliittymä
 Pääikkunassa on otsikkopalkki valikkoineen, sen alla työkalurivi, karttanäkymät, oikealla tarkastin ja alareunassa tilapalkki.
 
@@ -44,6 +48,10 @@ Näkymiä on neljä: 3D-näkymä ja kolme tasonäkymää, Ylhäältä (XY), Edes
 
 Napsauta hiiren oikealla painikkeella vetämättä missä tahansa näkymässä avataksesi pikavalikon, joka koskee valintaa ja osoittimen alla olevaa kohdetta. Siinä on ryhmittely, kerrokset, linkitetyt ryhmät, entiteettien luonti, brushien siirtäminen entiteettiin tai siitä pois, materiaalin nimen kopiointi ja sen näyttäminen materiaaliselaimessa.
 
+**Muokkaa** → **Valitse silmukka**
+
+Silmukkavalinta seuraa päällekkäisiä brusheja ja kulmaliitoksia, myös huoneita ja T-liitoksia. Pelkkä reunakosketus tai lattia ei yhdistä kaikkia seiniä.
+
 ## Tarkastin
 Oikealla olevassa tarkastimessa on neljä välilehteä. Muuta sen leveyttä vetämällä vasenta reunaa.
 
@@ -54,6 +62,8 @@ Oikealla olevassa tarkastimessa on neljä välilehteä. Muuta sen leveyttä vet�
 
 `Ctrl+5` piilottaa tai näyttää tarkastimen ja `Ctrl+Alt+T` piilottaa tai näyttää työkalurivin, mikä antaa näkymille enemmän tilaa.
 
+**Kartta** → **Ongelmat**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## Tilapalkki ja tulosteruutu
 Alareunan tilapalkki näyttää editorin viimeisimmän viestin. Virheet näytetään punaisella. Napsauta palkkia tai paina `Ctrl+4` avataksesi tulosteruudun, jossa on viestien koko historia. Useimmat komennot kertovat siinä, mitä ne tekivät, esimerkiksi kuinka monta brushia leikattiin.
 
@@ -61,6 +71,7 @@ Alareunan tilapalkki näyttää editorin viimeisimmän viestin. Virheet näytet�
 Ikkunat kuten Asetukset, Vie ja Renderöi kuva avautuvat omina ikkunoinaan. Asetukset → Näkymä → Värimaailma valitsee vaihtoehdoista Seuraa työpöytää, Vaalea ja Tumma. Yleiskatsaus-sivun **Paneelin peittävyys (%)** tekee paneeleista läpikuultavia näkymien päällä. Ikkuna piirtää omat painikkeensa järjestelmäsi tyyliin: macOS:ssä natiivisti, Windowsissa Windows 11 -tyyliin ja Linuxissa GNOME-tyyliin.
 
 # Liikkuminen ja näppäimistö
+
 ## Liikkuminen 3D-näkymässä
 Pidä hiiren oikeaa painiketta pohjassa ja vedä katsellaksesi ympärillesi. Panoroi vetämällä keskipainikkeella. Rulla liikuttaa eteen ja taakse. `W`, `A`, `S` ja `D` lentävät eteen, vasemmalle, taakse ja oikealle, `Q` nousee ja `X` laskee; pidä `Shift` pohjassa ottaaksesi suurempia askeleita. Kun **Alt + keskipainikkeella vetäminen liikuttaa kameraa** on päällä kohdassa Asetukset → Hiiri, Alt ja keskipainike liikuttavat katselusuunnassa. Nopeudet, käänteiset suunnat ja näkökenttä ovat kohdassa Asetukset → Hiiri.
 
@@ -72,8 +83,12 @@ Panoroi vetämällä keskipainikkeella ja zoomaa osoittimen ympäriltä rullalla
 ## Ruudukko ja kohdistus
 `+` ja `-` muuttavat ruudukon kokoa, ja numeronäppäimet `1`–`9` valitsevat koon suoraan, 1:stä 256 yksikköön. `0` tai `#` näyttää tai piilottaa ruudukon, ja `Alt+0` kytkee kohdistuksen päälle tai pois. `S` kohdistaa valittujen brushien verteksit nykyiseen ruudukkoon, `Ctrl+Shift+V` kokonaisiin yksiköihin ja `Ctrl+Alt+Shift+V` ruudukkoon.
 
+Ruudukko seuraa nykyistä kokoa 2D:ssä ja 3D-pinnoilla. Ohuet viivat häipyvät etäällä, peittävyyttä voi säätää. Toimii MatCapin kanssa, ei näy renderöinnissä.
+
+**Asetukset** → **Näkymä** → **Ruudukko** → **Ruudukon peittävyys tahkoilla**
+
 ## Yleiset pikanäppäimet
-- `F3` tai `Ctrl+Shift+P`: hae mitä tahansa valikkokomentoa nimellä ja suorita se `Enter`-näppäimellä. `F10` avaa valikot, ja nuolinäppäimet liikkuvat niissä.
+- `F3` / `Ctrl+Shift+P`: Hae työkaluja ja valikkokomentoja nimen osalla ja vahvista tulos. `Enter`: **Suorita**. `F10`: **Tiedosto**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: tallenna kartta. `Ctrl+Shift+S`: tallenna nimellä.
 - `Ctrl+Z`: kumoa. `Ctrl+Shift+Z` tai `Ctrl+Y`: tee uudelleen.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: kopioi, leikkaa ja liitä. Liittäminen sijoittaa objektit osoittimen kohdalle; `Ctrl+Alt+V` säilyttää niiden alkuperäiset koordinaatit. Kun tahkoja on valittuna, kopiointi ottaa niiden materiaalin ja UV-asetukset.
@@ -101,6 +116,9 @@ Panoroi vetämällä keskipainikkeella ja zoomaa osoittimen ympäriltä rullalla
 ## Blenderin näppäinkartta
 Asetukset → Näppäimistö → Näppäinkartta tarjoaa vaihtoehdot Heron Brush (oletus, jota käytetään koko tässä ohjeessa) ja Blender. Blender-kartassa `G` valitsee ja siirtää, `R` kiertää, `S` skaalaa, `E` pyyhkäisee, `1`, `2` ja `3` valitsevat verteksi-, särmä- ja tahkotyökalun, `K` leikkaa, `B` valitsee, `A` valitsee kaiken ja `Alt+A` poistaa valinnan, `X` poistaa, `Shift+D` monistaa, `H` piilottaa ja `Alt+H` näyttää kaiken, ja `Ctrl+Shift+Z` tekee uudelleen. Kaikki muu on samaa molemmissa.
 
+## Kosketusohjaus ja kokeellinen iPad-versio
+Natiivi iPad-versio on kokeellinen simulaattoriversio. Napautus valitsee, pitkä painallus avaa valikon; yksi sormi kiertää, kaksi siirtää, nipistys zoomaa. Palkissa on muunnosnäppäimet ja näppäimistö. Työpöytäprosesseja ei voi käynnistää.
+
 # Brushit ja mallinnustyökalut
 Brushit ovat tasojen määrittämiä kuperia kappaleita. Rakenna monimutkaiset objektit useista yksinkertaisista brusheista sen sijaan, että yrittäisit tehdä yhdestä brushista koveran. Pidä brushien määrä pienenä, kun yksinkertainen muoto riittää.
 
@@ -111,6 +129,13 @@ Valitse Brush-työkalu (`B`) ja vedä näkymässä. Työkalurivillä näkyy **Pi
 Napsauta brushia valitaksesi sen ja lisää se valintaan tai poista se valinnasta `Ctrl`-napsautuksella. Kun mitään ei ole valittu, veto piirtää uuden brushin samoin kuin Brush-työkalu; kun valinta on olemassa, napsautus tyhjään kohtaan poistaa sen. Tyhjästä kohdasta aloitettu `Ctrl`-veto piirtää valintalaatikon. 3D-näkymässä `Shift`-napsautus valitsee yksittäisen tahkon ja `Ctrl+Shift`-napsautus lisää tahkoja. Valitsemattomasta objektista aloitettu `Ctrl`-veto lisää kaiken, minkä yli osoitin kulkee, ja `Ctrl+Shift`-veto lisää tahkoja samalla tavalla. Valitun brushin vetäminen siirtää sitä, ja `Ctrl`-veto siirtää sen kopiota.
 
 3D-näkymässä valitun brushin tahkoa `Shift`-vetämällä se pursotetaan. `Alt`-napsauta toista tahkoa kopioidaksesi siihen valitun tahkon materiaalin ja kohdistuksen; `Alt+Ctrl` kopioi vain materiaalin ja `Alt+Shift` kopioi kierron.
+
+## Samankaltaisten pintojen valinta
+`Shift` + LMB: **Tahko**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Muokkaa** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
 
 ## Muotoilutyökalut
 - **Valitse** (`Esc`): valitse ja siirrä.
@@ -131,6 +156,8 @@ Napsauta brushia valitaksesi sen ja lisää se valintaan tai poista se valinnast
 - `Ctrl+Shift+K`: tee valinnasta ontto, seinät yhden ruudukon askeleen paksuisina.
 - `Ctrl+L`: muodosta valinnan leikkaus eli yhteinen osa.
 
+Kulmaliitos käsittelee huoneet, T-liitokset, risteykset, eri korkeudet ja vinot jiirit. Pyöristys vaatii sopivan L-geometrian. Piilokosketukset saavat `skip`-materiaalin; tekstuurisilmukkaan jää sauma. Virheelliset päällekkäisyydet hylätään.
+
 ## Pyyhkäisy, pyöristys, patch ja viiste
 **Pyyhkäisy** rakentaa geometriaa polkua pitkin valituista tahkoista. Valitse tahkot (Pyyhkäisy-työkalussa `Alt`-napsautuksella), aseta sitten Tahko-välilehden Pyyhkäisy-osiossa **Matka**, **Kierto** (akseli ja kulma), **Skaalaa**, **Askelmat** ja **Polku** (kohdistus Kokonaisluku tai Vapaa; Kaari, Suora tai S-mutka) ja paina **Pyyhkäisy**. Säätimien alla oleva rivi kertoo, montako brushia syntyy.
 
@@ -144,6 +171,8 @@ Napsauta brushia valitaksesi sen ja lisää se valintaan tai poista se valinnast
 Geometria → Lisää 3D-teksti (myös Brush-työkalun muotoluettelon viimeinen kohta) rakentaa brusheja tekstistä. Se käyttää Heron Block -fonttia, sisäänrakennettua monikulmiofonttia, jossa on viistetyt kulmat, suhteutetut leveydet ja tšekin tarkkeet; pienet kirjaimet käyttävät isojen kirjainten muotoja. Kirjoita **Teksti**, aseta **Korkeus** (versaalikorkeus; tarkkeet nousevat sen yläpuolelle) ja **Syvyys**, seuraa reaaliaikaista esikatselua ja paina **Lisää**.
 
 Jos toiminto ei pysty tuottamaan kelvollista geometriaa, säädä sen mittoja tai kumoa ja yksinkertaista muotoa.
+
+Tekstin esikatselu näkyy 3D/2D-näkymissä. Muuta tekstiä, mittoja ja sijaintia ennen lisäystä; Sulje tai Esc peruu. Koko rajauslaatikko kohdistetaan, ei yksittäisiä kärkiä. Sisäpinnoilla on `skip`; kirjaimet ja numerot muodostavat yhden ryhmän ja kumoamisaskeleen.
 
 ## Taulukot
 Geometria → Taulukko kopioi valinnan ja näyttää kopiot kartassa, kun muutat arvoja. Määrät sisältävät alkuperäisen, ja taulukko tekee enintään 1024 kopiota.
@@ -183,6 +212,7 @@ Vokselipelien kaltaista maastoa varten jaa **Neliö**-pylväisiin ja valitse ikk
 **Vapaa** ei tarvitse pylväitä, vaan toimii millä tahansa brusheilla. Nosta lisää maata pallon sisään osoittimen ympärille ja Laske poistaa sitä, joten maastoon voi tehdä ulkonemia ja luolia. Pehmennä tasaa sen ja Tasoita tuo sen tasolle, josta veto alkoi. Jokainen painallus rakentaa ulottuvillaan olevat brushit uudelleen ruudukolle pyöristettyinä ja jättää kaiken pallon ulkopuolisen ennalleen, terävät reunat mukaan lukien. Tuloksena on tavallisia brusheja, joihin kaikki muut työkalut toimivat, ja **Yhdistä pylväät** vähentää niitä jälkikäteen. Tiheämpi ruudukko antaa sileämmän pinnan ja enemmän brusheja.
 
 # Materiaalit ja UV:t
+
 ## Materiaalien lataaminen ja käyttäminen
 Avaa Tahko-välilehden **Materiaalit**-osio. **Lataa kansio** lisää kuvakansion ja **Lataa .wad** lisää tekstuuripaketin; molemmat näkyvät kohdassa **Kokoelmat**, jossa risti poistaa sellaisen. Kirjoita kenttään **Suodata materiaaleja** rajataksesi luetteloa. Napsauta materiaalia tehdäksesi siitä nykyisen, ja **Käytä valintaan** asettaa sen jokaiselle valitulle tahkolle. **Valitse** tarjoaa vaihtoehdot Valitse brushit, joissa se on ja Valitse tahkot, joissa se on. **Korvaa** vaihtaa materiaalin toiseen koko kartassa tai vain valinnassa.
 
@@ -196,6 +226,21 @@ Tahko-välilehden **UV**-osio näyttää valitun tahkon materiaalin ja äärivii
 - Jokainen veto on yksi kumousaskel, ja `Esc` peruuttaa käynnissä olevan vedon.
 
 Piirtoalueen alla ovat **Siirtymä**, **Skaalaa**, **Kulma** ja, kun peli käyttää niitä, **Sisältöliput**, **Pintaliput** ja **Pinnan arvo**. Painikkeet ovat **Nollaa**, **Palauta maailmaan**, **Sovita**, **Peilaa vaaka**, **Peilaa pysty** ja kaksi 90°:n kääntöä. **Tasaa** kääntää materiaalin jonkin tahkon särmän suuntaiseksi (paina uudelleen seuraavaa särmää varten, `Shift` edellistä varten). Neljä tasauspainiketta työntävät materiaalin särmää vasten. **Sovita U** ja **Sovita V** skaalaavat niin, että kokonainen määrä kopioita peittää tahkon; paina uudelleen seuraavaa määrää varten ja pidä `Ctrl` pohjassa säilyttääksesi trim sheetin jaon.
+
+## UV-työnkulku
+Pidä osoitin UV-alueella. Liikuta hiirtä tai syötä luku; `2/` on 0,5. Vahvistettu muunnos on yksi kumoamisaskel.
+
+- `G`: **Siirrä**; `R`: **Kierrä**; `S`: **Skaalaa**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Tarttuminen** **Pois**.
+- `Enter` / LMB: **Käytä**; `Esc` / RMB: **Peruuta**.
+- `2/`: 0.5.
+
+Kohdistus käyttää ruudukkoa, kärkiä tai pikseleitä. Valitse kiertopiste ja pikseleinä karttayksikköä kohti mitattu tekselitiheys; käytä arvoa tai kopioi aktiivisesta pinnasta. Erillisikkunassa on materiaaliselain.
+
+- **Tarttuminen**: **Ruudukko** / **Verteksi** / **Pikseli**; **Kulma**.
+- **Kääntöpiste**: **Keskipiste** / **Origo** / **Kohdistin** / **Omat keskipisteet**.
+- **Tekselitiheys**: px/unit; **Käytä** / **Sovita aktiiviseen**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## UV-näppäimet
 Kun tahkoja on valittuna, nuolinäppäimet siirtävät materiaalia, `[` ja `]` kääntävät sitä 15°, `,` ja `.` puolittavat tai kaksinkertaistavat sen skaalan, `Ctrl+F` ja `Ctrl+Alt+F` peilaavat sen, `Shift+R` nollaa sen, `Alt+Shift+R` palauttaa sen maailman akseleihin ja `Ctrl+Shift+F` sovittaa sen jokaiseen tahkoon.
@@ -231,15 +276,27 @@ Esikatselun alla on kisko, jossa on merkki jokaiselle värikohdalle. Napsauta ki
 Liukuvärin suunnalla on väliä: suuntaa se katon kaltevuuden tai kaarevan objektin mukaan, älä toisiinsa liittymättömien tahkojen poikki. Tarkista malli maalauksen jälkeen molemmilta puolilta.
 
 ## Pinnan materiaali
-**Pinnan materiaali** asettaa **Karheus** (0 on kiiltävä, 100 on matta), **Metallisuus** (0 puulle, kivelle tai muoville, 100 metallille) ja **Emissio** (0–8; pinta hehkuu omalla värillään liukuvärit mukaan lukien, mutta ei valaise lähellä olevia objekteja). Muutokset koskevat valittuja tahkoja tai brusheja reaaliajassa. **Käytä oletuspintaa** poistaa ohituksen. Kaikki muutokset voi kumota.
+Karheus, metallisuus ja emissio määrittävät pinnan. Lakka, UV-suuntainen anisotropia ja sheen lisäävät heijastuksia. Lasketut diffuusiluotaimet siirtävät emissiota lähipinnoille. Vientituki vaihtelee.
 
-Pintatehosteet näkyvät valaistussa 3D-näkymässä ja kamerarenderöinneissä. Tasainen näyttö ja rautalankanäyttö jättävät kiiltokohdat tarkoituksella pois. Hehku voi lisätä loisteen emissiivisten pintojen ympärille. Godot ja glTF/GLB saavat materiaaliarvot, ja Unityn tuoja muuntaa karheuden sileydeksi. Katso kunkin kohteen rajoitukset tiedostosta `docs/surface-materials.md`.
+**Karheus**; **Metallisuus**; **Emissio**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Kankaan kiillon väri**; **Kankaan kiillon karheus**.
+
+**Karheus**: 0–100; **Metallisuus**: 0–100; **Emissio**: 0–8. **Käytä oletuspintaa**.
 
 # Resurssit, kerrokset ja ryhmät
+
 ## Resurssikirjasto
 Avaa **Resurssit**-välilehti. Lisää `.map`-mallien kansio painikkeella **Lisää kansio**; sisäänrakennettu kirjasto on aina mukana. Hae kirjoittamalla kenttään **Suodata resursseja**. Napsauta mallia valitaksesi sen, ja kaksoisnapsauta sitä, paina `Enter` tai napsauta **Lisää** lisätäksesi sen kohtaan, jossa osoitin viimeksi oli. Voit myös vetää mallin näkymään. Resurssin brushit lisätään yhtenä ryhmänä, joten malli liikkuu kokonaisuutena.
 
 **Tallenna valinta resurssiksi** kirjoittaa valitut brushit kirjastoon `.map`-tiedostona. Kirjaston resurssit ovat tavallisia muokattavia brusheja, eivät tuotuja verkkoja.
+
+## OBJ- ja GLB-tuonti
+Vain työpöydällä: tuo staattinen OBJ/GLB. Tallenna nimellä siirtää myös malliresurssit; siirrä kansio kartan mukana. Animoituja malleja ja suoraa .gltf-tuontia ei tueta; törmäystä ei luoda automaattisesti.
+
+**Geometria** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Kerrokset
 Kartta-välilehden **Kerrokset**-luettelo jäsentää suuria alueita. Kirjoita nimi ja napsauta **Lisää** luodaksesi kerroksen, tai paina `Enter` nimetäksesi nykyisen uudelleen. Jokaisen kerroksen voi piilottaa, lukita tai jättää pois vienneistä. **Siirrä tähän** siirtää valinnan nykyiseen kerrokseen. Näkymien pikavalikossa ovat myös Siirrä kerrokseen, Tee aktiiviseksi kerrokseksi, Piilota kerrokset ja Eristä kerrokset.
@@ -256,13 +313,17 @@ Yleiset entiteettimääritykset ovat sisäänrakennettuja ja aina käytettäviss
 ## Entiteettien sijoittaminen
 Kirjoita Entiteetti-välilehden **Entiteetit**-selaimessa kenttään **Suodata luokkia** ja valitse luokka. Pisteluokalle, kuten valolle, napsauta **Aseta** tai kaksoisnapsauta luokkaa; `Insert` sijoittaa sellaisen valinnan keskelle. Brush-luokalle, kuten ovelle tai laukaisimelle, valitse brushit ja napsauta **Luo**. Luokkia voi myös vetää näkymään.
 
+Valitut brushit näyttävät luokkia kuten `trigger_once`; poista valinta löytääksesi pisteluokan `info_player_start`. Ominaisuudet kuuluvat omistavalle entiteetille, jota muokataan vain kerran.
+
 ## Ominaisuudet
 Ominaisuusluettelo muokkaa valittua entiteettiä. Saman luokan entiteettejä muokataan yhdessä. **Lisää ominaisuus** lisää avaimen, jota määritys ei ehkä tunne; **Oletukset** voi palauttaa olemassa olevat ominaisuudet oletusarvoihinsa tai lisätä puuttuvat. Ominaisuudet, jotka luokka määrittää mutta joita entiteetillä ei ole, näytetään himmennettyinä; arvon kirjoittaminen lisää ne. Linkitä entiteettejä ominaisuuksilla targetname ja target.
 
 ## Mitä vienti voi tehdä
 Godotin direktiivit luovat natiiveja solmuja, törmäyskappaleita ja laukaisualueita. Unity ja Unreal tukevat natiiveja yleisiä valoja, ja Unreal luo myös PlayerStart-aktoreita. Muut tiedot säilytetään niin pitkälle kuin kohteen tuoja sallii.
 
-Pelkkä oven entiteetti ei lisää pelikäyttäytymistä. Liike, laukaisimien reaktiot, pelaajaohjaimet ja projektin skriptit vaativat yhä työtä pelimoottorissa. Defold vie entiteettien ominaisuudet ja törmäysobjektit; Flax sijoittaa mallit ja yleiset entiteetit. Tarkista tulos pelimoottorissasi ennen kuin rakennat pelattavuutta sen päälle.
+Pelkkä oven entiteetti ei lisää pelikäyttäytymistä.
+
+Defold / Flax: Projektisidokset lisäävät prefabeja, skriptejä, tyypitettyjä ominaisuuksia ja fysiikkaa.
 
 # Animaatio
 Heron Brush voi esikatsella yksinkertaista liikettä ja muokata brush-entiteettien avainruutuanimaatioita sekä viedä ne useisiin pelimoottoreihin.
@@ -376,8 +437,24 @@ Pidä Unityn live-ikkuna auki. Päivitykset pysähtyvät Play Modessa ja Prefab 
 
 Linkki kirjoittaa erilliseen luotuun kansioon eikä koske lopulliseen vientiin tai game.project-tiedostoon. **Pikalataa käynnissä oleva peli** päivittää myös Defoldista käynnistetyn pelin; objektien lisääminen tai törmäyksen muuttaminen voi vaatia kentän käynnistämistä uudelleen. Epäonnistuneita yhteyksiä yritetään automaattisesti uudelleen.
 
+Lisäosa on valinnainen. Aseta ohjain pääkokoelman origoon mittakaavalla yksi; pidä pysyvät peliobjektit luodun kartan ulkopuolella äläkä lisää myös esikatselukokoelmaa. Uudelleenvienti lukee tallennetun kartan, live-linkki myös tallentamattomat muutokset. Pysäytä linkki ennen vientiä. Päivityksen jälkeen asenna lisäosa uudelleen ja käännä peli.
+
+1. **Vie** → **Defold** → **Asenna Defold-lisäosa**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Käynnistä live-linkki** → **Pikalataa käynnissä oleva peli**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Vie projektin Content-kansioon ja napsauta **Asenna Flax-lisäosa**. Anna Flaxin kääntää se, käynnistä linkki ja valitse sitten avoimessa Flax-näkymässä Tools → Heron Brush: attach live map. Luotu juuri säilyttää sijoittelunsa, eikä muihin objekteihin kosketa. Tallenna näkymä itse. Päivitykset pysähtyvät Play Modessa. Tools → Heron Brush: stop live map keskeyttää vastaanoton.
+
+Projektisidokset lisäävät prefabeja, skriptejä, tyypitettyjä ominaisuuksia ja fysiikkaa. Rebuild korvaa tason säilyttäen sijainnin; Build luo kopion. Pidä omat kohteet luodun juuren ulkopuolella ja tallenna kohtaus itse.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Yhteiset live-istunnot
 Yhteistyö → Live-istunto avaa ikkunan istunnon isännöimiseen tai toisen Heron Brush -käyttäjän istuntoon liittymiseen. Se jakaa kartan muokkaamisen ihmisten kesken; se on eri asia kuin pelimoottorin live-linkki.
@@ -390,10 +467,18 @@ Vakiokäännös toimii lähiverkossa, ja **Lähiverkon portti** asettaa portin. 
 Ikkunan sulkeminen pitää istunnon käynnissä; otsikkopalkin ilmaisin näyttää sen tilan. **Pysäytä istunto** tai **Poistu istunnosta** lopettaa sen. Kun kaksi ihmistä muokkaa samaa objektia, isännän järjestys ratkaisee lopullisen version, ja kumoaminenkin on yhteinen muokkaus. Työskennelkää mahdollisuuksien mukaan eri alueilla ja tallentakaa välitallennuksia.
 
 # 3D-näyttö ja toinen näyttö
+
 ## Näyttötilat
 Kartta-välilehden **Näkymä**-osio vaihtaa, mitä näkymät piirtävät: Brushit, Piste-entiteetit, Entiteettien mallit, Entiteettien luokkanimet, Ryhmien ääriviivat, Patchit, Materiaalit, Näytä pois jätetyt tahkot, Esikatsele animaatioita, Rautalanka, Särmät ja Brush-entiteettien ääriviivat. Rautalanka piirtää kolmioiden särmät, myös lävistäjät ja pintojen takana olevat särmät, ilman materiaaleja. Se on väliaikainen vianetsintänäkymä eikä vaikuta vienteihin tai renderöinteihin.
 
 3D-näkymän valaistus, varjot, ympäristön peittävyys, heijastukset, hehku ja pehmennys ovat kohdassa Asetukset → Renderöijä. Nämä ovat esikatseluasetuksia; lopulliset kuvat käyttävät renderöintikameran omia asetuksia.
+
+## Cavity, MatCap ja leikkausnäkymä
+Vain työnäkymä muuttuu. Cavity korostaa reunoja ja sisäkulmia pikselisäteellä ja erillisillä voimakkuuksilla. MatCap seuraa kameraa. Leikkaus rajaa näkymää ja valintaa; 2D pysyy kokonaisena. Geometria, viennit ja renderöinti eivät muutu.
+
+- **Asetukset** → **Renderöijä** → **Pinnan korostus**: **Korosta reunoja ja kulmia**; **Säde** / **Harjanteet** / **Syvennykset**.
+- **Näkymä** → **MatCap**: **Pois** / **Savi** / **Kromi** / **Normaalit**.
+- **Näkymä** → **Leikkausnäkymä**; **Kartta** → **Leikkausnäkymä**: X/Y/Z; **Sijainti**; **Käännä leikkaus**; **Keskitä leikkaus valintaan**.
 
 ## Erillinen 3D-ikkuna
 Näkymä → 3D-näkymä erillisessä ikkunassa siirtää 3D-näkymän omaan ikkunaansa, jonka voit sijoittaa toiselle näytölle. Se jakaa kameran, dokumentin ja työkalut, ja tasonäkymät täyttävät pääikkunan tilan. Sen valikossa ovat Materiaalit, Kiinteä näkymä ja Rautalanka; Näkymä-alivalikko, jossa ovat Näytä pois jätetyt tahkot, Esikatsele animaatioita, Särmät, Ryhmien ääriviivat, Piste-entiteetit, Entiteettien mallit ja Brush-entiteettien ääriviivat; Kohdista valintaan; Edestä, Sivu ja Ylhäältä, jotka kääntävät kameran valinnan (tai kameran edessä olevan pisteen) ympäri; Aseta kamera 3D-näkymästä; Koko näyttö (`F11`); Renderöi kuva; ja Palaa pääikkunaan. Ikkunan sulkeminen telakoi näkymän takaisin.
@@ -401,7 +486,20 @@ Näkymä → 3D-näkymä erillisessä ikkunassa siirtää 3D-näkymän omaan ikk
 ## Proseduraalinen taivas
 Proseduraalinen taivas on 3D-näkymässä oletuksena päällä, ja sen voi kytkeä pois kohdassa Asetukset → Renderöijä → Valo. Renderöintikameroilla on oma **Proseduraalinen taivas** -kytkimensä, joka tallennetaan kartan mukana. Taivaan, horisontin ja maan värit tulevat ympäristöasetuksista, ja aurinko seuraa näkymän valaistusta. Taivaalla ei ole geometriaa, eikä sitä viedä.
 
-# Renderöintikamerat ja PNG-kuvat
+## HDR-ympäristö ja paikalliset valoluotaimet
+Ympäristö valaisee näkymän ja renderöinnin. Kierto ja voimakkuus säätävät valoa, tausta on erillinen. Tallenna kartta ja säilytä HDR/EXR-tiedosto.
+
+**Renderöi kuva** → **Valaistus** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Aseta luotain huoneeseen, sovita tilavuus ilman viereisiä huoneita ja laske valaistus. Odota ennen renderöintiä; asetukset tallentuvat.
+
+**Renderöi kuva** → **Valaistus** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# Renderöintikamerat, kuvat ja animaatio
 Tiedosto → Renderöi kuva avaa renderöintiikkunan: kamera ja sen asetukset vasemmalla ja oikealla reaaliaikainen esikatselu, joka piirtyy uudelleen niitä muuttaessasi. Kamerat tallennetaan `.map`-tiedostoon vain editorin käyttämälle renderöintikameroiden kerrokselle, joka jätetään pois pelimoottorivienneistä.
 
 ## Kameran sijoittaminen
@@ -415,8 +513,20 @@ Rajaa kuva 3D-näkymässä ja paina `Ctrl+Alt+0` (tai `Ctrl+Alt+Num0`) tai napsa
 
 **Tallenna kamera ja asetukset** tallentaa lomakkeen karttaan; tallenna kartta säilyttääksesi sen levyllä.
 
+Säädä näytteistys, valkotasapaino, värit ja sävykartoitus. Linssitehosteet lisäävät vinjetin, rakeen ja kromaattisen poikkeaman. Tallenna kamera ja kartta.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Linssitehosteet**: **Vinjetointi**; **Vinjetoinnin pehmeys**; **Filmin rakeisuus**; **Raekoko**; **Kromaattinen aberraatio**.
+
 ## Renderöinti
-**Renderöi PNG** kysyy tallennuspaikan ja aloittaa progressiivisen renderöinnin, joka täyttyy esikatselussa näyte näytteeltä. Useampi näyte näyttää paremmalta mutta vie kauemmin. **Peruuta renderöinti** pysäyttää kirjoittamatta tiedostoa. Renderöijä käyttää editorin rasteriputkea, ei säteenseurantaa. PNG-kuvalla on peittävä tausta, eikä animaatioita renderöidä. Hyvin suuret kuvat voivat hetkeksi pysäyttää editorin.
+PNG tuottaa still-kuvan. GIF toistaa automaattiset animaatiot alusta; laukaisinta odottavat kohteet pysyvät paikallaan. Jokainen ruutu renderöidään kokonaan, GIF käyttää 256 väriä. EXR säilyttää lineaarisen HDR:n wgpu:lla.
+
+**Renderöi PNG** / **Renderöi GIF** / **Render EXR**; **Peruuta renderöinti**.
+
+**Animaatio**: **Kesto (sekuntia)** / **Kuvaa sekunnissa** / **Kesto animaatiosta**.
 
 # Asetukset
 Tiedosto → Asetukset (`Ctrl+,`) avaa asetukset. Muutokset tulevat voimaan heti ja tallentuvat. Sivupalkissa ovat Yleiskatsaus, Pelit, Näkymä, Värit, Hiiri, Näppäimistö ja Renderöijä. Yläreunan hakukenttä löytää asetuksen nimen tai kuvauksen perusteella miltä tahansa sivulta. Jokaisella muutetulla asetuksella on oma painike oletusarvon palauttamiseen, ja **Palauta oletukset** palauttaa nykyisen sivun.
@@ -430,10 +540,23 @@ Tiedosto → Asetukset (`Ctrl+,`) avaa asetukset. Muutokset tulevat voimaan heti
 - **Näppäimistö**: näppäinkartta, Heron Brush tai Blender.
 - **Renderöijä**: realistinen varjostus, valinnan ääriviiva, valo, varjot, ympäristön peittävyys, heijastukset, hehku ja pinnat.
 
+**Asetukset** → **Näppäimistö** → **Custom shortcuts**
+
+Napsauta oikotietä ja paina uutta näppäintä. Tyhjennys poistaa käytöstä, palautus palauttaa oletuksen. Ristiriidat näytetään; muutokset tulevat heti voimaan.
+
+**Ohje** → **Application updates**
+
+Tarkista julkaisut käsin tai käynnistyksessä. Lataus ja asennus vaativat napsautuksen. Tallenna ja käynnistä uudelleen; asennustapa riippuu alustasta ja paketista.
+
+**Tiedosto** → **Build and run**
+
+Profiilit suorittavat viennit, kopiot ja ohjelmat järjestyksessä. Suhteelliset polut käyttävät työkansiota; yksi argumentti riville ilman shell-lainausmerkkejä. Virhe pysäyttää profiilin, ikkunan sulkeminen ei työtä. `.heron-brush/build.json`.
+
 ## Kieli
 **Kieli** tarjoaa vaihtoehdon Seuraa työpöytää sekä kaikki käännetyt kielet. Käyttöliittymä vaihtuu heti. Käyttöohje avautuu käyttöliittymän kielellä, jos siitä on käännös, ja muuten englanniksi.
 
 # Liitännäiset ja MCP
+
 ## Liitännäiset
 Liitännäiset laajentavat editoria Rhai-skripteillä. Tiedosto → Liitännäiset avaa Liitännäiset-ikkunan. **Asenna liitännäinen** asentaa `.rhai`-tiedoston ja **Asenna liitännäiskansio** asentaa kansion, jossa on `main.rhai`; valinnainen `plugin.toml`-metatieto kuvaa liitännäisen ja sen asetukset. Liitännäiset on ryhmitelty otsikoiden **Aktiiviset liitännäiset** ja **Passiiviset liitännäiset** alle, ja **Ota liitännäinen käyttöön** kytkee liitännäisen päälle tai pois; tämä säilyy uudelleenkäynnistyksen yli. **Lataa liitännäiset uudelleen** lukee skriptit levyltä uudelleen ja nollaa niiden paneelien arvot.
 
@@ -441,6 +564,10 @@ Aktiiviset liitännäiset näkyvät myös Kartta-välilehden **Liitännäiset**-
 
 ## MCP
 Yhteistyö → Palvele agenttia (MCP) antaa tekoälyagentin tai muun työkalun ohjata avointa editoria Model Context Protocolin kautta. Ikkuna näyttää paikallisen osoitteen ja painikkeen **Kopioi**, ja **Pysäytä palvelin** lopettaa sen; sen ollessa käynnissä otsikkopalkissa näkyy **MCP aktiivinen**. Komentorivin valitsin `--mcp` suorittaa saman rajapinnan ilman ikkunaa. Asiakkaat voivat löytää työkaluja geometriaa, resursseja, ominaisuuksia, animaatiota, vientiä ja istuntoja varten. MCP ja editorin liitännäiset ovat eri rajapintoja.
+
+Kopioi koko yhteys agentille, myös token merkin `#` jälkeen. Se antaa muokkausoikeuden: pidä salassa. Palvelin kuuntelee vain paikallisesti; stdin/stdout on erillinen tila.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Komentorivi
 Ohjelma on `heron-brush`. Ilman valitsimia se avaa aloitusnäkymän.
@@ -456,7 +583,10 @@ Ohjelma on `heron-brush`. Ilman valitsimia se avaa aloitusnäkymän.
 - `--render-preview <in.map> <out.png> [size]`: kirjoita kartasta PNG-pikkukuva, oletuksena 512 pikseliä.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]`: suorita liitännäisskripti kartalle kaikki valittuna ja kirjoita tulos (oletuksena takaisin syötteeseen). `key=value` vastaa liitännäisen asetuksiin.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Vianmääritys
+
 ## Kun jokin näyttää väärältä
 - Puuttuva materiaali: tarkista materiaalikansio tai -paketti ja viennin projektin polut.
 - Väärä mallin koko: vertaa 64 yksikön pelaajamerkkiin ja vientimittakaavaan.

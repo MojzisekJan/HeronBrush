@@ -19,6 +19,10 @@ Cât timp o hartă salvată are modificări nesalvate, la fiecare zece minute se
 
 Dacă deschizi o hartă în timp ce Heron Brush rulează deja, ea este preluată de fereastra care rulează, iar aceasta trece în față. Folosește `--new-instance` în linia de comandă când vrei o fereastră separată (vezi Linia de comandă).
 
+Recuperarea protejează și hărțile fără nume după pauze. Salvarea sau renunțarea șterge copia. După o cădere restaurați și salvați; fișierele modelelor nu se copiază.
+
+**Preferințe** → **Prezentare generală** → **Editare** → **Păstrează copii de recuperare după blocare**; **Intervalul copiei de recuperare (s)**: 30 s; `recovery/`.
+
 # Interfața
 Fereastra principală are o bară de titlu cu meniurile, o bară de unelte sub ea, vizualizările hărții, inspectorul în dreapta și o bară de stare în partea de jos.
 
@@ -44,6 +48,10 @@ Există patru vizualizări: vizualizarea 3D și trei vizualizări plane, Sus (XY
 
 Fă clic dreapta fără să tragi în orice vizualizare pentru a deschide un meniu contextual pentru selecție și pentru ce se află sub cursor. Oferă grupare, straturi, grupuri legate, crearea de entități, mutarea brush-urilor într-o entitate sau din ea, copierea numelui unui material și afișarea lui în browserul de materiale.
 
+**Editare** → **Selectează bucla**
+
+Selecția buclei urmărește brush-uri suprapuse și îmbinări de colț, inclusiv camere și T-uri. Simplul contact pe muchie și podelele nu leagă toți pereții.
+
 ## Inspectorul
 Inspectorul din dreapta are patru file. Trage de marginea lui stângă pentru a-i schimba lățimea.
 
@@ -54,6 +62,8 @@ Inspectorul din dreapta are patru file. Trage de marginea lui stângă pentru a-
 
 `Ctrl+5` ascunde sau arată inspectorul, iar `Ctrl+Alt+T` ascunde sau arată bara de unelte, ceea ce lasă mai mult loc vizualizărilor.
 
+**Hartă** → **Probleme**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## Bara de stare și panoul de ieșire
 Bara de stare din partea de jos arată cel mai recent mesaj al editorului. Erorile apar cu roșu. Fă clic pe bară sau apasă `Ctrl+4` pentru a deschide panoul de ieșire cu istoricul complet al mesajelor. Majoritatea comenzilor raportează aici ce au făcut, de exemplu câte brush-uri au fost tăiate.
 
@@ -61,6 +71,7 @@ Bara de stare din partea de jos arată cel mai recent mesaj al editorului. Erori
 Dialogurile precum Preferințe, Exportă și Randează imaginea se deschid în ferestre proprii. Preferințe → Vizualizare → Schemă de culori alege Ca în sistem, Luminoasă sau Întunecată. **Opacitate panou (%)** din pagina Prezentare generală face panourile transparente deasupra vizualizărilor. Fereastra își desenează singură butoanele în stilul sistemului tău: nativ pe macOS, în stil Windows 11 pe Windows și în stil GNOME pe Linux.
 
 # Navigare și tastatură
+
 ## Deplasarea în vizualizarea 3D
 Ține apăsat butonul drept al mouse-ului și trage pentru a te uita în jur. Trage cu butonul din mijloc pentru a deplasa vederea. Rotița te mută înainte și înapoi. `W`, `A`, `S` și `D` zboară înainte, la stânga, înapoi și la dreapta, `Q` urcă, iar `X` coboară; ține `Shift` pentru pași mai mari. Cu **Alt + tragere cu butonul din mijloc mișcă camera** activat în Preferințe → Mouse, Alt împreună cu butonul din mijloc mișcă de-a lungul direcției de privire. Vitezele, inversările și câmpul vizual sunt în Preferințe → Mouse.
 
@@ -72,8 +83,12 @@ Trage cu butonul din mijloc pentru a deplasa vederea și folosește rotița pent
 ## Grila și alinierea
 `+` și `-` schimbă dimensiunea grilei, iar tastele numerice de la `1` la `9` aleg direct o dimensiune, de la 1 la 256 de unități. `0` sau `#` arată sau ascunde grila, iar `Alt+0` activează sau dezactivează alinierea. `S` aliniază vârfurile brush-urilor selectate la grila curentă, `Ctrl+Shift+V` le aliniază la unități întregi, iar `Ctrl+Alt+Shift+V` la grilă.
 
+Grila urmează dimensiunea curentă în 2D și pe suprafețele 3D. Liniile fine dispar la distanță, opacitatea este reglabilă. Funcționează cu MatCap, nu apare în randări.
+
+**Preferințe** → **Vizualizare** → **Grilă** → **Opacitatea grilei pe fețe**
+
 ## Scurtături uzuale
-- `F3` sau `Ctrl+Shift+P`: caută orice comandă din meniuri după nume și o rulează cu `Enter`. `F10` deschide meniurile, iar săgețile se mișcă prin ele.
+- `F3` / `Ctrl+Shift+P`: Căutați instrumente și comenzi după o parte a numelui și confirmați rezultatul. `Enter`: **Rulează**. `F10`: **Fișier**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: salvează harta. `Ctrl+Shift+S`: salvează ca.
 - `Ctrl+Z`: anulează. `Ctrl+Shift+Z` sau `Ctrl+Y`: refă.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: copiază, decupează și lipește. Lipirea pune obiectele la cursor; `Ctrl+Alt+V` le păstrează coordonatele originale. Când sunt selectate fețe, copierea preia materialul și setările UV ale acestora.
@@ -101,6 +116,9 @@ Trage cu butonul din mijloc pentru a deplasa vederea și folosește rotița pent
 ## Asocierile de taste Blender
 Preferințe → Tastatură → Asocieri de taste oferă Heron Brush (implicit, folosit în tot acest manual) și Blender. Cu Blender: `G` selectează și mută, `R` rotește, `S` scalează, `E` baleiază, `1`, `2` și `3` aleg uneltele pentru vârfuri, muchii și fețe, `K` taie, `B` selectează, `A` selectează tot, iar `Alt+A` renunță la selecție, `X` șterge, `Shift+D` duplică, `H` ascunde, iar `Alt+H` arată totul, și `Ctrl+Shift+Z` reface. Restul este la fel în ambele.
 
+## Control tactil și versiune iPad experimentală
+Versiunea iPad nativă este experimentală pentru simulator. Atingerea selectează, apăsarea lungă deschide meniul; un deget rotește, două deplasează, ciupirea mărește. Bara oferă modificatori și tastatură. Nu lansează procese desktop.
+
 # Brush-uri și unelte de modelare
 Brush-urile sunt corpuri convexe definite de plane. Construiește obiectele complexe din mai multe brush-uri simple în loc să încerci să faci un singur brush concav. Păstrează un număr mic de brush-uri acolo unde ajunge o formă simplă.
 
@@ -111,6 +129,13 @@ Alege unealta Brush (`B`) și trage într-o vizualizare. Bara de unelte arată *
 Fă clic pe un brush pentru a-l selecta și `Ctrl`-clic pentru a-l adăuga la selecție sau a-l scoate din ea. Fără nimic selectat, o tragere desenează un brush nou, ca unealta Brush; cu o selecție, un clic într-un spațiu gol o anulează. O `Ctrl`-tragere dintr-un spațiu gol desenează un dreptunghi de selecție. În vizualizarea 3D, `Shift`-clic selectează o singură față, iar `Ctrl+Shift`-clic adaugă alte fețe. O `Ctrl`-tragere care începe pe un obiect neselectat adaugă tot ce traversează cursorul, iar o `Ctrl+Shift`-tragere adaugă fețe în același fel. Tragerea unui brush selectat îl mută, iar o `Ctrl`-tragere mută o copie a lui.
 
 În vizualizarea 3D, `Shift`-tragerea unei fețe a unui brush selectat o extrudează. `Alt`-clic pe altă față copiază pe ea materialul și alinierea feței selectate; `Alt+Ctrl` copiază doar materialul, iar `Alt+Shift` copiază rotația.
+
+## Selectarea fețelor similare
+`Shift` + LMB: **Față**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Editare** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
 
 ## Unelte de modelare
 - **Selectează** (`Esc`): selectează și mută.
@@ -131,6 +156,8 @@ Fă clic pe un brush pentru a-l selecta și `Ctrl`-clic pentru a-l adăuga la se
 - `Ctrl+Shift+K`: golește selecția, cu pereți groși de un pas de grilă.
 - `Ctrl+L`: intersectează selecția.
 
+Îmbinarea colțurilor acceptă camere, T-uri, intersecții, înălțimi diferite și tăieturi oblice. Rotunjirea cere L compatibil. Contactele ascunse au `skip`; bucla texturii păstrează o cusătură. Suprapunerile invalide sunt respinse.
+
 ## Baleiere, rotunjire, patch și teșire
 **Baleiere** construiește geometrie de-a lungul unei căi pornind de la fețele selectate. Selectează fețele (în unealta Baleiere, cu `Alt`-clic), apoi setează **Parcurs**, **Rotire** (axă și unghi), **Scalare**, **Trepte** și **Cale** (aliniere Întreg sau Liber; Arc, Drept sau Curbă în S) în secțiunea Baleiere din fila Față și apasă **Baleiere**. Linia de sub controale spune câte brush-uri vor fi create.
 
@@ -144,6 +171,8 @@ Secțiunea **Rotunjire** rotunjește muchiile alese cu **Rază**, **Fețe** și 
 Geometrie → Inserează text 3D (și ultima intrare din lista de forme a uneltei Brush) construiește brush-uri din text. Folosește Heron Block, un font poligonal încorporat cu colțuri teșite, lățimi proporționale și diacritice cehe; literele mici folosesc formele majusculelor. Scrie **Text**, setează **Înălțime** (înălțimea majusculelor; diacriticele se ridică deasupra ei) și **Adâncime**, urmărește previzualizarea în timp real și apasă **Inserează**.
 
 Dacă o operație nu poate produce o geometrie validă, ajustează-i dimensiunile sau anulează și simplifică forma.
+
+Previzualizarea textului apare în 3D/2D. Schimbați textul, dimensiunile și poziția înainte de inserare; Închide sau Esc anulează. Se aliniază întregul volum delimitator, nu fiecare vârf. Contactele interne folosesc `skip`; literele și cifrele formează un grup și un pas de anulare.
 
 ## Matrice
 Geometrie → Matrice copiază selecția și arată copiile în hartă cât timp schimbați valorile. Numerele includ originalul, iar o matrice face cel mult 1024 de copii.
@@ -183,6 +212,7 @@ Pentru un teren ca în jocurile voxel, împarte în coloane **Pătrat** și aleg
 **Liber** nu are nevoie de coloane: funcționează pe orice brush-uri. Ridică adaugă teren într-o sferă în jurul cursorului, iar Coboară îl scoate, așa că terenul poate avea surplombe și peșteri. Netezește îl uniformizează, iar Aplatizează îl aduce la nivelul unde a început trăsătura. Fiecare atingere reface pe grilă brush-urile atinse, rotunjite, și lasă tot ce e în afara sferei cum era, inclusiv muchiile ascuțite. Rezultatul sunt brush-uri obișnuite, pe care merg toate celelalte unelte, iar **Unește coloanele** le reduce apoi numărul. O grilă mai fină dă o suprafață mai netedă și mai multe brush-uri.
 
 # Materiale și UV-uri
+
 ## Încărcarea și aplicarea materialelor
 Deschide secțiunea **Materiale** din fila Față. **Încarcă dosar** adaugă un dosar cu imagini, iar **Încarcă .wad** adaugă un pachet de texturi; amândouă apar sub **Colecții**, unde crucea elimină una dintre ele. Scrie în **Filtrează materialele** pentru a restrânge lista. Fă clic pe un material pentru a-l face curent, apoi **Aplică selecției** îl pune pe fiecare față selectată. **Selectează** oferă Selectează brush-urile cu acesta și Selectează fețele cu acesta. **Înlocuiește** schimbă un material cu altul în toată harta sau doar în selecție.
 
@@ -196,6 +226,21 @@ Secțiunea **UV** din fila Față arată materialul și conturul feței selectat
 - Fiecare tragere este un singur pas de anulare, iar `Esc` anulează o tragere în curs.
 
 Sub suprafața de lucru sunt **Decalaj**, **Scalare**, **Unghi** și, când jocul le folosește, **Indicatori de conținut**, **Indicatori de suprafață** și **Valoare suprafață**. Butoanele sunt **Resetează**, **Resetează la lume**, **Potrivire**, **Oglindire O**, **Oglindire V** și cele două rotiri cu 90°. **Aliniere** rotește materialul de-a lungul uneia dintre muchiile feței (apasă din nou pentru muchia următoare, cu `Shift` pentru cea anterioară). Cele patru butoane de aliniere împing materialul spre o margine. **Potrivire U** și **Potrivire V** scalează astfel încât un număr întreg de copii să acopere fața; apasă din nou pentru numărul următor și ține `Ctrl` pentru a păstra subdiviziunea unui trim sheet.
+
+## Lucrul cu UV
+Țineți cursorul deasupra pânzei UV. Mișcați mouse-ul sau introduceți numere; `2/` înseamnă 0,5. O transformare confirmată este un pas de anulare.
+
+- `G`: **Translație**; `R`: **Rotește**; `S`: **Scalare**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Aliniere magnetică** **Dezactivat**.
+- `Enter` / LMB: **Aplică**; `Esc` / RMB: **Renunță**.
+- `2/`: 0.5.
+
+Alinierea folosește grila, vârfurile sau pixelii. Alegeți pivotul și densitatea în pixeli pe unitate; aplicați valoarea sau preluați-o de la fața activă. Fereastra separată include materialele.
+
+- **Aliniere magnetică**: **Grilă** / **Vârf** / **Pixel**; **Unghi**.
+- **Pivot**: **Centru** / **Origine** / **Cursor** / **Centre individuale**.
+- **Densitate texeli**: px/unit; **Aplică** / **Potrivește cu activa**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## Taste UV
 Cu fețe selectate, tastele săgeți mută materialul, `[` și `]` îl rotesc cu 15°, `,` și `.` îi înjumătățesc sau îi dublează scara, `Ctrl+F` și `Ctrl+Alt+F` îl oglindesc, `Shift+R` îl resetează, `Alt+Shift+R` îl resetează la axele lumii, iar `Ctrl+Shift+F` îl potrivește pe fiecare față.
@@ -231,15 +276,27 @@ Sub previzualizare este o șină cu câte un marcaj pentru fiecare oprire. Fă c
 Direcția unui gradient contează: orientează-l de-a lungul pantei unui acoperiș sau de-a lungul unui obiect curbat, nu peste fețe care nu au legătură între ele. După vopsire, verifică modelul din ambele părți.
 
 ## Materialul suprafeței
-**Material de suprafață** stabilește **Rugozitate** (0 este lucios, 100 este mat), **Metalic** (0 pentru lemn, piatră sau plastic, 100 pentru metal) și **Emisie** (de la 0 la 8; suprafața strălucește în propria culoare, inclusiv în gradiente, dar nu luminează obiectele din apropiere). Modificările se aplică în timp real fețelor sau brush-urilor selectate. **Folosește suprafața implicită** elimină suprascrierea. Toate modificările pot fi anulate.
+Rugozitatea, metalul și emisia definesc suprafața; lacul, anizotropia UV și sheen adaugă reflexii. Sondele difuze calculate transferă emisia suprafețelor vecine. Suportul la export diferă.
 
-Efectele de suprafață se văd în vizualizarea 3D iluminată și în randările camerei. Afișarea plată și cea wireframe omit intenționat reflexele. Bloom-ul poate adăuga o strălucire în jurul suprafețelor emisive. Godot și glTF/GLB primesc valorile materialului, iar importatorul Unity transformă rugozitatea în netezime. Vezi `docs/surface-materials.md` pentru limitele fiecărei ținte.
+**Rugozitate**; **Metalic**; **Emisie**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Culoarea luciului textil**; **Rugozitatea luciului textil**.
+
+**Rugozitate**: 0–100; **Metalic**: 0–100; **Emisie**: 0–8. **Folosește suprafața implicită**.
 
 # Asset-uri, straturi și grupuri
+
 ## Biblioteca de asset-uri
 Deschide fila **Asset-uri**. Adaugă un dosar de modele `.map` cu **Adaugă dosar**; biblioteca încorporată este mereu acolo. Scrie în **Filtrează asset-urile** pentru a căuta. Fă clic pe un model pentru a-l selecta, apoi dublu clic pe el, apasă `Enter` sau fă clic pe **Inserează** pentru a-l adăuga acolo unde a fost ultima dată cursorul. Poți și trage un model într-o vizualizare. Brush-urile unui asset sunt inserate ca un singur grup, astfel încât modelul se mută ca întreg.
 
 **Salvează selecția ca asset** scrie brush-urile selectate în bibliotecă ca fișier `.map`. Asset-urile din bibliotecă sunt brush-uri obișnuite, editabile, nu mesh-uri importate.
+
+## Import OBJ și GLB
+Doar desktop: importați OBJ/GLB statice. Salvare ca transferă fișierele modelului; mutați dosarul împreună cu harta. Modelele animate și .gltf direct nu sunt acceptate; coliziunea nu se creează automat.
+
+**Geometrie** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Straturi
 Lista **Straturi** din fila Hartă organizează zonele mari. Scrie un nume și fă clic pe **Adaugă** pentru a crea un strat sau apasă `Enter` pentru a-l redenumi pe cel curent. Fiecare strat poate fi ascuns, blocat sau exclus din exporturi. **Mută aici** mută selecția în stratul curent. Meniul contextual din vizualizări oferă și Mută în strat, Fă stratul activ, Ascunde straturile și Izolează straturile.
@@ -256,13 +313,17 @@ Definițiile de entități uzuale sunt încorporate și mereu disponibile: lumin
 ## Plasarea entităților
 În browserul **Entități** din fila Entitate, scrie în **Filtrează clasele** și alege o clasă. Pentru o clasă punct, cum ar fi o lumină, fă clic pe **Plasează** sau dublu clic pe clasă; `Insert` plasează una în centrul selecției. Pentru o clasă brush, cum ar fi o ușă sau un declanșator, selectează brush-urile și fă clic pe **Creează**. Clasele pot fi și trase într-o vizualizare.
 
+Brush-urile selectate afișează clase precum `trigger_once`; deselectați pentru clase punctuale precum `info_player_start`. Proprietățile aparțin entității părinte, editată o singură dată.
+
 ## Proprietăți
 Lista de proprietăți editează entitatea selectată. Entitățile din aceeași clasă sunt editate împreună. **Adaugă proprietate** adaugă o cheie pe care definiția poate să nu o cunoască; **Implicite** poate readuce proprietățile existente la valorile implicite sau poate adăuga proprietățile lipsă. Proprietățile pe care clasa le definește, dar entitatea nu le are, apar estompate; introducerea unei valori le adaugă. Folosește targetname și target pentru a lega entitățile.
 
 ## Ce poate face un export
 Directivele Godot creează noduri native, corpuri de coliziune și zone de declanșare. Unity și Unreal suportă lumini uzuale native, iar Unreal creează și actori PlayerStart. Celelalte date sunt păstrate atât cât permite importatorul țintei.
 
-O entitate ușă singură nu adaugă comportament de joc. Mișcarea, reacțiile la declanșatoare, controlerele jucătorului și scripturile proiectului trebuie lucrate în continuare în motor. Defold exportă proprietățile entităților și obiectele de coliziune; Flax plasează modele și entități generice. Verifică rezultatul în motorul tău înainte să construiești gameplay pe el.
+O entitate ușă singură nu adaugă comportament de joc.
+
+Defold / Flax: Legăturile adaugă prefab-uri, scripturi, proprietăți tipizate și fizică.
 
 # Animație
 Heron Brush poate previzualiza mișcări simple și poate edita animații cu cadre cheie ale entităților brush, pe care apoi le exportă către mai multe motoare.
@@ -376,8 +437,24 @@ Addonul înlocuiește doar ramura generată de el și păstrează poziționarea 
 
 Legătura scrie într-un dosar generat separat și lasă neatinse exportul final și game.project. **Reîncărcare la cald a jocului pornit** actualizează și un joc pornit din Defold; adăugarea de obiecte sau schimbarea coliziunii poate necesita repornirea nivelului. Conexiunile eșuate sunt reîncercate automat.
 
+Extensia este opțională. Puneți controlerul la originea colecției principale cu scară unu; păstrați obiectele persistente în afara hărții generate și nu includeți și previzualizarea. Reexportul citește salvarea, legătura și modificările nesalvate. Opriți legătura înainte de reexport. După actualizare reinstalați extensia și reconstruiți jocul.
+
+1. **Exportă** → **Defold** → **Instalează addonul Defold**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Pornește legătura live** → **Reîncărcare la cald a jocului pornit**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Exportă în dosarul Content al proiectului și fă clic pe **Instalează addonul Flax**. Lasă Flax să-l compileze, pornește legătura, apoi alege Tools → Heron Brush: attach live map în scena Flax deschisă. Rădăcina generată își păstrează poziționarea, iar celelalte obiecte rămân neatinse. Salvează singur scena. Actualizările se opresc temporar în Play Mode. Tools → Heron Brush: stop live map oprește temporar recepția.
+
+Legăturile adaugă prefab-uri, scripturi, proprietăți tipizate și fizică. Rebuild înlocuiește nivelul păstrând poziția; Build creează o copie. Țineți obiectele proprii în afara rădăcinii generate și salvați scena.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Sesiuni live colaborative
 Colaborare → Sesiune live deschide o fereastră pentru a găzdui un alt utilizator Heron Brush sau pentru a te alătura lui. Aceasta împarte editarea hărții între oameni; este separată de legătura live cu un motor.
@@ -390,10 +467,18 @@ Versiunea standard funcționează în rețeaua locală, iar **Port în rețeaua 
 Închiderea ferestrei lasă sesiunea să ruleze; indicatorul din bara de titlu îi arată starea. **Oprește sesiunea** sau **Părăsește sesiunea** o încheie. Când doi oameni editează același obiect, ordinea gazdei decide versiunea finală, iar anularea este și ea o modificare comună. Lucrați pe zone separate unde se poate și salvați puncte de control.
 
 # Afișarea 3D și un al doilea monitor
+
 ## Moduri de afișare
 Secțiunea **Vizualizare** din fila Hartă comută ce desenează vizualizările: Brush-uri, Entități punct, Modele de entități, Nume de clase ale entităților, Contururi grupuri, Patch-uri, Materiale, Arată fețele omise, Previzualizează animațiile, Wireframe, Muchii și Contururi entități brush. Wireframe desenează muchiile triunghiurilor, inclusiv diagonalele și muchiile din spatele suprafețelor, fără materiale. Este o vizualizare temporară de depanare și nu afectează exporturile sau randările.
 
 Iluminarea, umbrele, ocluzia ambientală, reflexiile, bloom-ul și netezirea pentru vizualizarea 3D sunt în Preferințe → Motor de randare. Acestea sunt setări de previzualizare; imaginile finale folosesc setările proprii ale camerei de randare.
+
+## Cavity, MatCap și vedere în secțiune
+Se schimbă doar vederea de lucru. Cavity accentuează muchii și colțuri interioare, cu rază în pixeli și intensități separate. MatCap urmărește camera. Secțiunea limitează afișarea și selecția; 2D rămâne complet. Geometria, exportul și randarea nu se schimbă.
+
+- **Preferințe** → **Motor de randare** → **Cavitate**: **Evidențiază muchiile și colțurile**; **Rază** / **Proeminențe** / **Adâncituri**.
+- **Vizualizare** → **MatCap**: **Dezactivat** / **Argilă** / **Crom** / **Normale**.
+- **Vizualizare** → **Vedere în secțiune**; **Hartă** → **Vedere în secțiune**: X/Y/Z; **Poziție**; **Inversează secțiunea**; **Centrează secțiunea pe selecție**.
 
 ## O fereastră 3D separată
 Vizualizare → Vizualizare 3D în fereastră separată mută vizualizarea 3D într-o fereastră proprie, pe care o poți pune pe alt monitor. Împarte camera, documentul și uneltele, iar vizualizările plane ocupă spațiul din fereastra principală. Meniul ei oferă Materiale, Vizualizare solidă și Wireframe; un submeniu Vizualizare cu Arată fețele omise, Previzualizează animațiile, Muchii, Contururi grupuri, Entități punct, Modele de entități și Contururi entități brush; Focalizează pe selecție; Frontal, Lateral și Sus, care rotesc camera în jurul selecției (sau al unui punct din fața camerei); Plasează camera din vizualizarea 3D; Ecran complet (`F11`); Randează imaginea; și Înapoi la fereastra principală. Închiderea ferestrei andochează din nou vizualizarea.
@@ -401,7 +486,20 @@ Vizualizare → Vizualizare 3D în fereastră separată mută vizualizarea 3D î
 ## Cerul procedural
 Cerul procedural este activat implicit în vizualizarea 3D și poate fi dezactivat în Preferințe → Motor de randare → Lumină. Camerele de randare au propriul comutator **Cer procedural**, salvat împreună cu harta. Culorile cerului, orizontului și solului vin din setările de mediu, iar soarele urmează iluminarea scenei. Cerul nu are geometrie și nu este exportat.
 
-# Camere de randare și imagini PNG
+## Mediu HDR și sonde locale
+Mediul iluminează vederea și randarea. Rotația și intensitatea controlează lumina; fundalul este separat. Salvați harta și păstrați fișierul HDR/EXR.
+
+**Randează imaginea** → **Iluminare** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Puneți sonda în cameră, adaptați volumul fără camere vecine și calculați lumina. Așteptați înainte de randare; setările sunt salvate.
+
+**Randează imaginea** → **Iluminare** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# Camere de randare, imagini și animații
 Fișier → Randează imaginea deschide fereastra de randare: camera și setările ei în stânga și o previzualizare în timp real în dreapta, care se redesenează pe măsură ce le schimbi. Camerele sunt salvate în fișierul `.map`, într-un strat al camerelor de randare folosit doar de editor, care este exclus din exporturile pentru motoare.
 
 ## Plasarea camerei
@@ -415,8 +513,20 @@ Fișier → Randează imaginea deschide fereastra de randare: camera și setări
 
 **Salvează camera și setările** stochează formularul în hartă; salvează harta pentru a-l păstra pe disc.
 
+Reglați eșantionarea, balansul de alb, culorile și maparea tonurilor. Efectele lentilei adaugă vinietă, granulație și aberație cromatică. Salvați camera și harta.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Efecte de obiectiv**: **Vignetare**; **Finețea vignetării**; **Granulație de film**; **Dimensiunea granulelor**; **Aberație cromatică**.
+
 ## Randarea
-**Randează PNG** întreabă unde să salveze și pornește o randare progresivă, care se completează eșantion cu eșantion în previzualizare. Mai multe eșantioane arată mai bine, dar durează mai mult. **Anulează randarea** se oprește fără să scrie un fișier. Motorul de randare folosește pipeline-ul raster al editorului, nu path tracing. PNG-ul are fundal opac, iar animațiile nu sunt randate. Imaginile foarte mari pot bloca scurt editorul.
+PNG creează imagini statice. GIF redă animațiile automate de la zero; obiectele care așteaptă declanșatorul rămân nemișcate. Fiecare cadru este randat complet, GIF are 256 culori. EXR păstrează HDR liniar cu wgpu.
+
+**Randează PNG** / **Randează GIF** / **Render EXR**; **Anulează randarea**.
+
+**Animație**: **Durată (secunde)** / **Cadre pe secundă** / **Durată din animație**.
 
 # Preferințe
 Fișier → Preferințe (`Ctrl+,`) deschide setările. Modificările se aplică imediat și sunt salvate. Bara laterală listează Prezentare generală, Jocuri, Vizualizare, Culori, Mouse, Tastatură și Motor de randare. Câmpul de căutare din partea de sus găsește o setare după nume sau descriere pe orice pagină. Fiecare setare modificată are propriul buton pentru restaurarea valorii implicite, iar **Restaurează valorile implicite** resetează pagina curentă.
@@ -430,10 +540,23 @@ Fișier → Preferințe (`Ctrl+,`) deschide setările. Modificările se aplică 
 - **Tastatură**: asocierile de taste, Heron Brush sau Blender.
 - **Motor de randare**: umbrire realistă, conturul selecției, lumină, umbre, ocluzie ambientală, reflexii, bloom și suprafețe.
 
+**Preferințe** → **Tastatură** → **Custom shortcuts**
+
+Faceți clic pe scurtătură și apăsați noua tastă. Ștergere dezactivează, resetarea reface valoarea implicită. Conflictele sunt afișate, schimbările sunt imediate.
+
+**Ajutor** → **Application updates**
+
+Verificați versiunile manual sau la pornire. Descărcarea și instalarea cer un clic. Salvați și reporniți; metoda depinde de platformă și pachet.
+
+**Fișier** → **Build and run**
+
+Profilurile execută exporturi, copii și programe în ordine. Căile relative folosesc dosarul de lucru; un argument pe linie fără ghilimele shell. Eroarea oprește profilul; închiderea ferestrei nu oprește lucrul. `.heron-brush/build.json`.
+
 ## Limba
 **Limbă** oferă Ca în sistem și fiecare limbă tradusă. Interfața se schimbă imediat. Manualul se deschide în limba interfeței când există o traducere a lui și în engleză în caz contrar.
 
 # Pluginuri și MCP
+
 ## Pluginuri
 Pluginurile extind editorul cu scripturi Rhai. Fișier → Pluginuri deschide fereastra Pluginuri. **Instalează un plugin** instalează un fișier `.rhai`, iar **Instalează un dosar de plugin** instalează un dosar care conține `main.rhai`; metadatele opționale din `plugin.toml` descriu pluginul și setările lui. Pluginurile sunt grupate sub **Pluginuri active** și **Pluginuri inactive**, iar **Activează pluginul** pornește sau oprește un plugin; alegerea rămâne valabilă și după repornire. **Reîncarcă pluginurile** citește din nou scripturile de pe disc și le resetează valorile din panou.
 
@@ -441,6 +564,10 @@ Pluginurile active apar și în secțiunea **Pluginuri** din fila Hartă, cu set
 
 ## MCP
 Colaborare → Servește pentru un agent (MCP) permite unui agent AI sau altei unelte să controleze editorul deschis prin Model Context Protocol. Fereastra arată adresa locală cu **Copiază**, iar **Oprește serverul** îl închide; cât timp rulează, bara de titlu arată **MCP activ**. Opțiunea de linie de comandă `--mcp` rulează aceeași interfață fără fereastră. Clienții pot descoperi unelte pentru geometrie, asset-uri, proprietăți, animație, export și sesiuni. MCP și pluginurile editorului sunt interfețe diferite.
+
+Copiați agentului conexiunea completă, inclusiv tokenul după `#`. Oferă acces la editare: păstrați-o privată. Serverul ascultă doar local; stdin/stdout este separat.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Linia de comandă
 Programul este `heron-brush`. Fără opțiuni, deschide ecranul de bun venit.
@@ -456,7 +583,10 @@ Programul este `heron-brush`. Fără opțiuni, deschide ecranul de bun venit.
 - `--render-preview <in.map> <out.png> [size]`: scrie o miniatură PNG a unei hărți, implicit de 512 pixeli.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]`: rulează un script de plugin pe o hartă cu totul selectat și scrie rezultatul (implicit înapoi în fișierul de intrare). `key=value` răspunde la setările pluginului.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Depanare
+
 ## Când ceva arată greșit
 - Material lipsă: verifică dosarul sau pachetul de materiale și căile proiectului din export.
 - Dimensiune greșită a modelului: compară cu marcajul jucătorului de 64 de unități și cu scara de export.

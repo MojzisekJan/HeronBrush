@@ -19,6 +19,10 @@ Kaydedilmiş bir haritada kaydedilmemiş değişiklikler olduğu sürece, harita
 
 Heron Brush zaten çalışırken bir harita açarsanız harita çalışan pencereye aktarılır ve bu pencere öne gelir. Ayrı bir pencere istediğinizde komut satırında `--new-instance` kullanın (bkz. Komut satırı).
 
+Kurtarma, duraklama sonrası adsız haritaları da korur. Kaydetme veya vazgeçme kopyayı siler. Çökmeden sonra geri yükleyip kaydedin; model dosyaları kopyalanmaz.
+
+**Tercihler** → **Genel bakış** → **Düzenleme** → **Çökme kurtarma kopyalarını tut**; **Kurtarma kopyası aralığı (sn)**: 30 s; `recovery/`.
+
 # Arayüz
 Ana pencerede menülerin bulunduğu bir başlık çubuğu, onun altında araç şeridi, harita görünümleri, sağda denetçi ve altta durum çubuğu bulunur.
 
@@ -44,6 +48,10 @@ Dört görünüm vardır: 3B görünüm ve üç düz görünüm, yani Üst (XY),
 
 Herhangi bir görünümde sürüklemeden sağ tıklayarak seçim ve imlecin altındaki nesne için bir bağlam menüsü açın. Bu menü gruplama, katmanlar, bağlantılı gruplar, varlık oluşturma, fırçaları bir varlığa taşıma ya da varlıktan çıkarma, malzeme adını kopyalama ve malzemeyi malzeme tarayıcısında gösterme seçeneklerini sunar.
 
+**Düzenle** → **Döngüyü seç**
+
+Döngü seçimi örtüşen fırçaları ve köşe bağlantılarını, odaları ve T birleşimlerini izler. Yalnız kenar teması ve zemin tüm duvarları bağlamaz.
+
 ## Denetçi
 Sağdaki denetçinin dört sekmesi vardır. Genişliğini değiştirmek için sol kenarını sürükleyin.
 
@@ -54,6 +62,8 @@ Sağdaki denetçinin dört sekmesi vardır. Genişliğini değiştirmek için so
 
 `Ctrl+5` denetçiyi, `Ctrl+Alt+T` ise araç şeridini gizler ya da gösterir; böylece görünümlere daha fazla yer kalır.
 
+**Harita** → **Sorunlar**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## Durum çubuğu ve çıktı bölmesi
 Alttaki durum çubuğu düzenleyicinin son iletisini gösterir. Hatalar kırmızıyla yazılır. Tüm ileti geçmişini içeren çıktı bölmesini açmak için çubuğa tıklayın ya da `Ctrl+4` tuşuna basın. Çoğu komut ne yaptığını burada bildirir; örneğin kaç fırçanın kesildiğini.
 
@@ -61,6 +71,7 @@ Alttaki durum çubuğu düzenleyicinin son iletisini gösterir. Hatalar kırmız
 Tercihler, Dışa aktar ve Görüntü işle gibi iletişim kutuları kendi pencerelerinde açılır. Tercihler → Görünüm → Renk şeması ile Masaüstünü izle, Açık ya da Koyu seçilir. Genel bakış sayfasındaki **Panel opaklığı (%)** panelleri görünümlerin üzerinde yarı saydam yapar. Pencere kendi düğmelerini sisteminizin tarzında çizer: macOS'ta yerel, Windows'ta Windows 11 tarzında, Linux'ta GNOME tarzında.
 
 # Gezinme ve klavye
+
 ## 3B görünümde hareket
 Etrafa bakmak için sağ fare tuşunu basılı tutup sürükleyin. Kaydırmak için orta tuşla sürükleyin. Tekerlek ileri ve geri hareket ettirir. `W`, `A`, `S` ve `D` ileri, sola, geri ve sağa uçurur; `Q` yükseltir, `X` alçaltır; daha büyük adımlar için `Shift` tuşunu basılı tutun. Tercihler → Fare'de **Alt + orta tuşla sürükleme kamerayı hareket ettirir** açıkken Alt ile orta tuş görüş yönü boyunca hareket ettirir. Hızlar, ters çevirmeler ve görüş alanı Tercihler → Fare altındadır.
 
@@ -72,8 +83,12 @@ Kaydırmak için orta tuşla sürükleyin, imlecin çevresinde yakınlaştırmak
 ## Izgara ve tutturma
 `+` ve `-` ızgara boyutunu değiştirir; `1` ile `9` arasındaki rakam tuşları 1 ile 256 birim arasında bir boyutu doğrudan seçer. `0` ya da `#` ızgarayı gösterir veya gizler, `Alt+0` tutturmayı açar ya da kapatır. `S` seçili fırçaların köşelerini geçerli ızgaraya tutturur; `Ctrl+Shift+V` tam birimlere, `Ctrl+Alt+Shift+V` ise ızgaraya tutturur.
 
+Izgara 2D ve 3D yüzeylerde geçerli boyutu izler. İnce çizgiler uzakta solar, opaklık ayarlanır. MatCap ile çalışır, işlemelere katılmaz.
+
+**Tercihler** → **Görünüm** → **Izgara** → **Yüzeylerde ızgara opaklığı**
+
 ## Sık kullanılan kısayollar
-- `F3` veya `Ctrl+Shift+P`: herhangi bir menü komutunu adıyla arar, `Enter` çalıştırır. `F10` menüleri açar, ok tuşları menülerde gezinir.
+- `F3` / `Ctrl+Shift+P`: Araçları ve menü komutlarını adın bir kısmıyla arayıp sonucu onaylayın. `Enter`: **Çalıştır**. `F10`: **Dosya**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: haritayı kaydet. `Ctrl+Shift+S`: farklı kaydet.
 - `Ctrl+Z`: geri al. `Ctrl+Shift+Z` ya da `Ctrl+Y`: yinele.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: kopyala, kes ve yapıştır. Yapıştırma nesneleri imlecin bulunduğu yere koyar; `Ctrl+Alt+V` özgün koordinatlarını korur. Yüzeyler seçiliyken kopyalama onların malzeme ve UV ayarlarını alır.
@@ -101,6 +116,9 @@ Kaydırmak için orta tuşla sürükleyin, imlecin çevresinde yakınlaştırmak
 ## Blender tuş eşlemesi
 Tercihler → Klavye → Tuş eşlemesi; Heron Brush (varsayılan, bu kılavuz boyunca kullanılan) ve Blender seçeneklerini sunar. Blender ile: `G` seçip taşır, `R` döndürür, `S` ölçekler, `E` süpürür, `1`, `2` ve `3` köşe, kenar ve yüzey araçlarını seçer, `K` keser, `B` seçer, `A` her şeyi seçer ve `Alt+A` seçimi bırakır, `X` siler, `Shift+D` çoğaltır, `H` gizler ve `Alt+H` her şeyi gösterir, `Ctrl+Shift+Z` ise yineler. Geri kalan her şey ikisinde de aynıdır.
 
+## Dokunmatik denetimler ve deneysel iPad sürümü
+Yerel iPad sürümü deneysel simülatör yapısıdır. Dokunma seçer, basılı tutma menüyü açar; tek parmak döndürür, iki parmak kaydırır, kıstırma yakınlaştırır. Çubuk değiştiriciler ve klavye sunar. Masaüstü işlemleri başlatılamaz.
+
 # Fırçalar ve modelleme araçları
 Fırçalar, düzlemlerle tanımlanan dışbükey katılardır. Tek bir fırçayı içbükey yapmaya çalışmak yerine karmaşık nesneleri birkaç basit fırçadan oluşturun. Basit bir şeklin yettiği yerde fırça sayısını düşük tutun.
 
@@ -111,6 +129,13 @@ Fırça aracını (`B`) seçin ve bir görünümde sürükleyin. Araç şeridind
 Bir fırçayı seçmek için tıklayın, seçime eklemek ya da seçimden çıkarmak için `Ctrl` ile tıklayın. Hiçbir şey seçili değilken sürükleme, Fırça aracındaki gibi yeni bir fırça çizer; seçim varken boş bir alana tıklamak seçimi kaldırır. Boş bir alandan başlayan `Ctrl` ile sürükleme bir seçim kutusu çizer. 3B görünümde `Shift` ile tıklama tek bir yüzey seçer, `Ctrl+Shift` ile tıklama başka yüzeyler ekler. Seçili olmayan bir nesneden başlayan `Ctrl` ile sürükleme, işaretçinin üzerinden geçtiği her şeyi ekler; `Ctrl+Shift` ile sürükleme de aynı şekilde yüzey ekler. Seçili bir fırçayı sürüklemek onu taşır, `Ctrl` ile sürüklemek ise kopyasını taşır.
 
 3B görünümde seçili bir fırçanın bir yüzeyini `Shift` ile sürükleyerek dışarı doğru uzatın (ekstrüzyon). Seçili yüzeyin malzemesini ve hizalamasını başka bir yüzeye kopyalamak için o yüzeye `Alt` ile tıklayın; `Alt+Ctrl` yalnızca malzemeyi, `Alt+Shift` ise dönüşü kopyalar.
+
+## Benzer yüzleri seçme
+`Shift` + LMB: **Yüzey**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Düzenle** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
 
 ## Şekillendirme araçları
 - **Seç** (`Esc`): seçin ve taşıyın.
@@ -131,6 +156,8 @@ Bir fırçayı seçmek için tıklayın, seçime eklemek ya da seçimden çıkar
 - `Ctrl+Shift+K`: seçimin içini bir ızgara adımı kalınlığında duvarlar bırakarak boşalt.
 - `Ctrl+L`: seçimin kesişimini al.
 
+Köşe birleştirme odaları, T ve çapraz birleşimleri, farklı yükseklikleri ve eğik gönye bağlantılarını işler. Yuvarlama desteklenen L geometrisi ister. Gizli temaslar `skip` alır; doku döngüsünde bir dikiş kalır. Geçersiz örtüşmeler reddedilir.
+
 ## Süpürme, yuvarlatma, yama ve pah
 **Süpür**, seçili yüzeylerden bir yol boyunca geometri oluşturur. Yüzeyleri seçin (Süpür aracında `Alt` ile tıklayarak), ardından Yüzey sekmesinin Süpür bölümünde **Yol mesafesi**, **Döndürme** (eksen ve açı), **Ölçek**, **Adımlar** ve **Yol** (Tam sayı ya da Serbest hizalama; Yay, Düz ya da S kıvrımı) değerlerini ayarlayın ve **Süpür** düğmesine basın. Denetimlerin altındaki satır kaç fırça oluşturulacağını söyler.
 
@@ -144,6 +171,8 @@ Bir fırçayı seçmek için tıklayın, seçime eklemek ya da seçimden çıkar
 Geometri → 3B metin ekle (Fırça aracının şekil listesindeki son öğe de budur) metinden fırçalar oluşturur. Köşeleri kırpılmış, orantılı genişlikli ve Çekçe aksanları olan yerleşik bir çokgen yazı tipi olan Heron Block'u kullanır; küçük harfler büyük harf biçimleriyle çizilir. **Metin** alanına yazın, **Yükseklik** (büyük harf yüksekliği; aksanlar bunun üstüne çıkar) ve **Derinlik** değerlerini ayarlayın, canlı önizlemeyi izleyin ve **Ekle** düğmesine basın.
 
 Bir işlem geçerli bir geometri üretemezse boyutlarını değiştirin ya da işlemi geri alıp şekli sadeleştirin.
+
+Metin önizlemesi 3D/2D görünür. Eklemeden önce metni, ölçüleri ve konumu değiştirin; Kapat veya Esc iptal eder. Köşeler değil tüm sınırlayıcı kutu yakalanır. İç temaslar `skip` kullanır; harf ve rakamlar tek grup ve geri alma adımıdır.
 
 ## Diziler
 Geometri → Dizi seçimi kopyalar ve değerleri değiştirirken kopyaları haritada gösterir. Sayılara asıl nesne de dahildir ve bir dizi en fazla 1024 kopya oluşturur.
@@ -183,6 +212,7 @@ Voksel oyunlarındaki gibi bir arazi için **Kare** sütunlara bölün ve **Şek
 **Serbest** sütun gerektirmez; her brush üzerinde çalışır. Yükselt, işaretçinin çevresindeki bir kürede zemin ekler, Alçalt ise çıkarır; böylece zemin çıkıntı yapabilir ve mağaralar oluşabilir. Yumuşat düzleştirir, Düzleştir ise darbenin başladığı seviyeye getirir. Her dokunuş, ulaştığı brush'ları ızgarada yuvarlatılmış olarak yeniden kurar ve kürenin dışındaki her şeyi, keskin kenarlar dahil, olduğu gibi bırakır. Sonuç sıradan brush'lardır; tüm diğer araçlar onlarla çalışır ve **Sütunları birleştir** sonradan sayılarını azaltır. Daha sık bir ızgara daha pürüzsüz bir yüzey ve daha çok brush verir.
 
 # Malzemeler ve UV'ler
+
 ## Malzemeleri yükleme ve uygulama
 Yüzey sekmesinin **Malzemeler** bölümünü açın. **Klasör yükle** bir görüntü klasörü, **.wad yükle** ise bir doku paketi ekler; ikisi de **Koleksiyonlar** altında görünür ve çarpı işaretiyle kaldırılabilir. Listeyi daraltmak için **Malzemeleri süz** alanına yazın. Bir malzemeyi geçerli malzeme yapmak için üzerine tıklayın; ardından **Seçime uygula** onu tüm seçili yüzeylere uygular. **Seç** menüsü, Bu malzemeyi taşıyan fırçaları seç ve Bu malzemeyi taşıyan yüzeyleri seç seçeneklerini sunar. **Değiştir** bir malzemeyi tüm haritada ya da yalnızca seçimde başka bir malzemeyle değiştirir.
 
@@ -196,6 +226,21 @@ Yüzey sekmesinin **UV** bölümü seçili yüzeyin malzemesini ve ana hattını
 - Her sürükleme bir geri alma adımıdır; `Esc` süren bir sürüklemeyi iptal eder.
 
 Tuvalin altında **Kaydırma**, **Ölçek**, **Açı** ve oyun kullanıyorsa **İçerik bayrakları**, **Yüzey bayrakları** ve **Yüzey değeri** bulunur. Düğmeler şunlardır: **Sıfırla**, **Dünya hizalamasına sıfırla**, **Sığdır**, **Yatay çevir**, **Dikey çevir** ve iki 90° döndürme düğmesi. **Hizala** malzemeyi yüzeyin kenarlarından biri boyunca döndürür (sonraki kenar için yeniden basın, önceki kenar için `Shift` kullanın). Dört yaslama düğmesi malzemeyi bir kenara dayar. **U yönünde sığdır** ve **V yönünde sığdır**, yüzeyi tam sayıda kopya kaplayacak şekilde ölçekler; sonraki sayı için yeniden basın, bir trim sheet'in alt bölümlerini korumak için `Ctrl` tuşunu basılı tutun.
+
+## UV iş akışı
+İşaretçiyi UV tuvali üzerinde tutun. Fareyi hareket ettirin veya sayı girin; `2/` değeri 0,5 olur. Onaylanan dönüşüm tek geri alma adımıdır.
+
+- `G`: **Taşı**; `R`: **Döndür**; `S`: **Ölçek**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Yapışma** **Kapalı**.
+- `Enter` / LMB: **Uygula**; `Esc` / RMB: **İptal**.
+- `2/`: 0.5.
+
+Yakalama ızgara, köşe veya piksel kullanır. Dönüş merkezi ve harita birimi başına piksel yoğunluğu seçin; uygulayın veya etkin yüzden eşleştirin. Ayrı pencerede malzeme tarayıcısı bulunur.
+
+- **Yapışma**: **Izgara** / **Köşe** / **Piksel**; **Açı**.
+- **Dönme merkezi**: **Merkez** / **Merkez** / **İmleç** / **Ayrı merkezler**.
+- **Texel yoğunluğu**: px/unit; **Uygula** / **Aktife eşleştir**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## UV tuşları
 Yüzeyler seçiliyken ok tuşları malzemeyi taşır, `[` ve `]` onu 15° döndürür, `,` ve `.` ölçeğini yarıya indirir ya da iki katına çıkarır, `Ctrl+F` ve `Ctrl+Alt+F` çevirir, `Shift+R` sıfırlar, `Alt+Shift+R` dünya eksenlerine göre sıfırlar ve `Ctrl+Shift+F` her yüzeye sığdırır.
@@ -231,15 +276,27 @@ Düzenleyicideki her renk düğmesi aynı seçiciyi açar. Doygunluğu ve parlak
 Renk geçişinin yönü önemlidir: onu ilgisiz yüzeylerin üzerinden değil, bir çatı eğimi ya da kavisli bir nesne boyunca yönlendirin. Boyadıktan sonra modeli iki taraftan da kontrol edin.
 
 ## Yüzey malzemesi
-**Yüzey malzemesi**; **Pürüzlülük** (0 parlak, 100 mat), **Metalik** (ahşap, taş ya da plastik için 0, metal için 100) ve **Işık yayımı** (0 ile 8 arası; yüzey renk geçişleri dahil kendi renginde parlar ama yakındaki nesneleri aydınlatmaz) değerlerini belirler. Değişiklikler seçili yüzeylere ya da fırçalara canlı olarak uygulanır. **Varsayılan yüzeyi kullan** bu ayarları kaldırır. Tüm değişiklikler geri alınabilir.
+Pürüzlülük, metalik ve yayım yüzeyi belirler; vernik, UV anizotropisi ve sheen yansıma ekler. Hesaplanan dağınık problar yayımı yakındaki yüzeylere taşır. Dışa aktarma desteği değişir.
 
-Yüzey efektleri aydınlatılmış 3B görünümde ve kamera işlemelerinde görünür. Düz ve tel kafes görüntüleme parlak vurguları bilerek dışarıda bırakır. Parlama (bloom), ışık yayan yüzeylerin çevresine bir hale ekleyebilir. Godot ve glTF/GLB malzeme değerlerini alır; Unity içe aktarıcısı ise pürüzlülüğü pürüzsüzlüğe (smoothness) çevirir. Her hedefin sınırları için `docs/surface-materials.md` dosyasına bakın.
+**Pürüzlülük**; **Metalik**; **Işık yayımı**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Kumaş parlaklığı rengi**; **Kumaş parlaklığı pürüzlülüğü**.
+
+**Pürüzlülük**: 0–100; **Metalik**: 0–100; **Işık yayımı**: 0–8. **Varsayılan yüzeyi kullan**.
 
 # Hazır modeller, katmanlar ve gruplar
+
 ## Hazır model kitaplığı
 **Öğeler** sekmesini açın. **Klasör ekle** ile `.map` modellerinden oluşan bir klasör ekleyin; yerleşik kitaplık her zaman oradadır. Aramak için **Öğeleri süz** alanına yazın. Bir modeli seçmek için tıklayın; ardından imlecin en son bulunduğu yere eklemek için çift tıklayın, `Enter` tuşuna basın ya da **Ekle** düğmesine tıklayın. Bir modeli bir görünüme sürükleyerek de ekleyebilirsiniz. Hazır modelin fırçaları tek bir grup olarak eklenir; böylece model bir bütün olarak hareket eder.
 
 **Seçimi öğe olarak kaydet** seçili fırçaları kitaplığa bir `.map` olarak yazar. Kitaplıktaki modeller içe aktarılmış ağlar değil, sıradan ve düzenlenebilir fırçalardır.
+
+## OBJ ve GLB içe aktarma
+Yalnız masaüstü: statik OBJ/GLB içe aktarın. Farklı kaydet model dosyalarını taşır; klasörü haritayla birlikte taşıyın. Animasyonlu modeller ve doğrudan .gltf desteklenmez; otomatik çarpışma oluşturulmaz.
+
+**Geometri** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Katmanlar
 Harita sekmesindeki **Katmanlar** listesi büyük alanları düzenlemeye yarar. Bir katman oluşturmak için bir ad yazıp **Ekle** düğmesine tıklayın ya da geçerli katmanı yeniden adlandırmak için `Enter` tuşuna basın. Her katman gizlenebilir, kilitlenebilir ya da dışa aktarımların dışında bırakılabilir. **Buraya taşı** seçimi geçerli katmana taşır. Görünümlerdeki bağlam menüsü de Katmana taşı, Etkin katman yap, Katmanları gizle ve Katmanları yalıt seçeneklerini sunar.
@@ -256,13 +313,17 @@ Yaygın varlık tanımları yerleşiktir ve her zaman kullanılabilir: ışıkla
 ## Varlık yerleştirme
 Varlık sekmesinin **Varlıklar** tarayıcısında **Sınıfları süz** alanına yazın ve bir sınıf seçin. Işık gibi bir nokta sınıfı için **Yerleştir** düğmesine tıklayın ya da sınıfa çift tıklayın; `Insert` seçimin merkezine bir tane yerleştirir. Kapı ya da tetikleyici gibi bir fırça sınıfı için fırçaları seçip **Oluştur** düğmesine tıklayın. Sınıflar bir görünüme sürüklenerek de yerleştirilebilir.
 
+Seçili fırçalar `trigger_once` gibi sınıfları gösterir; `info_player_start` gibi nokta sınıfları için seçimi temizleyin. Özellikler üst varlığa aittir; aynı varlık bir kez düzenlenir.
+
 ## Özellikler
 Özellik listesi seçili varlığı düzenler. Aynı sınıftaki varlıklar birlikte düzenlenir. **Özellik ekle** tanımın bilmeyebileceği bir anahtar ekler; **Varsayılanlar** var olan özellikleri varsayılan değerlerine döndürebilir ya da eksik olanları ekleyebilir. Sınıfın tanımladığı ama varlıkta bulunmayan özellikler soluk gösterilir; bir değer yazdığınızda eklenirler. Varlıkları birbirine bağlamak için targetname ve target kullanın.
 
 ## Dışa aktarma neler yapabilir
 Godot yönergeleri yerel düğümler, çarpışma gövdeleri ve tetikleme alanları oluşturur. Unity ve Unreal yaygın ışıkları yerel olarak destekler; Unreal ayrıca PlayerStart aktörleri oluşturur. Diğer veriler hedefin içe aktarıcısının izin verdiği ölçüde korunur.
 
-Bir kapı varlığı tek başına oyun davranışı eklemez. Hareket, tetikleyici tepkileri, oyuncu denetleyicileri ve proje betikleri için motorda yine çalışmanız gerekir. Defold varlık özelliklerini ve çarpışma nesnelerini dışa aktarır; Flax modelleri ve genel varlıkları yerleştirir. Oynanışı üzerine kurmadan önce sonucu motorunuzda kontrol edin.
+Bir kapı varlığı tek başına oyun davranışı eklemez.
+
+Defold / Flax: Proje bağları prefab, betik, türlenmiş özellik ve fizik ekler.
 
 # Animasyon
 Heron Brush basit hareketleri önizleyebilir, fırça varlıklarının anahtar kare animasyonlarını düzenleyebilir ve bunları birkaç motora aktarabilir.
@@ -376,8 +437,24 @@ Unity canlı penceresini açık tutun. Güncellemeler Play Mode ve Prefab Mode s
 
 Bağlantı ayrı, oluşturulmuş bir klasöre yazar; son dışa aktarıma ve game.project dosyasına dokunmaz. **Çalışan oyunu anında yeniden yükle**, Defold'dan başlatılan bir oyunu da günceller; nesne eklemek ya da çarpışmayı değiştirmek seviyenin yeniden başlatılmasını gerektirebilir. Bağlantı hataları otomatik olarak yeniden denenir.
 
+Eklenti isteğe bağlıdır. Denetleyiciyi ana koleksiyonun başlangıcına birim ölçekte yerleştirin; kalıcı oyun nesnelerini üretilen harita dışında tutun ve önizleme koleksiyonunu ayrıca eklemeyin. Yeniden aktarım kaydedileni, canlı bağlantı kaydedilmemiş değişiklikleri de okur. Aktarımdan önce bağlantıyı durdurun. Güncellemeden sonra eklentiyi yeniden kurup oyunu derleyin.
+
+1. **Dışa aktar** → **Defold** → **Defold eklentisini kur**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Canlı bağlantıyı başlat** → **Çalışan oyunu anında yeniden yükle**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Projenin Content klasörüne dışa aktarın ve **Flax eklentisini kur** düğmesine tıklayın. Flax'ın eklentiyi derlemesini bekleyin, bağlantıyı başlatın, ardından açık Flax sahnesinde Tools → Heron Brush: attach live map komutunu seçin. Oluşturulan kök nesne yerleşimini korur, diğer nesnelere dokunulmaz. Sahneyi kendiniz kaydedin. Güncellemeler Play Mode sırasında duraklar. Tools → Heron Brush: stop live map alımı duraklatır.
+
+Proje bağları prefab, betik, türlenmiş özellik ve fizik ekler. Rebuild konumu koruyarak seviyeyi değiştirir; Build kopya oluşturur. Kendi nesnelerinizi üretilen kökün dışında tutup sahneyi kaydedin.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Ortak canlı oturumlar
 İş birliği → Canlı oturum, başka bir Heron Brush kullanıcısı için oturum açmaya ya da onun oturumuna katılmaya yarayan bir pencere açar. Bu, harita düzenlemeyi kişiler arasında paylaşır; motor canlı bağlantısından ayrı bir özelliktir.
@@ -390,10 +467,18 @@ Standart sürüm yerel ağda çalışır; **Yerel ağ bağlantı noktası** kull
 Pencereyi kapatmak oturumu sonlandırmaz; başlık çubuğundaki gösterge durumunu gösterir. **Oturumu durdur** ya da **Oturumdan ayrıl** oturumu bitirir. İki kişi aynı nesneyi düzenlediğinde son sürümü oturum sahibindeki sıralama belirler; geri alma da ortak bir düzenleme sayılır. Mümkün olduğunda ayrı alanlarda çalışın ve ara kayıtlar alın.
 
 # 3B görüntüleme ve ikinci monitör
+
 ## Görüntüleme kipleri
 Harita sekmesinin **Görünüm** bölümü görünümlerin neleri çizeceğini belirler: Fırçalar, Nokta varlıkları, Varlık modelleri, Varlık sınıf adları, Grup ana hatları, Yamalar, Malzemeler, Atlanan yüzleri göster, Animasyonları önizle, Tel kafes, Kenarlar ve Fırça varlığı ana hatları. Tel kafes; köşegenler ve yüzeylerin arkasında kalan kenarlar dahil üçgen kenarlarını malzemesiz çizer. Geçici bir hata ayıklama görünümüdür; dışa aktarımları ya da işlemeleri etkilemez.
 
 3B görünümün aydınlatma, gölge, ortam gölgelemesi, yansıma, parlama ve yumuşatma ayarları Tercihler → İşleyici altındadır. Bunlar önizleme ayarlarıdır; son görüntüler işleme kamerasının kendi ayarlarını kullanır.
+
+## Cavity, MatCap ve kesit görünümü
+Yalnız çalışma görünümü değişir. Cavity piksel yarıçapı ve ayrı güçlerle dış kenarları ve iç köşeleri vurgular. MatCap kamerayı izler. Kesit görüntüyü ve seçimi sınırlar; 2D tam kalır. Geometri, aktarımlar ve işlemeler değişmez.
+
+- **Tercihler** → **İşleyici** → **Girinti ve çıkıntı**: **Kenarları ve köşeleri vurgula**; **Yarıçap** / **Çıkıntılar** / **Girintiler**.
+- **Görünüm** → **MatCap**: **Kapalı** / **Kil** / **Krom** / **Normaller**.
+- **Görünüm** → **Kesit görünümü**; **Harita** → **Kesit görünümü**: X/Y/Z; **Konum**; **Kesiti ters çevir**; **Kesiti seçime ortala**.
 
 ## Ayrı bir 3B penceresi
 Görünüm → Ayrı pencerede 3B görünüm, 3B görünümü başka bir monitöre koyabileceğiniz ayrı bir pencereye taşır. Bu pencere kamerayı, belgeyi ve araçları paylaşır; ana pencerede ise düz görünümler yer kaplar. Menüsünde şunlar bulunur: Malzemeler, Katı görünüm ve Tel kafes; Atlanan yüzleri göster, Animasyonları önizle, Kenarlar, Grup ana hatları, Nokta varlıkları, Varlık modelleri ve Fırça varlığı ana hatları öğelerini içeren bir Görünüm alt menüsü; Seçime odaklan; kamerayı seçimin (ya da kameranın önündeki bir noktanın) etrafında döndüren Ön, Yan ve Üst; 3B görünümden kamera yerleştir; Tam ekran (`F11`); Görüntü işle; ve Ana pencereye dön. Pencereyi kapatmak görünümü ana pencereye geri yerleştirir.
@@ -401,7 +486,20 @@ Görünüm → Ayrı pencerede 3B görünüm, 3B görünümü başka bir monitö
 ## Yordamsal gökyüzü
 Yordamsal gökyüzü 3B görünümde varsayılan olarak açıktır ve Tercihler → İşleyici → Işık altında kapatılabilir. İşleme kameralarının haritayla birlikte kaydedilen kendi **Yordamsal gökyüzü** anahtarı vardır. Gökyüzü, ufuk ve zemin renkleri ortam ayarlarından gelir, güneş ise sahne aydınlatmasını izler. Gökyüzünün geometrisi yoktur ve dışa aktarılmaz.
 
-# İşleme kameraları ve PNG görüntüleri
+## HDR ortamı ve yerel ışık probları
+Ortam görünümü ve işlemeyi aydınlatır. Dönüş ve yoğunluk ışığı ayarlar; arka plan ayrıdır. Haritayı kaydedin ve HDR/EXR dosyasını koruyun.
+
+**Görüntü işle** → **Aydınlatma** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Probu odaya yerleştirin, hacmi komşu odaları kapsamadan ayarlayın ve ışığı hesaplayın. İşlemeden önce bitmesini bekleyin; ayarlar kaydedilir.
+
+**Görüntü işle** → **Aydınlatma** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# İşleme kameraları, görüntüler ve animasyon
 Dosya → Görüntü işle, işleme penceresini açar: solda kamera ve ayarları, sağda siz değiştirdikçe yeniden çizilen canlı bir önizleme bulunur. Kameralar `.map` içinde, motor dışa aktarımlarının dışında bırakılan ve yalnızca düzenleyiciye özgü olan Render cameras katmanında kaydedilir.
 
 ## Kamerayı yerleştirme
@@ -415,8 +513,20 @@ Dosya → Görüntü işle, işleme penceresini açar: solda kamera ve ayarları
 
 **Kamerayı ve ayarları kaydet** formdaki değerleri haritaya kaydeder; diskte saklamak için haritayı da kaydedin.
 
+Örnekleme, beyaz dengesi, renk ve ton eşlemeyi ayarlayın. Lens efektleri vinyet, gren ve renk sapması ekler. Kamerayı ve haritayı kaydedin.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Lens efektleri**: **Vinyet**; **Vinyet yumuşaklığı**; **Film greni**; **Gren boyutu**; **Renk sapması**.
+
 ## İşleme
-**PNG işle** nereye kaydedileceğini sorar ve önizlemede örnek örnek dolan aşamalı bir işleme başlatır. Daha fazla örnek daha iyi görünür ama daha uzun sürer. **İşlemeyi iptal et** dosya yazmadan durdurur. İşleyici ışın izleme (path tracing) değil, düzenleyicinin rasterleştirme hattını kullanır. PNG'nin arka planı opaktır ve animasyonlar işlenmez. Çok büyük görüntüler düzenleyiciyi kısa bir süre duraklatabilir.
+PNG durağan görüntü üretir. GIF otomatik animasyonları sıfırdan oynatır; tetikleyici bekleyen nesneler durur. Her kare tam işlenir, GIF 256 renktir. EXR, wgpu ile doğrusal HDR değerlerini korur.
+
+**PNG işle** / **GIF oluştur** / **Render EXR**; **İşlemeyi iptal et**.
+
+**Animasyon**: **Süre (saniye)** / **Saniyedeki kare sayısı** / **Süreyi animasyondan al**.
 
 # Tercihler
 Dosya → Tercihler (`Ctrl+,`) ayarları açar. Değişiklikler hemen uygulanır ve kaydedilir. Kenar çubuğunda Genel bakış, Oyunlar, Görünüm, Renkler, Fare, Klavye ve İşleyici sayfaları listelenir. Üstteki arama alanı, herhangi bir sayfadaki ayarı adına ya da açıklamasına göre bulur. Değiştirilen her ayarın varsayılan değerini geri yükleyen kendi düğmesi vardır; **Varsayılanları geri yükle** ise geçerli sayfayı sıfırlar.
@@ -430,10 +540,23 @@ Dosya → Tercihler (`Ctrl+,`) ayarları açar. Değişiklikler hemen uygulanır
 - **Klavye**: tuş eşlemesi, Heron Brush ya da Blender.
 - **İşleyici**: gerçekçi gölgelendirme, seçim ana hattı, ışık, gölgeler, ortam gölgelemesi, yansımalar, parlama ve yüzeyler.
 
+**Tercihler** → **Klavye** → **Custom shortcuts**
+
+Kısayola tıklayıp yeni tuşa basın. Temizle devre dışı bırakır, sıfırla varsayılanı getirir. Çakışmalar gösterilir, değişiklikler anlıktır.
+
+**Yardım** → **Application updates**
+
+Sürümleri elle veya başlangıçta denetleyin. İndirme ve kurulum tıklama ister. Kaydedip yeniden başlatın; yöntem platforma ve pakete bağlıdır.
+
+**Dosya** → **Build and run**
+
+Profiller dışa aktarma, kopyalama ve programları sırayla çalıştırır. Göreli yollar çalışma klasörünü kullanır; kabuk tırnakları olmadan satır başına tek argüman. Hata profili durdurur; pencereyi kapatmak işi durdurmaz. `.heron-brush/build.json`.
+
 ## Dil
 **Dil**, Masaüstünü izle seçeneğini ve çevirisi bulunan tüm dilleri sunar. Arayüz hemen değişir. Kılavuz, çevirisi varsa arayüz dilinde, yoksa İngilizce açılır.
 
 # Eklentiler ve MCP
+
 ## Eklentiler
 Eklentiler düzenleyiciyi Rhai betikleriyle genişletir. Dosya → Eklentiler, Eklentiler penceresini açar. **Eklenti kur** bir `.rhai` dosyasını, **Eklenti klasörü kur** ise `main.rhai` içeren bir klasörü kurar; isteğe bağlı `plugin.toml` meta verileri eklentiyi ve ayarlarını tanımlar. Eklentiler **Etkin eklentiler** ve **Etkin olmayan eklentiler** altında gruplanır; **Eklentiyi etkinleştir** bir eklentiyi açar ya da kapatır ve bu ayar yeniden başlatmadan sonra da korunur. **Eklentileri yeniden yükle** betikleri diskten yeniden okur ve panel değerlerini sıfırlar.
 
@@ -441,6 +564,10 @@ Etkin eklentiler ayarları, eylem düğmeleri (**Çalıştır**) ve çıktılar�
 
 ## MCP
 İş birliği → Ajan için sunucu başlat (MCP), bir yapay zekâ ajanının ya da başka bir aracın açık düzenleyiciyi Model Context Protocol üzerinden yönetmesini sağlar. Pencere yerel adresi bir **Kopyala** düğmesiyle gösterir; **Sunucuyu durdur** sunucuyu kapatır. Sunucu çalışırken başlık çubuğunda **MCP etkin** görünür. `--mcp` komut satırı seçeneği aynı arayüzü penceresiz çalıştırır. İstemciler geometri, hazır modeller, özellikler, animasyon, dışa aktarma ve oturumlar için araçları keşfedebilir. MCP ve düzenleyici eklentileri ayrı arayüzlerdir.
+
+`#` sonrasındaki belirteç dahil tüm bağlantıyı aracıya kopyalayın. Düzenleme yetkisi verir: gizli tutun. Sunucu yalnız yerelde dinler; stdin/stdout ayrı moddur.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Komut satırı
 Programın adı `heron-brush`. Seçenek verilmezse karşılama ekranını açar.
@@ -456,7 +583,10 @@ Programın adı `heron-brush`. Seçenek verilmezse karşılama ekranını açar.
 - `--render-preview <in.map> <out.png> [size]`: bir haritanın PNG küçük resmini yaz, varsayılan olarak 512 piksel.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]`: bir eklenti betiğini her şey seçiliyken bir harita üzerinde çalıştır ve sonucu yaz (varsayılan olarak girdi dosyasının üzerine). `key=value` eklentinin ayarlarına değer verir.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Sorun giderme
+
 ## Bir şey yanlış göründüğünde
 - Eksik malzeme: malzeme klasörünü ya da paketini ve dışa aktarımın proje yollarını kontrol edin.
 - Yanlış model boyutu: 64 birimlik oyuncu işaretçisiyle ve dışa aktarma ölçeğiyle karşılaştırın.

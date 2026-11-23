@@ -19,6 +19,10 @@ Kým má uložená mapa neuložené zmeny, každých desať minút sa do prieči
 
 Ak otvoríte mapu, keď už Heron Brush beží, odovzdá sa bežiacemu oknu a to sa presunie do popredia. Ak chcete samostatné okno, použite na príkazovom riadku `--new-instance` (pozri Príkazový riadok).
 
+Obnova chráni aj nepomenované mapy po prestávke. Uloženie alebo zahodenie kópiu odstráni. Po páde obnovte ponúknutú kópiu a uložte; súbory modelov sa nekopírujú.
+
+**Nastavenia** → **Prehľad** → **Úpravy** → **Uchovávať kópie na obnovu po páde**; **Interval kópie na obnovu (s)**: 30 s; `recovery/`.
+
 # Rozhranie
 Hlavné okno má titulkový pruh s ponukami, pod ním lištu nástrojov, pohľady na mapu, inšpektor vpravo a stavový riadok dole.
 
@@ -44,6 +48,10 @@ K dispozícii sú štyri pohľady: 3D pohľad a tri ploché pohľady Zhora (XY),
 
 Kliknutím pravým tlačidlom bez ťahania v ľubovoľnom pohľade otvoríte miestnu ponuku pre výber a to, čo je pod ukazovateľom. Ponúka zoskupovanie, vrstvy, prepojené skupiny, vytváranie entít, presun brushov do entity a z nej, kopírovanie názvu materiálu a jeho zobrazenie v prehliadači materiálov.
 
+**Úpravy** → **Vybrať slučku**
+
+Výber slučky sleduje prekrývajúce sa brushe a rohové spoje, aj miestnosti a T-spoje. Dotyk hranou alebo podlaha neprepojí všetky steny.
+
 ## Inšpektor
 Inšpektor vpravo má štyri karty. Jeho šírku zmeníte ťahaním ľavého okraja.
 
@@ -54,6 +62,8 @@ Inšpektor vpravo má štyri karty. Jeho šírku zmeníte ťahaním ľavého okr
 
 `Ctrl+5` skryje alebo zobrazí inšpektor a `Ctrl+Alt+T` skryje alebo zobrazí lištu nástrojov, takže pohľady získajú viac miesta.
 
+**Mapa** → **Problémy**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## Stavový riadok a výstupný panel
 Stavový riadok dole ukazuje poslednú správu editora. Chyby sú červené. Kliknutím na riadok alebo klávesmi `Ctrl+4` otvoríte výstupný panel s celou históriou správ. Väčšina príkazov sem hlási, čo urobila, napríklad koľko brushov rozrezala.
 
@@ -61,6 +71,7 @@ Stavový riadok dole ukazuje poslednú správu editora. Chyby sú červené. Kli
 Dialógy ako Nastavenia, Export a Vykresliť obrázok sa otvárajú vo vlastných oknách. Nastavenia → Zobraziť → Farebná schéma ponúka Podľa systému, Svetlá alebo Tmavá. **Krytie panelov (%)** na stránke Prehľad spriehľadní panely nad pohľadmi. Okno kreslí vlastné tlačidlá v štýle systému: natívne na macOS, v štýle Windows 11 na Windows a v štýle GNOME na Linuxe.
 
 # Ovládanie a klávesnica
+
 ## Pohyb v 3D pohľade
 Držte pravé tlačidlo myši a ťahaním sa rozhliadajte. Ťahaním stredným tlačidlom posúvate pohľad. Koliesko pohybuje dopredu a dozadu. `W`, `A`, `S` a `D` letia dopredu, doľava, dozadu a doprava, `Q` stúpa a `X` klesá; so `Shift` sú kroky väčšie. Ak je v Nastavenia → Myš zapnuté **Alt + ťahanie stredným tlačidlom posúva kameru**, Alt so stredným tlačidlom posúva kameru v smere pohľadu. Rýchlosti, prevrátenie osí a zorný uhol nájdete v Nastavenia → Myš.
 
@@ -72,8 +83,12 @@ Držte pravé tlačidlo myši a ťahaním sa rozhliadajte. Ťahaním stredným t
 ## Mriežka a prichytávanie
 `+` a `-` menia veľkosť mriežky a číselné klávesy `1` až `9` volia veľkosť priamo, od 1 do 256 jednotiek. `0` alebo `#` zobrazí či skryje mriežku a `Alt+0` zapne alebo vypne prichytávanie. `S` prichytí vrcholy vybraných brushov k aktuálnej mriežke, `Ctrl+Shift+V` k celým jednotkám a `Ctrl+Alt+Shift+V` k mriežke.
 
+Mriežka sleduje aktuálnu veľkosť v 2D aj na 3D povrchoch. Jemné čiary v diaľke miznú, krytie sa nastavuje. Funguje s MatCap a nevstupuje do renderov.
+
+**Nastavenia** → **Zobraziť** → **Mriežka** → **Krytie mriežky na stenách**
+
 ## Bežné skratky
-- `F3` alebo `Ctrl+Shift+P`: vyhľadá ľubovoľný príkaz z menu podľa názvu a `Enter` ho spustí. `F10` otvorí menu a šípky sa v nich pohybujú.
+- `F3` / `Ctrl+Shift+P`: Hľadajte nástroje aj príkazy podľa časti názvu a potvrďte výsledok. `Enter`: **Spustiť**. `F10`: **Súbor**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: uložiť mapu. `Ctrl+Shift+S`: uložiť ako.
 - `Ctrl+Z`: späť. `Ctrl+Shift+Z` alebo `Ctrl+Y`: znova.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: kopírovať, vystrihnúť a prilepiť. Prilepenie umiestni objekty k ukazovateľu; `Ctrl+Alt+V` zachová ich pôvodné súradnice. Ak sú vybrané steny, kopíruje sa ich materiál a nastavenie UV.
@@ -101,6 +116,9 @@ Držte pravé tlačidlo myši a ťahaním sa rozhliadajte. Ťahaním stredným t
 ## Klávesové skratky Blender
 Nastavenia → Klávesnica → Klávesové skratky ponúka Heron Brush (predvolené, používa ich celá príručka) a Blender. So skratkami Blender: `G` vyberá a posúva, `R` otáča, `S` mení mierku, `E` preťahuje, `1`, `2` a `3` volia nástroje Vrchol, Hrana a Stena, `K` reže, `B` vyberá, `A` vyberie všetko a `Alt+A` výber zruší, `X` odstraňuje, `Shift+D` duplikuje, `H` skryje a `Alt+H` všetko zobrazí a `Ctrl+Shift+Z` vykoná znova. Všetko ostatné je v oboch sadách rovnaké.
 
+## Dotykové ovládanie a experimentálna verzia pre iPad
+Natívny iPad je experiment pre simulátor. Klepnutie vyberá, podržanie otvorí menu; jeden prst otáča, dva posúvajú, zovretie približuje. Lišta má modifikátory a klávesnicu. Desktopové procesy nemožno spúšťať.
+
 # Brushe a modelovacie nástroje
 Brushe sú konvexné telesá definované rovinami. Zložité objekty skladajte z niekoľkých jednoduchých brushov, nesnažte sa urobiť jeden brush nekonvexný. Kde stačí jednoduchý tvar, držte počet brushov nízko.
 
@@ -111,6 +129,13 @@ Zvoľte nástroj Brush (`B`) a ťahajte v pohľade. Lišta nástrojov ukazuje **
 Kliknutím brush vyberiete, `Ctrl`-kliknutím ho pridáte do výberu alebo z neho odoberiete. Keď nie je nič vybrané, ťahanie nakreslí nový brush ako nástroj Brush; keď je niečo vybrané, kliknutie do prázdneho miesta výber zruší. `Ctrl`-ťahanie z prázdneho miesta kreslí výberový obdĺžnik. V 3D pohľade `Shift`-kliknutie vyberie jednu stenu a `Ctrl+Shift`-kliknutie pridá ďalšie steny. `Ctrl`-ťahanie, ktoré začne na nevybranom objekte, pridá všetko, cez čo kurzor prejde, a `Ctrl+Shift`-ťahanie rovnako pridáva steny. Ťahaním vybraného brushu ho presuniete, `Ctrl`-ťahaním presuniete jeho kópiu.
 
 V 3D pohľade `Shift`-ťahaním steny vybraného brushu stenu vytiahnete. `Alt`-kliknutím na inú stenu na ňu prenesiete materiál a zarovnanie vybranej steny; `Alt+Ctrl` prenesie len materiál a `Alt+Shift` otočenie.
+
+## Výber podobných stien
+`Shift` + LMB: **Stena**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Úpravy** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
 
 ## Tvarovacie nástroje
 - **Vybrať** (`Esc`): výber a posun.
@@ -131,6 +156,8 @@ V 3D pohľade `Shift`-ťahaním steny vybraného brushu stenu vytiahnete. `Alt`-
 - `Ctrl+Shift+K`: vydutiť výber so stenami hrubými jeden krok mriežky.
 - `Ctrl+L`: prienik výberu.
 
+Spojiť roh prijíma miestnosti, T-spoje, kríženia, rôzne výšky a šikmé pokosy. Zaoblenie vyžaduje podporované L. Skryté styky dostanú `skip`; textúrová slučka ponechá šev. Neplatné prekrytia sa odmietnu.
+
 ## Pretiahnutie, zaoblenie, patch a skosenie
 **Pretiahnutie** vytvára geometriu z vybraných stien pozdĺž dráhy. Vyberte steny (v nástroji Pretiahnutie `Alt`-kliknutím), v sekcii Pretiahnutie na karte Stena nastavte **Dráha**, **Otočenie** (os a uhol), **Mierka**, **Kroky** a **Cesta** (zarovnanie Celé číslo alebo Voľné; Oblúk, Rovná alebo Esovitý ohyb) a stlačte **Pretiahnutie**. Riadok pod ovládacími prvkami hovorí, koľko brushov vznikne.
 
@@ -144,6 +171,8 @@ Sekcia **Zaoblenie** zaoblí vybrané hrany podľa hodnôt **Polomer**, **Steny*
 Geometria → Vložiť 3D text (aj posledná položka zoznamu tvarov nástroja Brush) vytvorí brushe z textu. Používa Heron Block, vstavané polygónové písmo so zrazenými rohmi, proporcionálnymi šírkami a českou diakritikou; malé písmená majú tvar veľkých. Napíšte **Text**, nastavte **Výška** (výška veľkých písmen; diakritika siaha vyššie) a **Hĺbka**, sledujte živý náhľad a stlačte **Vložiť**.
 
 Ak operácia nemôže vytvoriť platnú geometriu, upravte rozmery, alebo zmenu vráťte a tvar zjednodušte.
+
+Náhľad textu vidno v 3D/2D. Pred vložením meňte text, rozmery a pozíciu; Zavrieť alebo Esc ho zruší. Prichytáva sa celý bounding box, nie jednotlivé vrcholy. Vnútorné styky používajú `skip`; písmená a čísla tvoria skupinu a jeden krok Späť.
 
 ## Pole
 Geometria → Pole skopíruje výber a kópie zobrazuje v mape, kým meníte hodnoty. Počty zahŕňajú originál a pole vytvorí najviac 1024 kópií.
@@ -183,6 +212,7 @@ Pre terén ako vo voxelových hrách rozdeľte na stĺpce **Štvorec** a v okne 
 **Voľne** nepotrebuje stĺpce, funguje na akýchkoľvek brushoch. Zdvihnúť pridáva hmotu v guli okolo ukazovateľa a Znížiť ju uberá, takže terén môže tvoriť previsy a jaskyne. Vyhladiť ho vyrovná a Zarovnať ho zrovná do roviny, kde ťah začal. Každý dab prestavá zasiahnuté brushe na mriežke so zaoblením a všetko mimo gule nechá, ako bolo, vrátane ostrých hrán. Výsledkom sú obyčajné brushe, takže na ne fungujú všetky ostatné nástroje, a **Zlúčiť stĺpce** potom zníži ich počet. Jemnejšia mriežka dáva hladší povrch a viac brushov.
 
 # Materiály a UV
+
 ## Načítanie a použitie materiálov
 Otvorte sekciu **Materiály** na karte Stena. **Načítať priečinok** pridá priečinok obrázkov a **Načítať .wad** balík textúr; oba sa objavia v **Kolekcie**, kde ich krížik odoberie. Písaním do **Filtrovať materiály** zúžite zoznam. Kliknutím zvolíte aktuálny materiál a **Použiť na výber** ho dá na všetky vybrané steny. **Vybrať** ponúka Vybrať brushe s ním a Vybrať steny s ním. **Nahradiť** zamení jeden materiál za iný v celej mape alebo len vo výbere.
 
@@ -196,6 +226,21 @@ Sekcia **UV** na karte Stena ukazuje materiál a obrys vybranej steny. Ovládani
 - Každé ťahanie je jeden krok späť a `Esc` prebiehajúce ťahanie zruší.
 
 Pod plátnom sú **Posun**, **Mierka**, **Uhol** a, ak ich hra používa, **Príznaky obsahu**, **Príznaky povrchu** a **Hodnota povrchu**. Tlačidlá sú **Obnoviť**, **Zarovnať podľa sveta**, **Prispôsobiť**, **Prevrátiť vodorovne**, **Prevrátiť zvisle** a dve otočenia o 90°. **Zarovnať** natočí materiál pozdĺž jednej z hrán steny (ďalším stlačením ďalšia hrana, so `Shift` predchádzajúca). Štyri tlačidlá zarovnania prisunú materiál k hrane. **Vyplniť U** a **Vyplniť V** zmenia mierku tak, aby stenu pokryl celý počet opakovaní; ďalším stlačením ďalší počet, s `Ctrl` sa zachová delenie trim sheetu.
+
+## Práca s UV
+Ukazovateľ držte nad UV plátnom. Pohybujte myšou alebo zadajte číslo; `2/` znamená 0,5. Potvrdená transformácia tvorí jeden krok Späť.
+
+- `G`: **Posunúť**; `R`: **Otočiť**; `S`: **Mierka**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Prichytávanie** **Vypnuté**.
+- `Enter` / LMB: **Použiť**; `Esc` / RMB: **Zrušiť**.
+- `2/`: 0.5.
+
+Prichytávanie používa mriežku, vrcholy alebo pixely. Pivot určuje otáčanie a mierku. Hustota je v pixeloch na jednotku mapy; použite ju na výber alebo prevezmite z aktívnej steny. Samostatné okno obsahuje materiály.
+
+- **Prichytávanie**: **Mriežka** / **Vrchol** / **Pixel**; **Uhol**.
+- **Pivot**: **Stred** / **Počiatok** / **Kurzor** / **Jednotlivé stredy**.
+- **Hustota texelov**: px/unit; **Použiť** / **Podľa aktívnej**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## Klávesy pre UV
 S vybranými stenami šípky posúvajú materiál, `[` a `]` ho otáčajú o 15°, `,` a `.` jeho mierku zmenšia na polovicu alebo zdvojnásobia, `Ctrl+F` a `Ctrl+Alt+F` ho prevrátia, `Shift+R` ho obnoví, `Alt+Shift+R` ho zarovná podľa osí sveta a `Ctrl+Shift+F` ho prispôsobí každej stene.
@@ -231,15 +276,27 @@ Pod náhľadom je lišta so značkou pre každý bod. Kliknutím na lištu prid�
 Na smere prechodu záleží: veďte ho pozdĺž sklonu strechy alebo zakriveného objektu, nie naprieč nesúvisiacimi stenami. Po zafarbení model skontrolujte z oboch strán.
 
 ## Materiál povrchu
-**Materiál povrchu** nastavuje **Drsnosť** (0 je lesklý, 100 matný), **Kovovosť** (0 pre drevo, kameň či plast, 100 pre kov) a **Emisia** (0 až 8; povrch žiari vlastnou farbou, vrátane prechodov, ale okolité objekty neosvetľuje). Zmeny sa na vybrané steny alebo brushe použijú naživo. **Použiť predvolený povrch** prepísanie odstráni. Všetky zmeny možno vrátiť.
+Drsnosť, kovovosť a emisia určujú povrch; lak, anizotropia UV a sheen pridávajú odlesky. Vypočítané difúzne sondy prenášajú emisiu na okolité povrchy. Podpora exportov sa líši.
 
-Efekty povrchu vidno v osvetlenom 3D pohľade a vo vykreslení kamerou. Ploché a drôtové zobrazenie odlesky zámerne vynecháva. Bloom môže okolo žiariacich povrchov pridať žiaru. Godot a glTF/GLB dostanú hodnoty materiálu a importér pre Unity prevedie drsnosť na hladkosť. Obmedzenia jednotlivých cieľov opisuje `docs/surface-materials.md`.
+**Drsnosť**; **Kovovosť**; **Emisia**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Farba lesku tkaniny**; **Drsnosť lesku tkaniny**.
+
+**Drsnosť**: 0–100; **Kovovosť**: 0–100; **Emisia**: 0–8. **Použiť predvolený povrch**.
 
 # Assety, vrstvy a skupiny
+
 ## Knižnica assetov
 Otvorte kartu **Assety**. Priečinok modelov `.map` pridáte tlačidlom **Pridať priečinok**; vstavaná knižnica je k dispozícii vždy. Písaním do **Filtrovať assety** vyhľadávate. Kliknutím model vyberiete, dvojklikom, klávesom `Enter` alebo tlačidlom **Vložiť** ho pridáte tam, kde bol naposledy ukazovateľ. Model môžete aj pretiahnuť do pohľadu. Brushe assetu sa vkladajú ako jedna skupina, takže sa model pohybuje ako celok.
 
 **Uložiť výber ako asset** zapíše vybrané brushe do knižnice ako `.map`. Assety v knižnici sú bežné upraviteľné brushe, nie importované siete.
+
+## Import OBJ a GLB
+Len desktop: importujte statický OBJ/GLB. Uložiť ako prenesie súbory modelu; priečinok presúvajte spolu s mapou. Animované modely ani priamy .gltf nie sú podporované; kolízia nevzniká automaticky.
+
+**Geometria** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Vrstvy
 Zoznam **Vrstvy** na karte Mapa organizuje veľké oblasti. Napíšte názov a kliknutím na **Pridať** vytvorte vrstvu, alebo klávesom `Enter` premenujte aktuálnu. Každú vrstvu možno skryť, zamknúť alebo vynechať z exportu. **Presunúť sem** presunie výber do aktuálnej vrstvy. Miestna ponuka v pohľadoch ponúka aj Presunúť do vrstvy, Nastaviť ako aktívnu vrstvu, Skryť vrstvy a Izolovať vrstvy.
@@ -256,13 +313,17 @@ Bežné definície entít sú vstavané a vždy k dispozícii: svetlá, štarty 
 ## Umiestňovanie entít
 V prehliadači **Entity** na karte Entita napíšte do **Filtrovať triedy** a zvoľte triedu. Bodovú triedu, napríklad svetlo, umiestnite tlačidlom **Umiestniť** alebo dvojklikom na triedu; `Insert` jednu umiestni do stredu výberu. Pri brushovej triede, napríklad dverách alebo spúšťači, vyberte brushe a kliknite na **Vytvoriť**. Triedy možno aj pretiahnuť do pohľadu.
 
+Vybrané brushe ponúkajú triedy ako `trigger_once`; pre bodové entity ako `info_player_start` výber zrušte. Vlastnosti patria nadradenej entite, ktorá sa upraví iba raz.
+
 ## Vlastnosti
 Zoznam vlastností upravuje vybranú entitu. Entity rovnakej triedy sa upravujú spoločne. **Pridať vlastnosť** pridá kľúč, ktorý definícia nemusí poznať; **Predvolené** vie vrátiť existujúce vlastnosti na predvolené hodnoty alebo doplniť chýbajúce. Vlastnosti, ktoré trieda definuje, ale entita ich nemá, sú zobrazené stlmene; zadaním hodnoty sa pridajú. Na prepojenie entít použite targetname a target.
 
 ## Čo dokáže export
 Direktívy pre Godot vytvoria natívne uzly, kolízne telesá a oblasti spúšťačov. Unity a Unreal podporujú natívne bežné svetlá a Unreal navyše vytvára aktérov PlayerStart. Ostatné údaje sa zachovajú, nakoľko to importér cieľa dovolí.
 
-Samotná entita dverí nepridá herné správanie. Pohyb, reakcie spúšťačov, ovládanie hráča a skripty projektu treba stále urobiť v engine. Defold exportuje vlastnosti entít a kolízne objekty; Flax umiestňuje modely a všeobecné entity. Kým na výsledku postavíte hrateľnosť, skontrolujte ho v engine.
+Samotná entita dverí nepridá herné správanie.
+
+Defold / Flax: Projektové väzby pripájajú prefaby, skripty, typované vlastnosti a fyziku.
 
 # Animácia
 Heron Brush dokáže zobraziť náhľad jednoduchého pohybu, upravovať animácie brushových entít kľúčovými snímkami a exportovať ich do viacerých enginov.
@@ -376,8 +437,24 @@ Okno živého prepojenia v Unity nechajte otvorené. Aktualizácie sa pozastavia
 
 Prepojenie zapisuje do samostatného vygenerovaného priečinka a finálny export ani game.project nemení. **Priebežne obnovovať spustenú hru** aktualizuje aj hru spustenú z Defoldu; pridanie objektov alebo zmena kolízií môže vyžadovať reštart úrovne. Neúspešné pripojenia sa automaticky opakujú.
 
+Doplnok je voliteľný. Controller vložte na začiatok hlavnej kolekcie s mierkou jedna; trvalé herné objekty ponechajte mimo generovanej mapy a nepridávajte aj náhľadovú kolekciu. Opakovaný export číta uloženú mapu, prepojenie aj neuložené zmeny. Pred exportom ho zastavte. Po aktualizácii doplnok preinštalujte a hru zostavte.
+
+1. **Export** → **Defold** → **Nainštalovať doplnok pre Defold**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Spustiť živé prepojenie** → **Priebežne obnovovať spustenú hru**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Exportujte do priečinka Content projektu a kliknite na **Nainštalovať doplnok pre Flax**. Nechajte Flax doplnok skompilovať, spustite prepojenie a v otvorenej scéne Flaxu zvoľte Tools → Heron Brush: attach live map. Vygenerovaný koreň si zachová umiestnenie a ostatné objekty zostanú nedotknuté. Scénu ukladajte sami. Aktualizácie sa v Play Mode pozastavia. Tools → Heron Brush: stop live map pozastaví príjem.
+
+Projektové väzby pripájajú prefaby, skripty, typované vlastnosti a fyziku. Rebuild nahradí level a zachová umiestnenie; Build vytvorí kópiu. Vlastné objekty nechajte mimo generovaného koreňa a scénu uložte sami.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Spoločné úpravy v živej relácii
 Spolupráca → Živá relácia otvorí okno na hostenie relácie alebo pripojenie k inému používateľovi Heron Brush. Takto ľudia zdieľajú úpravy mapy; je to niečo iné než živé prepojenie s enginom.
@@ -390,10 +467,18 @@ Vyplňte **Vaše meno**. Ak chcete hostiť, zvoľte **Hostiť reláciu**, klikni
 Zatvorením okna relácia beží ďalej; jej stav ukazuje indikátor v titulkovom pruhu. **Zastaviť reláciu** alebo **Opustiť reláciu** ju ukončí. Keď dvaja ľudia upravujú ten istý objekt, o konečnej verzii rozhodne poradie u hostiteľa, a aj vrátenie zmeny je zdieľaná úprava. Kde sa dá, pracujte na oddelených oblastiach a ukladajte si kontrolné body.
 
 # 3D zobrazenie a druhý monitor
+
 ## Režimy zobrazenia
 Sekcia **Zobraziť** na karte Mapa prepína, čo pohľady kreslia: Brushe, Bodové entity, Modely entít, Názvy tried entít, Obrysy skupín, Patche, Materiály, Zobraziť vynechané steny, Náhľad animácií, Drôtový model, Hrany a Obrysy brushových entít. Drôtový model kreslí hrany trojuholníkov vrátane uhlopriečok a hrán za povrchmi, bez materiálov. Je to dočasné ladiace zobrazenie a nemá vplyv na exporty ani vykreslenia.
 
 Osvetlenie, tiene, zatienenie okolím, odrazy, bloom a vyhladzovanie 3D pohľadu nájdete v Nastavenia → Renderer. Sú to nastavenia náhľadu; výsledné obrázky používajú vlastné nastavenia renderovacej kamery.
+
+## Zvýraznenie hrán, MatCap a dočasný rez
+Mení sa len pracovný pohľad. Zvýraznenie hrán má polomer v pixeloch a oddelenú silu vonkajších hrán a vnútorných rohov. MatCap sleduje kameru. Rez orezáva zobrazenie a výber, 2D zostáva úplné. Geometria, exporty ani rendery sa nemenia.
+
+- **Nastavenia** → **Renderer** → **Zvýraznenie hrán**: **Zvýrazniť hrany a rohy**; **Polomer** / **Vonkajšie hrany** / **Vnútorné rohy**.
+- **Zobraziť** → **MatCap**: **Vypnuté** / **Hlina** / **Chróm** / **Normály**.
+- **Zobraziť** → **Dočasný rez**; **Mapa** → **Dočasný rez**: X/Y/Z; **Poloha**; **Obrátiť rez**; **Vycentrovať rez na výber**.
 
 ## Samostatné 3D okno
 Zobraziť → 3D pohľad v samostatnom okne presunie 3D pohľad do vlastného okna, ktoré môžete dať na iný monitor. Zdieľa kameru, dokument aj nástroje a ploché pohľady zaberú miesto v hlavnom okne. Jeho ponuka obsahuje Materiály, Plné plochy a Drôtový model; podponuku Zobraziť s položkami Zobraziť vynechané steny, Náhľad animácií, Hrany, Obrysy skupín, Bodové entity, Modely entít a Obrysy brushových entít; Zaostriť na výber; Spredu, Zboku a Zhora, ktoré natočia kameru okolo výberu (alebo okolo bodu pred kamerou); Umiestniť kameru podľa 3D pohľadu; Celá obrazovka (`F11`); Vykresliť obrázok; a Vrátiť do hlavného okna. Zatvorením okna sa pohľad vráti späť.
@@ -401,7 +486,20 @@ Zobraziť → 3D pohľad v samostatnom okne presunie 3D pohľad do vlastného ok
 ## Procedurálna obloha
 Procedurálna obloha je v 3D pohľade predvolene zapnutá a možno ju vypnúť v Nastavenia → Renderer → Svetlo. Renderovacie kamery majú vlastný prepínač **Procedurálna obloha** uložený s mapou. Farby oblohy, horizontu a zeme pochádzajú z nastavení prostredia a slnko sleduje osvetlenie scény. Obloha nemá geometriu a neexportuje sa.
 
-# Renderovacie kamery a obrázky PNG
+## HDR prostredie a lokálne svetelné sondy
+Prostredie osvetľuje pohľad aj render. Rotácia a intenzita ovplyvňujú svetlo, pozadie je samostatné. Uložte mapu a ponechajte súbor HDR/EXR dostupný.
+
+**Vykresliť obrázok** → **Osvetlenie** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Sondu vložte do miestnosti, prispôsobte objem bez susedných miestností a vypočítajte svetlo. Pred renderom počkajte na dokončenie; nastavenia sa ukladajú.
+
+**Vykresliť obrázok** → **Osvetlenie** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# Renderovacie kamery, obrázky a animácie
 Súbor → Vykresliť obrázok otvorí okno vykresľovania: vľavo kamera a jej nastavenia, vpravo živý náhľad, ktorý sa prekreslí pri každej zmene. Kamery sa ukladajú do `.map` vo vrstve Render cameras, ktorá slúži len editoru a do exportov pre enginy sa nedostane.
 
 ## Umiestnenie kamery
@@ -415,8 +513,20 @@ Nastavte záber v 3D pohľade a stlačte `Ctrl+Alt+0` (alebo `Ctrl+Alt+Num0`), p
 
 **Uložiť kameru a nastavenia** zapíše formulár do mapy; aby zostal na disku, uložte mapu.
 
+Nastavte vzorkovanie, vyváženie bielej, farby a tone mapping. Efekty objektívu pridajú vinetáciu, zrno a chromatickú aberáciu. Uložte kameru aj mapu.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Efekty objektívu**: **Vinetácia**; **Mäkkosť vinetácie**; **Filmové zrno**; **Veľkosť zrna**; **Chromatická aberácia**.
+
 ## Vykresľovanie
-**Vykresliť PNG** sa opýta, kam uložiť, a spustí postupné vykresľovanie, ktoré sa v náhľade dopĺňa vzorka po vzorke. Viac vzoriek vyzerá lepšie, ale trvá dlhšie. **Zrušiť vykresľovanie** skončí bez zápisu súboru. Vykresľovanie používa rastrový postup editora, nie sledovanie lúčov. PNG má nepriehľadné pozadie a animácie sa nevykresľujú. Veľmi veľké obrázky môžu editor na chvíľu pozastaviť.
+PNG tvorí statický obrázok. GIF prehrá automatické animácie od nuly; objekty čakajúce na trigger stoja. Každá snímka je úplný render; GIF má 256 farieb. EXR zachová lineárne HDR s wgpu.
+
+**Vykresliť PNG** / **Vykresliť GIF** / **Render EXR**; **Zrušiť vykresľovanie**.
+
+**Animácia**: **Dĺžka (sekundy)** / **Snímky za sekundu** / **Dĺžka podľa animácie**.
 
 # Nastavenia
 Súbor → Nastavenia (`Ctrl+,`) otvorí nastavenia. Zmeny platia okamžite a ukladajú sa. Bočný panel obsahuje Prehľad, Hry, Zobraziť, Farby, Myš, Klávesnica a Renderer. Pole na hľadanie navrchu nájde nastavenie podľa názvu alebo popisu na ktorejkoľvek stránke. Každé zmenené nastavenie má vlastné tlačidlo na obnovenie predvolenej hodnoty a **Obnoviť predvolené** obnoví celú aktuálnu stránku.
@@ -430,10 +540,23 @@ Súbor → Nastavenia (`Ctrl+,`) otvorí nastavenia. Zmeny platia okamžite a uk
 - **Klávesnica**: klávesové skratky, Heron Brush alebo Blender.
 - **Renderer**: realistické tieňovanie, obrys výberu, svetlo, tiene, zatienenie okolím, odrazy, bloom a povrchy.
 
+**Nastavenia** → **Klávesnica** → **Custom shortcuts**
+
+Kliknite na skratku a stlačte novú klávesu. Vymazať ju vypne, reset obnoví predvoľbu. Konflikty sa zobrazia, zmeny platia hneď.
+
+**Pomocník** → **Application updates**
+
+Vydania kontrolujte ručne alebo pri štarte. Stiahnutie a inštalácia vyžadujú kliknutie. Uložte prácu a reštartujte; spôsob závisí od platformy a balíčka.
+
+**Súbor** → **Build and run**
+
+Profily spúšťajú export, kopírovanie a programy postupne. Relatívne cesty vychádzajú z pracovného priečinka; jeden argument na riadok bez shellových úvodzoviek. Chyba profil zastaví; zavretie dialógu úlohu nezastaví. `.heron-brush/build.json`.
+
 ## Jazyk
 **Jazyk** ponúka Podľa systému a všetky preložené jazyky. Rozhranie sa zmení okamžite. Príručka sa otvorí v jazyku rozhrania, ak pre neho existuje preklad, inak v angličtine.
 
 # Pluginy a MCP
+
 ## Pluginy
 Pluginy rozširujú editor o skripty v jazyku Rhai. Súbor → Pluginy otvorí okno Pluginy. **Nainštalovať plugin** nainštaluje súbor `.rhai` a **Nainštalovať priečinok pluginu** priečinok, ktorý obsahuje `main.rhai`; voliteľné metadáta `plugin.toml` opisujú plugin a jeho nastavenia. Pluginy sú rozdelené na **Aktívne pluginy** a **Neaktívne pluginy** a **Zapnúť plugin** plugin zapne alebo vypne; voľba prežije reštart. **Znova načítať pluginy** znova prečíta skripty z disku a vynuluje hodnoty v ich paneloch.
 
@@ -441,6 +564,10 @@ Aktívne pluginy sa zobrazujú aj v sekcii **Pluginy** na karte Mapa s nastaveni
 
 ## MCP
 Spolupráca → Sprístupniť agentovi (MCP) umožní AI agentovi alebo inému nástroju ovládať otvorený editor cez Model Context Protocol. Okno ukazuje miestnu adresu s tlačidlom **Kopírovať** a **Zastaviť server** ho ukončí; kým beží, titulkový pruh ukazuje **MCP aktívne**. Voľba príkazového riadka `--mcp` spustí rovnaké rozhranie bez okna. Klienti môžu zistiť dostupné nástroje pre geometriu, assety, vlastnosti, animácie, export a relácie. MCP a pluginy editora sú dve rôzne rozhrania.
+
+Agentovi skopírujte celé pripojenie vrátane tokenu za `#`. Dáva prístup k úpravám: držte ho súkromný. Server počúva iba lokálne; stdin/stdout je samostatný režim.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Príkazový riadok
 Program sa volá `heron-brush`. Bez volieb otvorí uvítaciu obrazovku.
@@ -456,7 +583,10 @@ Program sa volá `heron-brush`. Bez volieb otvorí uvítaciu obrazovku.
 - `--render-preview <in.map> <out.png> [size]`: zapíše náhľad mapy ako PNG, predvolene 512 pixelov.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]`: spustí skript pluginu nad mapou so všetkým vybraným a zapíše výsledok (predvolene späť do vstupu). `key=value` odpovedá na nastavenia pluginu.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Riešenie problémov
+
 ## Keď niečo nevyzerá dobre
 - Chýba materiál: skontrolujte priečinok alebo balík materiálov a cesty projektu v exporte.
 - Nesprávna veľkosť modelu: porovnajte so 64-jednotkovou značkou hráča a mierkou exportu.

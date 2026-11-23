@@ -19,6 +19,10 @@ Mientras un mapa guardado tenga cambios sin guardar, cada diez minutos se escrib
 
 Si abres un mapa mientras Heron Brush ya está en ejecución, se entrega a la ventana abierta, que pasa al primer plano. Usa `--new-instance` en la línea de comandos cuando quieras una ventana independiente (consulta Línea de comandos).
 
+La recuperación protege mapas sin nombre. Escribe copias tras una pausa y las elimina al guardar o descartar. Tras un cierre inesperado, restaure y guarde la copia ofrecida. No copia archivos de modelos.
+
+**Preferencias** → **Resumen** → **Edición** → **Guardar copias de recuperación ante fallos**; **Intervalo de la copia de recuperación (s)**: 30 s; `recovery/`.
+
 # La interfaz
 La ventana principal tiene una barra de título con los menús, una barra de herramientas debajo, las vistas del mapa, el inspector a la derecha y una barra de estado en la parte inferior.
 
@@ -44,6 +48,10 @@ Hay cuatro vistas: la vista 3D y tres vistas planas, Superior (XY), Frontal (XZ)
 
 Haz clic derecho sin arrastrar en cualquier vista para abrir un menú contextual con opciones para la selección y para lo que hay bajo el puntero. Ofrece agrupar, capas, grupos enlazados, crear entidades, mover brushes a una entidad o sacarlos de ella, copiar el nombre de un material y mostrarlo en el explorador de materiales.
 
+**Editar** → **Seleccionar bucle**
+
+Seleccionar bucle sigue brushes superpuestos y uniones de esquinas, incluidas habitaciones y uniones en T. Los contactos de arista y el suelo no conectan todas las paredes.
+
 ## El inspector
 El inspector de la derecha tiene cuatro pestañas. Arrastra su borde izquierdo para cambiar su anchura.
 
@@ -54,6 +62,8 @@ El inspector de la derecha tiene cuatro pestañas. Arrastra su borde izquierdo p
 
 `Ctrl+5` oculta o muestra el inspector y `Ctrl+Alt+T` oculta o muestra la barra de herramientas, lo que deja más espacio a las vistas.
 
+**Mapa** → **Problemas**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## La barra de estado y el panel de salida
 La barra de estado de la parte inferior muestra el último mensaje del editor. Los errores aparecen en rojo. Haz clic en la barra, o pulsa `Ctrl+4`, para abrir el panel de salida con el historial completo de mensajes. La mayoría de los comandos informan aquí de lo que han hecho, por ejemplo cuántos brushes se han cortado.
 
@@ -61,6 +71,7 @@ La barra de estado de la parte inferior muestra el último mensaje del editor. L
 Los diálogos como Preferencias, Exportar y Renderizar imagen se abren en ventanas propias. Preferencias → Vista → Esquema de colores permite elegir Seguir al sistema, Claro u Oscuro. **Opacidad de los paneles (%)** en la página Resumen hace que los paneles sean translúcidos sobre las vistas. La ventana dibuja sus propios botones con el estilo de tu sistema: nativo en macOS, estilo Windows 11 en Windows y estilo GNOME en Linux.
 
 # Navegación y teclado
+
 ## Moverse en la vista 3D
 Mantén pulsado el botón derecho del ratón y arrastra para mirar alrededor. Arrastra con el botón central para desplazar la vista. La rueda avanza y retrocede. `W`, `A`, `S` y `D` vuelan hacia delante, a la izquierda, hacia atrás y a la derecha, `Q` sube y `X` baja; mantén `Shift` para dar pasos más largos. Con **Alt + arrastrar con el botón central mueve la cámara** activado en Preferencias → Ratón, Alt con el botón central se mueve en la dirección de la vista. Las velocidades, las inversiones y el campo de visión están en Preferencias → Ratón.
 
@@ -72,8 +83,12 @@ Arrastra con el botón central para desplazar la vista y usa la rueda para hacer
 ## Cuadrícula y ajuste
 `+` y `-` cambian el tamaño de la cuadrícula, y las teclas numéricas de `1` a `9` eligen un tamaño directamente, de 1 a 256 unidades. `0` o `#` muestran u ocultan la cuadrícula, y `Alt+0` activa o desactiva el ajuste. `S` ajusta los vértices de los brushes seleccionados a la cuadrícula actual, `Ctrl+Shift+V` los ajusta a unidades enteras y `Ctrl+Alt+Shift+V` a la cuadrícula.
 
+La rejilla sigue el tamaño actual en 2D y superficies 3D. Las líneas finas desaparecen con la distancia; la opacidad se ajusta. Funciona con MatCap y no aparece en los renders.
+
+**Preferencias** → **Vista** → **Cuadrícula** → **Opacidad de la cuadrícula en las caras**
+
 ## Atajos habituales
-- `F3` o `Ctrl+Shift+P`: busca cualquier orden de los menús por su nombre y la ejecuta con `Enter`. `F10` abre los menús y las flechas se mueven por ellos.
+- `F3` / `Ctrl+Shift+P`: Busque herramientas y comandos por parte del nombre y confirme el resultado elegido. `Enter`: **Ejecutar**. `F10`: **Archivo**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: guardar el mapa. `Ctrl+Shift+S`: guardar como.
 - `Ctrl+Z`: deshacer. `Ctrl+Shift+Z` o `Ctrl+Y`: rehacer.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: copiar, cortar y pegar. Pegar coloca los objetos en el puntero; `Ctrl+Alt+V` conserva sus coordenadas originales. Con caras seleccionadas, copiar toma su material y sus ajustes de UV.
@@ -101,6 +116,9 @@ Arrastra con el botón central para desplazar la vista y usa la rueda para hacer
 ## El mapa de teclas de Blender
 Preferencias → Teclado → Mapa de teclas ofrece Heron Brush (el predeterminado, usado en todo este manual) y Blender. Con Blender: `G` selecciona y mueve, `R` rota, `S` escala, `E` hace un barrido, `1`, `2` y `3` eligen las herramientas de vértices, aristas y caras, `K` corta, `B` selecciona, `A` selecciona todo y `Alt+A` anula la selección, `X` elimina, `Shift+D` duplica, `H` oculta y `Alt+H` lo muestra todo, y `Ctrl+Shift+Z` rehace. Todo lo demás es igual en ambos.
 
+## Controles táctiles y versión experimental para iPad
+La versión nativa para iPad es experimental y para simulador. Tocar selecciona, mantener abre el menú; un dedo orbita, dos desplazan y pellizcar acerca. La barra ofrece modificadores y teclado virtual. No permite ejecutar procesos de escritorio.
+
 # Brushes y herramientas de modelado
 Los brushes son sólidos convexos definidos por planos. Construye los objetos complejos con varios brushes sencillos en lugar de intentar que un solo brush sea cóncavo. Mantén bajo el número de brushes donde baste con una forma sencilla.
 
@@ -111,6 +129,13 @@ Elige la herramienta Brush (`B`) y arrastra en una vista. La barra de herramient
 Haz clic en un brush para seleccionarlo y `Ctrl`-clic para añadirlo a la selección o quitarlo de ella. Sin nada seleccionado, un arrastre dibuja un brush nuevo, como con la herramienta Brush; con una selección, un clic en un espacio vacío la anula. Arrastrar con `Ctrl` desde un espacio vacío dibuja un rectángulo de selección. En la vista 3D, `Shift`-clic selecciona una sola cara y `Ctrl+Shift`-clic añade más caras. Arrastrar con `Ctrl` desde un objeto no seleccionado añade todo lo que recorre el puntero, y arrastrar con `Ctrl+Shift` añade caras del mismo modo. Arrastrar un brush seleccionado lo mueve, y arrastrar con `Ctrl` mueve una copia.
 
 En la vista 3D, `Shift`-arrastra una cara de un brush seleccionado para extruirla. `Alt`-clic en otra cara copia en ella el material y la alineación de la cara seleccionada; `Alt+Ctrl` copia solo el material y `Alt+Shift` copia la rotación.
+
+## Seleccionar caras similares
+`Shift` + LMB: **Cara**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Editar** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
 
 ## Herramientas de modelado
 - **Seleccionar** (`Esc`): seleccionar y mover.
@@ -131,6 +156,8 @@ En la vista 3D, `Shift`-arrastra una cara de un brush seleccionado para extruirl
 - `Ctrl+Shift+K`: ahuecar la selección, con paredes de un paso de cuadrícula de grosor.
 - `Ctrl+L`: intersecar la selección.
 
+Unir esquina acepta habitaciones completas, uniones T, cruces, distintas alturas e ingletes oblicuos. El redondeo exige geometría L compatible. Los contactos ocultos usan `skip`; las texturas en bucle conservan una costura. Se rechazan solapamientos inválidos.
+
 ## Barrido, redondeo, patch y bisel
 **Barrido** crea geometría a lo largo de una trayectoria a partir de las caras seleccionadas. Selecciona las caras (en la herramienta Barrido, con `Alt`-clic), ajusta **Recorrido**, **Giro** (eje y ángulo), **Escala**, **Pasos** y **Trayectoria** (alineación Entero o Libre; Arco, Recta o Curva en S) en la sección Barrido de la pestaña Cara, y pulsa **Barrido**. La línea bajo los controles indica cuántos brushes se crearán.
 
@@ -144,6 +171,8 @@ La sección **Redondeo** redondea las aristas elegidas con **Radio**, **Caras** 
 Geometría → Insertar texto 3D (también la última entrada de la lista de formas de la herramienta Brush) crea brushes a partir de texto. Usa Heron Block, una fuente poligonal integrada con esquinas recortadas, anchos proporcionales y acentos checos; las minúsculas usan las formas de las mayúsculas. Escribe el **Texto**, ajusta **Altura** (la altura de las mayúsculas; los acentos sobresalen por encima) y **Profundidad**, observa la vista previa en directo y pulsa **Insertar**.
 
 Si una operación no puede producir geometría válida, ajusta sus dimensiones, o deshazla y simplifica la forma.
+
+La vista previa del texto aparece en 3D y 2D. Cambie texto, dimensiones y posición antes de insertar; Cerrar o Esc la cancela. El ajuste adapta la caja envolvente, no cada vértice. Los contactos internos usan `skip`; letras y números forman un grupo y un paso de deshacer.
 
 ## Matrices
 Geometría → Matriz copia la selección y muestra las copias en el mapa mientras cambias los valores. Las cantidades incluyen el original y una matriz crea como máximo 1024 copias.
@@ -183,6 +212,7 @@ Para un terreno como el de los juegos de vóxeles, divide en columnas **Cuadrado
 **Libre** no necesita columnas: funciona con cualquier brush. Subir añade terreno en una bola alrededor del puntero y Bajar lo quita, así que el suelo puede formar salientes y cuevas. Suavizar lo iguala y Aplanar lo lleva al nivel donde empezó el trazo. Cada toque reconstruye en la cuadrícula los brushes que alcanza, redondeados, y deja todo lo que queda fuera de su bola como estaba, aristas vivas incluidas. El resultado son brushes normales, así que cualquier otra herramienta funciona con ellos, y **Unir columnas** reduce su número después. Una cuadrícula más fina da una superficie más suave y más brushes.
 
 # Materiales y UV
+
 ## Cargar y aplicar materiales
 Abre la sección **Materiales** de la pestaña Cara. **Cargar carpeta** añade una carpeta de imágenes y **Cargar .wad** añade un paquete de texturas; ambos aparecen en **Colecciones**, donde la cruz quita uno. Escribe en **Filtrar materiales** para acotar la lista. Haz clic en un material para que sea el actual y, después, **Aplicar a la selección** lo pone en todas las caras seleccionadas. **Seleccionar** ofrece Seleccionar los brushes que lo usan y Seleccionar las caras que lo usan. **Reemplazar** cambia un material por otro en todo el mapa o solo en la selección.
 
@@ -196,6 +226,21 @@ La sección **UV** de la pestaña Cara muestra el material y el contorno de la c
 - Cada arrastre es un paso de deshacer, y `Esc` cancela un arrastre en curso.
 
 Bajo el lienzo están **Desplazamiento**, **Escala**, **Ángulo** y, cuando el juego los usa, **Indicadores de contenido**, **Indicadores de superficie** y **Valor de superficie**. Los botones son **Restablecer**, **Restablecer según el mundo**, **Encajar**, **Voltear H**, **Voltear V** y los dos giros de 90°. **Alinear** gira el material a lo largo de una de las aristas de la cara (pulsa de nuevo para la arista siguiente, con `Shift` para la anterior). Los cuatro botones de justificación empujan el material contra un borde. **Ajustar U** y **Ajustar V** escalan para que un número entero de copias cubra la cara; pulsa de nuevo para el siguiente número, y mantén `Ctrl` para conservar la subdivisión de una trim sheet.
+
+## Flujo de trabajo UV
+Sitúe el puntero sobre el lienzo UV. Mueva el ratón o escriba un número; `2/` equivale a 0,5. Cada transformación confirmada ocupa un paso de deshacer.
+
+- `G`: **Trasladar**; `R`: **Rotar**; `S`: **Escala**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Ajuste** **Desactivado**.
+- `Enter` / LMB: **Aplicar**; `Esc` / RMB: **Cancelar**.
+- `2/`: 0.5.
+
+El ajuste usa rejilla, vértices o píxeles. El pivote determina rotación y escala. La densidad se mide en píxeles por unidad del mapa; aplíquela a las caras o iguale la cara activa. La ventana separada incluye el explorador de materiales.
+
+- **Ajuste**: **Cuadrícula** / **Vértice** / **Píxel**; **Ángulo**.
+- **Pivote**: **Centro** / **Origen** / **Cursor** / **Centros individuales**.
+- **Densidad de téxeles**: px/unit; **Aplicar** / **Igualar activa**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## Teclas de UV
 Con caras seleccionadas, las flechas mueven el material, `[` y `]` lo giran 15°, `,` y `.` reducen a la mitad o duplican su escala, `Ctrl+F` y `Ctrl+Alt+F` lo voltean, `Shift+R` lo restablece, `Alt+Shift+R` lo restablece según los ejes del mundo y `Ctrl+Shift+F` lo ajusta a cada cara.
@@ -231,15 +276,27 @@ Bajo la vista previa hay un riel con un marcador para cada punto. Haz clic en el
 La dirección de un degradado importa: oriéntalo a lo largo de la pendiente de un tejado o de un objeto curvo, no a través de caras que no tienen relación. Después de pintar, revisa el modelo por ambos lados.
 
 ## Material de superficie
-**Material de superficie** ajusta **Rugosidad** (0 es brillante, 100 es mate), **Metalicidad** (0 para madera, piedra o plástico, 100 para metal) y **Emisión** (de 0 a 8; la superficie brilla con su propio color, degradados incluidos, pero no ilumina los objetos cercanos). Los cambios se aplican en directo a las caras o brushes seleccionados. **Usar superficie predeterminada** quita el ajuste propio. Todos los cambios se pueden deshacer.
+Rugosidad, metal y emisión definen la superficie. La capa transparente, la anisotropía según los UV y sheen añaden reflejos. Las sondas difusas calculadas transmiten la emisión a superficies cercanas. El soporte depende del destino.
 
-Los efectos de superficie se ven en la vista 3D iluminada y en los renders de cámara. Las visualizaciones plana y de malla de alambre omiten los brillos a propósito. El bloom puede añadir un resplandor alrededor de las superficies emisivas. Godot y glTF/GLB reciben los valores del material, y el importador de Unity convierte la rugosidad en suavidad (smoothness). Consulta `docs/surface-materials.md` para conocer los límites de cada destino.
+**Rugosidad**; **Metalicidad**; **Emisión**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Color del brillo textil**; **Rugosidad del brillo textil**.
+
+**Rugosidad**: 0–100; **Metalicidad**: 0–100; **Emisión**: 0–8. **Usar superficie predeterminada**.
 
 # Assets, capas y grupos
+
 ## La biblioteca de assets
 Abre la pestaña **Assets**. Añade una carpeta de modelos `.map` con **Añadir carpeta**; la biblioteca integrada siempre está disponible. Escribe en **Filtrar assets** para buscar. Haz clic en un modelo para seleccionarlo y, después, haz doble clic en él, pulsa `Enter` o haz clic en **Insertar** para añadirlo donde estuvo el puntero por última vez. También puedes arrastrar un modelo a una vista. Los brushes de un asset se insertan como un solo grupo para que el modelo se mueva como un todo.
 
 **Guardar la selección como asset** escribe los brushes seleccionados en la biblioteca como un `.map`. Los assets de la biblioteca son brushes normales y editables, no mallas importadas.
+
+## Importar OBJ y GLB
+Solo escritorio: importe o arrastre un OBJ/GLB estático. Guardar como lleva los archivos del modelo; mueva su carpeta junto al mapa. No se admiten modelos animados ni importación directa .gltf; no se crea colisión por defecto.
+
+**Geometría** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Capas
 La lista **Capas** de la pestaña Mapa organiza las zonas grandes. Escribe un nombre y haz clic en **Añadir** para crear una capa, o pulsa `Enter` para renombrar la actual. Cada capa se puede ocultar, bloquear o excluir de las exportaciones. **Mover aquí** mueve la selección a la capa actual. El menú contextual de las vistas también ofrece Mover a la capa, Hacer capa activa, Ocultar capas y Aislar capas.
@@ -256,13 +313,17 @@ Las definiciones de entidades más comunes vienen integradas y están siempre di
 ## Colocar entidades
 En el explorador **Entidades** de la pestaña Entidad, escribe en **Filtrar clases** y elige una clase. Para una clase puntual, como una luz, haz clic en **Colocar** o haz doble clic en la clase; `Insert` coloca una en el centro de la selección. Para una clase de brush, como una puerta o un activador, selecciona los brushes y haz clic en **Generar**. Las clases también se pueden arrastrar a una vista.
 
+Con brushes seleccionados aparecen clases como `trigger_once`. Quite la selección para buscar entidades puntuales como `info_player_start`. Las propiedades pertenecen a la entidad propietaria; varios brushes de la misma entidad la editan una sola vez.
+
 ## Propiedades
 La lista de propiedades edita la entidad seleccionada. Las entidades de la misma clase se editan juntas. **Añadir propiedad** añade una clave que la definición puede no conocer; **Valores predeterminados** puede devolver las propiedades existentes a sus valores predeterminados o añadir las que faltan. Las propiedades que la clase define pero que la entidad no tiene se muestran atenuadas; al escribir un valor se añaden. Usa targetname y target para enlazar entidades.
 
 ## Qué puede hacer una exportación
 Las directivas de Godot crean nodos nativos, cuerpos de colisión y áreas de activación. Unity y Unreal admiten de forma nativa las luces habituales, y Unreal además crea actores PlayerStart. El resto de los datos se conserva en la medida en que lo permite el importador del destino.
 
-Una entidad de puerta por sí sola no añade comportamiento de juego. El movimiento, las respuestas a los activadores, los controladores del jugador y los scripts del proyecto siguen necesitando trabajo en el motor. Defold exporta las propiedades de las entidades y los objetos de colisión; Flax coloca modelos y entidades genéricas. Comprueba el resultado en tu motor antes de construir la jugabilidad sobre él.
+Una entidad de puerta por sí sola no añade comportamiento de juego.
+
+Defold / Flax: Los enlaces añaden prefabs, scripts, propiedades tipadas y física.
 
 # Animación
 Heron Brush puede previsualizar movimientos sencillos y editar animaciones por fotogramas clave de entidades de brush, y luego exportarlas a varios motores.
@@ -376,8 +437,24 @@ Mantén abierta la ventana en vivo de Unity. Las actualizaciones se pausan en Pl
 
 La conexión escribe en una carpeta generada aparte y no toca la exportación final ni game.project. **Recargar el juego en ejecución** también actualiza un juego iniciado desde Defold; añadir objetos o cambiar la colisión puede requerir reiniciar el nivel. Los fallos de conexión se reintentan automáticamente.
 
+El complemento es opcional. Sitúe el controlador en el origen de la colección principal, con escala uno, y mantenga los objetos persistentes fuera del mapa generado. No añada también la colección de vista previa. Reexportar lee el mapa guardado; el enlace incluye cambios sin guardar. Deténgalo antes de reexportar. Tras actualizar, reinstale el complemento y reconstruya el juego.
+
+1. **Exportar** → **Defold** → **Instalar complemento de Defold**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Iniciar conexión en vivo** → **Recargar el juego en ejecución**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Exporta a la carpeta Content del proyecto y haz clic en **Instalar complemento de Flax**. Deja que Flax lo compile, inicia la conexión y, después, elige Tools → Heron Brush: attach live map en la escena de Flax abierta. La raíz generada conserva su colocación y los demás objetos no se tocan. Guarda tú mismo la escena. Las actualizaciones se pausan en Play Mode. Tools → Heron Brush: stop live map pausa la recepción.
+
+Los enlaces añaden prefabs, scripts, propiedades tipadas y física. Mantenga sus objetos fuera de la raíz generada. Rebuild sustituye el nivel gestionado conservando su posición; Build crea otra copia. Guarde la escena del motor usted mismo.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Sesiones colaborativas en vivo
 Colaboración → Sesión en vivo abre una ventana para alojar a otro usuario de Heron Brush o unirte a él. Así se comparte la edición del mapa entre personas; es algo distinto de una conexión en vivo con un motor.
@@ -390,10 +467,18 @@ La versión estándar funciona en la red local, y **Puerto de red local** fija e
 Al cerrar la ventana, la sesión sigue en marcha; el indicador de la barra de título muestra su estado. **Detener sesión** o **Salir de la sesión** la terminan. Cuando dos personas editan el mismo objeto, el orden del anfitrión decide la versión final, y deshacer también es una edición compartida. Trabajad en zonas separadas siempre que podáis y guardad puntos de control.
 
 # Visualización 3D y un segundo monitor
+
 ## Modos de visualización
 La sección **Vista** de la pestaña Mapa cambia lo que dibujan las vistas: Brushes, Entidades puntuales, Modelos de entidades, Nombres de clase de entidades, Contornos de grupos, Patches, Materiales, Mostrar caras omitidas, Previsualizar animaciones, Malla de alambre, Aristas y Contornos de entidades de pincel. Malla de alambre dibuja las aristas de los triángulos, incluidas las diagonales y las aristas situadas detrás de las superficies, sin materiales. Es una vista temporal de depuración y no afecta a las exportaciones ni a los renders.
 
 La iluminación, las sombras, la oclusión ambiental, los reflejos, el bloom y el suavizado de la vista 3D están en Preferencias → Renderizador. Son ajustes de previsualización; las imágenes finales usan los ajustes propios de la cámara de render.
+
+## Cavity, MatCap y vista de sección
+Solo cambia la vista de trabajo, no la geometría, exportaciones ni renders. Cavity resalta bordes y rincones, con radio en píxeles y fuerzas separadas. MatCap sigue la cámara. La sección recorta visualización y selección; la vista 2D permanece completa.
+
+- **Preferencias** → **Renderizador** → **Cavidad**: **Resaltar aristas y esquinas**; **Radio** / **Relieves** / **Hendiduras**.
+- **Vista** → **MatCap**: **Desactivado** / **Arcilla** / **Cromo** / **Normales**.
+- **Vista** → **Vista de corte**; **Mapa** → **Vista de corte**: X/Y/Z; **Posición**; **Invertir corte**; **Centrar corte en la selección**.
 
 ## Una ventana 3D independiente
 Vista → Vista 3D en ventana independiente pasa la vista 3D a una ventana propia, que puedes colocar en otro monitor. Comparte la cámara, el documento y las herramientas, y las vistas planas ocupan el espacio en la ventana principal. Su menú ofrece Materiales, Vista sólida y Malla de alambre; un submenú Vista con Mostrar caras omitidas, Previsualizar animaciones, Aristas, Contornos de grupos, Entidades puntuales, Modelos de entidades y Contornos de entidades de pincel; Enfocar selección; Frontal, Lateral y Superior, que giran la cámara alrededor de la selección (o de un punto delante de la cámara); Colocar cámara desde vista 3D; Pantalla completa (`F11`); Renderizar imagen; y Volver a la ventana principal. Al cerrar la ventana, la vista vuelve a acoplarse.
@@ -401,7 +486,20 @@ Vista → Vista 3D en ventana independiente pasa la vista 3D a una ventana propi
 ## Cielo procedural
 El cielo procedural está activado por defecto en la vista 3D y se puede desactivar en Preferencias → Renderizador → Luz. Las cámaras de render tienen su propio interruptor **Cielo procedural**, que se guarda con el mapa. Los colores del cielo, del horizonte y del suelo proceden de los ajustes de entorno, y el sol sigue la iluminación de la escena. El cielo no tiene geometría y no se exporta.
 
-# Cámaras de render e imágenes PNG
+## Entorno HDR y sondas locales
+El entorno ilumina la vista y las imágenes renderizadas. Rotación e intensidad controlan la luz; el fondo se activa por separado. Guarde el mapa y conserve el archivo HDR/EXR.
+
+**Renderizar imagen** → **Iluminación** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Coloque una sonda dentro de la habitación, ajuste su volumen y calcule la luz. Evite abarcar habitaciones vecinas. Espere al cálculo antes de renderizar; la configuración se guarda con el mapa.
+
+**Renderizar imagen** → **Iluminación** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# Cámaras de renderizado, imágenes y animación
 Archivo → Renderizar imagen abre la ventana de render: la cámara y sus ajustes a la izquierda y, a la derecha, una vista previa en directo que se vuelve a dibujar a medida que los cambias. Las cámaras se guardan en el `.map`, en una capa Render cameras exclusiva del editor que queda fuera de las exportaciones a motores.
 
 ## Colocar la cámara
@@ -415,8 +513,20 @@ Encuadra la toma en la vista 3D y pulsa `Ctrl+Alt+0` (o `Ctrl+Alt+Num0`), o haz 
 
 **Guardar cámara y ajustes** guarda el formulario en el mapa; guarda el mapa para conservarlo en el disco.
 
+La calidad de muestreo, balance de blancos, tinte, contraste, saturación y tone mapping controlan la imagen. Los efectos de lente añaden viñeta, grano y aberración cromática. Guarde cámara y mapa.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Efectos de lente**: **Viñeta**; **Suavidad de la viñeta**; **Grano de película**; **Tamaño del grano**; **Aberración cromática**.
+
 ## Renderizar
-**Renderizar PNG** pregunta dónde guardar e inicia un render progresivo, que se va completando muestra a muestra en la vista previa. Más muestras se ven mejor, pero tardan más. **Cancelar renderizado** se detiene sin escribir ningún archivo. El renderizador usa el pipeline de rasterización del editor, no path tracing. El PNG tiene un fondo opaco y las animaciones no se renderizan. Las imágenes muy grandes pueden detener el editor brevemente.
+PNG produce imágenes fijas. GIF reproduce desde cero las animaciones automáticas; los objetos con disparador permanecen quietos. Ajuste duración y frecuencia en Animación. Cada fotograma es un render completo; GIF usa 256 colores. EXR conserva HDR lineal con wgpu.
+
+**Renderizar PNG** / **Renderizar GIF** / **Render EXR**; **Cancelar renderizado**.
+
+**Animación**: **Duración (segundos)** / **Fotogramas por segundo** / **Duración de la animación**.
 
 # Preferencias
 Archivo → Preferencias (`Ctrl+,`) abre los ajustes. Los cambios se aplican de inmediato y se guardan. La barra lateral enumera Resumen, Juegos, Vista, Colores, Ratón, Teclado y Renderizador. El campo de búsqueda de la parte superior encuentra un ajuste por su nombre o su descripción en cualquier página. Cada ajuste modificado tiene su propio botón para restaurar su valor predeterminado, y **Restaurar los valores predeterminados** restablece la página actual.
@@ -430,10 +540,23 @@ Archivo → Preferencias (`Ctrl+,`) abre los ajustes. Los cambios se aplican de 
 - **Teclado**: el mapa de teclas, Heron Brush o Blender.
 - **Renderizador**: sombreado realista, contorno de la selección, luz, sombras, oclusión ambiental, reflejos, bloom y superficies.
 
+**Preferencias** → **Teclado** → **Custom shortcuts**
+
+Pulse un atajo y su nueva tecla. Borrar lo desactiva, Restablecer recupera el preajuste. Se señalan conflictos; los cambios se aplican inmediatamente.
+
+**Ayuda** → **Application updates**
+
+Busque versiones manualmente o al iniciar. Descargar e instalar requieren un clic. Guarde y reinicie después. El método depende de la plataforma y del paquete.
+
+**Archivo** → **Build and run**
+
+Los perfiles ejecutan exportaciones, copias y programas en orden. Las rutas relativas usan el directorio de trabajo; cada argumento ocupa una línea, sin comillas shell. Un error detiene el perfil; cerrar el diálogo no detiene el trabajo. `.heron-brush/build.json`.
+
 ## Idioma
 **Idioma** ofrece Seguir al sistema y todos los idiomas traducidos. La interfaz cambia al instante. El manual se abre en el idioma de la interfaz cuando existe una traducción, y en inglés en caso contrario.
 
 # Complementos y MCP
+
 ## Complementos
 Los complementos amplían el editor con scripts de Rhai. Archivo → Complementos abre la ventana Complementos. **Instalar un complemento** instala un archivo `.rhai` e **Instalar una carpeta de complemento** instala una carpeta que contiene `main.rhai`; los metadatos opcionales de `plugin.toml` describen el complemento y sus ajustes. Los complementos se agrupan en **Complementos activos** y **Complementos inactivos**, y **Activar complemento** activa o desactiva uno; esto se mantiene tras reiniciar. **Recargar complementos** vuelve a leer los scripts del disco y restablece los valores de sus paneles.
 
@@ -441,6 +564,10 @@ Los complementos activos también aparecen en la sección **Complementos** de la
 
 ## MCP
 Colaboración → Servir a un agente (MCP) permite que un agente de IA u otra herramienta controle el editor abierto mediante el Model Context Protocol. La ventana muestra la dirección local con **Copiar**, y **Detener servidor** lo termina; mientras se ejecuta, la barra de título muestra **MCP activo**. La opción de línea de comandos `--mcp` ejecuta la misma interfaz sin ventana. Los clientes pueden descubrir herramientas para geometría, assets, propiedades, animación, exportación y sesiones. MCP y los complementos del editor son interfaces distintas.
+
+Copie la conexión completa al agente, incluido el token tras `#`. Permite editar y debe mantenerse privada. El servidor escucha solo en este equipo; stdin/stdout es otro modo.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Línea de comandos
 El programa es `heron-brush`. Sin opciones, abre la pantalla de bienvenida.
@@ -456,7 +583,10 @@ El programa es `heron-brush`. Sin opciones, abre la pantalla de bienvenida.
 - `--render-preview <in.map> <out.png> [size]`: escribe una miniatura PNG de un mapa, de 512 píxeles por defecto.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]`: ejecuta un script de complemento sobre un mapa con todo seleccionado y escribe el resultado (por defecto, sobre el archivo de entrada). `key=value` responde a los ajustes del complemento.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Solución de problemas
+
 ## Cuando algo no se ve bien
 - Falta un material: comprueba la carpeta o el paquete de materiales y las rutas del proyecto de la exportación.
 - Tamaño de modelo incorrecto: compáralo con el marcador del jugador de 64 unidades y con la escala de exportación.

@@ -19,6 +19,10 @@ Solange eine gespeicherte Map ungespeicherte Änderungen hat, werden alle zehn M
 
 Wenn Sie eine Map öffnen, während Heron Brush bereits läuft, wird sie an das laufende Fenster übergeben, das dann in den Vordergrund kommt. Verwenden Sie `--new-instance` auf der Kommandozeile, wenn Sie ein separates Fenster möchten (siehe Kommandozeile).
 
+Wiederherstellung schützt auch unbenannte Maps. Kopien entstehen nach Bearbeitungspausen und verschwinden nach Speichern oder Verwerfen. Stellen Sie nach einem Absturz die angebotene Kopie wieder her und speichern Sie. Modelldateien werden nicht kopiert.
+
+**Einstellungen** → **Übersicht** → **Bearbeiten** → **Wiederherstellungskopien für Abstürze behalten**; **Intervall der Wiederherstellungskopie (s)**: 30 s; `recovery/`.
+
 # Die Benutzeroberfläche
 Das Hauptfenster besteht aus einer Titelleiste mit den Menüs, der Werkzeugleiste darunter, den Map-Ansichten, dem Inspektor rechts und einer Statusleiste am unteren Rand.
 
@@ -44,6 +48,10 @@ Es gibt vier Ansichten: die 3D-Ansicht und drei flache Ansichten, Oben (XY), Vor
 
 Ein Rechtsklick ohne Ziehen öffnet in jeder Ansicht ein Kontextmenü für die Auswahl und das Objekt unter dem Mauszeiger. Es bietet Gruppieren, Ebenen, verknüpfte Gruppen, das Erstellen von Entitäten, das Verschieben von Brushes in eine Entität hinein oder aus ihr heraus, das Kopieren eines Materialnamens und das Anzeigen des Materials im Materialbrowser.
 
+**Bearbeiten** → **Schleife auswählen**
+
+Schleifenauswahl folgt überlappenden Brushes und Eckverbindungen, auch Räumen und T-Verbindungen. Bloßer Kantenkontakt und Böden verbinden die Wände nicht.
+
 ## Der Inspektor
 Der Inspektor auf der rechten Seite hat vier Tabs. Ziehen Sie an seinem linken Rand, um seine Breite zu ändern.
 
@@ -54,6 +62,8 @@ Der Inspektor auf der rechten Seite hat vier Tabs. Ziehen Sie an seinem linken R
 
 `Ctrl+5` blendet den Inspektor aus oder ein, `Ctrl+Alt+T` die Werkzeugleiste; so bekommen die Ansichten mehr Platz.
 
+**Map** → **Probleme**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## Die Statusleiste und der Ausgabebereich
 Die Statusleiste am unteren Rand zeigt die neueste Meldung des Editors. Fehler erscheinen in Rot. Klicken Sie auf die Leiste oder drücken Sie `Ctrl+4`, um den Ausgabebereich mit dem vollständigen Meldungsverlauf zu öffnen. Die meisten Befehle melden dort, was sie getan haben, zum Beispiel wie viele Brushes geschnitten wurden.
 
@@ -61,6 +71,7 @@ Die Statusleiste am unteren Rand zeigt die neueste Meldung des Editors. Fehler e
 Dialoge wie Einstellungen, Exportieren und Bild rendern öffnen sich als eigene Fenster. Einstellungen → Ansicht → Farbschema wählt zwischen Der Arbeitsumgebung folgen, Hell und Dunkel. **Deckkraft der Bedienfelder (%)** auf der Seite Übersicht macht die Bedienfelder über den Ansichten durchscheinend. Das Fenster zeichnet seine Schaltflächen im Stil Ihres Systems: nativ unter macOS, im Stil von Windows 11 unter Windows und im GNOME-Stil unter Linux.
 
 # Navigation und Tastatur
+
 ## Bewegen in der 3D-Ansicht
 Halten Sie die rechte Maustaste gedrückt und ziehen Sie, um sich umzusehen. Ziehen mit der mittleren Taste verschiebt die Ansicht. Das Mausrad bewegt vor und zurück. `W`, `A`, `S` und `D` fliegen nach vorn, links, hinten und rechts, `Q` steigt und `X` sinkt; halten Sie `Shift` für größere Schritte. Ist **Alt + Ziehen mit der mittleren Taste bewegt die Kamera** unter Einstellungen → Maus eingeschaltet, bewegt Alt mit der mittleren Taste entlang der Blickrichtung. Geschwindigkeiten, Invertierungen und das Sichtfeld finden Sie unter Einstellungen → Maus.
 
@@ -72,8 +83,12 @@ Ziehen Sie mit der mittleren Taste, um die Ansicht zu verschieben, und zoomen Si
 ## Raster und Einrasten
 `+` und `-` ändern die Rastergröße, und die Zifferntasten `1` bis `9` wählen direkt eine Größe von 1 bis 256 Einheiten. `0` oder `#` blendet das Raster ein oder aus, und `Alt+0` schaltet das Einrasten ein oder aus. `S` rastet die Eckpunkte der ausgewählten Brushes am aktuellen Raster ein, `Ctrl+Shift+V` rastet sie auf ganze Einheiten und `Ctrl+Alt+Shift+V` am Raster ein.
 
+Das Raster gilt in 2D und auf 3D-Oberflächen. Feine Linien verblassen in der Ferne; die Deckkraft ist einstellbar. Es funktioniert mit MatCap und fehlt in Renderbildern.
+
+**Einstellungen** → **Ansicht** → **Raster** → **Rasterdeckkraft auf Flächen**
+
 ## Häufige Tastenkürzel
-- `F3` oder `Ctrl+Shift+P`: jeden Menübefehl nach Namen suchen und mit `Enter` ausführen. `F10` öffnet die Menüs, die Pfeiltasten bewegen sich darin.
+- `F3` / `Ctrl+Shift+P`: Suchen Sie Werkzeuge und Menübefehle anhand eines Namensteils und bestätigen Sie den gewählten Treffer. `Enter`: **Ausführen**. `F10`: **Datei**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: Map speichern. `Ctrl+Shift+S`: speichern unter.
 - `Ctrl+Z`: rückgängig. `Ctrl+Shift+Z` oder `Ctrl+Y`: wiederholen.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: kopieren, ausschneiden und einfügen. Einfügen setzt die Objekte am Mauszeiger ab; `Ctrl+Alt+V` behält ihre ursprünglichen Koordinaten. Sind Flächen ausgewählt, kopiert Kopieren ihr Material und ihre UV-Einstellungen.
@@ -101,6 +116,9 @@ Ziehen Sie mit der mittleren Taste, um die Ansicht zu verschieben, und zoomen Si
 ## Die Blender-Tastenbelegung
 Einstellungen → Tastatur → Tastenbelegung bietet Heron Brush (Standard, in diesem ganzen Handbuch verwendet) und Blender. Mit Blender gilt: `G` wählt aus und verschiebt, `R` dreht, `S` skaliert, `E` zieht (Ziehen), `1`, `2` und `3` wählen die Werkzeuge Eckpunkt, Kante und Fläche, `K` schneidet, `B` wählt aus, `A` wählt alles aus und `Alt+A` hebt die Auswahl auf, `X` löscht, `Shift+D` dupliziert, `H` blendet aus und `Alt+H` zeigt alles wieder an, und `Ctrl+Shift+Z` wiederholt. Alles andere ist in beiden gleich.
 
+## Touch-Bedienung und experimentelle iPad-Version
+Die native iPad-Version ist ein experimenteller Simulator-Build. Tippen wählt aus, langes Drücken öffnet das Kontextmenü; ein Finger dreht, zwei verschieben, Zusammenziehen zoomt. Die Leiste bietet Modifikatoren und Bildschirmtastatur. Desktop-Prozesse können nicht gestartet werden.
+
 # Brushes und Modellierwerkzeuge
 Brushes sind konvexe Körper, die durch Ebenen definiert sind. Bauen Sie komplexe Objekte aus mehreren einfachen Brushes, statt zu versuchen, einen einzelnen Brush konkav zu machen. Halten Sie die Zahl der Brushes niedrig, wo eine einfache Form genügt.
 
@@ -111,6 +129,13 @@ Wählen Sie das Brush-Werkzeug (`B`) und ziehen Sie in einer Ansicht. Die Werkze
 Klicken Sie auf einen Brush, um ihn auszuwählen, und klicken Sie mit `Ctrl`, um ihn zur Auswahl hinzuzufügen oder aus ihr zu entfernen. Ist nichts ausgewählt, zeichnet Ziehen einen neuen Brush wie das Brush-Werkzeug; bei einer Auswahl hebt ein Klick auf eine leere Stelle sie auf. `Ctrl`-Ziehen von einer leeren Stelle aus zieht einen Auswahlrahmen auf. In der 3D-Ansicht wählt `Shift`-Klick eine einzelne Fläche aus, und `Ctrl+Shift`-Klick fügt weitere Flächen hinzu. Ein `Ctrl`-Ziehen, das auf einem nicht ausgewählten Objekt beginnt, fügt alles hinzu, worüber der Mauszeiger fährt, und ein `Ctrl+Shift`-Ziehen fügt auf dieselbe Weise Flächen hinzu. Ziehen an einem ausgewählten Brush verschiebt ihn, und `Ctrl`-Ziehen verschiebt eine Kopie davon.
 
 In der 3D-Ansicht extrudiert `Shift`-Ziehen an einer Fläche eines ausgewählten Brushes diese Fläche. `Alt`-Klick auf eine andere Fläche überträgt Material und Ausrichtung der ausgewählten Fläche darauf; `Alt+Ctrl` überträgt nur das Material und `Alt+Shift` die Drehung.
+
+## Ähnliche Flächen auswählen
+`Shift` + LMB: **Fläche**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Bearbeiten** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
 
 ## Formwerkzeuge
 - **Auswählen** (`Esc`): auswählen und verschieben.
@@ -131,6 +156,8 @@ In der 3D-Ansicht extrudiert `Shift`-Ziehen an einer Fläche eines ausgewählten
 - `Ctrl+Shift+K`: die Auswahl aushöhlen, mit Wänden von einem Rasterschritt Dicke.
 - `Ctrl+L`: die Schnittmenge der Auswahl bilden.
 
+Ecken verbinden verarbeitet auch ganze Räume, T-Verbindungen und Kreuzungen sowie unterschiedliche Wandhöhen und schräge Gehrungen. Rundungen benötigen unterstützte L-Geometrie. Verdeckte Kontakte erhalten `skip`; geschlossene Texturschleifen behalten eine Naht. Ungültige Überlappungen werden abgewiesen.
+
 ## Ziehen, Verrundung, Patch und Abschrägung
 **Ziehen** erzeugt Geometrie aus ausgewählten Flächen entlang eines Pfads. Wählen Sie die Flächen aus (im Werkzeug Ziehen per `Alt`-Klick), stellen Sie dann im Abschnitt Ziehen des Tabs Fläche **Weg**, **Drehung** (Achse und Winkel), **Skalierung**, **Schritte** und **Pfad** (Ausrichtung Ganzzahlig oder Frei; Bogen, Gerade oder S-Kurve) ein und drücken Sie **Ziehen**. Die Zeile unter den Bedienelementen sagt, wie viele Brushes entstehen.
 
@@ -144,6 +171,8 @@ Der Abschnitt **Verrundung** rundet die gewählten Kanten mit **Radius**, **Flä
 Geometrie → 3D-Text einfügen (auch der letzte Eintrag in der Formenliste des Brush-Werkzeugs) erzeugt Brushes aus Text. Es verwendet Heron Block, eine eingebaute Polygonschrift mit abgeschnittenen Ecken, proportionalen Breiten und tschechischen Akzenten; Kleinbuchstaben verwenden die Formen der Großbuchstaben. Geben Sie den **Text** ein, stellen Sie **Höhe** (die Versalhöhe; Akzente ragen darüber hinaus) und **Tiefe** ein, beobachten Sie die Live-Vorschau und drücken Sie **Einfügen**.
 
 Wenn eine Operation keine gültige Geometrie erzeugen kann, passen Sie ihre Abmessungen an oder machen Sie den Schritt rückgängig und vereinfachen Sie die Form.
+
+Die Textvorschau erscheint in 3D und 2D. Ändern Sie Text, Maße und Position vor dem Einfügen; Schließen oder Esc verwirft sie. Einrasten passt den gesamten Begrenzungsrahmen an, nicht einzelne Schriftpunkte. Innere Kontaktflächen verwenden `skip`; Buchstaben und Ziffern ergeben eine Gruppe und einen Undo-Schritt.
 
 ## Arrays
 Geometrie → Array kopiert die Auswahl und zeigt die Kopien in der Karte, während du die Werte änderst. Die Anzahlen schließen das Original ein, und ein Array erzeugt höchstens 1024 Kopien.
@@ -183,6 +212,7 @@ Für Terrain wie in Voxel-Spielen teile in **Quadrat**-Säulen und wähle im Fen
 **Frei** braucht keine Säulen und wirkt auf beliebige Brushes. Anheben fügt in einer Kugel um den Zeiger Gelände hinzu, Senken nimmt es weg, sodass Überhänge und Höhlen entstehen können. Glätten ebnet es, Ebnen bringt es auf die Höhe, wo der Strich begann. Jeder Tupfer baut die erreichten Brushes auf dem Raster gerundet neu auf und lässt alles außerhalb seiner Kugel, wie es war, scharfe Kanten eingeschlossen. Das Ergebnis sind gewöhnliche Brushes, auf die jedes andere Werkzeug wirkt, und **Säulen zusammenfügen** macht sie danach weniger. Ein feineres Raster gibt eine glattere Oberfläche und mehr Brushes.
 
 # Materialien und UVs
+
 ## Materialien laden und zuweisen
 Öffnen Sie im Tab Fläche den Abschnitt **Materialien**. **Einen Ordner laden** fügt einen Ordner mit Bildern hinzu und **Eine .wad laden** ein Texturpaket; beide erscheinen unter **Sammlungen**, wo das Kreuz einen Eintrag entfernt. Tippen Sie in **Materialien filtern**, um die Liste einzugrenzen. Klicken Sie auf ein Material, um es zum aktuellen zu machen; **Auf die Auswahl anwenden** legt es dann auf jede ausgewählte Fläche. **Auswählen** bietet Brushes damit auswählen und Flächen damit auswählen. **Ersetzen** tauscht ein Material gegen ein anderes aus, in der ganzen Map oder nur in der Auswahl.
 
@@ -196,6 +226,21 @@ Der Abschnitt **UV** im Tab Fläche zeigt Material und Umriss der ausgewählten 
 - Jedes Ziehen ist ein Rückgängig-Schritt, und `Esc` bricht ein laufendes Ziehen ab.
 
 Unter der Arbeitsfläche liegen **Versatz**, **Skalierung**, **Winkel** und, wenn das Spiel sie verwendet, **Inhalts-Flags**, **Oberflächen-Flags** und **Oberflächenwert**. Die Schaltflächen sind **Zurücksetzen**, **An Weltachsen ausrichten**, **Einpassen**, **H spiegeln**, **V spiegeln** und die beiden 90°-Drehungen. **Ausrichten** dreht das Material entlang einer der Kanten der Fläche (erneut drücken für die nächste Kante, mit `Shift` für die vorherige). Die vier Bündigkeitsschaltflächen schieben das Material an eine Kante. **U einpassen** und **V einpassen** skalieren so, dass eine ganze Zahl von Wiederholungen die Fläche bedeckt; erneut drücken für die nächste Anzahl, und halten Sie `Ctrl`, um die Unterteilung eines Trim Sheets beizubehalten.
+
+## UV-Arbeitsablauf
+Der Zeiger muss über der UV-Fläche liegen. Bewegen Sie die Maus oder geben Sie Zahlen ein; `2/` ergibt 0,5. Jede bestätigte Transformation ist ein Undo-Schritt.
+
+- `G`: **Verschieben**; `R`: **Drehen**; `S`: **Skalierung**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Einrasten** **Aus**.
+- `Enter` / LMB: **Anwenden**; `Esc` / RMB: **Abbrechen**.
+- `2/`: 0.5.
+
+Einrasten nutzt Raster, Eckpunkte oder Pixel. Der Pivot bestimmt Drehung und Skalierung. Die Texeldichte gilt in Pixeln pro Map-Einheit; sie lässt sich auf die Auswahl anwenden oder von der aktiven Fläche übernehmen. Das separate Fenster enthält den Materialbrowser.
+
+- **Einrasten**: **Raster** / **Eckpunkt** / **Pixel**; **Winkel**.
+- **Drehpunkt**: **Mitte** / **Ursprung** / **Cursor** / **Einzelne Mittelpunkte**.
+- **Texeldichte**: px/unit; **Anwenden** / **Wie aktive**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## UV-Tasten
 Bei ausgewählten Flächen verschieben die Pfeiltasten das Material, `[` und `]` drehen es um 15°, `,` und `.` halbieren oder verdoppeln seine Skalierung, `Ctrl+F` und `Ctrl+Alt+F` spiegeln es, `Shift+R` setzt es zurück, `Alt+Shift+R` richtet es an den Weltachsen aus und `Ctrl+Shift+F` passt es in jede Fläche ein.
@@ -231,15 +276,27 @@ Unter der Vorschau liegt eine Leiste mit einer Markierung für jeden Farbpunkt. 
 Die Richtung eines Verlaufs ist wichtig: Richten Sie ihn entlang einer Dachschräge oder eines gebogenen Objekts aus, nicht quer über Flächen, die nichts miteinander zu tun haben. Prüfen Sie das Modell nach dem Bemalen von beiden Seiten.
 
 ## Oberflächenmaterial
-**Oberflächenmaterial** legt **Rauheit** (0 ist glänzend, 100 ist matt), **Metallisch** (0 für Holz, Stein oder Kunststoff, 100 für Metall) und **Emission** (0 bis 8; die Oberfläche leuchtet in ihrer eigenen Farbe, auch bei Verläufen, beleuchtet aber keine Objekte in der Nähe) fest. Änderungen wirken live auf die ausgewählten Flächen oder Brushes. **Standardoberfläche verwenden** entfernt die Überschreibung. Alle Änderungen lassen sich rückgängig machen.
+Rauheit, Metall und Emission bestimmen den Grundcharakter. Klarlack, Anisotropie entlang der UVs und Sheen ergänzen Reflexionen. Gebackene diffuse Sonden übertragen Emission auf Nachbarflächen. Exporte unterstützen diese Effekte unterschiedlich.
 
-Oberflächeneffekte sind in der beleuchteten 3D-Ansicht und in Kamera-Renderings zu sehen. Die flache Darstellung und das Drahtgitter lassen die Glanzlichter bewusst weg. Bloom kann ein Leuchten um emittierende Oberflächen hinzufügen. Godot und glTF/GLB erhalten die Materialwerte, und der Unity-Importer wandelt die Rauheit in Glätte (Smoothness) um. Die Grenzen der einzelnen Ziele beschreibt `docs/surface-materials.md`.
+**Rauheit**; **Metallisch**; **Emission**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Schimmerfarbe**; **Schimmerrauheit**.
+
+**Rauheit**: 0–100; **Metallisch**: 0–100; **Emission**: 0–8. **Standardoberfläche verwenden**.
 
 # Assets, Ebenen und Gruppen
+
 ## Die Asset-Bibliothek
 Öffnen Sie den Tab **Assets**. Fügen Sie mit **Ordner hinzufügen** einen Ordner mit `.map`-Modellen hinzu; die eingebaute Bibliothek ist immer vorhanden. Tippen Sie in **Assets filtern**, um zu suchen. Klicken Sie auf ein Modell, um es auszuwählen, und doppelklicken Sie dann darauf, drücken Sie `Enter` oder klicken Sie auf **Einfügen**, um es dort einzufügen, wo der Mauszeiger zuletzt war. Sie können ein Modell auch in eine Ansicht ziehen. Asset-Brushes werden als eine Gruppe eingefügt, damit sich das Modell als Ganzes bewegt.
 
 **Auswahl als Asset speichern** schreibt die ausgewählten Brushes als `.map` in die Bibliothek. Bibliotheks-Assets sind gewöhnliche, bearbeitbare Brushes, keine importierten Meshes.
+
+## OBJ und GLB importieren
+Nur Desktop: statische OBJ/GLB importieren oder hineinziehen. Speichern unter übernimmt Modelldateien; verschieben Sie den Assetordner zusammen mit der Map. Animierte Modelle und direkter .gltf-Import sind nicht unterstützt; Kollision entsteht nicht automatisch.
+
+**Geometrie** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Ebenen
 Die Liste **Ebenen** im Tab Map gliedert große Bereiche. Geben Sie einen Namen ein und klicken Sie auf **Hinzufügen**, um eine Ebene anzulegen, oder drücken Sie `Enter`, um die aktuelle umzubenennen. Jede Ebene lässt sich ausblenden, sperren oder von Exporten ausnehmen. **Hierher verschieben** verschiebt die Auswahl in die aktuelle Ebene. Das Kontextmenü in den Ansichten bietet außerdem In Ebene verschieben, Als aktive Ebene setzen, Ebenen ausblenden und Ebenen isolieren.
@@ -256,13 +313,17 @@ Gängige Entity-Definitionen sind eingebaut und immer verfügbar: Lichter, Spiel
 ## Entitäten platzieren
 Tippen Sie im Browser **Entities** des Tabs Entity in **Klassen filtern** und wählen Sie eine Klasse. Bei einer Punktklasse wie einem Licht klicken Sie auf **Setzen** oder doppelklicken auf die Klasse; `Insert` setzt eine im Mittelpunkt der Auswahl. Bei einer Brush-Klasse wie einer Tür oder einem Trigger wählen Sie die Brushes aus und klicken auf **Erzeugen**. Klassen lassen sich auch in eine Ansicht ziehen.
 
+Mit ausgewählten Brushes erscheinen Brush-Klassen wie `trigger_once`; heben Sie die Auswahl für Punktklassen wie `info_player_start` auf. Eigenschaften gehören zur übergeordneten Entität, auch bei mehreren ausgewählten Brushes.
+
 ## Eigenschaften
 Die Eigenschaftsliste bearbeitet die ausgewählte Entität. Entitäten derselben Klasse werden gemeinsam bearbeitet. **Eigenschaft hinzufügen** fügt einen Schlüssel hinzu, den die Definition möglicherweise nicht kennt; **Standardwerte** kann vorhandene Eigenschaften auf ihre Standardwerte zurücksetzen oder fehlende hinzufügen. Eigenschaften, die die Klasse definiert, die Entität aber nicht hat, werden abgeblendet angezeigt; wenn Sie einen Wert eingeben, werden sie hinzugefügt. Verknüpfen Sie Entitäten mit targetname und target.
 
 ## Was ein Export leisten kann
 Die Direktiven von Godot erzeugen native Knoten, Kollisionskörper und Trigger-Bereiche. Unity und Unreal unterstützen native Standardlichter, und Unreal erzeugt außerdem PlayerStart-Actors. Andere Daten bleiben erhalten, soweit der Importer des Ziels es zulässt.
 
-Eine Tür-Entität allein fügt kein Spielverhalten hinzu. Bewegung, Reaktionen auf Trigger, Spielersteuerungen und Projektskripte müssen weiterhin in der Engine umgesetzt werden. Defold exportiert Entitätseigenschaften und Kollisionsobjekte; Flax platziert Modelle und generische Entitäten. Prüfen Sie das Ergebnis in Ihrer Engine, bevor Sie Gameplay darauf aufbauen.
+Eine Tür-Entität allein fügt kein Spielverhalten hinzu.
+
+Defold / Flax: Projektbindungen ergänzen Prefabs, Skripte, typisierte Eigenschaften und Physik.
 
 # Animation
 Heron Brush kann einfache Bewegungen als Vorschau abspielen und Schlüsselbildanimationen von Brush-Entitäten bearbeiten und sie dann in mehrere Engines exportieren.
@@ -376,8 +437,24 @@ Lassen Sie das Live-Fenster in Unity geöffnet. Im Play Mode und im Prefab Mode 
 
 Die Verbindung schreibt in einen separaten generierten Ordner und lässt den endgültigen Export und game.project unangetastet. **Laufendes Spiel neu laden** aktualisiert auch ein aus Defold gestartetes Spiel; wenn Objekte hinzukommen oder sich die Kollision ändert, muss das Level unter Umständen neu gestartet werden. Fehlgeschlagene Verbindungen werden automatisch erneut versucht.
 
+Das Addon ist optional. Setzen Sie den Controller im Ursprung der Hauptsammlung mit Skalierung eins ein; eigene dauerhafte Spielobjekte bleiben außerhalb. Binden Sie die Vorschau nicht zusätzlich ein. Re-export nutzt die gespeicherte Map, Live-Link auch ungespeicherte Änderungen. Stoppen Sie den Link vor Re-export. Nach Updates Addon neu installieren und Spiel neu bauen.
+
+1. **Exportieren** → **Defold** → **Defold-Erweiterung installieren**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Live-Verbindung starten** → **Laufendes Spiel neu laden**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Exportieren Sie in den Content-Ordner des Projekts und klicken Sie auf **Flax-Addon installieren**. Lassen Sie Flax es kompilieren, starten Sie die Verbindung und wählen Sie dann in der geöffneten Flax-Szene Tools → Heron Brush: attach live map. Der generierte Wurzelknoten behält seine Platzierung, andere Objekte bleiben unberührt. Speichern Sie die Szene selbst. Im Play Mode werden Aktualisierungen pausiert. Tools → Heron Brush: stop live map pausiert den Empfang.
+
+Projektbindungen ergänzen Prefabs, Skripte, typisierte Eigenschaften und Physik. Eigene Objekte bleiben außerhalb des erzeugten Wurzelobjekts. Rebuild ersetzt den verwalteten Level unter Beibehaltung seiner Platzierung; Build erzeugt eine weitere Kopie. Speichern Sie die Engine-Szene selbst.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Gemeinsame Live-Sitzungen
 Zusammenarbeit → Live-Sitzung öffnet ein Fenster, in dem Sie eine Sitzung für andere Heron-Brush-Nutzer hosten oder einer beitreten. So bearbeiten mehrere Personen gemeinsam eine Map; das ist etwas anderes als eine Live-Verbindung zu einer Engine.
@@ -390,10 +467,18 @@ Der Standard-Build funktioniert im lokalen Netzwerk, und **Port im lokalen Netzw
 Wenn Sie das Fenster schließen, läuft die Sitzung weiter; die Anzeige in der Titelleiste zeigt ihren Zustand. **Sitzung beenden** oder **Sitzung verlassen** beendet sie. Bearbeiten zwei Personen dasselbe Objekt, entscheidet die Reihenfolge beim Host über die endgültige Fassung, und auch Rückgängig ist eine gemeinsame Änderung. Arbeiten Sie nach Möglichkeit in getrennten Bereichen und speichern Sie Zwischenstände.
 
 # 3D-Darstellung und ein zweiter Monitor
+
 ## Darstellungsmodi
 Der Abschnitt **Ansicht** im Tab Map schaltet um, was die Ansichten zeichnen: Brushes, Punktentitäten, Entity-Modelle, Entity-Klassennamen, Gruppenumrisse, Patches, Materialien, Ausgelassene Flächen anzeigen, Animationsvorschau, Drahtgitter, Kanten und Umrisse von Brush-Entitäten. Drahtgitter zeichnet die Kanten der Dreiecke, einschließlich Diagonalen und Kanten hinter Oberflächen, ohne Materialien. Es ist eine vorübergehende Debug-Ansicht und wirkt sich weder auf Exporte noch auf Renderings aus.
 
 Beleuchtung, Schatten, Umgebungsverdeckung, Reflexionen, Bloom und Glättung für die 3D-Ansicht finden Sie unter Einstellungen → Renderer. Das sind Vorschaueinstellungen; fertige Bilder verwenden die eigenen Einstellungen der Renderkamera.
+
+## Cavity, MatCap und Schnittansicht
+Nur die Arbeitsansicht ändert sich, nicht Geometrie, Exporte oder Kamerarender. Cavity betont äußere Kanten und innere Ecken; Radius gilt in Bildschirmpixeln, beide Stärken sind getrennt. MatCap folgt der Kamera. Der Schnitt beschränkt Anzeige und Auswahl; 2D bleibt vollständig.
+
+- **Einstellungen** → **Renderer** → **Kantenbetonung**: **Kanten und Ecken hervorheben**; **Radius** / **Erhebungen** / **Vertiefungen**.
+- **Ansicht** → **MatCap**: **Aus** / **Ton** / **Chrom** / **Normalen**.
+- **Ansicht** → **Schnittansicht**; **Map** → **Schnittansicht**: X/Y/Z; **Position**; **Schnitt umkehren**; **Schnitt auf Auswahl zentrieren**.
 
 ## Ein separates 3D-Fenster
 Ansicht → 3D-Ansicht in separatem Fenster verschiebt die 3D-Ansicht in ein eigenes Fenster, das Sie auf einen anderen Monitor legen können. Es teilt Kamera, Dokument und Werkzeuge, und die flachen Ansichten nehmen den Platz im Hauptfenster ein. Sein Menü bietet Materialien, Flächenansicht und Drahtgitter; ein Untermenü Ansicht mit Ausgelassene Flächen anzeigen, Animationsvorschau, Kanten, Gruppenumrisse, Punktentitäten, Entity-Modelle und Umrisse von Brush-Entitäten; Auf Auswahl fokussieren; Vorne, Seite und Oben, die die Kamera um die Auswahl (oder einen Punkt vor der Kamera) drehen; Kamera aus der 3D-Ansicht platzieren; Vollbild (`F11`); Bild rendern; und Ins Hauptfenster zurückkehren. Wenn Sie das Fenster schließen, wird die Ansicht wieder angedockt.
@@ -401,7 +486,20 @@ Ansicht → 3D-Ansicht in separatem Fenster verschiebt die 3D-Ansicht in ein eig
 ## Prozeduraler Himmel
 Der prozedurale Himmel ist in der 3D-Ansicht standardmäßig eingeschaltet und lässt sich unter Einstellungen → Renderer → Licht ausschalten. Renderkameras haben einen eigenen Schalter **Prozeduraler Himmel**, der mit der Map gespeichert wird. Die Farben von Himmel, Horizont und Boden stammen aus den Umgebungseinstellungen, und die Sonne folgt der Szenenbeleuchtung. Der Himmel hat keine Geometrie und wird nicht exportiert.
 
-# Renderkameras und PNG-Bilder
+## HDR-Umgebung und lokale Lichtsonden
+Umgebungslicht gilt für Ansicht und Renderbilder. Rotation und Intensität beeinflussen das Licht; der Hintergrund ist separat schaltbar. Speichern Sie die Map und behalten Sie die HDR/EXR-Datei.
+
+**Bild rendern** → **Beleuchtung** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Platzieren Sie eine Sonde im Raum, passen Sie ihr Volumen an und backen Sie das Licht. Vermeiden Sie Überschneidungen mit Nachbarräumen. Warten Sie vor dem Rendern auf den Abschluss; Einstellungen werden mitgespeichert.
+
+**Bild rendern** → **Beleuchtung** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# Renderkameras, Bilder und Animation
 Datei → Bild rendern öffnet das Renderfenster: links die Kamera und ihre Einstellungen, rechts eine Live-Vorschau, die sich bei jeder Änderung neu zeichnet. Kameras werden in der `.map` in einer nur im Editor vorhandenen Ebene Render cameras gespeichert, die von Engine-Exporten ausgenommen ist.
 
 ## Die Kamera platzieren
@@ -415,8 +513,20 @@ Legen Sie den Bildausschnitt in der 3D-Ansicht fest und drücken Sie `Ctrl+Alt+0
 
 **Kamera und Einstellungen speichern** legt das Formular in der Map ab; speichern Sie die Map, damit es auf der Festplatte erhalten bleibt.
 
+Abtastqualität, Weißabgleich, Farbton, Kontrast, Sättigung und Tone Mapping steuern das Bild. Linseneffekte ergänzen Vignette, Korn und chromatische Aberration. Speichern Sie Kamera und Map.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Objektiveffekte**: **Vignette**; **Vignettenweichheit**; **Filmkorn**; **Korngröße**; **Chromatische Aberration**.
+
 ## Rendern
-**PNG rendern** fragt nach dem Speicherort und startet ein progressives Rendering, das sich in der Vorschau Sample für Sample aufbaut. Mehr Samples sehen besser aus, dauern aber länger. **Rendern abbrechen** hält an, ohne eine Datei zu schreiben. Der Renderer verwendet die Rasterisierungs-Pipeline des Editors, kein Path Tracing. Die PNG-Datei hat einen deckenden Hintergrund, und Animationen werden nicht gerendert. Sehr große Bilder können den Editor kurz anhalten.
+PNG erzeugt Standbilder. GIF spielt automatisch gestartete Animationen ab Zeit null; Triggerobjekte bleiben stehen. Dauer und Bildrate stehen unter Animation; jedes Bild wird vollständig gerendert, mit 256 GIF-Farben. EXR bewahrt mit wgpu lineare HDR-Werte.
+
+**PNG rendern** / **GIF rendern** / **Render EXR**; **Rendern abbrechen**.
+
+**Animation**: **Länge (Sekunden)** / **Bilder pro Sekunde** / **Länge aus Animation**.
 
 # Einstellungen
 Datei → Einstellungen (`Ctrl+,`) öffnet die Einstellungen. Änderungen wirken sofort und werden gespeichert. Die Seitenleiste listet Übersicht, Spiele, Ansicht, Farben, Maus, Tastatur und Renderer auf. Das Suchfeld oben findet eine Einstellung auf jeder Seite anhand ihres Namens oder ihrer Beschreibung. Jede geänderte Einstellung hat eine eigene Schaltfläche, die ihren Standardwert wiederherstellt, und **Standardwerte wiederherstellen** setzt die aktuelle Seite zurück.
@@ -430,10 +540,23 @@ Datei → Einstellungen (`Ctrl+,`) öffnet die Einstellungen. Änderungen wirken
 - **Tastatur**: die Tastenbelegung, Heron Brush oder Blender.
 - **Renderer**: realistische Schattierung, Auswahlumriss, Licht, Schatten, Umgebungsverdeckung, Reflexionen, Bloom und Oberflächen.
 
+**Einstellungen** → **Tastatur** → **Custom shortcuts**
+
+Klicken Sie ein Tastenkürzel an und drücken Sie die neue Taste. Löschen deaktiviert, Zurücksetzen stellt die Vorgabe her. Konflikte werden angezeigt; Änderungen gelten sofort.
+
+**Hilfe** → **Application updates**
+
+Prüfen Sie Veröffentlichungen manuell oder beim Start. Download und Installation brauchen einen Klick. Speichern und starten Sie danach neu. Die Installationsart hängt von Plattform und Paket ab.
+
+**Datei** → **Build and run**
+
+Desktop-Profile führen Export-, Kopier- und Programm-Schritte nacheinander aus. Relative Pfade beziehen sich auf das Arbeitsverzeichnis; jedes Argument steht ohne Shell-Anführungszeichen in einer Zeile. Fehler stoppen das Profil; Schließen stoppt den Auftrag nicht. `.heron-brush/build.json`.
+
 ## Sprache
 **Sprache** bietet Der Arbeitsumgebung folgen und jede übersetzte Sprache. Die Oberfläche wechselt sofort. Das Handbuch öffnet sich in der Sprache der Oberfläche, wenn es eine Übersetzung davon gibt, und sonst auf Englisch.
 
 # Plugins und MCP
+
 ## Plugins
 Plugins erweitern den Editor mit Rhai-Skripten. Datei → Plugins öffnet das Fenster Plugins. **Plugin installieren** installiert eine `.rhai`-Datei und **Plugin-Ordner installieren** einen Ordner, der `main.rhai` enthält; optionale Metadaten in `plugin.toml` beschreiben das Plugin und seine Einstellungen. Plugins sind unter **Aktive Plugins** und **Inaktive Plugins** gruppiert, und **Plugin aktivieren** schaltet eines ein oder aus; das bleibt über einen Neustart hinweg erhalten. **Plugins neu laden** liest die Skripte erneut von der Festplatte und setzt die Werte in ihren Bedienfeldern zurück.
 
@@ -441,6 +564,10 @@ Aktive Plugins erscheinen außerdem im Abschnitt **Plugins** des Tabs Map, mit i
 
 ## MCP
 Zusammenarbeit → Für einen Agenten bereitstellen (MCP) lässt einen KI-Agenten oder ein anderes Werkzeug den geöffneten Editor über das Model Context Protocol steuern. Das Fenster zeigt die lokale Adresse mit **Kopieren**, und **Server stoppen** beendet den Server; solange er läuft, zeigt die Titelleiste **MCP aktiv**. Die Kommandozeilenoption `--mcp` stellt dieselbe Schnittstelle ohne Fenster bereit. Clients können Werkzeuge für Geometrie, Assets, Eigenschaften, Animation, Export und Sitzungen abfragen. MCP und Editor-Plugins sind unterschiedliche Schnittstellen.
+
+Kopieren Sie die gesamte Verbindung einschließlich des Tokens nach `#` zum Agenten. Sie gewährt Bearbeitungszugriff und muss vertraulich bleiben. Der Server lauscht nur lokal; stdin/stdout ist ein eigener Modus.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Kommandozeile
 Das Programm heißt `heron-brush`. Ohne Optionen öffnet es den Startbildschirm.
@@ -456,7 +583,10 @@ Das Programm heißt `heron-brush`. Ohne Optionen öffnet es den Startbildschirm.
 - `--render-preview <in.map> <out.png> [size]`: ein PNG-Vorschaubild einer Map schreiben, standardmäßig 512 Pixel.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]`: ein Plugin-Skript mit allem ausgewählt auf eine Map anwenden und das Ergebnis schreiben (standardmäßig zurück in die Eingabedatei). `key=value` beantwortet die Einstellungen des Plugins.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Fehlerbehebung
+
 ## Wenn etwas falsch aussieht
 - Fehlendes Material: Prüfen Sie den Materialordner oder das Paket und die Projektpfade des Exports.
 - Falsche Modellgröße: Vergleichen Sie mit der 64 Einheiten hohen Spielermarkierung und dem Exportmaßstab.

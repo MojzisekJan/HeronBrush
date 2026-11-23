@@ -19,6 +19,10 @@ Dok spremljena mapa ima nespremljene promjene, svakih deset minuta zapisuju se n
 
 Otvaranje mape dok Heron Brush već radi predaje je pokrenutom prozoru, koji dolazi u prvi plan. Kad želite zaseban prozor, u naredbenom retku koristite `--new-instance` (vidi Naredbeni redak).
 
+Oporavak štiti i neimenovane karte nakon stanke. Spremanje ili odbacivanje uklanja kopiju. Nakon rušenja obnovite je i spremite; datoteke modela ne kopiraju se.
+
+**Postavke** → **Pregled** → **Uređivanje** → **Čuvaj kopije za oporavak nakon rušenja**; **Interval kopije za oporavak (s)**: 30 s; `recovery/`.
+
 # Sučelje
 Glavni prozor ima naslovnu traku s izbornicima, traku alata ispod nje, prikaze mape, inspektor s desne strane i statusnu traku pri dnu.
 
@@ -44,6 +48,10 @@ Postoje četiri prikaza: 3D prikaz i tri ravna prikaza, Odozgo (XY), Sprijeda (X
 
 Desni klik bez povlačenja u bilo kojem prikazu otvara kontekstni izbornik za odabir i ono što je ispod pokazivača. Nudi grupiranje, slojeve, povezane grupe, stvaranje entiteta, premještanje brusheva u entitet ili iz njega, kopiranje naziva materijala i njegovo prikazivanje u pregledniku materijala.
 
+**Uredi** → **Odaberi petlju**
+
+Odabir petlje prati preklopljene brusheve i kutne spojeve, uključujući sobe i T-spojeve. Dodir samo bridom i podovi ne povezuju sve zidove.
+
 ## Inspektor
 Inspektor s desne strane ima četiri kartice. Povlačenjem njegova lijevog ruba mijenjate mu širinu.
 
@@ -54,6 +62,8 @@ Inspektor s desne strane ima četiri kartice. Povlačenjem njegova lijevog ruba 
 
 `Ctrl+5` skriva ili prikazuje inspektor, a `Ctrl+Alt+T` skriva ili prikazuje traku alata, čime prikazi dobivaju više prostora.
 
+**Mapa** → **Problemi**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## Statusna traka i okno izlaza
 Statusna traka pri dnu prikazuje najnoviju poruku uređivača. Pogreške su crvene. Kliknite traku ili pritisnite `Ctrl+4` da otvorite okno izlaza s cijelom poviješću poruka. Većina naredbi ovdje javlja što je napravila, primjerice koliko je brusheva odrezano.
 
@@ -61,6 +71,7 @@ Statusna traka pri dnu prikazuje najnoviju poruku uređivača. Pogreške su crve
 Dijalozi poput Postavke, Izvoz i Renderiraj sliku otvaraju se kao zasebni prozori. Postavke → Prikaz → Shema boja nudi Prema sustavu, Svijetla ili Tamna. **Neprozirnost ploča (%)** na stranici Pregled čini ploče prozirnima iznad prikaza. Prozor sam crta svoje gumbe u stilu vašeg sustava: izvorno na macOS-u, u stilu Windows 11 na Windowsima i u stilu GNOME-a na Linuxu.
 
 # Kretanje i tipkovnica
+
 ## Kretanje u 3D prikazu
 Držite desnu tipku miša i povlačite da se ogledate. Povlačenjem srednjom tipkom pomičete pogled. Kotačić pomiče naprijed i natrag. `W`, `A`, `S` i `D` lete naprijed, lijevo, natrag i desno, `Q` diže, a `X` spušta; držite `Shift` za veće korake. Kad je u Postavke → Miš uključeno **Alt + povlačenje srednjom tipkom pomiče kameru**, Alt sa srednjom tipkom pomiče duž smjera pogleda. Brzine, obrtanja i vidno polje nalaze se u Postavke → Miš.
 
@@ -72,8 +83,12 @@ Povlačenjem srednjom tipkom pomičete pogled, a kotačićem zumirate oko pokazi
 ## Mreža i prianjanje
 `+` i `-` mijenjaju veličinu mreže, a brojčane tipke `1` do `9` izravno biraju veličinu od 1 do 256 jedinica. `0` ili `#` prikazuje ili skriva mrežu, a `Alt+0` uključuje ili isključuje prianjanje. `S` prianja vrhove odabranih brusheva uz trenutačnu mrežu, `Ctrl+Shift+V` uz cijele jedinice, a `Ctrl+Alt+Shift+V` uz mrežu.
 
+Mreža prati trenutačnu veličinu u 2D i na 3D površinama. Tanke linije nestaju u daljini, neprozirnost je podesiva. Radi s MatCap i ne prikazuje se u renderima.
+
+**Postavke** → **Prikaz** → **Mreža** → **Neprozirnost mreže na plohama**
+
 ## Uobičajeni prečaci
-- `F3` ili `Ctrl+Shift+P`: traži bilo koju naredbu iz izbornika po nazivu i pokreće je tipkom `Enter`. `F10` otvara izbornike, a strelice se kreću po njima.
+- `F3` / `Ctrl+Shift+P`: Tražite alate i naredbe po dijelu naziva te potvrdite rezultat. `Enter`: **Pokreni**. `F10`: **Datoteka**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: spremi mapu. `Ctrl+Shift+S`: spremi kao.
 - `Ctrl+Z`: poništi. `Ctrl+Shift+Z` ili `Ctrl+Y`: ponovi.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: kopiraj, izreži i zalijepi. Lijepljenje stavlja objekte na mjesto pokazivača; `Ctrl+Alt+V` zadržava njihove izvorne koordinate. Kad su odabrane plohe, kopiranje uzima njihov materijal i UV postavke.
@@ -101,6 +116,9 @@ Povlačenjem srednjom tipkom pomičete pogled, a kotačićem zumirate oko pokazi
 ## Raspored tipki Blender
 Postavke → Tipkovnica → Raspored tipki nudi Heron Brush (zadano, koristi se u cijelom ovom priručniku) i Blender. S Blenderom: `G` odabire i pomiče, `R` rotira, `S` skalira, `E` provlači, `1`, `2` i `3` biraju alate za vrhove, bridove i plohe, `K` reže, `B` odabire, `A` odabire sve, a `Alt+A` poništava odabir, `X` briše, `Shift+D` duplicira, `H` skriva, a `Alt+H` prikazuje sve, a `Ctrl+Shift+Z` ponavlja. Sve ostalo je isto u oba rasporeda.
 
+## Dodirno upravljanje i pokusni iPad
+Izvorni iPad je pokusna verzija za simulator. Dodir odabire, dugo držanje otvara izbornik; prst okreće, dva pomiču, štipanje zumira. Traka ima modifikatore i tipkovnicu. Desktop procesi ne mogu se pokretati.
+
 # Brushevi i alati za modeliranje
 Brushevi su konveksna tijela određena ravninama. Složene objekte gradite od nekoliko jednostavnih brusheva umjesto da pokušavate napraviti jedan konkavan brush. Gdje je dovoljan jednostavan oblik, držite broj brusheva niskim.
 
@@ -111,6 +129,13 @@ Odaberite alat Brush (`B`) i povucite u prikazu. Traka alata prikazuje **Oblik z
 Kliknite brush da ga odaberete, a `Ctrl`-klikom ga dodajete u odabir ili ga iz njega uklanjate. Kad ništa nije odabrano, povlačenje crta novi brush kao alat Brush; kad postoji odabir, klik u prazan prostor poništava ga. `Ctrl`-povlačenje iz praznog prostora crta okvir odabira. U 3D prikazu `Shift`-klik odabire jednu plohu, a `Ctrl+Shift`-klik dodaje još ploha. `Ctrl`-povlačenje koje počinje na neodabranom objektu dodaje sve preko čega pokazivač prijeđe, a `Ctrl+Shift`-povlačenje na isti način dodaje plohe. Povlačenje odabranog brusha pomiče ga, a `Ctrl`-povlačenje pomiče njegovu kopiju.
 
 U 3D prikazu `Shift`-povlačenjem plohe odabranog brusha istiskujete je. `Alt`-klik na drugu plohu kopira na nju materijal i poravnanje odabrane plohe; `Alt+Ctrl` kopira samo materijal, a `Alt+Shift` kopira rotaciju.
+
+## Odabir sličnih ploha
+`Shift` + LMB: **Ploha**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Uredi** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
 
 ## Alati za oblikovanje
 - **Odaberi** (`Esc`): odabir i pomicanje.
@@ -131,6 +156,8 @@ U 3D prikazu `Shift`-povlačenjem plohe odabranog brusha istiskujete je. `Alt`-k
 - `Ctrl+Shift+K`: izdubi odabir, sa stijenkama debljine jednog koraka mreže.
 - `Ctrl+L`: presjek odabira.
 
+Spajanje kutova prihvaća sobe, T-spojeve, križanja, različite visine i kose spojeve. Zaobljenje zahtijeva podržani L. Skriveni kontakti dobivaju `skip`; teksturna petlja zadržava šav. Nevaljano preklapanje odbija se.
+
 ## Provlačenje, zaobljenje, patch i skošenje
 **Provlačenje** gradi geometriju duž putanje od odabranih ploha. Odaberite plohe (u alatu Provlačenje `Alt`-klikom), zatim u odjeljku Provlačenje na kartici Ploha postavite **Putanja kretanja**, **Okreni** (os i kut), **Skaliranje**, **Koraci** i **Putanja** (poravnanje Cijeli broj ili Slobodno; Luk, Ravno ili S-zavoj) i pritisnite **Provlačenje**. Redak ispod kontrola kaže koliko će brusheva nastati.
 
@@ -144,6 +171,8 @@ Odjeljak **Zaobljenje** zaobljuje odabrane bridove s **Polumjer**, **Plohe** i *
 Geometrija → Umetni 3D tekst (ujedno posljednja stavka popisa oblika alata Brush) gradi brusheve od teksta. Koristi Heron Block, ugrađeni poligonalni font s odrezanim kutovima, proporcionalnim širinama i češkim dijakritičkim znakovima; mala slova koriste oblike velikih. Upišite **Tekst**, postavite **Visina** (visina velikih slova; dijakritici se dižu iznad nje) i **Dubina**, pratite pregled uživo i pritisnite **Umetni**.
 
 Ako operacija ne može proizvesti valjanu geometriju, prilagodite njezine dimenzije ili poništite i pojednostavnite oblik.
+
+Pregled teksta vidi se u 3D/2D. Prije umetanja mijenjajte tekst, dimenzije i položaj; Zatvori ili Esc odustaje. Mreži se prilagođava cijeli granični okvir, ne svaki vrh. Unutarnji kontakti koriste `skip`; slova i brojevi čine grupu i jedno poništavanje.
 
 ## Nizovi
 Geometrija → Niz kopira odabir i prikazuje kopije na karti dok mijenjate vrijednosti. Brojevi uključuju original, a niz stvara najviše 1024 kopije.
@@ -183,6 +212,7 @@ Za teren kao u voxel igrama podijelite na stupce **Kvadrat** i u prozoru **Oblik
 **Slobodno** ne treba stupce i radi na bilo kojim brushevima. Podigni dodaje teren u kugli oko pokazivača, a Spusti ga oduzima, pa teren može imati prevjese i špilje. Izgladi ga ujednačuje, a Poravnaj ga dovodi do razine na kojoj je potez počeo. Svaki dodir iznova gradi zahvaćene brusheve na mreži, zaobljene, a sve izvan kugle ostavlja kakvo je bilo, uključujući oštre rubove. Rezultat su obični brushevi, pa na njima rade svi drugi alati, a **Spoji stupce** poslije smanjuje njihov broj. Gušća mreža daje glađu površinu i više brusheva.
 
 # Materijali i UV
+
 ## Učitavanje i primjena materijala
 Otvorite odjeljak **Materijali** na kartici Ploha. **Učitaj direktorij** dodaje direktorij sa slikama, a **Učitaj .wad** dodaje paket tekstura; oboje se pojavljuje pod **Zbirke**, gdje ih križić uklanja. Upisivanjem u **Filtriraj materijale** sužavate popis. Kliknite materijal da postane trenutačni, a zatim ga **Primijeni na odabir** stavlja na svaku odabranu plohu. **Odaberi** nudi Odaberi brusheve s njim i Odaberi plohe s njim. **Zamijeni** zamjenjuje jedan materijal drugim u cijeloj mapi ili samo u odabiru.
 
@@ -196,6 +226,21 @@ Odjeljak **UV** na kartici Ploha prikazuje materijal i obris odabrane plohe. Upr
 - Svako povlačenje jedan je korak poništavanja, a `Esc` prekida povlačenje u tijeku.
 
 Ispod platna su **Pomak**, **Skaliranje**, **Kut** te, kad ih igra koristi, **Zastavice sadržaja**, **Zastavice površine** i **Vrijednost površine**. Gumbi su **Resetiraj**, **Poravnaj prema svijetu**, **Prilagodi**, **Zrcali vodoravno**, **Zrcali okomito** i dva okreta za 90°. **Poravnaj** okreće materijal duž jednog od bridova plohe (ponovno pritisnite za sljedeći brid, `Shift` za prethodni). Četiri gumba za poravnanje guraju materijal uz rub. **Prilagodi U** i **Prilagodi V** skaliraju tako da plohu pokriva cijeli broj kopija; ponovno pritisnite za sljedeći broj i držite `Ctrl` da zadržite podjelu trim sheeta.
+
+## Rad s UV-om
+Pokazivač držite nad UV platnom. Mičite miš ili unesite broj; `2/` daje 0,5. Potvrđena transformacija čini jedan korak poništavanja.
+
+- `G`: **Pomak**; `R`: **Rotiraj**; `S`: **Skaliranje**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Prianjanje** **Isključeno**.
+- `Enter` / LMB: **Primijeni**; `Esc` / RMB: **Odustani**.
+- `2/`: 0.5.
+
+Priljubljivanje koristi mrežu, vrhove ili piksele. Odaberite središte i gustoću u pikselima po jedinici karte; primijenite je ili preuzmite s aktivne plohe. Zaseban prozor sadrži materijale.
+
+- **Prianjanje**: **Mreža** / **Vrh** / **Piksel**; **Kut**.
+- **Pivot**: **Središte** / **Ishodište** / **Pokazivač** / **Pojedinačna središta**.
+- **Gustoća teksela**: px/unit; **Primijeni** / **Prema aktivnoj**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## UV tipke
 Kad su plohe odabrane, tipke sa strelicama pomiču materijal, `[` i `]` okreću ga za 15°, `,` i `.` prepolovljuju ili udvostručuju njegovo mjerilo, `Ctrl+F` i `Ctrl+Alt+F` ga zrcale, `Shift+R` ga resetira, `Alt+Shift+R` ga vraća na osi svijeta, a `Ctrl+Shift+F` ga prilagođava svakoj plohi.
@@ -231,15 +276,27 @@ Ispod pregleda je traka s oznakom za svaku točku. Kliknite traku da dodate toč
 Smjer prijelaza je važan: usmjerite ga duž nagiba krova ili duž zakrivljenog objekta, a ne preko nepovezanih ploha. Nakon bojanja provjerite model s obje strane.
 
 ## Materijal površine
-**Materijal površine** postavlja **Hrapavost** (0 je sjajno, 100 je mat), **Metalnost** (0 za drvo, kamen ili plastiku, 100 za metal) i **Emisija** (0 do 8; površina svijetli vlastitom bojom, uključujući prijelaze, ali ne osvjetljava obližnje objekte). Promjene se uživo primjenjuju na odabrane plohe ili brusheve. **Koristi zadanu površinu** uklanja nadjačavanje. Sve se promjene mogu poništiti.
+Hrapavost, metalnost i emisija određuju površinu; lak, UV anizotropija i sheen dodaju odsjaje. Izračunate difuzne sonde prenose emisiju na susjedne površine. Podrška izvoza razlikuje se.
 
-Površinski efekti vide se u osvijetljenom 3D prikazu i u renderima kamere. Ravni i žičani prikaz namjerno izostavljaju odsjaje. Bloom može dodati sjaj oko emisivnih površina. Godot i glTF/GLB dobivaju vrijednosti materijala, a uvoznik za Unity pretvara hrapavost u glatkoću. Ograničenja svakog cilja opisuje `docs/surface-materials.md`.
+**Hrapavost**; **Metalnost**; **Emisija**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Boja sjaja tkanine**; **Hrapavost sjaja tkanine**.
+
+**Hrapavost**: 0–100; **Metalnost**: 0–100; **Emisija**: 0–8. **Koristi zadanu površinu**.
 
 # Resursi, slojevi i grupe
+
 ## Biblioteka resursa
 Otvorite karticu **Resursi**. Direktorij s modelima `.map` dodajete s **Dodaj direktorij**; ugrađena biblioteka uvijek je tu. Za pretraživanje upisujte u **Filtriraj resurse**. Kliknite model da ga odaberete, zatim ga dvokliknite, pritisnite `Enter` ili kliknite **Umetni** da ga dodate ondje gdje je pokazivač posljednji put bio. Model možete i povući u prikaz. Brushevi resursa umeću se kao jedna grupa pa se model pomiče u cjelini.
 
 **Spremi odabir kao resurs** zapisuje odabrane brusheve u biblioteku kao `.map`. Resursi iz biblioteke obični su brushevi koji se mogu uređivati, a ne uvezene mreže.
+
+## Uvoz OBJ i GLB
+Samo računalo: uvezite statični OBJ/GLB. Spremi kao prenosi datoteke modela; mapu pomičite zajedno s kartom. Animirani modeli i izravni .gltf nisu podržani; nema automatskih sudara.
+
+**Geometrija** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Slojevi
 Popis **Slojevi** na kartici Mapa organizira velika područja. Upišite naziv i kliknite **Dodaj** da napravite sloj ili pritisnite `Enter` da preimenujete trenutačni. Svaki se sloj može sakriti, zaključati ili izostaviti iz izvoza. **Premjesti ovamo** premješta odabir u trenutačni sloj. Kontekstni izbornik u prikazima nudi i Premjesti u sloj, Postavi kao aktivni sloj, Sakrij slojeve i Izoliraj slojeve.
@@ -256,13 +313,17 @@ Uobičajene definicije entiteta ugrađene su i uvijek dostupne: svjetla, počeci
 ## Postavljanje entiteta
 U pregledniku **Entiteti** na kartici Entitet upisujte u **Filtriraj klase** i odaberite klasu. Za točkastu klasu, poput svjetla, kliknite **Postavi** ili dvokliknite klasu; `Insert` postavlja jedan entitet u središte odabira. Za brush klasu, poput vrata ili okidača, odaberite brusheve i kliknite **Stvori**. Klase se mogu i povući u prikaz.
 
+Odabrani brushevi prikazuju klase kao `trigger_once`; poništite odabir za točkaste klase kao `info_player_start`. Svojstva pripadaju nadređenom entitetu, obrađenom jednom.
+
 ## Svojstva
 Popis svojstava uređuje odabrani entitet. Entiteti iste klase uređuju se zajedno. **Dodaj svojstvo** dodaje ključ koji definicija možda ne poznaje; **Zadane vrijednosti** može vratiti postojeća svojstva na zadane vrijednosti ili dodati ona koja nedostaju. Svojstva koja klasa definira, a entitet ih nema, prikazana su zatamnjeno; upisivanjem vrijednosti dodajete ih. Za povezivanje entiteta koristite targetname i target.
 
 ## Što izvoz može
 Direktive za Godot stvaraju izvorne čvorove, tijela za sudare i područja okidača. Unity i Unreal podržavaju izvorna uobičajena svjetla, a Unreal stvara i aktore PlayerStart. Ostali podaci čuvaju se koliko to uvoznik cilja dopušta.
 
-Sam entitet vrata ne dodaje ponašanje u igri. Kretanje, reakcije na okidače, upravljanje igračem i skripte projekta i dalje zahtijevaju rad u pogonu. Defold izvozi svojstva entiteta i objekte za sudare; Flax postavlja modele i generičke entitete. Prije nego što na rezultatu izgradite igrivost, provjerite ga u svom pogonu.
+Sam entitet vrata ne dodaje ponašanje u igri.
+
+Defold / Flax: Projektne veze dodaju prefabe, skripte, tipizirana svojstva i fiziku.
 
 # Animacija
 Heron Brush može pregledati jednostavno kretanje i uređivati animacije brush entiteta ključnim sličicama, a zatim ih izvesti u nekoliko pogona.
@@ -376,8 +437,24 @@ Prozor veze uživo u Unityju držite otvorenim. Ažuriranja se pauziraju u Play 
 
 Veza zapisuje u zaseban generirani direktorij i ne dira konačni izvoz ni game.project. **Ažuriraj pokrenutu igru u hodu** ažurira i igru pokrenutu iz Defolda; dodavanje objekata ili promjena sudara mogu zahtijevati ponovno pokretanje razine. Neuspjela povezivanja automatski se ponavljaju.
 
+Dodatak je neobavezan. Kontroler postavite u ishodište glavne kolekcije s mjerilom jedan; trajne objekte držite izvan generirane karte i ne dodajte i kolekciju pregleda. Ponovni izvoz čita spremljeno, veza i nespremljene promjene. Zaustavite je prije izvoza. Nakon ažuriranja ponovno instalirajte dodatak i izgradite igru.
+
+1. **Izvoz** → **Defold** → **Instaliraj proširenje za Defold**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Pokreni vezu uživo** → **Ažuriraj pokrenutu igru u hodu**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Izvezite u direktorij Content projekta i kliknite **Instaliraj proširenje za Flax**. Pustite da ga Flax prevede, pokrenite vezu, a zatim u otvorenoj Flax sceni odaberite Tools → Heron Brush: attach live map. Generirani korijen zadržava svoj položaj, a ostali objekti ostaju netaknuti. Scenu spremite sami. Ažuriranja se pauziraju u Play Mode. Tools → Heron Brush: stop live map pauzira primanje.
+
+Projektne veze dodaju prefabe, skripte, tipizirana svojstva i fiziku. Rebuild zamjenjuje razinu uz isti položaj; Build stvara kopiju. Vlastite objekte držite izvan generiranog korijena i sami spremite scenu.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Zajedničke sesije uživo
 Suradnja → Sesija uživo otvara prozor za ugošćivanje drugog korisnika Heron Brusha ili pridruživanje njemu. Time više osoba zajedno uređuje mapu; to je odvojeno od veze uživo s pogonom.
@@ -390,10 +467,18 @@ Standardna verzija radi na lokalnoj mreži, a **Port lokalne mreže** postavlja 
 Zatvaranje prozora ne prekida sesiju; pokazatelj u naslovnoj traci prikazuje njezino stanje. **Zaustavi sesiju** ili **Napusti sesiju** je završava. Kad dvije osobe uređuju isti objekt, redoslijed domaćina određuje konačnu verziju, a i poništavanje je zajednička izmjena. Gdje možete, radite na odvojenim područjima i spremajte kontrolne točke.
 
 # 3D prikaz i drugi monitor
+
 ## Načini prikaza
 Odjeljak **Prikaz** na kartici Mapa određuje što prikazi crtaju: Brushevi, Točkasti entiteti, Modeli entiteta, Nazivi klasa entiteta, Obrisi grupa, Patchevi, Materijali, Prikaži izostavljene plohe, Pregled animacija, Žičani model, Bridovi i Obrisi brush entiteta. Žičani model crta bridove trokuta, uključujući dijagonale i bridove iza površina, bez materijala. To je privremeni prikaz za otklanjanje pogrešaka i ne utječe na izvoze ni rendere.
 
 Osvjetljenje, sjene, ambijentalna okluzija, odrazi, bloom i zaglađivanje za 3D prikaz nalaze se u Postavke → Renderer. To su postavke pregleda; konačne slike koriste vlastite postavke kamere za renderiranje.
+
+## Cavity, MatCap i presjek
+Mijenja se samo radni pogled. Cavity naglašava bridove i unutarnje kutove uz polumjer u pikselima i zasebne jačine. MatCap prati kameru. Presjek ograničava prikaz i odabir; 2D ostaje cjelovit. Geometrija, izvoz i renderi ne mijenjaju se.
+
+- **Postavke** → **Renderer** → **Udubine**: **Istakni rubove i kutove**; **Polumjer** / **Izbočine** / **Udubine**.
+- **Prikaz** → **MatCap**: **Isključeno** / **Glina** / **Krom** / **Normale**.
+- **Prikaz** → **Prikaz presjeka**; **Mapa** → **Prikaz presjeka**: X/Y/Z; **Položaj**; **Obrni presjek**; **Centriraj presjek na odabir**.
 
 ## Zaseban 3D prozor
 Prikaz → 3D prikaz u zasebnom prozoru premješta 3D prikaz u zaseban prozor koji možete staviti na drugi monitor. Dijeli kameru, dokument i alate, a ravni prikazi zauzimaju prostor u glavnom prozoru. Njegov izbornik nudi Materijali, Puni prikaz i Žičani model; podizbornik Prikaz s Prikaži izostavljene plohe, Pregled animacija, Bridovi, Obrisi grupa, Točkasti entiteti, Modeli entiteta i Obrisi brush entiteta; Fokusiraj na odabir; Sprijeda, Bočno i Odozgo, koji okreću kameru oko odabira (ili točke ispred kamere); Postavi kameru prema 3D prikazu; Cijeli zaslon (`F11`); Renderiraj sliku; i Vrati u glavni prozor. Zatvaranje prozora ponovno vraća prikaz na mjesto.
@@ -401,7 +486,20 @@ Prikaz → 3D prikaz u zasebnom prozoru premješta 3D prikaz u zaseban prozor ko
 ## Proceduralno nebo
 Proceduralno nebo zadano je uključeno u 3D prikazu i može se isključiti u Postavke → Renderer → Svjetlo. Kamere za renderiranje imaju vlastiti prekidač **Proceduralno nebo**, koji se sprema s mapom. Boje neba, obzora i tla dolaze iz postavki okruženja, a sunce prati osvjetljenje scene. Nebo nema geometriju i ne izvozi se.
 
-# Kamere za renderiranje i PNG slike
+## HDR okruženje i lokalne svjetlosne sonde
+Okruženje osvjetljava pogled i render. Rotacija i intenzitet mijenjaju svjetlo; pozadina je zasebna. Spremite kartu i zadržite HDR/EXR datoteku.
+
+**Renderiraj sliku** → **Osvjetljenje** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Postavite sondu u sobu, prilagodite volumen bez susjednih soba i izračunajte svjetlo. Pričekajte prije renderiranja; postavke se spremaju.
+
+**Renderiraj sliku** → **Osvjetljenje** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# Kamere za iscrtavanje, slike i animacija
 Datoteka → Renderiraj sliku otvara prozor za renderiranje: kameru i njezine postavke lijevo i pregled uživo desno, koji se ponovno crta dok ih mijenjate. Kamere se spremaju u `.map` u sloju Render cameras koji postoji samo u uređivaču i izostavlja se iz izvoza za pogone.
 
 ## Postavljanje kamere
@@ -415,8 +513,20 @@ Uokvirite kadar u 3D prikazu i pritisnite `Ctrl+Alt+0` (ili `Ctrl+Alt+Num0`) ili
 
 **Spremi kameru i postavke** sprema obrazac u mapu; spremite mapu da ga zadržite na disku.
 
+Podesite uzorkovanje, balans bijele, boju i preslikavanje tonova. Efekti leće dodaju vinjetu, zrno i kromatsku aberaciju. Spremite kameru i kartu.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Efekti objektiva**: **Vinjetiranje**; **Mekoća vinjete**; **Filmsko zrno**; **Veličina zrna**; **Kromatska aberacija**.
+
 ## Renderiranje
-**Renderiraj PNG** pita gdje spremiti i pokreće progresivno renderiranje, koje se u pregledu popunjava uzorak po uzorak. Više uzoraka izgleda bolje, ali traje dulje. **Prekini renderiranje** zaustavlja bez zapisivanja datoteke. Renderer koristi rasterski cjevovod uređivača, a ne praćenje putanja. PNG ima neprozirnu pozadinu, a animacije se ne renderiraju. Vrlo velike slike mogu nakratko zaustaviti uređivač.
+PNG daje statičnu sliku. GIF od nule reproducira automatske animacije; objekti koji čekaju okidač miruju. Svaki kadar je puni render; GIF koristi 256 boja. EXR čuva linearni HDR uz wgpu.
+
+**Renderiraj PNG** / **Renderiraj GIF** / **Render EXR**; **Prekini renderiranje**.
+
+**Animacija**: **Trajanje (sekunde)** / **Sličica u sekundi** / **Trajanje prema animaciji**.
 
 # Postavke
 Datoteka → Postavke (`Ctrl+,`) otvara postavke. Promjene se primjenjuju odmah i spremaju se. Bočna traka navodi Pregled, Igre, Prikaz, Boje, Miš, Tipkovnica i Renderer. Polje za pretraživanje na vrhu pronalazi postavku po nazivu ili opisu na bilo kojoj stranici. Svaka promijenjena postavka ima vlastiti gumb za vraćanje zadane vrijednosti, a **Vrati zadane vrijednosti** resetira trenutačnu stranicu.
@@ -430,10 +540,23 @@ Datoteka → Postavke (`Ctrl+,`) otvara postavke. Promjene se primjenjuju odmah 
 - **Tipkovnica**: raspored tipki, Heron Brush ili Blender.
 - **Renderer**: realistično sjenčanje, obris odabira, svjetlo, sjene, ambijentalna okluzija, odrazi, bloom i površine.
 
+**Postavke** → **Tipkovnica** → **Custom shortcuts**
+
+Kliknite prečac i pritisnite novu tipku. Očisti isključuje, Ponovno postavi vraća zadano. Sukobi su označeni, promjene vrijede odmah.
+
+**Pomoć** → **Application updates**
+
+Izdanja provjeravajte ručno ili pri pokretanju. Preuzimanje i instalacija traže klik. Spremite i ponovno pokrenite; način ovisi o platformi i paketu.
+
+**Datoteka** → **Build and run**
+
+Profili redom izvode izvoz, kopiranje i programe. Relativne putanje koriste radnu mapu; jedan argument po retku bez navodnika ljuske. Pogreška zaustavlja profil; zatvaranje prozora ne zaustavlja posao. `.heron-brush/build.json`.
+
 ## Jezik
 **Jezik** nudi Prema sustavu i svaki prevedeni jezik. Sučelje se mijenja odmah. Priručnik se otvara na jeziku sučelja kad postoji njegov prijevod, a inače na engleskom.
 
 # Dodaci i MCP
+
 ## Dodaci
 Dodaci proširuju uređivač skriptama u jeziku Rhai. Datoteka → Dodaci otvara prozor Dodaci. **Instaliraj dodatak** instalira datoteku `.rhai`, a **Instaliraj direktorij dodatka** instalira direktorij koji sadrži `main.rhai`; neobavezni metapodaci `plugin.toml` opisuju dodatak i njegove postavke. Dodaci su grupirani pod **Aktivni dodaci** i **Neaktivni dodaci**, a **Uključi dodatak** uključuje ili isključuje pojedini dodatak; to ostaje i nakon ponovnog pokretanja. **Ponovno učitaj dodatke** ponovno čita skripte s diska i resetira vrijednosti njihovih panela.
 
@@ -441,6 +564,10 @@ Aktivni dodaci pojavljuju se i u odjeljku **Dodaci** na kartici Mapa sa svojim p
 
 ## MCP
 Suradnja → Posluživanje za agenta (MCP) omogućuje AI agentu ili drugom alatu da upravlja otvorenim uređivačem putem protokola Model Context Protocol. Prozor prikazuje lokalnu adresu s gumbom **Kopiraj**, a **Zaustavi poslužitelj** ga završava; dok radi, naslovna traka prikazuje **MCP aktivan**. Opcija naredbenog retka `--mcp` pokreće isto sučelje bez prozora. Klijenti mogu otkriti alate za geometriju, resurse, svojstva, animaciju, izvoz i sesije. MCP i dodaci uređivača različita su sučelja.
+
+Agentu kopirajte cijelu vezu s tokenom nakon `#`. Omogućuje uređivanje: čuvajte je privatno. Poslužitelj sluša samo lokalno; stdin/stdout je zaseban način.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Naredbeni redak
 Program je `heron-brush`. Bez opcija otvara početni zaslon.
@@ -456,7 +583,10 @@ Program je `heron-brush`. Bez opcija otvara početni zaslon.
 - `--render-preview <in.map> <out.png> [size]`: zapiši PNG sličicu mape, zadano 512 piksela.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]`: pokreni skriptu dodatka nad mapom sa svime odabranim i zapiši rezultat (zadano natrag u ulaznu datoteku). `key=value` odgovara na postavke dodatka.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Rješavanje problema
+
 ## Kad nešto izgleda pogrešno
 - Materijal nedostaje: provjerite direktorij ili paket materijala i putanje projekta u izvozu.
 - Pogrešna veličina modela: usporedite s oznakom igrača od 64 jedinice i mjerilom izvoza.

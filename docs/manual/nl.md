@@ -19,6 +19,10 @@ Zolang een opgeslagen map niet-opgeslagen wijzigingen heeft, worden er elke tien
 
 Open je een map terwijl Heron Brush al draait, dan wordt die doorgegeven aan het draaiende venster, dat naar voren komt. Gebruik `--new-instance` op de opdrachtregel als je een apart venster wilt (zie Opdrachtregel).
 
+Herstel beschermt ook naamloze kaarten na een bewerkingspauze. Opslaan of verwerpen verwijdert de kopie. Herstel en bewaar na een crash; modelbestanden worden niet gekopieerd.
+
+**Voorkeuren** → **Overzicht** → **Bewerken** → **Herstelkopieën bij crashes bewaren**; **Interval van de herstelkopie (s)**: 30 s; `recovery/`.
+
 # De interface
 Het hoofdvenster heeft een titelbalk met de menu's, daaronder een gereedschapsbalk, de mapweergaven, rechts de inspector en onderaan een statusbalk.
 
@@ -44,6 +48,10 @@ Er zijn vier weergaven: de 3D-weergave en drie platte weergaven, Bovenkant (XY),
 
 Klik met de rechtermuisknop zonder te slepen in een weergave om een contextmenu te openen voor de selectie en wat er onder de aanwijzer ligt. Het biedt groeperen, lagen, gekoppelde groepen, entiteiten maken, brushes in of uit een entiteit verplaatsen, een materiaalnaam kopiëren en het materiaal tonen in de materiaalbrowser.
 
+**Bewerken** → **Lus selecteren**
+
+Lusselectie volgt overlappende brushes en hoekverbindingen, inclusief kamers en T-vormen. Alleen randcontact en vloeren verbinden niet alle muren.
+
 ## De inspector
 De inspector rechts heeft vier tabbladen. Sleep de linkerrand om de breedte te veranderen.
 
@@ -54,6 +62,8 @@ De inspector rechts heeft vier tabbladen. Sleep de linkerrand om de breedte te v
 
 `Ctrl+5` verbergt of toont de inspector en `Ctrl+Alt+T` verbergt of toont de gereedschapsbalk, zodat de weergaven meer ruimte krijgen.
 
+**Map** → **Problemen**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## De statusbalk en het uitvoerpaneel
 De statusbalk onderaan toont het laatste bericht van de editor. Fouten worden rood weergegeven. Klik op de balk of druk op `Ctrl+4` om het uitvoerpaneel te openen met de volledige berichtgeschiedenis. De meeste opdrachten melden hier wat ze hebben gedaan, bijvoorbeeld hoeveel brushes er zijn geknipt.
 
@@ -61,6 +71,7 @@ De statusbalk onderaan toont het laatste bericht van de editor. Fouten worden ro
 Dialoogvensters zoals Voorkeuren, Exporteren en Afbeelding renderen openen als eigen vensters. Voorkeuren → Beeld → Kleurenschema kiest Bureaublad volgen, Licht of Donker. **Dekking van panelen (%)** op de pagina Overzicht maakt de panelen boven de weergaven doorzichtig. Het venster tekent zijn eigen knoppen in de stijl van je systeem: native op macOS, in Windows 11-stijl op Windows en in GNOME-stijl op Linux.
 
 # Navigatie en toetsenbord
+
 ## Bewegen in de 3D-weergave
 Houd de rechtermuisknop ingedrukt en sleep om rond te kijken. Sleep met de middelste knop om te pannen. Het muiswiel beweegt naar voren en naar achteren. `W`, `A`, `S` en `D` vliegen naar voren, links, achteruit en rechts, `Q` stijgt en `X` daalt; houd `Shift` ingedrukt voor grotere stappen. Staat **Alt + slepen met middelste knop verplaatst de camera** aan in Voorkeuren → Muis, dan beweeg je met Alt en de middelste knop langs de kijkrichting. Snelheden, omkeringen en het gezichtsveld vind je in Voorkeuren → Muis.
 
@@ -72,8 +83,12 @@ Sleep met de middelste knop om te pannen en gebruik het muiswiel om rond de aanw
 ## Raster en kleven
 `+` en `-` veranderen de rastergrootte, en de cijfertoetsen `1` tot `9` kiezen direct een grootte, van 1 tot 256 eenheden. `0` of `#` toont of verbergt het raster, en `Alt+0` zet het kleven aan of uit. `S` laat de vertices van de geselecteerde brushes aan het huidige raster kleven, `Ctrl+Shift+V` aan hele eenheden en `Ctrl+Alt+Shift+V` aan het raster.
 
+Het raster volgt de huidige maat in 2D en op 3D-vlakken. Fijne lijnen vervagen op afstand; dekking is instelbaar. Werkt met MatCap, ontbreekt in renders.
+
+**Voorkeuren** → **Beeld** → **Raster** → **Dekking van het raster op vlakken**
+
 ## Veelgebruikte sneltoetsen
-- `F3` of `Ctrl+Shift+P`: zoek elke menuopdracht op naam en voer hem uit met `Enter`. `F10` opent de menu's en de pijltoetsen bewegen erdoorheen.
+- `F3` / `Ctrl+Shift+P`: Zoek gereedschappen en menuopdrachten met een deel van de naam en bevestig. `Enter`: **Uitvoeren**. `F10`: **Bestand**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: map opslaan. `Ctrl+Shift+S`: opslaan als.
 - `Ctrl+Z`: ongedaan maken. `Ctrl+Shift+Z` of `Ctrl+Y`: opnieuw.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: kopiëren, knippen en plakken. Plakken zet de objecten bij de aanwijzer; `Ctrl+Alt+V` behoudt hun oorspronkelijke coördinaten. Zijn er vlakken geselecteerd, dan kopieert kopiëren hun materiaal en UV-instellingen.
@@ -101,6 +116,9 @@ Sleep met de middelste knop om te pannen en gebruik het muiswiel om rond de aanw
 ## De Blender-sneltoetsen
 Voorkeuren → Toetsenbord → Sneltoetsen biedt Heron Brush (de standaard, die in deze hele handleiding wordt gebruikt) en Blender. Met Blender: `G` selecteert en verplaatst, `R` roteert, `S` schaalt, `E` veegt, `1`, `2` en `3` kiezen het vertex-, rand- en vlakgereedschap, `K` knipt, `B` selecteert, `A` selecteert alles en `Alt+A` heft de selectie op, `X` verwijdert, `Shift+D` dupliceert, `H` verbergt en `Alt+H` toont alles, en `Ctrl+Shift+Z` voert opnieuw uit. Al het andere is in beide gelijk.
 
+## Aanraakbediening en experimentele iPad-versie
+De native iPad-versie is een experimentele simulatorbuild. Tik selecteert, lang indrukken opent het menu; één vinger draait, twee verschuiven, knijpen zoomt. De balk biedt modifiers en toetsenbord. Geen desktopprocessen starten.
+
 # Brushes en modelleergereedschappen
 Brushes zijn convexe lichamen die door vlakken worden begrensd. Bouw complexe objecten uit meerdere eenvoudige brushes in plaats van te proberen één brush concaaf te maken. Houd het aantal brushes laag waar een eenvoudige vorm volstaat.
 
@@ -111,6 +129,13 @@ Kies het Brush-gereedschap (`B`) en sleep in een weergave. De gereedschapsbalk t
 Klik op een brush om hem te selecteren, en `Ctrl`-klik om hem aan de selectie toe te voegen of eruit te halen. Is er niets geselecteerd, dan tekent slepen een nieuwe brush, zoals met het Brush-gereedschap; is er wel een selectie, dan heft een klik op een lege plek die op. `Ctrl`-slepen vanuit een lege plek tekent een selectiekader. In de 3D-weergave selecteert `Shift`-klik één vlak en voegt `Ctrl+Shift`-klik meer vlakken toe. `Ctrl`-slepen vanaf een niet-geselecteerd object voegt alles toe waar de aanwijzer overheen gaat, en `Ctrl+Shift`-slepen voegt op dezelfde manier vlakken toe. Slepen aan een geselecteerde brush verplaatst hem, en `Ctrl`-slepen verplaatst een kopie ervan.
 
 In de 3D-weergave extrudeer je een vlak van een geselecteerde brush met `Shift`-slepen. `Alt`-klik op een ander vlak kopieert het materiaal en de uitlijning van het geselecteerde vlak daarnaartoe; `Alt+Ctrl` kopieert alleen het materiaal en `Alt+Shift` kopieert de rotatie.
+
+## Vergelijkbare vlakken selecteren
+`Shift` + LMB: **Vlak**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Bewerken** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
 
 ## Vormgereedschappen
 - **Selecteren** (`Esc`): selecteren en verplaatsen.
@@ -131,6 +156,8 @@ In de 3D-weergave extrudeer je een vlak van een geselecteerde brush met `Shift`-
 - `Ctrl+Shift+K`: de selectie uithollen, met wanden van één rasterstap dik.
 - `Ctrl+L`: de doorsnede van de selectie nemen.
 
+Hoeken verbinden verwerkt kamers, T-vormen, kruisingen, verschillende hoogtes en schuine verstekken. Afronden vereist passende L-geometrie. Verborgen contacten gebruiken `skip`; textuurlussen behouden één naad. Ongeldige overlapping wordt geweigerd.
+
 ## Vegen, afronden, patches en afschuinen
 **Vegen** bouwt geometrie langs een pad vanuit geselecteerde vlakken. Selecteer de vlakken (in het veeggereedschap met `Alt`-klik), stel dan in de sectie Vegen van het tabblad Vlak **Traject**, **Draaiing** (as en hoek), **Schalen**, **Treden** en **Pad** in (uitlijning Geheel getal of Vrij; Boog, Recht of S-bocht), en druk op **Vegen**. De regel onder de bedieningselementen zegt hoeveel brushes er worden gemaakt.
 
@@ -144,6 +171,8 @@ De sectie **Afronden** rondt de gekozen randen af met **Straal**, **Vlakken** en
 Geometrie → 3D-tekst invoegen (ook het laatste item in de vormenlijst van het Brush-gereedschap) bouwt brushes uit tekst. Het gebruikt Heron Block, een ingebouwd polygoonlettertype met afgeschuinde hoeken, proportionele breedtes en Tsjechische accenten; kleine letters gebruiken de vormen van hoofdletters. Typ de **Tekst**, stel **Hoogte** (de hoofdletterhoogte; accenten steken erboven uit) en **Diepte** in, bekijk de live voorvertoning en druk op **Invoegen**.
 
 Kan een bewerking geen geldige geometrie opleveren, pas dan de afmetingen aan, of maak de bewerking ongedaan en vereenvoudig de vorm.
+
+De bewerkbare tekstpreview verschijnt in 3D/2D. Wijzig tekst, maten en positie vóór invoegen; Sluiten of Esc annuleert. Het begrenzingsvak volgt het raster, niet elke letterhoek. Interne contacten gebruiken `skip`; letters en cijfers vormen één groep en ongedaanmaakstap.
 
 ## Arrays
 Geometrie → Array kopieert de selectie en toont de kopieën in de kaart terwijl je de waarden wijzigt. De aantallen tellen het origineel mee, en een array maakt hoogstens 1024 kopieën.
@@ -183,6 +212,7 @@ Voor terrein zoals in voxelgames splits je in **Vierkant**-kolommen en kies je *
 **Vrij** heeft geen kolommen nodig: het werkt op elke brush. Verhogen voegt grond toe in een bol rond de aanwijzer en Verlagen haalt die weg, zodat de grond kan overhangen en uitgehold kan worden tot grotten. Gladmaken egaliseert en Egaliseren brengt alles naar het niveau waar de streek begon. Elke tik bouwt de brushes die hij raakt opnieuw op het raster, afgerond, en laat alles buiten zijn bol zoals het was, scherpe randen inbegrepen. Het resultaat is gewone brushes, waarop elk ander gereedschap werkt, en **Kolommen samenvoegen** maakt het er daarna minder. Een fijner raster geeft een gladder oppervlak en meer brushes.
 
 # Materialen en UV's
+
 ## Materialen laden en toepassen
 Open de sectie **Materialen** in het tabblad Vlak. **Map laden** voegt een map met afbeeldingen toe en **.wad laden** voegt een texturepakket toe; beide verschijnen onder **Collecties**, waar het kruisje er een verwijdert. Typ in **Materialen filteren** om de lijst te beperken. Klik op een materiaal om het actueel te maken; **Op selectie toepassen** zet het dan op elk geselecteerd vlak. **Selecteren** biedt Brushes ermee selecteren en Vlakken ermee selecteren. **Vervangen** wisselt een materiaal in de hele map of alleen in de selectie om voor een ander.
 
@@ -196,6 +226,21 @@ De sectie **UV** in het tabblad Vlak toont het materiaal en de omtrek van het ge
 - Elke sleepbeweging is één stap voor ongedaan maken, en `Esc` annuleert een sleepbeweging die bezig is.
 
 Onder het canvas staan **Verschuiving**, **Schalen**, **Hoek** en, als het spel ze gebruikt, **Inhoudsvlaggen**, **Oppervlaktevlaggen** en **Oppervlaktewaarde**. De knoppen zijn **Herstellen**, **Terugzetten naar wereld**, **Passend maken**, **H spiegelen**, **V spiegelen** en de twee draaiingen van 90°. **Uitlijnen** draait het materiaal langs een van de randen van het vlak (druk nogmaals voor de volgende rand, `Shift` voor de vorige). De vier uitlijnknoppen duwen het materiaal tegen een rand. **U passend maken** en **V passend maken** schalen zo dat een heel aantal herhalingen het vlak bedekt; druk nogmaals voor het volgende aantal, en houd `Ctrl` ingedrukt om de onderverdeling van een trim sheet te behouden.
+
+## UV-werkwijze
+Houd de aanwijzer boven het UV-canvas. Beweeg of typ getallen; `2/` geeft 0,5. Elke bevestigde transformatie is één ongedaanmaakstap.
+
+- `G`: **Verplaatsen**; `R`: **Roteren**; `S`: **Schalen**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Uitlijnen** **Uit**.
+- `Enter` / LMB: **Toepassen**; `Esc` / RMB: **Annuleren**.
+- `2/`: 0.5.
+
+Uitlijnen gebruikt raster, hoekpunten of pixels. Kies een draaipunt en texeldichtheid in pixels per kaarteenheid; pas toe of neem de actieve vlakdichtheid over. Het aparte venster bevat materialen.
+
+- **Uitlijnen**: **Raster** / **Vertex** / **Pixel**; **Hoek**.
+- **Draaipunt**: **Midden** / **Oorsprong** / **Cursor** / **Afzonderlijke middelpunten**.
+- **Texeldichtheid**: px/unit; **Toepassen** / **Volgens actieve**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## UV-toetsen
 Met vlakken geselecteerd verplaatsen de pijltoetsen het materiaal, `[` en `]` draaien het 15°, `,` en `.` halveren of verdubbelen de schaal, `Ctrl+F` en `Ctrl+Alt+F` spiegelen het, `Shift+R` zet het terug, `Alt+Shift+R` zet het terug naar de wereldassen en `Ctrl+Shift+F` maakt het passend op elk vlak.
@@ -231,15 +276,27 @@ Onder de voorvertoning staat een rail met een markering voor elke stop. Klik op 
 De richting van een verloop doet ertoe: leg het langs een dakhelling of langs een gebogen object, niet dwars over vlakken die niets met elkaar te maken hebben. Bekijk het model na het verven van beide kanten.
 
 ## Oppervlaktemateriaal
-**Oppervlaktemateriaal** stelt **Ruwheid** in (0 is glanzend, 100 is mat), **Metallic** (0 voor hout, steen of plastic, 100 voor metaal) en **Emissie** (0 tot 8; het oppervlak gloeit in zijn eigen kleur, ook bij verlopen, maar verlicht geen objecten in de buurt). Wijzigingen worden live toegepast op de geselecteerde vlakken of brushes. **Standaardoppervlak gebruiken** verwijdert de afwijkende instelling. Alle wijzigingen kunnen ongedaan worden gemaakt.
+Ruwheid, metaal en emissie bepalen het oppervlak. Lak, UV-anisotropie en sheen voegen reflecties toe. Gebakken diffuse probes dragen emissie over naar nabije oppervlakken. Exportondersteuning verschilt.
 
-Oppervlakte-effecten zijn te zien in de belichte 3D-weergave en in camerarenders. Vlakke weergave en draadmodel laten de hooglichten bewust weg. Bloom kan een gloed rond emitterende oppervlakken toevoegen. Godot en glTF/GLB krijgen de materiaalwaarden mee, en de Unity-importer zet ruwheid om in gladheid. Zie `docs/surface-materials.md` voor de beperkingen van elk doel.
+**Ruwheid**; **Metallic**; **Emissie**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Kleur van stofglans**; **Ruwheid van stofglans**.
+
+**Ruwheid**: 0–100; **Metallic**: 0–100; **Emissie**: 0–8. **Standaardoppervlak gebruiken**.
 
 # Assets, lagen en groepen
+
 ## De assetbibliotheek
 Open het tabblad **Assets**. Voeg met **Map toevoegen** een map met `.map`-modellen toe; de ingebouwde bibliotheek is er altijd. Typ in **Assets filteren** om te zoeken. Klik op een model om het te selecteren, en dubbelklik er dan op, druk op `Enter` of klik op **Invoegen** om het toe te voegen waar de aanwijzer het laatst was. Je kunt een model ook naar een weergave slepen. Assetbrushes worden als één groep ingevoegd, zodat het model als geheel beweegt.
 
 **Selectie als asset opslaan** schrijft de geselecteerde brushes als `.map` naar de bibliotheek. Bibliotheekassets zijn gewone bewerkbare brushes, geen geïmporteerde meshes.
+
+## OBJ en GLB importeren
+Alleen desktop: importeer statische OBJ/GLB. Opslaan als neemt modelbestanden mee; verplaats hun map met de kaart. Geen geanimeerde modellen, directe .gltf-import of automatische botsingsgeometrie.
+
+**Geometrie** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Lagen
 De lijst **Lagen** in het tabblad Map ordent grote gebieden. Typ een naam en klik op **Toevoegen** om een laag te maken, of druk op `Enter` om de huidige laag te hernoemen. Elke laag kan worden verborgen, vergrendeld of uit exports weggelaten. **Hierheen verplaatsen** verplaatst de selectie naar de huidige laag. Het contextmenu in de weergaven biedt ook Naar laag verplaatsen, Actieve laag maken, Lagen verbergen en Lagen isoleren.
@@ -256,13 +313,17 @@ Veelgebruikte entiteitsdefinities zijn ingebouwd en altijd beschikbaar: lampen, 
 ## Entiteiten plaatsen
 Typ in de browser **Entiteiten** van het tabblad Entiteit in **Klassen filteren** en kies een klasse. Voor een puntklasse zoals een lamp klik je op **Plaatsen** of dubbelklik je op de klasse; `Insert` plaatst er een in het midden van de selectie. Voor een brushklasse zoals een deur of trigger selecteer je de brushes en klik je op **Maken**. Klassen kun je ook naar een weergave slepen.
 
+Geselecteerde brushes tonen brushklassen zoals `trigger_once`; deselecteer voor puntklassen zoals `info_player_start`. Eigenschappen horen bij de bovenliggende entiteit, die maar eenmaal wordt bewerkt.
+
 ## Eigenschappen
 De eigenschappenlijst bewerkt de geselecteerde entiteit. Entiteiten van dezelfde klasse worden samen bewerkt. **Eigenschap toevoegen** voegt een sleutel toe die de definitie misschien niet kent; **Standaardwaarden** kan bestaande eigenschappen terugzetten naar hun standaardwaarde of de ontbrekende toevoegen. Eigenschappen die de klasse definieert maar die de entiteit niet heeft, worden gedimd getoond; typ een waarde om ze toe te voegen. Gebruik targetname en target om entiteiten te koppelen.
 
 ## Wat een export kan doen
 De directieven van Godot maken native nodes, botsingslichamen en triggergebieden. Unity en Unreal ondersteunen gangbare lampen native, en Unreal maakt ook PlayerStart-actors. Overige gegevens blijven behouden voor zover de importer van het doel dat toelaat.
 
-Een deurentiteit alleen voegt geen spelgedrag toe. Beweging, reacties op triggers, spelerbesturing en projectscripts vragen nog steeds werk in de engine. Defold exporteert entiteitseigenschappen en botsingsobjecten; Flax plaatst modellen en generieke entiteiten. Controleer het resultaat in je engine voordat je er gameplay op bouwt.
+Een deurentiteit alleen voegt geen spelgedrag toe.
+
+Defold / Flax: Projectkoppelingen voegen prefabs, scripts, getypeerde eigenschappen en fysica toe.
 
 # Animatie
 Heron Brush kan eenvoudige beweging voorvertonen en keyframe-animaties van brush-entiteiten bewerken, en die vervolgens naar verschillende engines exporteren.
@@ -376,8 +437,24 @@ Houd het livevenster van Unity open. Updates pauzeren in Play Mode en Prefab Mod
 
 De koppeling schrijft naar een aparte gegenereerde map en laat de uiteindelijke export en game.project ongemoeid. **Draaiend spel live herladen** werkt ook een spel bij dat vanuit Defold is gestart; voor het toevoegen van objecten of het wijzigen van botsing kan het nodig zijn het level opnieuw te starten. Mislukte verbindingen worden automatisch opnieuw geprobeerd.
 
+De addon is optioneel. Plaats de controller op de oorsprong van de hoofdcollectie met schaal één; houd blijvende spelobjecten buiten de gegenereerde kaart en voeg de preview niet nogmaals toe. Herexport leest opgeslagen werk, live-link ook onopgeslagen wijzigingen. Stop de link voor herexport. Installeer na updates de addon opnieuw en bouw het spel.
+
+1. **Exporteren** → **Defold** → **Defold-add-on installeren**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Livekoppeling starten** → **Draaiend spel live herladen**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Exporteer naar de map Content van het project en klik op **Flax-add-on installeren**. Laat Flax hem compileren, start de koppeling en kies dan Tools → Heron Brush: attach live map in de open Flax-scène. De gegenereerde root behoudt zijn plaatsing en andere objecten blijven onaangeroerd. Sla de scène zelf op. Updates pauzeren in Play Mode. Tools → Heron Brush: stop live map pauzeert de ontvangst.
+
+Projectkoppelingen voegen prefabs, scripts, getypeerde eigenschappen en fysica toe. Rebuild vervangt het beheerde level met behoud van plaatsing; Build maakt een kopie. Houd eigen objecten buiten de gegenereerde root en sla de scène op.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Samenwerken in livesessies
 Samenwerking → Livesessie opent een venster om een sessie te hosten of deel te nemen aan die van een andere Heron Brush-gebruiker. Zo bewerken meerdere mensen samen een map; dit staat los van een livekoppeling met een engine.
@@ -390,10 +467,18 @@ De standaardversie werkt in het lokale netwerk, en **Lokale netwerkpoort** stelt
 Het sluiten van het venster laat de sessie doorlopen; de indicator in de titelbalk toont de status. **Sessie stoppen** of **Sessie verlaten** beëindigt haar. Bewerken twee mensen hetzelfde object, dan bepaalt de volgorde van de host de uiteindelijke versie, en ook ongedaan maken is een gedeelde bewerking. Werk waar mogelijk aan verschillende gebieden en sla tussentijds op.
 
 # 3D-weergave en een tweede monitor
+
 ## Weergavemodi
 De sectie **Beeld** in het tabblad Map bepaalt wat de weergaven tekenen: Brushes, Puntentiteiten, Entiteitsmodellen, Klassenamen van entiteiten, Groepscontouren, Patches, Materialen, Weggelaten vlakken tonen, Voorvertoning van animaties, Draadmodel, Randen en Contouren van brush-entiteiten. Draadmodel tekent de randen van driehoeken, inclusief diagonalen en randen achter oppervlakken, zonder materialen. Het is een tijdelijke debugweergave en heeft geen invloed op exports of renders.
 
 Belichting, schaduwen, ambient occlusion, reflecties, bloom en gladmaken voor de 3D-weergave staan in Voorkeuren → Renderer. Dit zijn instellingen voor de voorvertoning; eindbeelden gebruiken de eigen instellingen van de rendercamera.
+
+## Cavity, MatCap en doorsnede
+Alleen de werkweergave verandert. Cavity benadrukt randen en binnenhoeken met straal in pixels en aparte sterktes. MatCap volgt de camera. De doorsnede beperkt beeld en selectie; 2D blijft volledig. Geometrie, export en renders veranderen niet.
+
+- **Voorkeuren** → **Renderer** → **Holte**: **Randen en hoeken benadrukken**; **Straal** / **Verhogingen** / **Verdiepingen**.
+- **Beeld** → **MatCap**: **Uit** / **Klei** / **Chroom** / **Normalen**.
+- **Beeld** → **Doorsnedeweergave**; **Map** → **Doorsnedeweergave**: X/Y/Z; **Positie**; **Doorsnede omkeren**; **Doorsnede op selectie centreren**.
 
 ## Een apart 3D-venster
 Beeld → 3D-weergave in apart venster verplaatst de 3D-weergave naar een eigen venster, dat je op een andere monitor kunt zetten. Het deelt de camera, het document en de gereedschappen, en de platte weergaven nemen de ruimte in het hoofdvenster in. Het menu biedt Materialen, Massieve weergave en Draadmodel; een submenu Beeld met Weggelaten vlakken tonen, Voorvertoning van animaties, Randen, Groepscontouren, Puntentiteiten, Entiteitsmodellen en Contouren van brush-entiteiten; Op selectie focussen; Voorkant, Zijkant en Bovenkant, die de camera rond de selectie draaien (of rond een punt voor de camera); Camera plaatsen vanuit 3D-weergave; Volledig scherm (`F11`); Afbeelding renderen; en Terug naar hoofdvenster. Sluit je het venster, dan wordt de weergave weer gedockt.
@@ -401,7 +486,20 @@ Beeld → 3D-weergave in apart venster verplaatst de 3D-weergave naar een eigen 
 ## Procedurele lucht
 De procedurele lucht staat in de 3D-weergave standaard aan en kan worden uitgezet in Voorkeuren → Renderer → Licht. Rendercamera's hebben hun eigen schakelaar **Procedurele lucht**, die met de map wordt opgeslagen. De kleuren van lucht, horizon en grond komen uit de omgevingsinstellingen, en de zon volgt de belichting van de scène. De lucht heeft geen geometrie en wordt niet geëxporteerd.
 
-# Rendercamera's en PNG-afbeeldingen
+## HDR-omgeving en lokale lichtprobes
+De omgeving verlicht werkweergave en renders; de achtergrond staat los daarvan. Stel rotatie en intensiteit in, sla de kaart op en bewaar HDR/EXR.
+
+**Afbeelding renderen** → **Belichting** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Plaats een probe in de kamer, pas het volume aan zonder buurkamers te raken en bak de verlichting. Wacht voor het renderen; instellingen worden opgeslagen.
+
+**Afbeelding renderen** → **Belichting** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# Rendercamera’s, beelden en animatie
 Bestand → Afbeelding renderen opent het rendervenster: links de camera en haar instellingen en rechts een live voorvertoning die opnieuw wordt getekend terwijl je ze wijzigt. Camera's worden in de `.map` opgeslagen in een laag Render cameras die alleen voor de editor is en uit engine-exports wordt weggelaten.
 
 ## De camera plaatsen
@@ -415,8 +513,20 @@ Kader het beeld in de 3D-weergave en druk op `Ctrl+Alt+0` (of `Ctrl+Alt+Num0`), 
 
 **Camera en instellingen opslaan** bewaart het formulier in de map; sla de map op om het op schijf te bewaren.
 
+Stel bemonstering, witbalans, kleur en tone mapping in. Lenseffecten voegen vignet, korrel en chromatische aberratie toe. Sla camera en kaart op.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Lenseffecten**: **Vignet**; **Zachtheid van het vignet**; **Filmkorrel**; **Korrelgrootte**; **Chromatische aberratie**.
+
 ## Renderen
-**PNG renderen** vraagt waar je wilt opslaan en start een progressieve render, die zich in de voorvertoning sample voor sample opbouwt. Meer samples zien er beter uit maar duren langer. **Render annuleren** stopt zonder een bestand te schrijven. De renderer gebruikt de rasterpipeline van de editor, geen path tracing. De PNG heeft een ondoorzichtige achtergrond en animaties worden niet gerenderd. Zeer grote afbeeldingen kunnen de editor even laten haperen.
+PNG maakt stilstaande beelden. GIF speelt automatische animaties vanaf nul; triggerobjecten blijven stilstaan. Elk beeld is een volledige render; GIF heeft 256 kleuren. EXR bewaart lineaire HDR met wgpu.
+
+**PNG renderen** / **GIF renderen** / **Render EXR**; **Render annuleren**.
+
+**Animatie**: **Lengte (seconden)** / **Beelden per seconde** / **Lengte uit animatie**.
 
 # Voorkeuren
 Bestand → Voorkeuren (`Ctrl+,`) opent de instellingen. Wijzigingen worden direct toegepast en opgeslagen. De zijbalk toont Overzicht, Spellen, Beeld, Kleuren, Muis, Toetsenbord en Renderer. Het zoekveld bovenaan vindt een instelling op naam of beschrijving op elke pagina. Elke gewijzigde instelling heeft een eigen knop om de standaardwaarde terug te zetten, en **Standaardwaarden herstellen** zet de huidige pagina terug.
@@ -430,10 +540,23 @@ Bestand → Voorkeuren (`Ctrl+,`) opent de instellingen. Wijzigingen worden dire
 - **Toetsenbord**: de sneltoetsen, Heron Brush of Blender.
 - **Renderer**: realistische schaduwering, selectiecontour, licht, schaduwen, ambient occlusion, reflecties, bloom en oppervlakken.
 
+**Voorkeuren** → **Toetsenbord** → **Custom shortcuts**
+
+Klik een sneltoets en druk de nieuwe toets. Wissen schakelt uit, Herstellen zet de standaard terug. Conflicten worden getoond; wijzigingen gelden meteen.
+
+**Help** → **Application updates**
+
+Controleer releases handmatig of bij opstarten. Download en installatie vereisen een klik. Sla op en herstart; de methode hangt af van platform en pakket.
+
+**Bestand** → **Build and run**
+
+Profielen voeren export-, kopieer- en programmastappen op volgorde uit. Relatieve paden gebruiken de werkmap; één argument per regel zonder shellaanhalingstekens. Fouten stoppen het profiel; sluiten stopt de taak niet. `.heron-brush/build.json`.
+
 ## Taal
 **Taal** biedt Bureaublad volgen en elke vertaalde taal. De interface verandert meteen. De handleiding opent in de taal van de interface als er een vertaling van bestaat, en anders in het Engels.
 
 # Plug-ins en MCP
+
 ## Plug-ins
 Plug-ins breiden de editor uit met Rhai-scripts. Bestand → Plug-ins opent het venster Plug-ins. **Een plug-in installeren** installeert een `.rhai`-bestand en **Een plug-inmap installeren** installeert een map met `main.rhai`; optionele metadata in `plugin.toml` beschrijft de plug-in en de instellingen ervan. Plug-ins zijn gegroepeerd onder **Actieve plug-ins** en **Inactieve plug-ins**, en **Plug-in inschakelen** zet er een aan of uit; dit blijft na een herstart behouden. **Plug-ins opnieuw laden** leest de scripts opnieuw van schijf en zet hun paneelwaarden terug.
 
@@ -441,6 +564,10 @@ Actieve plug-ins verschijnen ook in de sectie **Plug-ins** van het tabblad Map, 
 
 ## MCP
 Samenwerking → Aanbieden voor een agent (MCP) laat een AI-agent of een ander programma de open editor besturen via het Model Context Protocol. Het venster toont het lokale adres met **Kopiëren**, en **Server stoppen** beëindigt het; zolang het draait, toont de titelbalk **MCP actief**. De opdrachtregeloptie `--mcp` draait dezelfde interface zonder venster. Clients kunnen gereedschappen ontdekken voor geometrie, assets, eigenschappen, animatie, export en sessies. MCP en editor-plug-ins zijn verschillende interfaces.
+
+Kopieer de hele verbinding naar de agent, inclusief het token na `#`. Dit geeft bewerkingsrechten: houd het privé. Server alleen lokaal; stdin/stdout is afzonderlijk.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Opdrachtregel
 Het programma heet `heron-brush`. Zonder opties opent het het welkomstscherm.
@@ -456,7 +583,10 @@ Het programma heet `heron-brush`. Zonder opties opent het het welkomstscherm.
 - `--render-preview <in.map> <out.png> [size]`: een PNG-miniatuur van een map schrijven, standaard 512 pixels.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]`: een plug-inscript op een map uitvoeren met alles geselecteerd en het resultaat schrijven (standaard terug naar de invoer). `key=value` beantwoordt de instellingen van de plug-in.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Problemen oplossen
+
 ## Als er iets niet klopt
 - Ontbrekend materiaal: controleer de materiaalmap of het pakket en de projectpaden van de export.
 - Verkeerde modelgrootte: vergelijk met de spelermarkering van 64 eenheden en de exportschaal.

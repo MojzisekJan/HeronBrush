@@ -19,6 +19,10 @@ Khi một bản đồ đã lưu có thay đổi chưa lưu, các bản sao lưu 
 
 Mở một bản đồ khi Heron Brush đang chạy sẽ chuyển nó cho cửa sổ đang chạy, cửa sổ đó sẽ được đưa lên trước. Dùng `--new-instance` trên dòng lệnh khi bạn muốn một cửa sổ riêng (xem Dòng lệnh).
 
+Khôi phục bảo vệ cả bản đồ chưa đặt tên sau khi tạm nghỉ. Lưu hoặc bỏ thay đổi xóa bản sao. Sau sự cố hãy khôi phục và lưu; tệp mô hình không được sao chép.
+
+**Tùy chọn** → **Tổng quan** → **Chỉnh sửa** → **Giữ bản sao khôi phục khi bị treo**; **Khoảng thời gian bản sao khôi phục (giây)**: 30 s; `recovery/`.
+
 # Giao diện
 Cửa sổ chính có thanh tiêu đề chứa các menu, dải công cụ bên dưới, các khung nhìn bản đồ, bảng thuộc tính ở bên phải và thanh trạng thái dọc theo cạnh dưới.
 
@@ -44,6 +48,10 @@ Có bốn khung nhìn: khung nhìn 3D và ba khung nhìn phẳng, Phía trên (X
 
 Nhấp chuột phải không kéo trong bất kỳ khung nhìn nào để mở menu ngữ cảnh cho vùng chọn và thứ nằm dưới con trỏ. Menu này có gom nhóm, lớp, nhóm liên kết, tạo thực thể, đưa brush vào hoặc ra khỏi thực thể, sao chép tên vật liệu và hiện vật liệu đó trong trình duyệt vật liệu.
 
+**Chỉnh sửa** → **Chọn vòng**
+
+Chọn vòng theo brush chồng lấn và mối nối góc, gồm phòng và nối T. Chạm cạnh đơn thuần và sàn không nối tất cả tường.
+
 ## Bảng thuộc tính
 Bảng thuộc tính bên phải có bốn thẻ. Kéo cạnh trái của nó để đổi độ rộng.
 
@@ -54,6 +62,8 @@ Bảng thuộc tính bên phải có bốn thẻ. Kéo cạnh trái của nó đ
 
 `Ctrl+5` ẩn hoặc hiện bảng thuộc tính và `Ctrl+Alt+T` ẩn hoặc hiện dải công cụ, giúp các khung nhìn có thêm chỗ.
 
+**Bản đồ** → **Vấn đề**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## Thanh trạng thái và khung đầu ra
 Thanh trạng thái dọc cạnh dưới hiển thị thông báo mới nhất của trình chỉnh sửa. Lỗi được hiển thị màu đỏ. Nhấp vào thanh, hoặc nhấn `Ctrl+4`, để mở khung đầu ra với toàn bộ lịch sử thông báo. Phần lớn lệnh báo cáo việc chúng đã làm ở đây, ví dụ đã xén bao nhiêu brush.
 
@@ -61,6 +71,7 @@ Thanh trạng thái dọc cạnh dưới hiển thị thông báo mới nhất c
 Các hộp thoại như Tùy chọn, Xuất và Kết xuất ảnh mở thành cửa sổ riêng. Tùy chọn → Hiển thị → Bảng màu giao diện chọn Theo hệ thống, Sáng hoặc Tối. **Độ đục bảng (%)** trên trang Tổng quan làm các bảng trong suốt phía trên khung nhìn. Cửa sổ tự vẽ các nút của mình theo phong cách hệ thống: kiểu gốc trên macOS, kiểu Windows 11 trên Windows và kiểu GNOME trên Linux.
 
 # Điều hướng và bàn phím
+
 ## Di chuyển trong khung nhìn 3D
 Giữ nút chuột phải và kéo để nhìn quanh. Kéo bằng nút giữa để lia. Con lăn di chuyển tới và lui. `W`, `A`, `S` và `D` bay tới, sang trái, lùi và sang phải, `Q` bay lên và `X` hạ xuống; giữ `Shift` để bước dài hơn. Khi bật **Alt + kéo chuột giữa để di chuyển camera** trong Tùy chọn → Chuột, Alt cùng nút giữa di chuyển theo hướng nhìn. Tốc độ, đảo chiều và góc nhìn nằm trong Tùy chọn → Chuột.
 
@@ -72,8 +83,12 @@ Kéo bằng nút giữa để lia và dùng con lăn để thu phóng quanh con 
 ## Lưới và bám lưới
 `+` và `-` thay đổi kích thước lưới, còn các phím số `1` đến `9` chọn trực tiếp một kích thước, từ 1 đến 256 đơn vị. `0` hoặc `#` hiện hoặc ẩn lưới, và `Alt+0` bật hoặc tắt bám lưới. `S` bám các đỉnh của brush đang chọn vào lưới hiện tại, `Ctrl+Shift+V` bám chúng vào đơn vị nguyên và `Ctrl+Alt+Shift+V` vào lưới.
 
+Lưới theo kích thước hiện tại trong 2D và trên bề mặt 3D. Đường nhỏ mờ dần khi xa; độ đục chỉnh được. Dùng với MatCap, không vào ảnh kết xuất.
+
+**Tùy chọn** → **Hiển thị** → **Lưới** → **Độ đục lưới trên mặt**
+
 ## Phím tắt thông dụng
-- `F3` hoặc `Ctrl+Shift+P`: tìm bất kỳ lệnh menu nào theo tên và chạy bằng `Enter`. `F10` mở các menu, và phím mũi tên di chuyển trong đó.
+- `F3` / `Ctrl+Shift+P`: Tìm công cụ và lệnh theo một phần tên, rồi xác nhận kết quả. `Enter`: **Chạy**. `F10`: **Tệp**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: lưu bản đồ. `Ctrl+Shift+S`: lưu thành.
 - `Ctrl+Z`: hoàn tác. `Ctrl+Shift+Z` hoặc `Ctrl+Y`: làm lại.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: sao chép, cắt và dán. Dán đặt đối tượng tại con trỏ; `Ctrl+Alt+V` giữ nguyên tọa độ gốc của chúng. Khi đang chọn mặt, sao chép sẽ lấy vật liệu và cài đặt UV của chúng.
@@ -101,6 +116,9 @@ Kéo bằng nút giữa để lia và dùng con lăn để thu phóng quanh con 
 ## Sơ đồ phím Blender
 Tùy chọn → Bàn phím → Sơ đồ phím có Heron Brush (mặc định, được dùng xuyên suốt hướng dẫn này) và Blender. Với Blender: `G` chọn và di chuyển, `R` xoay, `S` co giãn, `E` quét, `1`, `2` và `3` chọn công cụ đỉnh, cạnh và mặt, `K` xén, `B` chọn, `A` chọn mọi thứ và `Alt+A` bỏ vùng chọn, `X` xóa, `Shift+D` nhân bản, `H` ẩn và `Alt+H` hiện mọi thứ, còn `Ctrl+Shift+Z` làm lại. Mọi thứ khác giống nhau ở cả hai.
 
+## Điều khiển cảm ứng và iPad thử nghiệm
+Bản iPad gốc thử nghiệm trên trình mô phỏng. Chạm để chọn, giữ lâu mở menu; một ngón xoay, hai ngón kéo, chụm để thu phóng. Thanh có phím bổ trợ và bàn phím. Không chạy tiến trình máy tính.
+
 # Brush và công cụ dựng hình
 Brush là khối đặc lồi được xác định bởi các mặt phẳng. Hãy dựng các vật thể phức tạp từ nhiều brush đơn giản thay vì cố làm một brush lõm. Giữ số lượng brush thấp ở những chỗ chỉ cần một hình đơn giản.
 
@@ -111,6 +129,13 @@ Chọn công cụ Brush (`B`) và kéo trong một khung nhìn. Dải công cụ
 Nhấp vào một brush để chọn nó, và nhấp kèm `Ctrl` để thêm nó vào vùng chọn hoặc bỏ nó ra. Khi chưa chọn gì, kéo sẽ vẽ một brush mới như công cụ Brush; khi đã có vùng chọn, nhấp vào chỗ trống sẽ bỏ chọn. Kéo kèm `Ctrl` từ chỗ trống sẽ vẽ một hộp chọn. Trong khung nhìn 3D, nhấp kèm `Shift` chọn một mặt riêng lẻ và nhấp kèm `Ctrl+Shift` thêm nhiều mặt hơn. Kéo kèm `Ctrl` bắt đầu từ một đối tượng chưa chọn sẽ thêm mọi thứ con trỏ đi qua, và kéo kèm `Ctrl+Shift` thêm các mặt theo cách tương tự. Kéo một brush đang chọn sẽ di chuyển nó, và kéo kèm `Ctrl` sẽ di chuyển một bản sao của nó.
 
 Trong khung nhìn 3D, kéo kèm `Shift` một mặt của brush đang chọn để đùn nó ra. Nhấp kèm `Alt` vào một mặt khác để sao chép vật liệu và căn chỉnh của mặt đang chọn sang mặt đó; `Alt+Ctrl` chỉ sao chép vật liệu và `Alt+Shift` sao chép góc xoay.
+
+## Chọn các mặt tương tự
+`Shift` + LMB: **Mặt**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Chỉnh sửa** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
 
 ## Công cụ tạo hình
 - **Chọn** (`Esc`): chọn và di chuyển.
@@ -131,6 +156,8 @@ Trong khung nhìn 3D, kéo kèm `Shift` một mặt của brush đang chọn đ�
 - `Ctrl+Shift+K`: làm rỗng vùng chọn, với thành dày một bước lưới.
 - `Ctrl+L`: lấy giao của vùng chọn.
 
+Nối góc nhận phòng, nối T, giao cắt, khác chiều cao và góc xiên. Bo tròn cần hình L phù hợp. Mặt khuất dùng `skip`; vòng kết cấu giữ một đường nối. Chồng lấn không hợp lệ bị từ chối.
+
 ## Quét, bo tròn, patch và vát
 **Quét** tạo hình học dọc theo một đường từ các mặt đang chọn. Chọn các mặt (trong công cụ Quét, nhấp kèm `Alt`), rồi đặt **Hành trình**, **Xoay** (trục và góc), **Tỷ lệ**, **Số bậc** và **Đường dẫn** (căn chỉnh Số nguyên hoặc Tự do; Cung, Thẳng hoặc Uốn chữ S) trong phần Quét của thẻ Mặt, và nhấn **Quét**. Dòng bên dưới các điều khiển cho biết sẽ tạo bao nhiêu brush.
 
@@ -144,6 +171,8 @@ Phần **Bo tròn** bo tròn các cạnh đã chọn với **Bán kính**, **M�
 Hình học → Chèn chữ 3D (cũng là mục cuối trong danh sách hình của công cụ Brush) tạo brush từ văn bản. Nó dùng Heron Block, một phông chữ đa giác dựng sẵn với góc vạt, độ rộng tỷ lệ và dấu tiếng Séc; chữ thường dùng dạng chữ hoa. Nhập **Chữ**, đặt **Chiều cao** (chiều cao chữ hoa; dấu nằm cao hơn) và **Độ sâu**, xem bản xem trước trực tiếp rồi nhấn **Chèn**.
 
 Nếu một thao tác không thể tạo ra hình học hợp lệ, hãy điều chỉnh kích thước của nó, hoặc hoàn tác và đơn giản hóa hình.
+
+Xem trước văn bản xuất hiện trong 3D/2D. Sửa chữ, kích thước và vị trí trước khi chèn; Đóng hoặc Esc hủy. Căn toàn bộ hộp bao, không từng đỉnh. Mặt tiếp xúc trong dùng `skip`; chữ và số tạo một nhóm và một bước hoàn tác.
 
 ## Mảng
 Hình học → Mảng sao chép vùng chọn và hiển thị các bản sao trong bản đồ khi bạn thay đổi giá trị. Số lượng tính cả bản gốc, và một mảng tạo tối đa 1024 bản sao.
@@ -183,6 +212,7 @@ Khi điêu khắc xong, hãy chọn địa hình rồi chọn Hình học → **
 **Tự do** không cần cột và dùng được với mọi brush. Nâng thêm đất trong một khối cầu quanh con trỏ, còn Hạ bớt đất đi, nên địa hình có thể nhô ra và khoét thành hang. Làm mượt san đều, còn Làm phẳng đưa về mức nơi nét bắt đầu. Mỗi lần chạm dựng lại trên lưới các brush trong tầm, có bo tròn, và giữ nguyên mọi thứ ngoài khối cầu, kể cả các cạnh sắc. Kết quả là các brush bình thường, nên mọi công cụ khác đều dùng được, và **Gộp cột** sau đó giảm số lượng của chúng. Lưới mịn hơn cho bề mặt mượt hơn và nhiều brush hơn.
 
 # Vật liệu và UV
+
 ## Tải và áp dụng vật liệu
 Mở phần **Vật liệu** của thẻ Mặt. **Tải thư mục** thêm một thư mục ảnh và **Tải .wad** thêm một gói texture; cả hai xuất hiện trong **Bộ sưu tập**, nơi dấu chéo dùng để gỡ bỏ. Nhập vào **Lọc vật liệu** để thu hẹp danh sách. Nhấp vào một vật liệu để đặt nó làm vật liệu hiện hành, rồi **Áp dụng cho vùng chọn** gán nó cho mọi mặt đang chọn. **Chọn** có Chọn brush dùng vật liệu này và Chọn mặt dùng vật liệu này. **Thay thế** đổi một vật liệu thành vật liệu khác trên toàn bản đồ hoặc chỉ trong vùng chọn.
 
@@ -196,6 +226,21 @@ Phần **UV** của thẻ Mặt hiển thị vật liệu và đường viền c
 - Mỗi lần kéo là một bước hoàn tác, và `Esc` hủy thao tác kéo đang diễn ra.
 
 Bên dưới vùng vẽ là **Độ lệch**, **Tỷ lệ**, **Góc** và, khi trò chơi dùng đến, **Cờ nội dung**, **Cờ bề mặt** và **Giá trị bề mặt**. Các nút gồm **Đặt lại**, **Đặt lại theo thế giới**, **Khớp**, **Lật ngang**, **Lật dọc** và hai nút xoay 90°. **Căn chỉnh** xoay vật liệu theo một cạnh của mặt (nhấn lại để chọn cạnh tiếp theo, `Shift` cho cạnh trước). Bốn nút canh lề đẩy vật liệu sát vào một cạnh. **Khớp U** và **Khớp V** co giãn sao cho một số nguyên bản sao phủ kín mặt; nhấn lại để chuyển sang số tiếp theo, và giữ `Ctrl` để giữ phân chia của trim sheet.
+
+## Quy trình UV
+Đặt con trỏ trên khung UV. Di chuyển chuột hoặc nhập số; `2/` bằng 0,5. Mỗi biến đổi được xác nhận là một bước hoàn tác.
+
+- `G`: **Tịnh tiến**; `R`: **Xoay**; `S`: **Tỷ lệ**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Bắt dính** **Tắt**.
+- `Enter` / LMB: **Áp dụng**; `Esc` / RMB: **Hủy**.
+- `2/`: 0.5.
+
+Bắt dính dùng lưới, đỉnh hoặc pixel. Chọn tâm và mật độ pixel trên đơn vị bản đồ; áp dụng hoặc lấy từ mặt hiện hành. Cửa sổ riêng có trình duyệt vật liệu.
+
+- **Bắt dính**: **Lưới** / **Đỉnh** / **Điểm ảnh**; **Góc**.
+- **Tâm xoay**: **Tâm** / **Gốc tọa độ** / **Con trỏ** / **Tâm riêng**.
+- **Mật độ texel**: px/unit; **Áp dụng** / **Khớp với mặt hiện hành**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## Phím UV
 Khi đang chọn mặt, các phím mũi tên di chuyển vật liệu, `[` và `]` xoay nó 15°, `,` và `.` giảm một nửa hoặc tăng gấp đôi tỷ lệ của nó, `Ctrl+F` và `Ctrl+Alt+F` lật nó, `Shift+R` đặt lại nó, `Alt+Shift+R` đặt lại theo trục thế giới và `Ctrl+Shift+F` khớp nó với từng mặt.
@@ -231,15 +276,27 @@ Dưới bản xem trước là một thanh ray có một dấu cho mỗi điểm
 Hướng của dải chuyển màu rất quan trọng: hãy đặt nó dọc theo độ dốc mái nhà hoặc dọc theo một vật thể cong, không phải ngang qua các mặt không liên quan. Kiểm tra mô hình từ cả hai phía sau khi sơn.
 
 ## Vật liệu bề mặt
-**Vật liệu bề mặt** đặt **Độ nhám** (0 là bóng, 100 là mờ), **Độ kim loại** (0 cho gỗ, đá hoặc nhựa, 100 cho kim loại) và **Phát sáng** (0 đến 8; bề mặt tự phát sáng bằng màu của nó, kể cả dải chuyển màu, nhưng không chiếu sáng các vật thể xung quanh). Thay đổi được áp dụng trực tiếp cho các mặt hoặc brush đang chọn. **Dùng bề mặt mặc định** gỡ thiết lập ghi đè. Mọi thay đổi đều có thể hoàn tác.
+Độ nhám, kim loại và phát sáng xác định bề mặt; lớp phủ, dị hướng UV và sheen thêm phản xạ. Đầu dò khuếch tán đã tính truyền phát sáng tới bề mặt gần đó. Mức hỗ trợ xuất khác nhau.
 
-Hiệu ứng bề mặt hiển thị trong khung nhìn 3D có chiếu sáng và trong ảnh kết xuất từ camera. Chế độ hiển thị phẳng và khung dây cố ý bỏ qua phần phản sáng. Bloom có thể thêm quầng sáng quanh các bề mặt phát sáng. Godot và glTF/GLB nhận các giá trị vật liệu, còn trình nhập của Unity chuyển độ nhám thành độ mịn. Xem `docs/surface-materials.md` để biết giới hạn của từng đích xuất.
+**Độ nhám**; **Độ kim loại**; **Phát sáng**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Màu ánh bóng vải**; **Độ nhám ánh bóng vải**.
+
+**Độ nhám**: 0–100; **Độ kim loại**: 0–100; **Phát sáng**: 0–8. **Dùng bề mặt mặc định**.
 
 # Tài nguyên, lớp và nhóm
+
 ## Thư viện tài nguyên
 Mở thẻ **Tài nguyên**. Thêm một thư mục mô hình `.map` bằng **Thêm thư mục**; thư viện dựng sẵn luôn có mặt. Nhập vào **Lọc tài nguyên** để tìm kiếm. Nhấp vào một mô hình để chọn nó, rồi nhấp đúp, nhấn `Enter` hoặc nhấp **Chèn** để thêm nó vào vị trí con trỏ vừa đứng. Bạn cũng có thể kéo mô hình vào một khung nhìn. Brush của tài nguyên được chèn thành một nhóm để mô hình di chuyển như một khối.
 
 **Lưu vùng chọn thành tài nguyên** ghi các brush đang chọn vào thư viện dưới dạng `.map`. Tài nguyên trong thư viện là brush thông thường có thể chỉnh sửa, không phải lưới được nhập vào.
+
+## Nhập OBJ và GLB
+Chỉ máy tính: nhập OBJ/GLB tĩnh. Lưu thành mang theo tệp mô hình; di chuyển thư mục cùng bản đồ. Không hỗ trợ mô hình động hay .gltf trực tiếp; không tự tạo va chạm.
+
+**Hình học** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Lớp
 Danh sách **Lớp** của thẻ Bản đồ dùng để sắp xếp các khu vực lớn. Nhập tên và nhấp **Thêm** để tạo lớp, hoặc nhấn `Enter` để đổi tên lớp hiện hành. Mỗi lớp có thể được ẩn, khóa hoặc loại khỏi bản xuất. **Di chuyển đến đây** đưa vùng chọn vào lớp hiện hành. Menu ngữ cảnh trong khung nhìn cũng có Chuyển sang lớp, Đặt làm lớp hiện hành, Ẩn lớp và Cô lập lớp.
@@ -256,13 +313,17 @@ Các định nghĩa thực thể thông dụng được dựng sẵn và luôn c
 ## Đặt thực thể
 Trong trình duyệt **Thực thể** của thẻ Thực thể, nhập vào **Lọc lớp** và chọn một lớp. Với lớp điểm như đèn, nhấp **Đặt** hoặc nhấp đúp vào lớp; `Insert` đặt một thực thể tại tâm vùng chọn. Với lớp brush như cửa hoặc trigger, chọn các brush rồi nhấp **Tạo**. Cũng có thể kéo các lớp vào một khung nhìn.
 
+Brush đang chọn hiển thị lớp như `trigger_once`; bỏ chọn để tìm lớp điểm như `info_player_start`. Thuộc tính thuộc thực thể cha, chỉ được sửa một lần dù chọn nhiều brush.
+
 ## Thuộc tính
 Danh sách thuộc tính chỉnh sửa thực thể đang chọn. Các thực thể cùng lớp được chỉnh sửa cùng lúc. **Thêm thuộc tính** thêm một khóa mà định nghĩa có thể không biết; **Mặc định** có thể đưa các thuộc tính hiện có về giá trị mặc định hoặc thêm những thuộc tính còn thiếu. Các thuộc tính mà lớp định nghĩa nhưng thực thể chưa có được hiển thị mờ; nhập một giá trị sẽ thêm chúng. Dùng targetname và target để liên kết các thực thể.
 
 ## Bản xuất làm được gì
 Các chỉ thị của Godot tạo nút gốc, thân va chạm và vùng trigger. Unity và Unreal hỗ trợ các loại đèn thông dụng dưới dạng gốc, và Unreal còn tạo actor PlayerStart. Dữ liệu khác được giữ lại trong phạm vi trình nhập của đích xuất cho phép.
 
-Riêng một thực thể cửa không tự thêm hành vi trò chơi. Chuyển động, phản ứng với trigger, bộ điều khiển người chơi và script của dự án vẫn cần được làm trong engine. Defold xuất thuộc tính thực thể và đối tượng va chạm; Flax đặt mô hình và thực thể chung. Hãy kiểm tra kết quả trong engine trước khi xây dựng lối chơi dựa trên nó.
+Riêng một thực thể cửa không tự thêm hành vi trò chơi.
+
+Defold / Flax: Liên kết dự án thêm prefab, script, thuộc tính có kiểu và vật lý.
 
 # Hoạt ảnh
 Heron Brush có thể xem trước chuyển động đơn giản và chỉnh sửa hoạt ảnh khung khóa của thực thể brush, rồi xuất chúng sang nhiều engine.
@@ -376,8 +437,24 @@ Hãy để cửa sổ live của Unity luôn mở. Cập nhật tạm dừng tro
 
 Liên kết ghi vào một thư mục được tạo riêng và không đụng đến bản xuất cuối cùng cũng như game.project. **Nạp lại nóng trò chơi đang chạy** cũng cập nhật trò chơi được khởi chạy từ Defold; thêm đối tượng hoặc thay đổi va chạm có thể cần khởi động lại màn chơi. Kết nối thất bại sẽ được tự động thử lại.
 
+Addon không bắt buộc. Đặt bộ điều khiển tại gốc bộ sưu tập chính, tỉ lệ một; giữ đối tượng lâu dài ngoài bản đồ được tạo và không thêm cả bộ sưu tập xem trước. Xuất lại đọc bản đã lưu; liên kết trực tiếp gồm cả thay đổi chưa lưu. Dừng liên kết trước khi xuất lại. Sau cập nhật hãy cài lại addon và dựng lại trò chơi.
+
+1. **Xuất** → **Defold** → **Cài addon Defold**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Bắt đầu liên kết trực tiếp** → **Nạp lại nóng trò chơi đang chạy**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Xuất vào thư mục Content của dự án và nhấp **Cài addon Flax**. Để Flax biên dịch nó, bắt đầu liên kết, rồi chọn Tools → Heron Brush: attach live map trong cảnh Flax đang mở. Gốc được tạo ra giữ nguyên vị trí và các đối tượng khác không bị đụng đến. Hãy tự lưu cảnh. Cập nhật tạm dừng trong Play Mode. Tools → Heron Brush: stop live map tạm dừng việc nhận dữ liệu.
+
+Liên kết dự án thêm prefab, script, thuộc tính có kiểu và vật lý. Rebuild thay màn chơi nhưng giữ vị trí; Build tạo bản sao. Giữ đối tượng riêng ngoài nút gốc được tạo và tự lưu cảnh.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Phiên cộng tác trực tiếp
 Cộng tác → Phiên trực tiếp mở cửa sổ để mở phiên hoặc tham gia cùng một người dùng Heron Brush khác. Tính năng này chia sẻ việc chỉnh sửa bản đồ giữa nhiều người; nó tách biệt với liên kết trực tiếp tới engine.
@@ -390,10 +467,18 @@ Bản dựng tiêu chuẩn hoạt động trong mạng cục bộ, và **Cổng 
 Đóng cửa sổ thì phiên vẫn tiếp tục chạy; chỉ báo trên thanh tiêu đề hiển thị trạng thái của nó. **Dừng phiên** hoặc **Rời phiên** kết thúc phiên. Khi hai người cùng sửa một đối tượng, thứ tự của chủ phiên quyết định phiên bản cuối cùng, và hoàn tác cũng là một chỉnh sửa chung. Hãy làm việc ở các khu vực riêng khi có thể, và lưu các điểm mốc.
 
 # Hiển thị 3D và màn hình thứ hai
+
 ## Chế độ hiển thị
 Phần **Hiển thị** của thẻ Bản đồ chuyển đổi những gì khung nhìn vẽ: Brush, Thực thể điểm, Mô hình thực thể, Tên lớp thực thể, Đường viền nhóm, Patch, Vật liệu, Hiện các mặt bị loại, Xem trước hoạt ảnh, Khung dây, Cạnh và Đường viền thực thể brush. Khung dây vẽ các cạnh tam giác, bao gồm đường chéo và cạnh phía sau bề mặt, không có vật liệu. Đây là chế độ gỡ lỗi tạm thời và không ảnh hưởng đến bản xuất hay ảnh kết xuất.
 
 Chiếu sáng, bóng đổ, che khuất môi trường, phản chiếu, bloom và làm mịn cho khung nhìn 3D nằm trong Tùy chọn → Bộ kết xuất. Đây là các cài đặt xem trước; ảnh cuối cùng dùng cài đặt riêng của camera kết xuất.
+
+## Cavity, MatCap và mặt cắt
+Chỉ khung nhìn làm việc thay đổi. Cavity nhấn mạnh cạnh ngoài và góc trong với bán kính pixel và cường độ riêng. MatCap theo camera. Mặt cắt giới hạn hiển thị và lựa chọn; 2D vẫn đầy đủ. Hình học, xuất và ảnh kết xuất không đổi.
+
+- **Tùy chọn** → **Bộ kết xuất** → **Độ lồi lõm**: **Làm nổi bật cạnh và góc**; **Bán kính** / **Gờ nổi** / **Rãnh lõm**.
+- **Hiển thị** → **MatCap**: **Tắt** / **Đất sét** / **Crôm** / **Pháp tuyến**.
+- **Hiển thị** → **Góc nhìn mặt cắt**; **Bản đồ** → **Góc nhìn mặt cắt**: X/Y/Z; **Vị trí**; **Đảo mặt cắt**; **Căn giữa mặt cắt theo vùng chọn**.
 
 ## Cửa sổ 3D riêng
 Hiển thị → Khung nhìn 3D trong cửa sổ riêng đưa khung nhìn 3D vào một cửa sổ riêng, mà bạn có thể đặt trên màn hình khác. Nó dùng chung camera, tài liệu và công cụ, còn các khung nhìn phẳng chiếm chỗ trong cửa sổ chính. Menu của nó có Vật liệu, Hiển thị khối đặc và Khung dây; menu con Hiển thị với Hiện các mặt bị loại, Xem trước hoạt ảnh, Cạnh, Đường viền nhóm, Thực thể điểm, Mô hình thực thể và Đường viền thực thể brush; Lấy nét vào vùng chọn; Phía trước, Bên cạnh và Phía trên, xoay camera quanh vùng chọn (hoặc một điểm phía trước camera); Đặt camera từ khung nhìn 3D; Toàn màn hình (`F11`); Kết xuất ảnh; và Quay lại cửa sổ chính. Đóng cửa sổ sẽ gắn khung nhìn trở lại.
@@ -401,7 +486,20 @@ Hiển thị → Khung nhìn 3D trong cửa sổ riêng đưa khung nhìn 3D và
 ## Bầu trời thủ tục
 Bầu trời thủ tục được bật mặc định trong khung nhìn 3D và có thể tắt trong Tùy chọn → Bộ kết xuất → Ánh sáng. Camera kết xuất có công tắc **Bầu trời thủ tục** riêng, được lưu cùng bản đồ. Màu bầu trời, đường chân trời và mặt đất lấy từ cài đặt môi trường, và mặt trời theo ánh sáng của cảnh. Bầu trời không có hình học và không được xuất.
 
-# Camera kết xuất và ảnh PNG
+## Môi trường HDR và đầu dò ánh sáng cục bộ
+Môi trường chiếu sáng khung nhìn và ảnh kết xuất. Góc xoay và cường độ điều khiển ánh sáng; nền được bật riêng. Lưu bản đồ và giữ tệp HDR/EXR.
+
+**Kết xuất ảnh** → **Chiếu sáng** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Đặt đầu dò trong phòng, chỉnh thể tích không lấn phòng bên và tính ánh sáng. Chờ hoàn tất trước khi kết xuất; thiết lập được lưu.
+
+**Kết xuất ảnh** → **Chiếu sáng** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# Camera kết xuất, hình ảnh và hoạt ảnh
 Tệp → Kết xuất ảnh mở cửa sổ kết xuất: camera và cài đặt của nó ở bên trái và bản xem trước trực tiếp ở bên phải, được vẽ lại khi bạn thay đổi chúng. Camera được lưu trong tệp `.map` ở một lớp Render cameras chỉ dành cho trình chỉnh sửa, lớp này bị loại khỏi bản xuất sang engine.
 
 ## Đặt camera
@@ -415,8 +513,20 @@ Căn khung hình trong khung nhìn 3D và nhấn `Ctrl+Alt+0` (hoặc `Ctrl+Alt+
 
 **Lưu camera và cài đặt** lưu biểu mẫu vào bản đồ; hãy lưu bản đồ để giữ nó trên đĩa.
 
+Chỉnh lấy mẫu, cân bằng trắng, màu và ánh xạ tông. Hiệu ứng ống kính thêm tối góc, hạt và quang sai màu. Lưu camera và bản đồ.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Hiệu ứng ống kính**: **Tối góc**; **Độ mềm vùng tối góc**; **Hạt phim**; **Kích thước hạt**; **Quang sai sắc**.
+
 ## Kết xuất
-**Kết xuất PNG** hỏi nơi lưu và bắt đầu kết xuất lũy tiến, hình ảnh được bổ sung dần từng mẫu trong bản xem trước. Nhiều mẫu hơn cho kết quả đẹp hơn nhưng mất nhiều thời gian hơn. **Hủy kết xuất** dừng lại mà không ghi tệp. Bộ kết xuất dùng quy trình raster của trình chỉnh sửa, không dùng path tracing. Ảnh PNG có nền đục, và hoạt ảnh không được kết xuất. Ảnh rất lớn có thể làm trình chỉnh sửa khựng lại trong chốc lát.
+PNG tạo ảnh tĩnh. GIF chạy hoạt ảnh tự động từ thời điểm không; đối tượng chờ kích hoạt đứng yên. Mỗi khung được kết xuất đầy đủ; GIF có 256 màu. EXR giữ HDR tuyến tính với wgpu.
+
+**Kết xuất PNG** / **Kết xuất GIF** / **Render EXR**; **Hủy kết xuất**.
+
+**Hoạt ảnh**: **Thời lượng (giây)** / **Khung hình mỗi giây** / **Thời lượng theo hoạt ảnh**.
 
 # Tùy chọn
 Tệp → Tùy chọn (`Ctrl+,`) mở phần cài đặt. Thay đổi có hiệu lực ngay và được lưu lại. Thanh bên liệt kê Tổng quan, Trò chơi, Hiển thị, Màu sắc, Chuột, Bàn phím và Bộ kết xuất. Ô tìm kiếm ở trên cùng tìm một cài đặt theo tên hoặc mô tả trên bất kỳ trang nào. Mỗi cài đặt đã thay đổi có nút riêng để khôi phục giá trị mặc định, và **Khôi phục mặc định** đặt lại trang hiện tại.
@@ -430,10 +540,23 @@ Tệp → Tùy chọn (`Ctrl+,`) mở phần cài đặt. Thay đổi có hiệu
 - **Bàn phím**: sơ đồ phím, Heron Brush hoặc Blender.
 - **Bộ kết xuất**: tô bóng chân thực, đường viền vùng chọn, ánh sáng, bóng đổ, che khuất môi trường, phản chiếu, bloom và bề mặt.
 
+**Tùy chọn** → **Bàn phím** → **Custom shortcuts**
+
+Bấm phím tắt rồi nhấn phím mới. Xóa vô hiệu hóa, đặt lại khôi phục mặc định. Xung đột được báo, thay đổi có hiệu lực ngay.
+
+**Trợ giúp** → **Application updates**
+
+Kiểm tra bản phát hành thủ công hoặc lúc khởi động. Tải và cài cần bấm nút. Lưu rồi khởi động lại; phương thức tùy nền tảng và gói.
+
+**Tệp** → **Build and run**
+
+Hồ sơ chạy xuất, sao chép và chương trình theo thứ tự. Đường dẫn tương đối dùng thư mục làm việc; mỗi đối số một dòng, không có ngoặc kép shell. Lỗi dừng hồ sơ; đóng hộp thoại không dừng công việc. `.heron-brush/build.json`.
+
 ## Ngôn ngữ
 **Ngôn ngữ** có Theo hệ thống và mọi ngôn ngữ đã được dịch. Giao diện thay đổi ngay. Hướng dẫn mở bằng ngôn ngữ giao diện nếu có bản dịch, nếu không thì bằng tiếng Anh.
 
 # Plugin và MCP
+
 ## Plugin
 Plugin mở rộng trình chỉnh sửa bằng script Rhai. Tệp → Plugin mở cửa sổ Plugin. **Cài plugin** cài một tệp `.rhai` và **Cài thư mục plugin** cài một thư mục chứa `main.rhai`; siêu dữ liệu `plugin.toml` tùy chọn mô tả plugin và cài đặt của nó. Plugin được nhóm trong **Plugin đang hoạt động** và **Plugin không hoạt động**, và **Bật plugin** bật hoặc tắt một plugin; trạng thái này được giữ sau khi khởi động lại. **Tải lại plugin** đọc lại script từ đĩa và đặt lại giá trị trong bảng của chúng.
 
@@ -441,6 +564,10 @@ Plugin đang hoạt động cũng xuất hiện trong phần **Plugin** của th
 
 ## MCP
 Cộng tác → Phục vụ cho agent (MCP) cho phép một agent AI hoặc công cụ khác điều khiển trình chỉnh sửa đang mở qua Model Context Protocol. Cửa sổ hiển thị địa chỉ cục bộ cùng nút **Sao chép**, và **Dừng máy chủ** kết thúc nó; trong khi chạy, thanh tiêu đề hiển thị **MCP đang hoạt động**. Tùy chọn dòng lệnh `--mcp` chạy cùng giao diện đó mà không có cửa sổ. Ứng dụng khách có thể khám phá các công cụ cho hình học, tài nguyên, thuộc tính, hoạt ảnh, xuất và phiên. MCP và plugin của trình chỉnh sửa là hai giao diện khác nhau.
+
+Sao chép toàn bộ kết nối cho agent, gồm token sau `#`. Nó cấp quyền chỉnh sửa: giữ riêng tư. Máy chủ chỉ lắng nghe cục bộ; stdin/stdout là chế độ khác.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Dòng lệnh
 Chương trình là `heron-brush`. Khi không có tùy chọn, nó mở màn hình chào mừng.
@@ -456,7 +583,10 @@ Chương trình là `heron-brush`. Khi không có tùy chọn, nó mở màn hì
 - `--render-preview <in.map> <out.png> [size]`: ghi ảnh thu nhỏ PNG của bản đồ, mặc định 512 điểm ảnh.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]`: chạy script plugin trên bản đồ với mọi thứ được chọn và ghi kết quả (mặc định ghi đè lên tệp đầu vào). `key=value` trả lời các cài đặt của plugin.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Khắc phục sự cố
+
 ## Khi có gì đó trông không đúng
 - Thiếu vật liệu: kiểm tra thư mục hoặc gói vật liệu và đường dẫn dự án của bản xuất.
 - Kích thước mô hình sai: so sánh với điểm đánh dấu người chơi 64 đơn vị và tỷ lệ xuất.

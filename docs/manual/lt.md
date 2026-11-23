@@ -19,6 +19,10 @@ Kol išsaugotas žemėlapis turi neišsaugotų pakeitimų, kas dešimt minučių
 
 Jei žemėlapį atveriate, kai Heron Brush jau veikia, jis perduodamas veikiančiam langui, kuris iškeliamas į priekį. Jei norite atskiro lango, komandų eilutėje naudokite `--new-instance` (žr. skyrių „Komandų eilutė“).
 
+Atkūrimas saugo ir bevardžius žemėlapius po pauzės. Įrašymas ar atmetimas pašalina kopiją. Po strigties atkurkite ir įrašykite; modelių failai nekopijuojami.
+
+**Nuostatos** → **Apžvalga** → **Redagavimas** → **Laikyti atkūrimo kopijas po strigties**; **Atkūrimo kopijos intervalas (s)**: 30 s; `recovery/`.
+
 # Sąsaja
 Pagrindiniame lange yra antraštės juosta su meniu, po ja įrankių juosta, žemėlapio vaizdai, inspektorius dešinėje ir būsenos juosta apačioje.
 
@@ -44,6 +48,10 @@ Yra keturi vaizdai: 3D vaizdas ir trys plokšti vaizdai – Viršus (XY), Prieki
 
 Spustelėkite dešiniuoju mygtuku nevilkdami bet kuriame vaizde, kad atvertumėte kontekstinį meniu pažymėtiems objektams ir tam, kas yra po žymekliu. Jame galima grupuoti, tvarkyti sluoksnius ir susietas grupes, kurti esybes, perkelti brašus į esybę ar iš jos, kopijuoti medžiagos pavadinimą ir parodyti ją medžiagų naršyklėje.
 
+**Taisa** → **Pasirinkti kilpą**
+
+Kilpos pasirinkimas seka persidengiančius brush ir kampines jungtis, taip pat kambarius bei T. Vien briaunų kontaktas ir grindys nesujungia visų sienų.
+
 ## Inspektorius
 Inspektorius dešinėje turi keturias korteles. Vilkite jo kairįjį kraštą, kad pakeistumėte plotį.
 
@@ -54,6 +62,8 @@ Inspektorius dešinėje turi keturias korteles. Vilkite jo kairįjį kraštą, k
 
 `Ctrl+5` paslepia arba parodo inspektorių, o `Ctrl+Alt+T` paslepia arba parodo įrankių juostą, todėl vaizdams lieka daugiau vietos.
 
+**Žemėlapis** → **Problemos**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## Būsenos juosta ir išvesties sritis
 Būsenos juosta apačioje rodo naujausią redaktoriaus pranešimą. Klaidos rodomos raudonai. Spustelėkite juostą arba paspauskite `Ctrl+4`, kad atvertumėte išvesties sritį su visa pranešimų istorija. Dauguma komandų čia praneša, ką padarė, pavyzdžiui, kiek brašų buvo nupjauta.
 
@@ -61,6 +71,7 @@ Būsenos juosta apačioje rodo naujausią redaktoriaus pranešimą. Klaidos rodo
 Dialogai, tokie kaip Nuostatos, Eksportuoti ir Atvaizduoti vaizdą, atsiveria atskiruose languose. Nuostatos → Rodinys → Spalvų schema leidžia pasirinkti Kaip darbalaukyje, Šviesi arba Tamsi. **Skydelių nepermatomumas (%)** puslapyje Apžvalga padaro skydelius virš vaizdų permatomus. Langas pats piešia savo mygtukus pagal jūsų sistemos stilių: macOS – savaiminius, Windows – Windows 11 stiliaus, Linux – GNOME stiliaus.
 
 # Naršymas ir klaviatūra
+
 ## Judėjimas 3D vaizde
 Laikykite dešinįjį pelės mygtuką ir vilkite, kad apsidairytumėte. Vilkite viduriniu mygtuku, kad paslinktumėte vaizdą. Ratukas juda pirmyn ir atgal. `W`, `A`, `S` ir `D` skrenda pirmyn, kairėn, atgal ir dešinėn, `Q` kyla, o `X` leidžiasi; laikykite `Shift` didesniems žingsniams. Įjungus **Alt + tempimas viduriniu mygtuku judina kamerą** puslapyje Nuostatos → Pelė, Alt su viduriniu mygtuku juda žiūrėjimo kryptimi. Greičiai, apvertimai ir matymo laukas nustatomi puslapyje Nuostatos → Pelė.
 
@@ -72,8 +83,12 @@ Vilkite viduriniu mygtuku, kad paslinktumėte, ir ratuku keiskite mastelį aplin
 ## Tinklelis ir pritraukimas
 `+` ir `-` keičia tinklelio dydį, o skaičių klavišai nuo `1` iki `9` tiesiogiai parenka dydį nuo 1 iki 256 vienetų. `0` arba `#` parodo ar paslepia tinklelį, o `Alt+0` įjungia arba išjungia pritraukimą. `S` pritraukia pažymėtų brašų viršūnes prie dabartinio tinklelio, `Ctrl+Shift+V` – prie sveikųjų vienetų, o `Ctrl+Alt+Shift+V` – prie tinklelio.
 
+Tinklelis seka dabartinį dydį 2D ir 3D paviršiuose. Plonos linijos tolyje nyksta, nepermatomumas reguliuojamas. Veikia su MatCap, į atvaizdus nepatenka.
+
+**Nuostatos** → **Rodinys** → **Tinklelis** → **Tinklelio nepermatomumas ant sienelių**
+
 ## Dažniausi spartieji klavišai
-- `F3` arba `Ctrl+Shift+P`: ieško bet kurios meniu komandos pagal pavadinimą, o `Enter` ją vykdo. `F10` atveria meniu, o rodyklės juose juda.
+- `F3` / `Ctrl+Shift+P`: Ieškokite įrankių ir komandų pagal pavadinimo dalį ir patvirtinkite rezultatą. `Enter`: **Vykdyti**. `F10`: **Failas**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: išsaugoti žemėlapį. `Ctrl+Shift+S`: išsaugoti kaip.
 - `Ctrl+Z`: atšaukti. `Ctrl+Shift+Z` arba `Ctrl+Y`: grąžinti.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: kopijuoti, iškirpti ir įklijuoti. Įklijuojant objektai padedami ties žymekliu; `Ctrl+Alt+V` išlaiko jų pradines koordinates. Pažymėjus sieneles, kopijuojama jų medžiaga ir UV nustatymai.
@@ -101,6 +116,9 @@ Vilkite viduriniu mygtuku, kad paslinktumėte, ir ratuku keiskite mastelį aplin
 ## Blender klavišų schema
 Nuostatos → Klaviatūra → Klavišų schema siūlo Heron Brush (numatytoji, naudojama visame šiame vadove) ir Blender. Su Blender: `G` pažymi ir perkelia, `R` suka, `S` keičia mastelį, `E` protraukia, `1`, `2` ir `3` parenka viršūnių, briaunų ir sienelių įrankius, `K` pjauna, `B` žymi, `A` pažymi viską, o `Alt+A` panaikina žymėjimą, `X` ištrina, `Shift+D` dubliuoja, `H` paslepia, o `Alt+H` parodo viską, ir `Ctrl+Shift+Z` grąžina. Visa kita abiejose schemose vienoda.
 
+## Lietimas ir eksperimentinė iPad versija
+Gimtoji iPad versija eksperimentinė, skirta simuliatoriui. Bakstelėjimas pasirenka, ilgas paspaudimas atveria meniu; pirštas suka, du perkelia, sugnybimas didina. Juosta turi modifikatorius ir klaviatūrą. Kompiuterio procesai nepaleidžiami.
+
 # Brašai ir modeliavimo įrankiai
 Brašai yra iškilieji kūnai, apibrėžti plokštumomis. Sudėtingus objektus kurkite iš kelių paprastų brašų, o ne bandykite padaryti vieną brašą įgaubtą. Kur pakanka paprastos formos, laikykite brašų skaičių mažą.
 
@@ -111,6 +129,13 @@ Pasirinkite brašo įrankį (`B`) ir vilkite vaizde. Įrankių juostoje rodoma *
 Spustelėkite brašą, kad jį pažymėtumėte, ir spustelėkite su `Ctrl`, kad pridėtumėte jį prie žymėjimo arba pašalintumėte iš jo. Kai niekas nepažymėta, vilkimas nupiešia naują brašą, kaip su brašo įrankiu; kai yra žymėjimas, spustelėjimas tuščioje vietoje jį panaikina. Vilkimas su `Ctrl` nuo tuščios vietos piešia žymėjimo stačiakampį. 3D vaizde spustelėjimas su `Shift` pažymi vieną sienelę, o su `Ctrl+Shift` prideda daugiau sienelių. Vilkimas su `Ctrl`, pradėtas nuo nepažymėto objekto, prideda viską, virš ko praeina žymeklis, o vilkimas su `Ctrl+Shift` taip pat prideda sieneles. Vilkdami pažymėtą brašą jį perkeliate, o vilkdami su `Ctrl` perkeliate jo kopiją.
 
 3D vaizde vilkite pažymėto brašo sienelę su `Shift`, kad ją ištemptumėte. Spustelėkite kitą sienelę su `Alt`, kad nukopijuotumėte į ją pažymėtos sienelės medžiagą ir lygiavimą; `Alt+Ctrl` kopijuoja tik medžiagą, o `Alt+Shift` – pasukimą.
+
+## Panašių plokštumų pasirinkimas
+`Shift` + LMB: **Sienelė**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Taisa** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
 
 ## Formavimo įrankiai
 - **Pažymėti** (`Esc`): žymėti ir perkelti.
@@ -131,6 +156,8 @@ Spustelėkite brašą, kad jį pažymėtumėte, ir spustelėkite su `Ctrl`, kad 
 - `Ctrl+Shift+K`: padaryti pažymėtus objektus tuščiavidurius, su vieno tinklelio žingsnio storio sienomis.
 - `Ctrl+L`: pažymėtų objektų sankirta.
 
+Kampų jungimas priima kambarius, T, sankryžas, skirtingus aukščius ir įstrižus sujungimus. Apvalinimui reikia tinkamos L geometrijos. Paslėpti kontaktai gauna `skip`; tekstūrų kilpai lieka siūlė. Netinkami persidengimai atmetami.
+
 ## Protraukimas, suapvalinimas, lopai ir nuožulna
 **Protraukimas** kuria geometriją išilgai kelio iš pažymėtų sienelių. Pažymėkite sieneles (protraukimo įrankyje – spustelėjimu su `Alt`), tada kortelės Sienelė skyriuje Protraukimas nustatykite **Eiga**, **Pasukimas** (ašis ir kampas), **Mastelis**, **Pakopos** ir **Kelias** (lygiavimas Sveikasis skaičius arba Laisvas; Lankas, Tiesi arba S formos vingis) ir paspauskite **Protraukimas**. Eilutė po valdikliais nurodo, kiek brašų bus sukurta.
 
@@ -144,6 +171,8 @@ Skyrius **Suapvalinimas** suapvalina pasirinktas briaunas pagal **Spindulys**, *
 Geometrija → Įterpti 3D tekstą (taip pat paskutinis brašo įrankio formų sąrašo punktas) kuria brašus iš teksto. Naudojamas Heron Block – integruotas daugiakampių šriftas su nupjautais kampais, proporcingais pločiais ir čekiškais diakritikais; mažosios raidės naudoja didžiųjų formas. Įveskite **Tekstas**, nustatykite **Aukštis** (didžiųjų raidžių aukštis; diakritikai iškyla virš jo) ir **Gylis**, stebėkite tiesioginę peržiūrą ir paspauskite **Įterpti**.
 
 Jei operacija negali sukurti tinkamos geometrijos, pakeiskite jos matmenis arba atšaukite ir supaprastinkite formą.
+
+Teksto peržiūra matoma 3D/2D. Prieš įterpdami keiskite tekstą, matmenis ir padėtį; Uždaryti ar Esc atšaukia. Pritraukiamas visas ribojantis tūris, ne kiekviena viršūnė. Vidiniai kontaktai turi `skip`; raidės ir skaitmenys sudaro grupę bei vieną atšaukimą.
 
 ## Masyvai
 Geometrija → Masyvas nukopijuoja pasirinkimą ir rodo kopijas žemėlapyje, kol keičiate reikšmes. Kiekiai apima originalą, o masyvas sukuria ne daugiau kaip 1024 kopijas.
@@ -183,6 +212,7 @@ Reljefui kaip vokselinių žaidimų padalykite į **Kvadratas** stulpus ir lange
 **Laisvai** nereikia stulpų – veikia su bet kokiais brush'ais. Pakelti prideda žemės rutulyje aplink žymeklį, o Nuleisti jos atima, todėl reljefas gali turėti iškyšas ir urvus. Išlyginti nelygumus jį suvienodina, o Išlyginti nuleidžia iki lygio, kur prasidėjo brūkšnys. Kiekvienas prisilietimas tinklelyje iš naujo sudaro paliestus brush'us su suapvalinimu, o viską už rutulio palieka kaip buvo, net aštrias briaunas. Rezultatas – įprasti brush'ai, todėl jiems tinka visi kiti įrankiai, o **Sujungti stulpus** paskui sumažina jų skaičių. Smulkesnis tinklelis duoda lygesnį paviršių ir daugiau brush'ų.
 
 # Medžiagos ir UV
+
 ## Medžiagų įkėlimas ir taikymas
 Atverkite kortelės Sienelė skyrių **Medžiagos**. **Įkelti aplanką** prideda paveikslėlių aplanką, o **Įkelti .wad** – tekstūrų paketą; abu atsiranda po **Kolekcijos**, kur kryželis vieną pašalina. Rašykite į **Filtruoti medžiagas**, kad susiaurintumėte sąrašą. Spustelėkite medžiagą, kad ji taptų dabartine, tada **Taikyti pažymėtiems** uždeda ją ant kiekvienos pažymėtos sienelės. **Pažymėti** siūlo Pažymėti brašus su ja ir Pažymėti sieneles su ja. **Pakeisti** sukeičia vieną medžiagą kita visame žemėlapyje arba tik pažymėtuose objektuose.
 
@@ -196,6 +226,21 @@ Kortelės Sienelė skyrius **UV** rodo pažymėtos sienelės medžiagą ir kont�
 - Kiekvienas vilkimas yra vienas atšaukimo žingsnis, o `Esc` atšaukia vykstantį vilkimą.
 
 Po drobe yra **Poslinkis**, **Mastelis**, **Kampas** ir, jei žaidimas juos naudoja, **Turinio vėliavėlės**, **Paviršiaus vėliavėlės** ir **Paviršiaus reikšmė**. Mygtukai yra **Atstatyti**, **Atstatyti pagal pasaulį**, **Pritaikyti**, **Apversti H**, **Apversti V** ir du 90° pasukimai. **Lygiuoti** pasuka medžiagą pagal vieną iš sienelės briaunų (paspauskite dar kartą kitai briaunai, su `Shift` – ankstesnei). Keturi lygiavimo mygtukai prispaudžia medžiagą prie krašto. **Pritaikyti U** ir **Pritaikyti V** keičia mastelį taip, kad sienelę dengtų sveikas kopijų skaičius; paspauskite dar kartą kitam skaičiui ir laikykite `Ctrl`, kad būtų išlaikytas apdailos lapo (trim sheet) padalijimas.
+
+## UV darbo eiga
+Laikykite žymeklį virš UV drobės. Judinkite pelę arba įveskite skaičių; `2/` reiškia 0,5. Patvirtintas keitimas yra vienas atšaukimas.
+
+- `G`: **Perstumti**; `R`: **Sukti**; `S`: **Mastelis**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Pritraukimas** **Išjungta**.
+- `Enter` / LMB: **Taikyti**; `Esc` / RMB: **Atšaukti**.
+- `2/`: 0.5.
+
+Pritraukimas naudoja tinklelį, viršūnes ar pikselius. Pasirinkite sukimo centrą ir tankį pikseliais žemėlapio vienetui; pritaikykite arba perimkite iš aktyvaus paviršiaus. Atskiras langas turi medžiagas.
+
+- **Pritraukimas**: **Tinklelis** / **Viršūnė** / **Pikselis**; **Kampas**.
+- **Sukimo centras**: **Centras** / **Pradžios taškas** / **Žymeklis** / **Atskiri centrai**.
+- **Tekselių tankis**: px/unit; **Taikyti** / **Pagal aktyvią**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## UV klavišai
 Pažymėjus sieneles, rodyklių klavišai perkelia medžiagą, `[` ir `]` pasuka ją 15°, `,` ir `.` perpus sumažina ar padvigubina jos mastelį, `Ctrl+F` ir `Ctrl+Alt+F` ją apverčia, `Shift+R` ją atstato, `Alt+Shift+R` atstato pagal pasaulio ašis, o `Ctrl+Shift+F` pritaiko ją kiekvienai sienelei.
@@ -231,15 +276,27 @@ Po peržiūra yra bėgelis su žyme kiekvienam taškui. Spustelėkite bėgelį, 
 Gradiento kryptis svarbi: orientuokite jį išilgai stogo šlaito ar išlenkto objekto, o ne skersai nesusijusių sienelių. Nudažę patikrinkite modelį iš abiejų pusių.
 
 ## Paviršiaus medžiaga
-**Paviršiaus medžiaga** nustato **Šiurkštumas** (0 – blizgus, 100 – matinis), **Metališkumas** (0 medžiui, akmeniui ar plastikui, 100 metalui) ir **Spinduliavimas** (nuo 0 iki 8; paviršius švyti savo spalva, įskaitant gradientus, bet neapšviečia netoliese esančių objektų). Pakeitimai tiesiogiai taikomi pažymėtoms sienelėms ar brašams. **Naudoti numatytąjį paviršių** pašalina perrašymą. Visus pakeitimus galima atšaukti.
+Šiurkštumas, metališkumas ir emisija apibrėžia paviršių; lakas, UV anizotropija ir sheen prideda atspindžių. Apskaičiuoti difuziniai zondai perduoda emisiją gretimiems paviršiams. Eksporto palaikymas skiriasi.
 
-Paviršiaus efektai matomi apšviestame 3D vaizde ir kameros atvaizdavimuose. Plokščias ir vielinio karkaso rodymas atšvaitų sąmoningai nerodo. Švytėjimas gali pridėti spindesį aplink spinduliuojančius paviršius. Godot ir glTF/GLB gauna medžiagos reikšmes, o Unity importuotojas šiurkštumą paverčia glotnumu. Kiekvieno tikslo apribojimai aprašyti `docs/surface-materials.md`.
+**Šiurkštumas**; **Metališkumas**; **Spinduliavimas**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Audinio blizgesio spalva**; **Audinio blizgesio šiurkštumas**.
+
+**Šiurkštumas**: 0–100; **Metališkumas**: 0–100; **Spinduliavimas**: 0–8. **Naudoti numatytąjį paviršių**.
 
 # Ištekliai, sluoksniai ir grupės
+
 ## Išteklių biblioteka
 Atverkite kortelę **Ištekliai**. Pridėkite `.map` modelių aplanką mygtuku **Pridėti aplanką**; integruota biblioteka yra visada. Rašykite į **Filtruoti išteklius**, kad ieškotumėte. Spustelėkite modelį, kad jį pažymėtumėte, tada dukart spustelėkite jį, paspauskite `Enter` arba spustelėkite **Įterpti**, kad jis būtų pridėtas ten, kur paskutinį kartą buvo žymeklis. Modelį taip pat galite nuvilkti į vaizdą. Išteklių brašai įterpiami kaip viena grupė, todėl modelis juda kaip visuma.
 
 **Išsaugoti pažymėtus objektus kaip išteklių** įrašo pažymėtus brašus į biblioteką kaip `.map`. Bibliotekos ištekliai yra įprasti redaguojami brašai, o ne importuoti tinklai.
+
+## OBJ ir GLB importas
+Tik kompiuteryje: importuokite statinius OBJ/GLB. Įrašyti kaip perkelia modelio failus; aplanką perkelkite su žemėlapiu. Animacijos ir tiesioginis .gltf nepalaikomi; automatinio susidūrimo nėra.
+
+**Geometrija** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Sluoksniai
 Kortelės Žemėlapis sąrašas **Sluoksniai** padeda tvarkyti dideles sritis. Įveskite pavadinimą ir spustelėkite **Pridėti**, kad sukurtumėte sluoksnį, arba paspauskite `Enter`, kad pervadintumėte dabartinį. Kiekvieną sluoksnį galima paslėpti, užrakinti arba neįtraukti į eksportą. **Perkelti čia** perkelia pažymėtus objektus į dabartinį sluoksnį. Kontekstinis meniu vaizduose taip pat siūlo Perkelti į sluoksnį, Padaryti aktyviu sluoksniu, Slėpti sluoksnius ir Izoliuoti sluoksnius.
@@ -256,13 +313,17 @@ Dažniausi esybių apibrėžimai yra integruoti ir visada prieinami: šviesos, �
 ## Esybių dėjimas
 Kortelės Esybė naršyklėje **Esybės** rašykite į **Filtruoti klases** ir pasirinkite klasę. Taškinei klasei, pavyzdžiui, šviesai, spustelėkite **Padėti** arba dukart spustelėkite klasę; `Insert` padeda ją pažymėtų objektų centre. Brašų klasei, pavyzdžiui, durims ar paleidikliui, pažymėkite brašus ir spustelėkite **Sukurti**. Klases taip pat galima nuvilkti į vaizdą.
 
+Pasirinkti brush objektai rodo klases kaip `trigger_once`; panaikinkite pasirinkimą taškinėms klasėms kaip `info_player_start`. Savybės priklauso tėvinei esybei, redaguojamai tik kartą.
+
 ## Savybės
 Savybių sąrašas redaguoja pažymėtą esybę. Tos pačios klasės esybės redaguojamos kartu. **Pridėti savybę** prideda raktą, kurio apibrėžimas gali nežinoti; **Numatytieji** gali grąžinti esamas savybes į numatytąsias reikšmes arba pridėti trūkstamas. Savybės, kurias klasė apibrėžia, bet esybė neturi, rodomos blankiai; įvedus reikšmę jos pridedamos. Esybėms susieti naudokite targetname ir target.
 
 ## Ką gali eksportas
 Godot direktyvos sukuria savaiminius mazgus, susidūrimų kūnus ir paleidiklių sritis. Unity ir Unreal palaiko savaimines dažniausias šviesas, o Unreal taip pat sukuria PlayerStart aktorius. Kiti duomenys išsaugomi tiek, kiek leidžia tikslo importuotojas.
 
-Vien durų esybė nesuteikia žaidimo elgsenos. Judėjimą, reakcijas į paleidiklius, žaidėjo valdiklius ir projekto skriptus vis tiek reikia sukurti variklyje. Defold eksportuoja esybių savybes ir susidūrimų objektus; Flax išdėsto modelius ir bendrines esybes. Prieš kurdami žaidimo eigą, patikrinkite rezultatą savo variklyje.
+Vien durų esybė nesuteikia žaidimo elgsenos.
+
+Defold / Flax: Projekto susiejimai prideda prefab, scenarijus, tipines savybes ir fiziką.
 
 # Animacija
 Heron Brush gali peržiūrėti paprastą judėjimą ir redaguoti brašų esybių raktinių kadrų animacijas, o tada eksportuoti jas į kelis variklius.
@@ -376,8 +437,24 @@ Laikykite Unity tiesioginio ryšio langą atvertą. Atnaujinimai pristabdomi Pla
 
 Ryšys rašo į atskirą sugeneruotą aplanką ir nekeičia galutinio eksporto bei game.project. **Karštai perkrauti veikiantį žaidimą** taip pat atnaujina iš Defold paleistą žaidimą; pridėjus objektų ar pakeitus susidūrimus gali tekti iš naujo paleisti lygį. Nepavykę prisijungimai automatiškai kartojami.
 
+Priedas neprivalomas. Valdiklį įdėkite pagrindinės kolekcijos pradžioje vienetiniu masteliu; nuolatinius objektus laikykite už generuojamo žemėlapio ir nedėkite dar ir peržiūros kolekcijos. Pakartotinis eksportas skaito įrašytą, gyvas ryšys ir neįrašytus pakeitimus. Prieš eksportą jį sustabdykite. Atnaujinę perinstaliuokite priedą ir perkurkite žaidimą.
+
+1. **Eksportuoti** → **Defold** → **Įdiegti Defold priedą**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Paleisti tiesioginį ryšį** → **Karštai perkrauti veikiantį žaidimą**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Eksportuokite į projekto aplanką Content ir spustelėkite **Įdiegti Flax priedą**. Leiskite Flax jį sukompiliuoti, paleiskite ryšį, tada atvertoje Flax scenoje pasirinkite Tools → Heron Brush: attach live map. Sugeneruota šaknis išlaiko savo padėtį, o kiti objektai nepaliečiami. Sceną išsaugokite patys. Atnaujinimai pristabdomi Play Mode režime. Tools → Heron Brush: stop live map pristabdo gavimą.
+
+Projekto susiejimai prideda prefab, scenarijus, tipines savybes ir fiziką. Rebuild pakeičia lygį išlaikydamas padėtį; Build sukuria kopiją. Savo objektus laikykite už generuojamos šaknies ir patys įrašykite sceną.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Bendri tiesioginiai seansai
 Bendradarbiavimas → Tiesioginis seansas atveria langą, kuriame galite rengti seansą kitam Heron Brush naudotojui arba prie jo prisijungti. Taip žemėlapį redaguoja keli žmonės; tai atskira nuo tiesioginio ryšio su varikliu.
@@ -390,10 +467,18 @@ Standartinė versija veikia vietiniame tinkle, o **Vietinio tinklo prievadas** n
 Uždarius langą, seansas tęsiasi; antraštės juostos indikatorius rodo jo būseną. **Stabdyti seansą** arba **Palikti seansą** jį baigia. Kai du žmonės redaguoja tą patį objektą, galutinę versiją lemia rengėjo tvarka, o atšaukimas taip pat yra bendras pakeitimas. Kur įmanoma, dirbkite skirtingose srityse ir išsaugokite kontrolinius taškus.
 
 # 3D rodymas ir antrasis monitorius
+
 ## Rodymo režimai
 Kortelės Žemėlapis skyrius **Rodinys** nustato, ką piešia vaizdai: Brašai, Taškinės esybės, Esybių modeliai, Esybių klasių pavadinimai, Grupių kontūrai, Lopai, Medžiagos, Rodyti praleistas sieneles, Animacijų peržiūra, Vielinis karkasas, Briaunos ir Brašų esybių kontūrai. Vielinis karkasas piešia trikampių briaunas, įskaitant įstrižaines ir briaunas už paviršių, be medžiagų. Tai laikinas derinimo vaizdas, kuris neturi įtakos eksportams ar atvaizdavimams.
 
 3D vaizdo apšvietimas, šešėliai, aplinkos okliuzija, atspindžiai, švytėjimas ir glotninimas nustatomi puslapyje Nuostatos → Atvaizdavimo variklis. Tai peržiūros nustatymai; galutiniai vaizdai naudoja atvaizdavimo kameros nustatymus.
+
+## Cavity, MatCap ir pjūvio vaizdas
+Keičiasi tik darbo vaizdas. Cavity pabrėžia briaunas ir vidinius kampus pikselių spinduliu bei atskiromis jėgomis. MatCap seka kamerą. Pjūvis riboja vaizdą ir pasirinkimą, 2D išlieka pilnas. Geometrija, eksportai ir atvaizdai nesikeičia.
+
+- **Nuostatos** → **Atvaizdavimo variklis** → **Paviršiaus išryškinimas**: **Išryškinti briaunas ir kampus**; **Spindulys** / **Iškilimai** / **Įdubos**.
+- **Rodinys** → **MatCap**: **Išjungta** / **Molis** / **Chromas** / **Normalės**.
+- **Rodinys** → **Pjūvio rodinys**; **Žemėlapis** → **Pjūvio rodinys**: X/Y/Z; **Padėtis**; **Apversti pjūvį**; **Centruoti pjūvį pagal pasirinkimą**.
 
 ## Atskiras 3D langas
 Rodinys → 3D vaizdas atskirame lange perkelia 3D vaizdą į atskirą langą, kurį galite padėti kitame monitoriuje. Jis naudoja tą pačią kamerą, dokumentą ir įrankius, o plokšti vaizdai užima vietą pagrindiniame lange. Jo meniu siūlo Medžiagos, Vientisas vaizdas ir Vielinis karkasas; submeniu Rodinys su Rodyti praleistas sieneles, Animacijų peržiūra, Briaunos, Grupių kontūrai, Taškinės esybės, Esybių modeliai ir Brašų esybių kontūrai; Sufokusuoti į pažymėtus; Priekis, Šonas ir Viršus, kurie apsuka kamerą aplink pažymėtus objektus (arba tašką prieš kamerą); Padėti kamerą pagal 3D vaizdą; Visas ekranas (`F11`); Atvaizduoti vaizdą; ir Grįžti į pagrindinį langą. Uždarius langą, vaizdas vėl prisitvirtina.
@@ -401,7 +486,20 @@ Rodinys → 3D vaizdas atskirame lange perkelia 3D vaizdą į atskirą langą, k
 ## Procedūrinis dangus
 Procedūrinis dangus 3D vaizde įjungtas pagal numatymą ir jį galima išjungti puslapyje Nuostatos → Atvaizdavimo variklis → Šviesa. Atvaizdavimo kameros turi savo jungiklį **Procedūrinis dangus**, išsaugomą kartu su žemėlapiu. Dangaus, horizonto ir žemės spalvos imamos iš aplinkos nustatymų, o saulė seka scenos apšvietimą. Dangus neturi geometrijos ir nėra eksportuojamas.
 
-# Atvaizdavimo kameros ir PNG vaizdai
+## HDR aplinka ir vietiniai šviesos zondai
+Aplinka apšviečia vaizdą ir atvaizdavimą. Sukimas ir intensyvumas keičia šviesą, fonas valdomas atskirai. Įrašykite žemėlapį ir išsaugokite HDR/EXR failą.
+
+**Atvaizduoti vaizdą** → **Apšvietimas** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Įdėkite zondą kambaryje, pritaikykite tūrį be gretimų kambarių ir apskaičiuokite šviesą. Prieš atvaizdavimą palaukite; nustatymai įrašomi.
+
+**Atvaizduoti vaizdą** → **Apšvietimas** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# Atvaizdavimo kameros, vaizdai ir animacija
 Failas → Atvaizduoti vaizdą atveria atvaizdavimo langą: kairėje kamera ir jos nustatymai, dešinėje tiesioginė peržiūra, kuri persipiešia jums juos keičiant. Kameros išsaugomos `.map` faile, tik redaktoriui skirtame sluoksnyje Render cameras, kuris neįtraukiamas į eksportą į variklius.
 
 ## Kameros padėjimas
@@ -415,8 +513,20 @@ Sukomponuokite kadrą 3D vaizde ir paspauskite `Ctrl+Alt+0` (arba `Ctrl+Alt+Num0
 
 **Išsaugoti kamerą ir nustatymus** įrašo formą į žemėlapį; išsaugokite žemėlapį, kad ji liktų diske.
 
+Nustatykite imtis, baltos spalvos balansą, spalvas ir tonų atvaizdavimą. Objektyvo efektai prideda vinjetę, grūdėtumą ir chromatinę aberaciją. Įrašykite kamerą bei žemėlapį.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Objektyvo efektai**: **Vinjetė**; **Vinjetės švelnumas**; **Juostos grūdėtumas**; **Grūdelių dydis**; **Chromatinė aberacija**.
+
 ## Atvaizdavimas
-**Atvaizduoti PNG** paklausia, kur išsaugoti, ir pradeda laipsnišką atvaizdavimą, kuris peržiūroje pildosi imtis po imties. Daugiau imčių atrodo geriau, bet užtrunka ilgiau. **Atšaukti atvaizdavimą** sustabdo neįrašydamas failo. Atvaizdavimo variklis naudoja redaktoriaus rastrinį konvejerį, o ne spindulių sekimą (path tracing). PNG turi nepermatomą foną, o animacijos neatvaizduojamos. Labai dideli vaizdai gali trumpam pristabdyti redaktorių.
+PNG kuria nejudantį vaizdą. GIF nuo nulio paleidžia automatines animacijas; paleidiklio laukiantys objektai nejuda. Kiekvienas kadras skaičiuojamas visas, GIF turi 256 spalvas. EXR išlaiko tiesinį HDR su wgpu.
+
+**Atvaizduoti PNG** / **Atvaizduoti GIF** / **Render EXR**; **Atšaukti atvaizdavimą**.
+
+**Animacija**: **Trukmė (sekundės)** / **Kadrai per sekundę** / **Trukmė pagal animaciją**.
 
 # Nuostatos
 Failas → Nuostatos (`Ctrl+,`) atveria nustatymus. Pakeitimai taikomi iškart ir išsaugomi. Šoninėje juostoje išvardyti puslapiai Apžvalga, Žaidimai, Rodinys, Spalvos, Pelė, Klaviatūra ir Atvaizdavimo variklis. Paieškos laukas viršuje randa nustatymą pagal pavadinimą arba aprašymą bet kuriame puslapyje. Kiekvienas pakeistas nustatymas turi savo mygtuką numatytajai reikšmei atkurti, o **Atkurti numatytuosius** atstato dabartinį puslapį.
@@ -430,10 +540,23 @@ Failas → Nuostatos (`Ctrl+,`) atveria nustatymus. Pakeitimai taikomi iškart i
 - **Klaviatūra**: klavišų schema, Heron Brush arba Blender.
 - **Atvaizdavimo variklis**: realistiškas šešėliavimas, žymėjimo kontūras, šviesa, šešėliai, aplinkos okliuzija, atspindžiai, švytėjimas ir paviršiai.
 
+**Nuostatos** → **Klaviatūra** → **Custom shortcuts**
+
+Spustelėkite spartųjį klavišą ir paspauskite naują. Išvalymas išjungia, atkūrimas grąžina numatytąjį. Konfliktai rodomi, pakeitimai taikomi iškart.
+
+**Pagalba** → **Application updates**
+
+Leidimus tikrinkite rankomis arba paleidžiant. Atsisiuntimas ir diegimas reikalauja spustelėjimo. Įrašykite ir paleiskite iš naujo; būdas priklauso nuo platformos bei paketo.
+
+**Failas** → **Build and run**
+
+Profiliai paeiliui vykdo eksportą, kopijavimą ir programas. Santykiniai keliai naudoja darbo aplanką; vienas argumentas eilutėje be apvalkalo kabučių. Klaida sustabdo profilį, lango uždarymas darbo nestabdo. `.heron-brush/build.json`.
+
 ## Kalba
 **Kalba** siūlo Kaip darbalaukyje ir kiekvieną išverstą kalbą. Sąsaja pasikeičia iškart. Vadovas atsiveria sąsajos kalba, jei yra jo vertimas, kitaip – anglų kalba.
 
 # Papildiniai ir MCP
+
 ## Papildiniai
 Papildiniai praplečia redaktorių Rhai skriptais. Failas → Papildiniai atveria papildinių langą. **Įdiegti papildinį** įdiegia `.rhai` failą, o **Įdiegti papildinio aplanką** įdiegia aplanką su `main.rhai`; pasirenkami `plugin.toml` metaduomenys aprašo papildinį ir jo nustatymus. Papildiniai sugrupuoti į **Aktyvūs papildiniai** ir **Neaktyvūs papildiniai**, o **Įjungti papildinį** jį įjungia arba išjungia; tai išlieka ir po paleidimo iš naujo. **Perkrauti papildinius** iš naujo nuskaito skriptus iš disko ir atstato jų skydelių reikšmes.
 
@@ -441,6 +564,10 @@ Aktyvūs papildiniai taip pat rodomi kortelės Žemėlapis skyriuje **Papildinia
 
 ## MCP
 Bendradarbiavimas → Teikti agentui (MCP) leidžia DI agentui ar kitam įrankiui valdyti atvertą redaktorių per Model Context Protocol. Langas rodo vietinį adresą su **Kopijuoti**, o **Stabdyti serverį** jį baigia; kol jis veikia, antraštės juostoje rodoma **MCP aktyvus**. Komandų eilutės parinktis `--mcp` paleidžia tą pačią sąsają be lango. Klientai gali aptikti įrankius geometrijai, ištekliams, savybėms, animacijai, eksportui ir seansams. MCP ir redaktoriaus papildiniai yra skirtingos sąsajos.
+
+Nukopijuokite agentui visą ryšį su tokenu po `#`. Jis suteikia redagavimo teisę: laikykite privačiai. Serveris klausosi tik vietoje; stdin/stdout yra atskiras režimas.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Komandų eilutė
 Programa vadinasi `heron-brush`. Be parinkčių ji atveria pasveikinimo ekraną.
@@ -456,7 +583,10 @@ Programa vadinasi `heron-brush`. Be parinkčių ji atveria pasveikinimo ekraną.
 - `--render-preview <in.map> <out.png> [size]`: įrašyti žemėlapio PNG miniatiūrą, pagal numatymą 512 pikselių.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]`: paleisti papildinio skriptą žemėlapiui, kai viskas pažymėta, ir įrašyti rezultatą (pagal numatymą atgal į įvesties failą). `key=value` atsako į papildinio nustatymus.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Trikčių šalinimas
+
 ## Kai kas nors atrodo ne taip
 - Trūksta medžiagos: patikrinkite medžiagų aplanką ar paketą ir eksporto projekto kelius.
 - Netinkamas modelio dydis: palyginkite su 64 vienetų žaidėjo žymekliu ir eksporto masteliu.

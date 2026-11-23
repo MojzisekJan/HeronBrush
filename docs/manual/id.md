@@ -19,6 +19,10 @@ Selama peta yang sudah disimpan memiliki perubahan yang belum disimpan, cadangan
 
 Jika Anda membuka peta saat Heron Brush sudah berjalan, peta itu diserahkan ke jendela yang sedang berjalan, yang kemudian muncul ke depan. Gunakan `--new-instance` di baris perintah jika Anda menginginkan jendela terpisah (lihat Baris perintah).
 
+Pemulihan juga melindungi peta tanpa nama setelah jeda. Menyimpan atau membuang menghapus salinan. Setelah macet, pulihkan dan simpan; berkas model tidak disalin.
+
+**Preferensi** → **Ringkasan** → **Pengeditan** → **Simpan salinan pemulihan saat crash**; **Interval salinan pemulihan (dtk)**: 30 s; `recovery/`.
+
 # Antarmuka
 Jendela utama memiliki bilah judul berisi menu, bilah alat di bawahnya, tampilan peta, inspektur di sebelah kanan, dan bilah status di bagian bawah.
 
@@ -44,6 +48,10 @@ Ada empat tampilan: tampilan 3D dan tiga tampilan datar, Atas (XY), Depan (XZ), 
 
 Klik kanan tanpa menyeret di tampilan mana pun untuk membuka menu konteks bagi pilihan dan objek di bawah penunjuk. Menu ini menyediakan pengelompokan, lapisan, grup tertaut, pembuatan entitas, pemindahan brush ke dalam atau ke luar entitas, penyalinan nama material, serta menampilkan material itu di peramban material.
 
+**Edit** → **Pilih loop**
+
+Pemilihan loop mengikuti brush tumpang tindih dan sambungan sudut, termasuk ruangan dan sambungan T. Kontak tepi saja dan lantai tidak menyambungkan semua dinding.
+
 ## Inspektur
 Inspektur di sebelah kanan memiliki empat tab. Seret tepi kirinya untuk mengubah lebarnya.
 
@@ -54,6 +62,8 @@ Inspektur di sebelah kanan memiliki empat tab. Seret tepi kirinya untuk mengubah
 
 `Ctrl+5` menyembunyikan atau menampilkan inspektur dan `Ctrl+Alt+T` menyembunyikan atau menampilkan bilah alat, sehingga tampilan mendapat ruang lebih luas.
 
+**Peta** → **Masalah**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## Bilah status dan panel keluaran
 Bilah status di bagian bawah menampilkan pesan terbaru dari editor. Kesalahan ditampilkan dengan warna merah. Klik bilah tersebut, atau tekan `Ctrl+4`, untuk membuka panel keluaran berisi riwayat lengkap pesan. Sebagian besar perintah melaporkan hasilnya di sini, misalnya berapa banyak brush yang terpotong.
 
@@ -61,6 +71,7 @@ Bilah status di bagian bawah menampilkan pesan terbaru dari editor. Kesalahan di
 Dialog seperti Preferensi, Ekspor, dan Render gambar terbuka di jendelanya sendiri. Preferensi → Tampilan → Skema warna memilih Ikuti sistem, Terang, atau Gelap. **Opasitas panel (%)** di halaman Ringkasan membuat panel tembus pandang di atas tampilan. Jendela menggambar tombolnya sendiri sesuai gaya sistem Anda: native di macOS, gaya Windows 11 di Windows, dan gaya GNOME di Linux.
 
 # Navigasi dan keyboard
+
 ## Bergerak di tampilan 3D
 Tahan tombol kanan mouse dan seret untuk melihat sekeliling. Seret dengan tombol tengah untuk menggeser pandangan. Roda mouse bergerak maju dan mundur. `W`, `A`, `S`, dan `D` terbang maju, ke kiri, mundur, dan ke kanan, `Q` naik dan `X` turun; tahan `Shift` untuk langkah yang lebih besar. Jika **Alt + seret tombol tengah menggerakkan kamera** diaktifkan di Preferensi → Mouse, Alt dengan tombol tengah bergerak searah pandangan. Kecepatan, pembalikan arah, dan bidang pandang ada di Preferensi → Mouse.
 
@@ -72,8 +83,12 @@ Seret dengan tombol tengah untuk menggeser pandangan dan gunakan roda mouse untu
 ## Kisi dan pelekatan
 `+` dan `-` mengubah ukuran kisi, dan tombol angka `1` hingga `9` langsung memilih ukuran, dari 1 hingga 256 unit. `0` atau `#` menampilkan atau menyembunyikan kisi, dan `Alt+0` menyalakan atau mematikan pelekatan. `S` melekatkan verteks brush yang dipilih ke kisi saat ini, `Ctrl+Shift+V` melekatkannya ke unit bulat, dan `Ctrl+Alt+Shift+V` ke kisi.
 
+Kisi mengikuti ukuran aktif di 2D dan permukaan 3D. Garis tipis memudar di kejauhan; opasitas dapat diatur. Bekerja dengan MatCap, tidak masuk render.
+
+**Preferensi** → **Tampilan** → **Kisi** → **Opasitas kisi pada permukaan**
+
 ## Pintasan umum
-- `F3` atau `Ctrl+Shift+P`: cari perintah menu apa pun menurut nama dan jalankan dengan `Enter`. `F10` membuka menu, dan tombol panah bergerak di dalamnya.
+- `F3` / `Ctrl+Shift+P`: Cari alat dan perintah menu menggunakan sebagian nama, lalu konfirmasikan hasilnya. `Enter`: **Jalankan**. `F10`: **Berkas**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: simpan peta. `Ctrl+Shift+S`: simpan sebagai.
 - `Ctrl+Z`: batalkan. `Ctrl+Shift+Z` atau `Ctrl+Y`: ulangi.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: salin, potong, dan tempel. Tempel meletakkan objek di posisi penunjuk; `Ctrl+Alt+V` mempertahankan koordinat aslinya. Jika permukaan yang dipilih, salin mengambil material dan pengaturan UV-nya.
@@ -101,6 +116,9 @@ Seret dengan tombol tengah untuk menggeser pandangan dan gunakan roda mouse untu
 ## Pemetaan tombol Blender
 Preferensi → Keyboard → Pemetaan tombol menyediakan Heron Brush (bawaan, dipakai di seluruh panduan ini) dan Blender. Dengan Blender: `G` memilih dan memindahkan, `R` memutar, `S` menskalakan, `E` melakukan sweep, `1`, `2`, dan `3` memilih alat verteks, tepi, dan permukaan, `K` memotong, `B` memilih, `A` memilih semuanya dan `Alt+A` melepas pilihan, `X` menghapus, `Shift+D` menduplikasi, `H` menyembunyikan dan `Alt+H` menampilkan semuanya, serta `Ctrl+Shift+Z` mengulangi. Selebihnya sama pada kedua pemetaan.
 
+## Kontrol sentuh dan versi iPad eksperimental
+Versi iPad native masih eksperimental untuk simulator. Ketuk memilih, tekan lama membuka menu; satu jari memutar, dua menggeser, cubit memperbesar. Bilah menyediakan pengubah dan papan ketik. Proses desktop tidak dapat dijalankan.
+
 # Brush dan alat pemodelan
 Brush adalah benda padat cembung yang didefinisikan oleh bidang-bidang. Bangun objek yang rumit dari beberapa brush sederhana alih-alih mencoba membuat satu brush menjadi cekung. Jaga jumlah brush tetap sedikit jika bentuk sederhana sudah cukup.
 
@@ -111,6 +129,13 @@ Pilih alat Brush (`B`) lalu seret di sebuah tampilan. Bilah alat menampilkan **B
 Klik brush untuk memilihnya, dan klik dengan `Ctrl` untuk menambahkannya ke pilihan atau mengeluarkannya. Jika tidak ada yang dipilih, menyeret menggambar brush baru, seperti dengan alat Brush; jika ada pilihan, klik di ruang kosong menghapusnya. Menyeret dengan `Ctrl` dari ruang kosong menggambar kotak pilihan. Di tampilan 3D, klik dengan `Shift` memilih satu permukaan dan klik dengan `Ctrl+Shift` menambahkan permukaan lain. Menyeret dengan `Ctrl` yang dimulai dari objek yang tidak dipilih menambahkan semua yang dilewati penunjuk, dan menyeret dengan `Ctrl+Shift` menambahkan permukaan dengan cara yang sama. Menyeret brush yang dipilih akan memindahkannya, dan menyeret dengan `Ctrl` memindahkan salinannya.
 
 Di tampilan 3D, seret permukaan brush yang dipilih sambil menahan `Shift` untuk mengekstrusinya. Klik permukaan lain sambil menahan `Alt` untuk menyalin material dan perataan permukaan yang dipilih ke permukaan tersebut; `Alt+Ctrl` hanya menyalin material dan `Alt+Shift` menyalin rotasinya.
+
+## Memilih sisi serupa
+`Shift` + LMB: **Permukaan**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Edit** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
 
 ## Alat pembentuk
 - **Pilih** (`Esc`): memilih dan memindahkan.
@@ -131,6 +156,8 @@ Di tampilan 3D, seret permukaan brush yang dipilih sambil menahan `Shift` untuk 
 - `Ctrl+Shift+K`: jadikan pilihan berongga, dengan dinding setebal satu langkah kisi.
 - `Ctrl+L`: ambil irisan pilihan.
 
+Sambung sudut menerima ruangan, T, persilangan, tinggi berbeda, dan sambungan miring. Pembulatan memerlukan geometri L yang sesuai. Kontak tersembunyi memakai `skip`; loop tekstur menyisakan satu sambungan. Tumpang tindih tidak valid ditolak.
+
 ## Sweep, pembulatan, patch, dan bevel
 **Sweep** membangun geometri di sepanjang lintasan dari permukaan yang dipilih. Pilih permukaannya (di alat Sweep, klik sambil menahan `Alt`), lalu atur **Perpindahan**, **Putaran** (sumbu dan sudut), **Skala**, **Langkah**, dan **Lintasan** (perataan Bilangan bulat atau Bebas; Busur, Lurus, atau Lengkung S) di bagian Sweep pada tab Permukaan, lalu tekan **Sweep**. Baris di bawah kontrol menyebutkan berapa banyak brush yang akan dibuat.
 
@@ -144,6 +171,8 @@ Bagian **Pembulatan** membulatkan tepi yang dipilih dengan **Radius**, **Permuka
 Geometri → Sisipkan teks 3D (juga entri terakhir di daftar bentuk alat Brush) membangun brush dari teks. Fitur ini memakai Heron Block, fon poligon bawaan dengan sudut terpotong, lebar proporsional, dan aksen Ceko; huruf kecil memakai bentuk kapital. Ketik **Teks**, atur **Tinggi** (tinggi huruf kapital; aksen menjulang di atasnya) dan **Kedalaman**, perhatikan pratinjau langsungnya, lalu tekan **Sisipkan**.
 
 Jika suatu operasi tidak dapat menghasilkan geometri yang valid, sesuaikan dimensinya, atau batalkan lalu sederhanakan bentuknya.
+
+Pratinjau teks terlihat di 3D/2D. Ubah teks, ukuran, dan posisi sebelum menyisipkan; Tutup atau Esc membatalkan. Seluruh kotak pembatas disesuaikan, bukan tiap verteks. Kontak internal memakai `skip`; huruf dan angka menjadi satu grup dan langkah urungkan.
 
 ## Larik
 Geometri → Larik menyalin pilihan dan menampilkan salinan di peta selagi Anda mengubah nilai. Jumlah sudah termasuk aslinya, dan larik membuat paling banyak 1024 salinan.
@@ -183,6 +212,7 @@ Untuk medan seperti di game voxel, bagi menjadi kolom **Persegi** lalu di jendel
 **Bebas** tidak memerlukan kolom dan bekerja pada brush apa pun. Naikkan menambah tanah dalam bola di sekitar penunjuk dan Turunkan menguranginya, sehingga tanah bisa menjorok dan membentuk gua. Haluskan meratakannya dan Ratakan membawanya ke ketinggian tempat sapuan dimulai. Setiap sentuhan membangun ulang brush yang dijangkau pada kisi, membulat, dan membiarkan semua di luar bola seperti semula, termasuk tepi yang tajam. Hasilnya brush biasa, sehingga semua alat lain bekerja padanya, dan **Gabungkan kolom** lalu mengurangi jumlahnya. Kisi yang lebih rapat memberi permukaan lebih halus dan lebih banyak brush.
 
 # Material dan UV
+
 ## Memuat dan menerapkan material
 Buka bagian **Material** di tab Permukaan. **Muat folder** menambahkan folder gambar dan **Muat .wad** menambahkan paket tekstur; keduanya muncul di bawah **Koleksi**, dan tanda silang menghapusnya. Ketik di **Filter material** untuk mempersempit daftar. Klik sebuah material untuk menjadikannya material aktif, lalu **Terapkan pada pilihan** memasangnya di setiap permukaan yang dipilih. **Pilih** menyediakan Pilih brush dengan material ini dan Pilih permukaan dengan material ini. **Ganti** menukar satu material dengan material lain di seluruh peta atau hanya di dalam pilihan.
 
@@ -196,6 +226,21 @@ Bagian **UV** di tab Permukaan menampilkan material dan garis luar permukaan yan
 - Setiap seretan adalah satu langkah urungkan, dan `Esc` membatalkan seretan yang sedang berlangsung.
 
 Di bawah kanvas ada **Pergeseran**, **Skala**, **Sudut**, dan, jika game menggunakannya, **Flag konten**, **Flag permukaan**, serta **Nilai permukaan**. Tombolnya adalah **Atur ulang**, **Atur ulang ke dunia**, **Sesuaikan**, **Balik H**, **Balik V**, dan dua tombol putar 90°. **Sejajarkan** memutar material searah salah satu tepi permukaan (tekan lagi untuk tepi berikutnya, `Shift` untuk tepi sebelumnya). Empat tombol perataan mendorong material ke salah satu tepi. **Sesuaikan U** dan **Sesuaikan V** menskalakan agar sejumlah salinan utuh menutupi permukaan; tekan lagi untuk jumlah berikutnya, dan tahan `Ctrl` untuk mempertahankan subdivisi trim sheet.
+
+## Alur kerja UV
+Letakkan penunjuk di kanvas UV. Gerakkan tetikus atau ketik angka; `2/` menghasilkan 0,5. Transformasi yang dikonfirmasi adalah satu langkah urungkan.
+
+- `G`: **Geser**; `R`: **Putar**; `S`: **Skala**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Penempelan** **Nonaktif**.
+- `Enter` / LMB: **Terapkan**; `Esc` / RMB: **Batal**.
+- `2/`: 0.5.
+
+Penempelan memakai kisi, verteks, atau piksel. Pilih pivot dan kepadatan piksel per unit peta; terapkan atau samakan dengan sisi aktif. Jendela terpisah menyertakan penjelajah material.
+
+- **Penempelan**: **Kisi** / **Verteks** / **Piksel**; **Sudut**.
+- **Titik poros**: **Pusat** / **Titik asal** / **Kursor** / **Pusat masing-masing**.
+- **Kepadatan texel**: px/unit; **Terapkan** / **Samakan dengan aktif**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## Tombol UV
 Jika permukaan dipilih, tombol panah memindahkan material, `[` dan `]` memutarnya 15°, `,` dan `.` membagi dua atau menggandakan skalanya, `Ctrl+F` dan `Ctrl+Alt+F` membaliknya, `Shift+R` mengatur ulang, `Alt+Shift+R` mengatur ulang ke sumbu dunia, dan `Ctrl+Shift+F` menyesuaikannya dengan setiap permukaan.
@@ -231,15 +276,27 @@ Di bawah pratinjau ada rel dengan penanda untuk setiap titik. Klik rel untuk men
 Arah gradien itu penting: arahkan sepanjang kemiringan atap atau sepanjang objek melengkung, bukan melintasi permukaan yang tidak berkaitan. Periksa model dari kedua sisi setelah mengecat.
 
 ## Material permukaan
-**Material permukaan** mengatur **Kekasaran** (0 berarti mengilap, 100 berarti doff), **Metalik** (0 untuk kayu, batu, atau plastik, 100 untuk logam), dan **Emisi** (0 hingga 8; permukaan berpendar dengan warnanya sendiri, termasuk gradien, tetapi tidak menerangi objek di sekitarnya). Perubahan langsung diterapkan pada permukaan atau brush yang dipilih. **Gunakan permukaan bawaan** menghapus pengaturan khusus ini. Semua perubahan dapat diurungkan.
+Kekasaran, metalik, dan emisi mengatur permukaan; lapisan bening, anisotropi UV, dan sheen menambah pantulan. Probe difus yang dihitung menyalurkan emisi ke permukaan sekitar. Dukungan ekspor berbeda.
 
-Efek permukaan terlihat di tampilan 3D yang diterangi dan di render kamera. Tampilan datar dan kerangka kawat sengaja tidak menampilkan kilau. Bloom dapat menambahkan pendaran di sekitar permukaan emisif. Godot dan glTF/GLB menerima nilai material, dan importer Unity mengubah kekasaran menjadi kehalusan (smoothness). Lihat `docs/surface-materials.md` untuk batasan setiap target.
+**Kekasaran**; **Metalik**; **Emisi**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Warna kilau kain**; **Kekasaran kilau kain**.
+
+**Kekasaran**: 0–100; **Metalik**: 0–100; **Emisi**: 0–8. **Gunakan permukaan bawaan**.
 
 # Aset, lapisan, dan grup
+
 ## Pustaka aset
 Buka tab **Aset**. Tambahkan folder berisi model `.map` dengan **Tambah folder**; pustaka bawaan selalu tersedia. Ketik di **Filter aset** untuk mencari. Klik sebuah model untuk memilihnya, lalu klik dua kali, tekan `Enter`, atau klik **Sisipkan** untuk menambahkannya di posisi terakhir penunjuk. Anda juga dapat menyeret model ke sebuah tampilan. Brush aset disisipkan sebagai satu grup sehingga model bergerak sebagai satu kesatuan.
 
 **Simpan pilihan sebagai aset** menulis brush yang dipilih ke pustaka sebagai `.map`. Aset pustaka adalah brush biasa yang dapat diedit, bukan mesh impor.
+
+## Mengimpor OBJ dan GLB
+Khusus desktop: impor OBJ/GLB statis. Simpan sebagai membawa berkas model; pindahkan foldernya bersama peta. Model animasi dan .gltf langsung tidak didukung; tabrakan tidak dibuat otomatis.
+
+**Geometri** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Lapisan
 Daftar **Lapisan** di tab Peta membantu mengatur area yang luas. Ketik nama lalu klik **Tambah** untuk membuat lapisan, atau tekan `Enter` untuk mengganti nama lapisan saat ini. Setiap lapisan dapat disembunyikan, dikunci, atau dikecualikan dari ekspor. **Pindahkan ke sini** memindahkan pilihan ke lapisan saat ini. Menu konteks di tampilan juga menyediakan Pindahkan ke lapisan, Jadikan lapisan aktif, Sembunyikan lapisan, dan Isolasi lapisan.
@@ -256,13 +313,17 @@ Definisi entitas yang umum sudah tersedia bawaan dan selalu dapat dipakai: lampu
 ## Menempatkan entitas
 Di peramban **Entitas** pada tab Entitas, ketik di **Filter kelas** dan pilih sebuah kelas. Untuk kelas titik seperti lampu, klik **Tempatkan** atau klik dua kali kelasnya; `Insert` menempatkan satu entitas di tengah pilihan. Untuk kelas brush seperti pintu atau pemicu, pilih brush-nya lalu klik **Buat**. Kelas juga dapat diseret ke sebuah tampilan.
 
+Brush terpilih menampilkan kelas seperti `trigger_once`; hapus pilihan untuk kelas titik seperti `info_player_start`. Properti milik entitas induk, yang diedit sekali meskipun beberapa brush dipilih.
+
 ## Properti
 Daftar properti mengedit entitas yang dipilih. Entitas dari kelas yang sama diedit bersamaan. **Tambah properti** menambahkan kunci yang mungkin tidak dikenal oleh definisinya; **Bawaan** dapat mengembalikan properti yang ada ke nilai bawaannya atau menambahkan properti yang belum ada. Properti yang didefinisikan kelas tetapi tidak dimiliki entitas ditampilkan redup; mengetikkan nilai akan menambahkannya. Gunakan targetname dan target untuk menautkan entitas.
 
 ## Apa yang bisa dilakukan ekspor
 Direktif Godot membuat node native, badan tabrakan, dan area pemicu. Unity dan Unreal mendukung lampu umum secara native, dan Unreal juga membuat aktor PlayerStart. Data lainnya dipertahankan sejauh yang diizinkan importer target.
 
-Entitas pintu saja tidak menambahkan perilaku game. Gerakan, respons pemicu, pengendali pemain, dan skrip proyek tetap perlu dikerjakan di mesin game. Defold mengekspor properti entitas dan objek tabrakan; Flax menempatkan model dan entitas generik. Periksa hasilnya di mesin game Anda sebelum membangun gameplay di atasnya.
+Entitas pintu saja tidak menambahkan perilaku game.
+
+Defold / Flax: Pengikatan proyek menambah prefab, skrip, properti bertipe, dan fisika.
 
 # Animasi
 Heron Brush dapat menampilkan pratinjau gerakan sederhana dan mengedit animasi keyframe entitas brush, lalu mengekspornya ke beberapa mesin game.
@@ -376,8 +437,24 @@ Biarkan jendela live Unity tetap terbuka. Pembaruan dijeda dalam Play Mode dan P
 
 Tautan menulis ke folder terpisah yang dibuat otomatis dan tidak menyentuh ekspor akhir maupun game.project. **Muat ulang game yang berjalan** juga memperbarui game yang dijalankan dari Defold; menambahkan objek atau mengubah tabrakan mungkin mengharuskan level dimulai ulang. Koneksi yang gagal dicoba ulang secara otomatis.
 
+Addon bersifat opsional. Tempatkan pengontrol pada titik asal koleksi utama dengan skala satu; simpan objek permanen di luar peta yang dihasilkan dan jangan sertakan koleksi pratinjau juga. Ekspor ulang membaca peta tersimpan; tautan langsung menyertakan perubahan belum tersimpan. Hentikan tautan sebelum ekspor ulang. Setelah pembaruan, pasang ulang addon dan bangun ulang gim.
+
+1. **Ekspor** → **Defold** → **Pasang addon Defold**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Mulai tautan langsung** → **Muat ulang game yang berjalan**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Ekspor ke dalam folder Content proyek dan klik **Pasang addon Flax**. Biarkan Flax mengompilasinya, mulai tautan, lalu pilih Tools → Heron Brush: attach live map di scene Flax yang terbuka. Root yang dibuat otomatis mempertahankan penempatannya dan objek lain tidak disentuh. Simpan scene sendiri. Pembaruan dijeda dalam Play Mode. Tools → Heron Brush: stop live map menghentikan sementara penerimaan.
+
+Pengikatan proyek menambah prefab, skrip, properti bertipe, dan fisika. Rebuild mengganti level sambil mempertahankan penempatan; Build membuat salinan. Simpan objek sendiri di luar akar yang dihasilkan dan simpan adegan.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Sesi langsung kolaboratif
 Kolaborasi → Sesi langsung membuka jendela untuk menjadi host atau bergabung dengan pengguna Heron Brush lain. Fitur ini berbagi pengeditan peta antarorang; terpisah dari tautan langsung ke mesin game.
@@ -390,10 +467,18 @@ Build standar bekerja di jaringan lokal, dan **Port jaringan lokal** menentukan 
 Menutup jendela tidak menghentikan sesi; indikator di bilah judul menampilkan statusnya. **Hentikan sesi** atau **Tinggalkan sesi** mengakhirinya. Jika dua orang mengedit objek yang sama, urutan di sisi host menentukan versi akhirnya, dan urungkan juga merupakan suntingan bersama. Sebisa mungkin kerjakan area yang berbeda, dan simpan titik pemeriksaan.
 
 # Tampilan 3D dan monitor kedua
+
 ## Mode tampilan
 Bagian **Tampilan** di tab Peta mengatur apa yang digambar di tampilan: Brush, Entitas titik, Model entitas, Nama kelas entitas, Garis luar grup, Patch, Material, Tampilkan sisi yang diabaikan, Pratinjau animasi, Kerangka kawat, Tepi, dan Garis luar entitas brush. Kerangka kawat menggambar tepi segitiga, termasuk diagonal dan tepi di balik permukaan, tanpa material. Ini adalah tampilan debug sementara dan tidak memengaruhi ekspor maupun render.
 
 Pencahayaan, bayangan, oklusi ambien, pantulan, bloom, dan penghalusan untuk tampilan 3D ada di Preferensi → Perender. Ini adalah pengaturan pratinjau; gambar akhir menggunakan pengaturan kamera render itu sendiri.
+
+## Cavity, MatCap, dan tampilan potongan
+Hanya tampilan kerja berubah. Cavity menonjolkan tepi dan sudut dalam dengan radius piksel serta kekuatan terpisah. MatCap mengikuti kamera. Potongan membatasi gambar dan pemilihan; 2D tetap lengkap. Geometri, ekspor, dan render tidak berubah.
+
+- **Preferensi** → **Perender** → **Rongga**: **Pertegas tepi dan sudut**; **Radius** / **Tonjolan** / **Lekukan**.
+- **Tampilan** → **MatCap**: **Nonaktif** / **Tanah liat** / **Krom** / **Normal**.
+- **Tampilan** → **Tampilan penampang**; **Peta** → **Tampilan penampang**: X/Y/Z; **Posisi**; **Balik penampang**; **Pusatkan penampang pada pilihan**.
 
 ## Jendela 3D terpisah
 Tampilan → Tampilan 3D di jendela terpisah memindahkan tampilan 3D ke jendelanya sendiri, yang dapat Anda letakkan di monitor lain. Jendela ini berbagi kamera, dokumen, dan alat, sementara tampilan datar mengisi ruang di jendela utama. Menunya menyediakan Material, Tampilan solid, dan Kerangka kawat; submenu Tampilan berisi Tampilkan sisi yang diabaikan, Pratinjau animasi, Tepi, Garis luar grup, Entitas titik, Model entitas, dan Garis luar entitas brush; Fokus pada pilihan; Depan, Samping, dan Atas, yang memutar kamera mengelilingi pilihan (atau titik di depan kamera); Tempatkan kamera dari tampilan 3D; Layar penuh (`F11`); Render gambar; dan Kembali ke jendela utama. Menutup jendela itu menempelkan tampilan kembali ke jendela utama.
@@ -401,7 +486,20 @@ Tampilan → Tampilan 3D di jendela terpisah memindahkan tampilan 3D ke jendelan
 ## Langit prosedural
 Langit prosedural aktif secara bawaan di tampilan 3D dan dapat dimatikan di Preferensi → Perender → Cahaya. Kamera render memiliki sakelar **Langit prosedural** sendiri, yang disimpan bersama peta. Warna langit, cakrawala, dan tanah berasal dari pengaturan lingkungan, dan matahari mengikuti pencahayaan scene. Langit tidak memiliki geometri dan tidak diekspor.
 
-# Kamera render dan gambar PNG
+## Lingkungan HDR dan probe cahaya lokal
+Lingkungan menerangi tampilan dan render. Rotasi dan intensitas mengatur cahaya; latar terpisah. Simpan peta dan pertahankan berkas HDR/EXR.
+
+**Render gambar** → **Pencahayaan** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Tempatkan probe dalam ruangan, sesuaikan volumenya tanpa ruangan tetangga, lalu hitung pencahayaan. Tunggu sebelum merender; pengaturan disimpan.
+
+**Render gambar** → **Pencahayaan** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# Kamera render, gambar, dan animasi
 Berkas → Render gambar membuka jendela render: kamera dan pengaturannya di sebelah kiri dan pratinjau langsung di sebelah kanan yang digambar ulang saat Anda mengubahnya. Kamera disimpan di `.map` dalam lapisan Render cameras khusus editor yang dikecualikan dari ekspor ke mesin game.
 
 ## Menempatkan kamera
@@ -415,8 +513,20 @@ Bingkai bidikan di tampilan 3D lalu tekan `Ctrl+Alt+0` (atau `Ctrl+Alt+Num0`), a
 
 **Simpan kamera dan pengaturan** menyimpan formulir ini di dalam peta; simpan petanya agar tersimpan di disk.
 
+Atur pengambilan sampel, keseimbangan putih, warna, dan pemetaan nada. Efek lensa menambah vinyet, butiran, dan aberasi kromatik. Simpan kamera dan peta.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Efek lensa**: **Vinyet**; **Kelembutan vinyet**; **Butiran film**; **Ukuran butiran**; **Aberasi kromatik**.
+
 ## Rendering
-**Render PNG** menanyakan lokasi penyimpanan dan memulai render progresif, yang terisi sampel demi sampel di pratinjau. Lebih banyak sampel tampak lebih baik tetapi butuh waktu lebih lama. **Batalkan render** berhenti tanpa menulis berkas. Perender memakai pipeline raster editor, bukan path tracing. PNG memiliki latar belakang yang tidak transparan, dan animasi tidak dirender. Gambar yang sangat besar dapat membuat editor terhenti sesaat.
+PNG menghasilkan gambar diam. GIF memainkan animasi otomatis dari nol; objek menunggu pemicu tetap diam. Setiap bingkai dirender penuh; GIF memakai 256 warna. EXR mempertahankan HDR linear dengan wgpu.
+
+**Render PNG** / **Render GIF** / **Render EXR**; **Batalkan render**.
+
+**Animasi**: **Durasi (detik)** / **Bingkai per detik** / **Durasi dari animasi**.
 
 # Preferensi
 Berkas → Preferensi (`Ctrl+,`) membuka pengaturan. Perubahan langsung diterapkan dan disimpan. Bilah samping menampilkan Ringkasan, Game, Tampilan, Warna, Mouse, Keyboard, dan Perender. Kolom pencarian di bagian atas menemukan pengaturan berdasarkan nama atau deskripsi di halaman mana pun. Setiap pengaturan yang diubah memiliki tombol sendiri untuk mengembalikan nilai bawaannya, dan **Pulihkan bawaan** mengatur ulang halaman saat ini.
@@ -430,10 +540,23 @@ Berkas → Preferensi (`Ctrl+,`) membuka pengaturan. Perubahan langsung diterapk
 - **Keyboard**: pemetaan tombol, Heron Brush atau Blender.
 - **Perender**: shading realistis, garis luar pilihan, cahaya, bayangan, oklusi ambien, pantulan, bloom, dan permukaan.
 
+**Preferensi** → **Keyboard** → **Custom shortcuts**
+
+Klik pintasan dan tekan tombol pengganti. Bersihkan menonaktifkan, reset memulihkan bawaan. Konflik ditampilkan, perubahan langsung berlaku.
+
+**Bantuan** → **Application updates**
+
+Periksa rilis manual atau saat mulai. Unduhan dan pemasangan perlu klik. Simpan dan mulai ulang; metodenya bergantung platform dan paket.
+
+**Berkas** → **Build and run**
+
+Profil menjalankan ekspor, penyalinan, dan program berurutan. Jalur relatif memakai folder kerja; satu argumen per baris tanpa tanda kutip shell. Kesalahan menghentikan profil; menutup dialog tidak menghentikan pekerjaan. `.heron-brush/build.json`.
+
 ## Bahasa
 **Bahasa** menyediakan Ikuti sistem dan setiap bahasa yang telah diterjemahkan. Antarmuka langsung berubah. Panduan dibuka dalam bahasa antarmuka jika terjemahannya tersedia, dan dalam bahasa Inggris jika tidak.
 
 # Plugin dan MCP
+
 ## Plugin
 Plugin memperluas editor dengan skrip Rhai. Berkas → Plugin membuka jendela Plugin. **Pasang plugin** memasang berkas `.rhai` dan **Pasang folder plugin** memasang folder yang berisi `main.rhai`; metadata `plugin.toml` opsional menjelaskan plugin dan pengaturannya. Plugin dikelompokkan di bawah **Plugin aktif** dan **Plugin nonaktif**, dan **Aktifkan plugin** menyalakan atau mematikannya; pengaturan ini tetap berlaku setelah aplikasi dimulai ulang. **Muat ulang plugin** membaca ulang skrip dari disk dan mengatur ulang nilai panelnya.
 
@@ -441,6 +564,10 @@ Plugin aktif juga muncul di bagian **Plugin** pada tab Peta beserta pengaturan, 
 
 ## MCP
 Kolaborasi → Jalankan server untuk agen (MCP) memungkinkan agen AI atau alat lain mengendalikan editor yang terbuka melalui Model Context Protocol. Jendelanya menampilkan alamat lokal dengan **Salin**, dan **Hentikan server** mengakhirinya; selama server berjalan, bilah judul menampilkan **MCP aktif**. Opsi baris perintah `--mcp` menjalankan antarmuka yang sama tanpa jendela. Klien dapat menemukan alat untuk geometri, aset, properti, animasi, ekspor, dan sesi. MCP dan plugin editor adalah antarmuka yang berbeda.
+
+Salin seluruh koneksi ke agen, termasuk token setelah `#`. Ini memberi akses edit: jaga kerahasiaannya. Server hanya mendengarkan lokal; stdin/stdout adalah mode terpisah.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Baris perintah
 Programnya adalah `heron-brush`. Tanpa opsi, program membuka layar sambutan.
@@ -456,7 +583,10 @@ Programnya adalah `heron-brush`. Tanpa opsi, program membuka layar sambutan.
 - `--render-preview <in.map> <out.png> [size]`: menulis gambar mini PNG dari sebuah peta, bawaannya 512 piksel.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]`: menjalankan skrip plugin pada peta dengan semuanya terpilih lalu menulis hasilnya (secara bawaan kembali ke berkas masukan). `key=value` menjawab pengaturan plugin.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Pemecahan masalah
+
 ## Jika ada yang tampak salah
 - Material hilang: periksa folder atau paket material serta jalur proyek pada ekspor.
 - Ukuran model salah: bandingkan dengan penanda pemain setinggi 64 unit dan skala ekspor.

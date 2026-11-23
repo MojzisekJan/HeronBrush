@@ -19,6 +19,10 @@ Tant qu’une carte déjà enregistrée contient des modifications non enregistr
 
 Si vous ouvrez une carte alors que Heron Brush est déjà lancé, elle est transmise à la fenêtre existante, qui passe au premier plan. Utilisez `--new-instance` en ligne de commande pour obtenir une fenêtre séparée (voir Ligne de commande).
 
+La récupération protège aussi les cartes sans nom. Les copies sont écrites après une pause et supprimées après enregistrement ou abandon. Après un plantage, restaurez puis enregistrez la copie proposée. Les fichiers de modèles ne sont pas copiés.
+
+**Préférences** → **Vue d’ensemble** → **Édition** → **Conserver des copies de récupération en cas de plantage**; **Intervalle des copies de récupération (s)**: 30 s; `recovery/`.
+
 # L’interface
 La fenêtre principale comporte une barre de titre avec les menus, une barre d’outils en dessous, les vues de la carte, l’inspecteur à droite et une barre d’état en bas.
 
@@ -44,6 +48,10 @@ Il existe quatre vues : la vue 3D et trois vues planes, Dessus (XY), Avant (XZ) 
 
 Un clic droit sans glisser dans n’importe quelle vue ouvre un menu contextuel pour la sélection et pour ce qui se trouve sous le pointeur. Il permet de grouper, de gérer les calques et les groupes liés, de créer des entités, de placer des brushes dans une entité ou de les en sortir, de copier le nom d’un matériau et de l’afficher dans le navigateur de matériaux.
 
+**Modifier** → **Sélectionner la boucle**
+
+La sélection en boucle suit les brushes superposés et les joints de coins, y compris pièces et jonctions en T. Les simples contacts d’arête et les sols ne relient pas les murs.
+
 ## L’inspecteur
 L’inspecteur, à droite, comporte quatre onglets. Faites glisser son bord gauche pour modifier sa largeur.
 
@@ -54,6 +62,8 @@ L’inspecteur, à droite, comporte quatre onglets. Faites glisser son bord gauc
 
 `Ctrl+5` masque ou affiche l’inspecteur et `Ctrl+Alt+T` masque ou affiche la barre d’outils, ce qui laisse plus de place aux vues.
 
+**Carte** → **Problèmes**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## La barre d’état et le panneau de sortie
 La barre d’état, en bas, affiche le dernier message de l’éditeur. Les erreurs sont en rouge. Cliquez sur la barre, ou appuyez sur `Ctrl+4`, pour ouvrir le panneau de sortie avec l’historique complet des messages. La plupart des commandes y indiquent ce qu’elles ont fait, par exemple combien de brushes ont été découpés.
 
@@ -61,6 +71,7 @@ La barre d’état, en bas, affiche le dernier message de l’éditeur. Les erre
 Les boîtes de dialogue comme Préférences, Exporter et Rendre une image s’ouvrent dans leur propre fenêtre. Préférences → Vue → Palette de couleurs propose Suivre le système, Clair ou Sombre. **Opacité des panneaux (%)** sur la page Vue d’ensemble rend les panneaux transparents au-dessus des vues. La fenêtre dessine ses propres boutons dans le style de votre système : natifs sous macOS, style Windows 11 sous Windows et style GNOME sous Linux.
 
 # Navigation et clavier
+
 ## Se déplacer dans la vue 3D
 Maintenez le bouton droit de la souris et faites glisser pour regarder autour de vous. Faites glisser avec le bouton central pour vous déplacer latéralement. La molette avance et recule. `W`, `A`, `S` et `D` volent vers l’avant, la gauche, l’arrière et la droite, `Q` monte et `X` descend ; maintenez `Shift` pour des pas plus grands. Lorsque **Alt + glisser avec le bouton central déplace la caméra** est activé dans Préférences → Souris, Alt avec le bouton central se déplace dans l’axe de la vue. Les vitesses, les inversions et le champ de vision se règlent dans Préférences → Souris.
 
@@ -72,8 +83,12 @@ Faites glisser avec le bouton central pour vous déplacer et utilisez la molette
 ## Grille et magnétisme
 `+` et `-` changent la taille de la grille, et les touches numériques `1` à `9` choisissent directement une taille, de 1 à 256 unités. `0` ou `#` affiche ou masque la grille, et `Alt+0` active ou désactive le magnétisme. `S` aligne les sommets des brushes sélectionnés sur la grille actuelle, `Ctrl+Shift+V` les arrondit à l’unité entière et `Ctrl+Alt+Shift+V` les aligne sur la grille.
 
+La grille suit le pas courant en 2D et sur les surfaces 3D. Les lignes fines s’estompent au loin ; l’opacité se règle. Elle fonctionne avec MatCap et reste absente des rendus.
+
+**Préférences** → **Vue** → **Grille** → **Opacité de la grille sur les faces**
+
 ## Raccourcis courants
-- `F3` ou `Ctrl+Shift+P` : chercher n'importe quelle commande de menu par son nom et la lancer avec `Entrée`. `F10` ouvre les menus, et les flèches s'y déplacent.
+- `F3` / `Ctrl+Shift+P`: Recherchez outils et commandes par un fragment de nom, puis confirmez le résultat choisi. `Enter`: **Exécuter**. `F10`: **Fichier**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S` : enregistrer la carte. `Ctrl+Shift+S` : enregistrer sous.
 - `Ctrl+Z` : annuler. `Ctrl+Shift+Z` ou `Ctrl+Y` : rétablir.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V` : copier, couper et coller. Le collage place les objets sous le pointeur ; `Ctrl+Alt+V` conserve leurs coordonnées d’origine. Avec des faces sélectionnées, la copie prend leur matériau et leurs réglages UV.
@@ -101,6 +116,9 @@ Faites glisser avec le bouton central pour vous déplacer et utilisez la molette
 ## Le jeu de raccourcis Blender
 Préférences → Clavier → Raccourcis clavier propose Heron Brush (par défaut, utilisé dans tout ce manuel) et Blender. Avec Blender : `G` sélectionne et déplace, `R` fait pivoter, `S` met à l’échelle, `E` balaie, `1`, `2` et `3` choisissent les outils de sommets, d’arêtes et de faces, `K` découpe, `B` sélectionne, `A` sélectionne tout et `Alt+A` vide la sélection, `X` supprime, `Shift+D` duplique, `H` masque et `Alt+H` réaffiche tout, et `Ctrl+Shift+Z` rétablit. Tout le reste est identique.
 
+## Commandes tactiles et version iPad expérimentale
+La version iPad native est expérimentale, pour simulateur. Toucher sélectionne, l’appui long ouvre le menu ; un doigt orbite, deux déplacent, le pincement zoome. La barre propose modificateurs et clavier virtuel. Le lancement de processus de bureau est indisponible.
+
 # Brushes et outils de modélisation
 Les brushes sont des solides convexes définis par des plans. Construisez les objets complexes à partir de plusieurs brushes simples plutôt que d’essayer de rendre un brush concave. Limitez le nombre de brushes là où une forme simple suffit.
 
@@ -111,6 +129,13 @@ Choisissez l’outil Brush (`B`) et faites glisser dans une vue. La barre d’ou
 Cliquez sur un brush pour le sélectionner, et `Ctrl`-clic pour l’ajouter à la sélection ou l’en retirer. Sans sélection, un glissement dessine un nouveau brush, comme avec l’outil Brush ; avec une sélection, un clic dans un espace vide l’annule. Un `Ctrl`-glisser depuis un espace vide trace un rectangle de sélection. Dans la vue 3D, `Shift`-clic sélectionne une seule face et `Ctrl+Shift`-clic ajoute d’autres faces. Un `Ctrl`-glisser qui commence sur un objet non sélectionné ajoute tout ce que le pointeur survole, et un `Ctrl+Shift`-glisser ajoute des faces de la même façon. Faire glisser un brush sélectionné le déplace, et un `Ctrl`-glisser en déplace une copie.
 
 Dans la vue 3D, faites `Shift`-glisser une face d’un brush sélectionné pour l’extruder. `Alt`-cliquez sur une autre face pour y copier le matériau et l’alignement de la face sélectionnée ; `Alt+Ctrl` ne copie que le matériau et `Alt+Shift` copie la rotation.
+
+## Sélectionner des faces similaires
+`Shift` + LMB: **Face**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Modifier** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
 
 ## Outils de modelage
 - **Sélectionner** (`Esc`) : sélectionner et déplacer.
@@ -131,6 +156,8 @@ Dans la vue 3D, faites `Shift`-glisser une face d’un brush sélectionné pour 
 - `Ctrl+Shift+K` : évider la sélection, avec des parois d’un pas de grille d’épaisseur.
 - `Ctrl+L` : intersection de la sélection.
 
+Joindre les coins accepte des pièces entières, T, croisements, hauteurs différentes et onglets obliques. Les arrondis exigent une géométrie en L compatible. Les contacts cachés utilisent `skip` ; une boucle de textures conserve une couture. Les chevauchements invalides sont refusés.
+
 ## Balayage, arrondi, surface courbe et biseau
 **Balayage** crée de la géométrie le long d’une trajectoire à partir des faces sélectionnées. Sélectionnez les faces (dans l’outil Balayage, par `Alt`-clic), puis réglez **Déplacement**, **Rotation** (axe et angle), **Échelle**, **Étapes** et **Trajectoire** (alignement Entier ou Libre ; Arc, Droite ou Courbe en S) dans la section Balayage de l’onglet Face, et appuyez sur **Balayage**. La ligne sous les contrôles indique combien de brushes seront créés.
 
@@ -144,6 +171,8 @@ La section **Arrondi** arrondit les arêtes choisies avec **Rayon**, **Faces** e
 Géométrie → Insérer du texte 3D (aussi la dernière entrée de la liste des formes de l’outil Brush) crée des brushes à partir d’un texte. Il utilise Heron Block, une police polygonale intégrée aux coins coupés, à chasse proportionnelle et avec les accents tchèques ; les minuscules prennent la forme des capitales. Saisissez le **Texte**, réglez **Hauteur** (la hauteur des capitales ; les accents dépassent au-dessus) et **Profondeur**, observez l’aperçu en direct et appuyez sur **Insérer**.
 
 Si une opération ne peut pas produire de géométrie valide, ajustez ses dimensions, ou annulez et simplifiez la forme.
+
+L’aperçu du texte apparaît en 3D et 2D. Modifiez texte, dimensions et position avant insertion ; Fermer ou Esc l’annule. L’accrochage ajuste la boîte englobante, sans arrondir chaque sommet. Les contacts internes utilisent `skip` ; lettres et chiffres forment un groupe et une annulation.
 
 ## Réseaux
 Géométrie → Réseau copie la sélection et montre les copies dans la carte pendant que vous modifiez les valeurs. Les nombres incluent l'original, et un réseau crée au plus 1024 copies.
@@ -183,6 +212,7 @@ Pour un terrain comme dans les jeux voxel, découpez en colonnes **Carré** et c
 **Libre** n'a pas besoin de colonnes : il agit sur n'importe quelles brushes. Élever ajoute du terrain dans une boule autour du pointeur et Abaisser en retire, si bien que le sol peut surplomber et se creuser en grottes. Lisser l'égalise et Aplanir le ramène au niveau où le trait a commencé. Chaque touche reconstruit les brushes atteintes sur la grille, arrondies, et laisse tout ce qui est hors de sa boule tel quel, arêtes vives comprises. Le résultat est fait de brushes ordinaires, sur lesquelles tous les autres outils fonctionnent, et **Fusionner les colonnes** en réduit ensuite le nombre. Une grille plus fine donne une surface plus lisse et plus de brushes.
 
 # Matériaux et UV
+
 ## Charger et appliquer des matériaux
 Ouvrez la section **Matériaux** de l’onglet Face. **Charger un dossier** ajoute un dossier d’images et **Charger un .wad** ajoute un paquet de textures ; tous deux apparaissent sous **Collections**, où la croix en retire un. Tapez dans **Filtrer les matériaux** pour restreindre la liste. Cliquez sur un matériau pour le rendre courant, puis **Appliquer à la sélection** le pose sur toutes les faces sélectionnées. **Sélectionner** propose Sélectionner les brushes l'utilisant et Sélectionner les faces l'utilisant. **Remplacer** substitue un matériau à un autre dans toute la carte ou seulement dans la sélection.
 
@@ -196,6 +226,21 @@ La section **UV** de l’onglet Face affiche le matériau et le contour de la fa
 - Chaque glissement forme une seule étape d’annulation, et `Esc` annule un glissement en cours.
 
 Sous le canevas se trouvent **Décalage**, **Échelle**, **Angle** et, si le jeu les utilise, **Indicateurs de contenu**, **Indicateurs de surface** et **Valeur de surface**. Les boutons sont **Réinitialiser**, **Aligner sur le monde**, **Ajuster**, **Inverser H**, **Inverser V** et les deux rotations de 90°. **Aligner** oriente le matériau le long de l’une des arêtes de la face (appuyez de nouveau pour l’arête suivante, avec `Shift` pour la précédente). Les quatre boutons de justification plaquent le matériau contre un bord. **Ajuster U** et **Ajuster V** mettent à l’échelle pour qu’un nombre entier de répétitions couvre la face ; appuyez de nouveau pour passer au nombre suivant, et maintenez `Ctrl` pour conserver la subdivision d’une trim sheet.
+
+## Travail des UV
+Placez le pointeur sur le canevas UV. Déplacez la souris ou saisissez un nombre ; `2/` donne 0,5. Une transformation confirmée correspond à une annulation.
+
+- `G`: **Déplacer**; `R`: **Rotation**; `S`: **Échelle**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Accrochage** **Désactivé**.
+- `Enter` / LMB: **Appliquer**; `Esc` / RMB: **Annuler**.
+- `2/`: 0.5.
+
+L’accrochage vise la grille, les sommets ou les pixels. Le pivot sert aux rotations et aux échelles. La densité est en pixels par unité de carte ; appliquez-la aux faces ou reprenez celle de la face active. La fenêtre séparée contient le navigateur de matériaux.
+
+- **Accrochage**: **Grille** / **Sommet** / **Pixel**; **Angle**.
+- **Pivot**: **Centre** / **Origine** / **Curseur** / **Centres individuels**.
+- **Densité de texels**: px/unit; **Appliquer** / **Selon la face active**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## Touches UV
 Avec des faces sélectionnées, les flèches déplacent le matériau, `[` et `]` le font pivoter de 15°, `,` et `.` divisent par deux ou doublent son échelle, `Ctrl+F` et `Ctrl+Alt+F` le retournent, `Shift+R` le réinitialise, `Alt+Shift+R` le réaligne sur les axes du monde et `Ctrl+Shift+F` l’ajuste à chaque face.
@@ -231,15 +276,27 @@ Sous l’aperçu se trouve un rail avec un repère pour chaque point. Cliquez su
 La direction d’un dégradé compte : orientez-le selon la pente d’un toit ou le long d’un objet courbe, et non à travers des faces sans rapport entre elles. Vérifiez le modèle des deux côtés après la peinture.
 
 ## Matériau de surface
-**Matériau de surface** règle **Rugosité** (0 est brillant, 100 est mat), **Métallicité** (0 pour le bois, la pierre ou le plastique, 100 pour le métal) et **Émission** (de 0 à 8 ; la surface brille de sa propre couleur, dégradés compris, mais n’éclaire pas les objets voisins). Les modifications s’appliquent en direct aux faces ou aux brushes sélectionnés. **Utiliser la surface par défaut** retire ces réglages. Toutes les modifications peuvent être annulées.
+Rugosité, métal et émission définissent la surface. Vernis, anisotropie suivant les UV et sheen ajoutent des reflets. Les sondes diffuses calculées transmettent l’émission aux surfaces proches. La prise en charge varie selon l’export.
 
-Les effets de surface apparaissent dans la vue 3D éclairée et dans les rendus de caméra. Les affichages plat et fil de fer omettent volontairement les reflets spéculaires. Le halo lumineux (bloom) peut ajouter une lueur autour des surfaces émissives. Godot et glTF/GLB reçoivent les valeurs du matériau, et l’importateur Unity convertit la rugosité en lissé (smoothness). Voir `docs/surface-materials.md` pour les limites de chaque cible.
+**Rugosité**; **Métallicité**; **Émission**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Couleur du reflet textile**; **Rugosité du reflet textile**.
+
+**Rugosité**: 0–100; **Métallicité**: 0–100; **Émission**: 0–8. **Utiliser la surface par défaut**.
 
 # Ressources, calques et groupes
+
 ## La bibliothèque de ressources
 Ouvrez l’onglet **Ressources**. Ajoutez un dossier de modèles `.map` avec **Ajouter un dossier** ; la bibliothèque intégrée est toujours présente. Tapez dans **Filtrer les ressources** pour chercher. Cliquez sur un modèle pour le sélectionner, puis double-cliquez dessus, appuyez sur `Enter` ou cliquez sur **Insérer** pour l’ajouter là où se trouvait le pointeur en dernier. Vous pouvez aussi faire glisser un modèle dans une vue. Les brushes d’une ressource sont insérés sous forme d’un groupe, afin que le modèle se déplace d’un bloc.
 
 **Enregistrer la sélection comme ressource** écrit les brushes sélectionnés dans la bibliothèque sous forme de `.map`. Les ressources de la bibliothèque sont des brushes ordinaires et modifiables, pas des maillages importés.
+
+## Importer OBJ et GLB
+Sur ordinateur uniquement : importez ou déposez un OBJ/GLB statique. Enregistrer sous emporte les fichiers du modèle ; déplacez leur dossier avec la carte. Modèles animés et import direct .gltf ne sont pas pris en charge ; aucune collision n’est créée par défaut.
+
+**Géométrie** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Calques
 La liste **Calques** de l’onglet Carte organise les grandes zones. Saisissez un nom et cliquez sur **Ajouter** pour créer un calque, ou appuyez sur `Enter` pour renommer le calque courant. Chaque calque peut être masqué, verrouillé ou exclu des exports. **Déplacer ici** déplace la sélection dans le calque courant. Le menu contextuel des vues propose aussi Déplacer vers un calque, Définir comme calque actif, Masquer les calques et Isoler les calques.
@@ -256,13 +313,17 @@ Les définitions d’entités courantes sont intégrées et toujours disponibles
 ## Placer des entités
 Dans le navigateur **Entités** de l’onglet Entité, tapez dans **Filtrer les classes** et choisissez une classe. Pour une classe ponctuelle comme une lumière, cliquez sur **Placer** ou double-cliquez sur la classe ; `Insert` en place une au centre de la sélection. Pour une classe brush comme une porte ou un déclencheur, sélectionnez les brushes et cliquez sur **Créer**. Les classes peuvent aussi être glissées dans une vue.
 
+Avec des brushes sélectionnés, la liste propose les classes de brushes comme `trigger_once`. Désélectionnez pour trouver les classes ponctuelles comme `info_player_start`. Les propriétés sont celles de l’entité propriétaire, affichée une seule fois pour plusieurs brushes.
+
 ## Propriétés
 La liste des propriétés modifie l’entité sélectionnée. Les entités de même classe sont modifiées ensemble. **Ajouter une propriété** ajoute une clé que la définition ne connaît peut-être pas ; **Valeurs par défaut** peut rétablir les valeurs par défaut des propriétés existantes ou ajouter celles qui manquent. Les propriétés définies par la classe mais absentes de l’entité sont affichées en grisé ; saisir une valeur les ajoute. Utilisez targetname et target pour relier des entités.
 
 ## Ce qu’un export peut faire
 Les directives Godot créent des nœuds natifs, des corps de collision et des zones de déclenchement. Unity et Unreal prennent en charge les lumières courantes natives, et Unreal crée aussi des acteurs PlayerStart. Les autres données sont conservées autant que l’importateur de la cible le permet.
 
-Une entité porte ne suffit pas à ajouter un comportement de jeu. Le mouvement, les réactions aux déclencheurs, les contrôleurs de joueur et les scripts du projet restent à faire dans le moteur. Defold exporte les propriétés des entités et les objets de collision ; Flax place les modèles et des entités génériques. Vérifiez le résultat dans votre moteur avant d’y bâtir le gameplay.
+Une entité porte ne suffit pas à ajouter un comportement de jeu.
+
+Defold / Flax: Les liaisons ajoutent prefabs, scripts, propriétés typées et physique.
 
 # Animation
 Heron Brush peut prévisualiser des mouvements simples et éditer des animations par images clés d’entités brush, puis les exporter vers plusieurs moteurs.
@@ -376,8 +437,24 @@ Gardez la fenêtre live d’Unity ouverte. Les mises à jour sont suspendues en 
 
 La liaison écrit dans un dossier généré séparé et ne touche ni à l’export final ni à game.project. **Recharger le jeu en cours** met aussi à jour un jeu lancé depuis Defold ; ajouter des objets ou modifier la collision peut demander de relancer le niveau. Les échecs de connexion sont automatiquement retentés.
 
+L’extension est facultative. Placez le contrôleur à l’origine de la collection principale, échelle un ; gardez les objets persistants hors de la carte générée. N’ajoutez pas aussi la collection d’aperçu. Réexporter lit la carte enregistrée ; le lien inclut les modifications non enregistrées. Arrêtez-le avant de réexporter. Après mise à jour, réinstallez l’extension et reconstruisez le jeu.
+
+1. **Exporter** → **Defold** → **Installer le plugin Defold**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Démarrer la liaison en direct** → **Recharger le jeu en cours**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Exportez dans le dossier Content du projet et cliquez sur **Installer le module Flax**. Laissez Flax le compiler, démarrez la liaison, puis choisissez Tools → Heron Brush: attach live map dans la scène Flax ouverte. La racine générée conserve son placement et les autres objets ne sont pas modifiés. Enregistrez vous-même la scène. Les mises à jour sont suspendues en Play Mode. Tools → Heron Brush: stop live map suspend la réception.
+
+Les liaisons ajoutent prefabs, scripts, propriétés typées et physique. Gardez vos objets hors de la racine générée. Rebuild remplace le niveau géré en conservant son placement ; Build en crée une copie. Enregistrez vous-même la scène du moteur.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Sessions collaboratives en direct
 Collaboration → Session en direct ouvre une fenêtre pour héberger un autre utilisateur de Heron Brush ou le rejoindre. Cela partage l’édition de la carte entre plusieurs personnes ; c’est distinct d’une liaison en direct avec un moteur.
@@ -390,10 +467,18 @@ La version standard fonctionne sur le réseau local, et **Port réseau local** d
 Fermer la fenêtre laisse la session active ; l’indicateur de la barre de titre montre son état. **Arrêter la session** ou **Quitter la session** y met fin. Quand deux personnes modifient le même objet, l’ordre de l’hôte détermine la version finale, et l’annulation est elle aussi une modification partagée. Travaillez autant que possible sur des zones séparées et enregistrez des points de contrôle.
 
 # Affichage 3D et second écran
+
 ## Modes d’affichage
 La section **Vue** de l’onglet Carte choisit ce que dessinent les vues : Brushes, Entités ponctuelles, Modèles d'entités, Noms de classe des entités, Contours des groupes, Surfaces courbes, Matériaux, Afficher les faces omises, Aperçu des animations, Fil de fer, Arêtes et Contours des entités brush. Fil de fer dessine les arêtes des triangles, y compris les diagonales et les arêtes situées derrière les surfaces, sans matériaux. C’est un affichage de débogage temporaire, sans effet sur les exports ni sur les rendus.
 
 L’éclairage, les ombres, l’occlusion ambiante, les réflexions, le halo lumineux et le lissage de la vue 3D se règlent dans Préférences → Moteur de rendu. Ce sont des réglages d’aperçu ; les images finales utilisent les réglages propres à la caméra de rendu.
+
+## Cavity, MatCap et vue en coupe
+Ces réglages modifient seulement la vue de travail, pas la géométrie, les exports ou les rendus. Cavity souligne arêtes et creux avec un rayon en pixels et deux intensités. MatCap suit la caméra. La coupe limite affichage et sélection ; la 2D reste complète.
+
+- **Préférences** → **Moteur de rendu** → **Cavité**: **Accentuer les arêtes et les coins**; **Rayon** / **Reliefs** / **Creux**.
+- **Vue** → **MatCap**: **Désactivé** / **Argile** / **Chrome** / **Normales**.
+- **Vue** → **Vue en coupe**; **Carte** → **Vue en coupe**: X/Y/Z; **Position**; **Inverser la coupe**; **Centrer la coupe sur la sélection**.
 
 ## Une fenêtre 3D séparée
 Vue → Vue 3D dans une fenêtre séparée place la vue 3D dans sa propre fenêtre, que vous pouvez mettre sur un autre écran. Elle partage la caméra, le document et les outils, et les vues planes occupent l’espace de la fenêtre principale. Son menu propose Matériaux, Vue solide et Fil de fer ; un sous-menu Vue avec Afficher les faces omises, Aperçu des animations, Arêtes, Contours des groupes, Entités ponctuelles, Modèles d'entités et Contours des entités brush ; Faire la mise au point sur la sélection ; Avant, Côté et Dessus, qui orientent la caméra autour de la sélection (ou d’un point devant la caméra) ; Placer la caméra depuis la vue 3D ; Plein écran (`F11`) ; Rendre une image ; et Revenir à la fenêtre principale. Fermer la fenêtre réintègre la vue.
@@ -401,7 +486,20 @@ Vue → Vue 3D dans une fenêtre séparée place la vue 3D dans sa propre fenêt
 ## Ciel procédural
 Le ciel procédural est activé par défaut dans la vue 3D et peut être désactivé dans Préférences → Moteur de rendu → Lumière. Les caméras de rendu ont leur propre option **Ciel procédural**, enregistrée avec la carte. Les couleurs du ciel, de l’horizon et du sol viennent des réglages d’environnement, et le soleil suit l’éclairage de la scène. Le ciel n’a pas de géométrie et n’est pas exporté.
 
-# Caméras de rendu et images PNG
+## Environnement HDR et sondes locales
+L’environnement éclaire la vue et les rendus. Rotation et intensité règlent la lumière ; l’affichage en fond est indépendant. Enregistrez la carte et conservez le fichier HDR/EXR.
+
+**Rendre une image** → **Éclairage** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Placez une sonde dans la pièce, ajustez son volume et calculez l’éclairage. Évitez de couvrir les pièces voisines. Attendez la fin avant le rendu ; les réglages sont enregistrés avec la carte.
+
+**Rendre une image** → **Éclairage** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# Caméras de rendu, images et animations
 Fichier → Rendre une image ouvre la fenêtre de rendu : la caméra et ses réglages à gauche, et à droite un aperçu en direct qui se redessine à chaque modification. Les caméras sont enregistrées dans le `.map`, dans un calque Render cameras réservé à l’éditeur et exclu des exports vers les moteurs.
 
 ## Placer la caméra
@@ -415,8 +513,20 @@ Cadrez le plan dans la vue 3D et appuyez sur `Ctrl+Alt+0` (ou `Ctrl+Alt+Num0`), 
 
 **Enregistrer la caméra et les réglages** stocke le formulaire dans la carte ; enregistrez la carte pour le conserver sur le disque.
 
+Qualité d’échantillonnage, balance des blancs, teinte, contraste, saturation et tone mapping règlent l’image. Les effets d’objectif ajoutent vignette, grain et aberration chromatique. Enregistrez caméra et carte.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Effets d’objectif**: **Vignettage**; **Douceur du vignettage**; **Grain argentique**; **Taille du grain**; **Aberration chromatique**.
+
 ## Rendu
-**Rendu PNG** demande où enregistrer et lance un rendu progressif, qui s’affine échantillon après échantillon dans l’aperçu. Plus d’échantillons donnent un meilleur résultat mais prennent plus de temps. **Annuler le rendu** s’arrête sans écrire de fichier. Le moteur de rendu utilise le pipeline de rastérisation de l’éditeur, et non le path tracing. Le PNG a un fond opaque, et les animations ne sont pas rendues. Les très grandes images peuvent figer brièvement l’éditeur.
+PNG produit une image fixe. GIF joue depuis zéro les animations automatiques ; les objets attendant un déclencheur restent immobiles. Réglez durée et fréquence dans Animation. Chaque image est un rendu complet ; GIF utilise 256 couleurs. EXR conserve les valeurs HDR linéaires avec wgpu.
+
+**Rendu PNG** / **Rendu GIF** / **Render EXR**; **Annuler le rendu**.
+
+**Animation**: **Durée (secondes)** / **Images par seconde** / **Durée de l'animation**.
 
 # Préférences
 Fichier → Préférences (`Ctrl+,`) ouvre les réglages. Les modifications s’appliquent immédiatement et sont enregistrées. La barre latérale liste Vue d’ensemble, Jeux, Vue, Couleurs, Souris, Clavier et Moteur de rendu. Le champ de recherche en haut trouve un réglage par son nom ou sa description, sur n’importe quelle page. Chaque réglage modifié a son propre bouton pour revenir à sa valeur par défaut, et **Rétablir les valeurs par défaut** réinitialise la page courante.
@@ -430,10 +540,23 @@ Fichier → Préférences (`Ctrl+,`) ouvre les réglages. Les modifications s’
 - **Clavier** : le jeu de raccourcis, Heron Brush ou Blender.
 - **Moteur de rendu** : ombrage réaliste, contour de sélection, lumière, ombres, occlusion ambiante, réflexions, halo lumineux et surfaces.
 
+**Préférences** → **Clavier** → **Custom shortcuts**
+
+Cliquez un raccourci et pressez sa nouvelle touche. Effacer le désactive, Réinitialiser rétablit le préréglage. Les conflits sont signalés ; les changements sont immédiats.
+
+**Aide** → **Application updates**
+
+Vérifiez les versions manuellement ou au démarrage. Téléchargement et installation exigent un clic. Enregistrez puis redémarrez. Le mode d’installation dépend de la plateforme et du paquet.
+
+**Fichier** → **Build and run**
+
+Les profils exécutent export, copie et programmes dans l’ordre. Les chemins relatifs utilisent leur dossier de travail ; un argument par ligne, sans guillemets shell. Une erreur arrête le profil ; fermer la fenêtre laisse le travail continuer. `.heron-brush/build.json`.
+
 ## Langue
 **Langue** propose Suivre la langue du système et toutes les langues traduites. L’interface change aussitôt. Le manuel s’ouvre dans la langue de l’interface lorsqu’il en existe une traduction, et en anglais sinon.
 
 # Plugins et MCP
+
 ## Plugins
 Les plugins étendent l’éditeur avec des scripts Rhai. Fichier → Plugins ouvre la fenêtre Plugins. **Installer un plugin** installe un fichier `.rhai` et **Installer un dossier de plugin** installe un dossier contenant `main.rhai` ; des métadonnées `plugin.toml` facultatives décrivent le plugin et ses réglages. Les plugins sont classés sous **Plugins actifs** et **Plugins inactifs**, et **Activer le plugin** en active ou désactive un ; ce choix persiste après un redémarrage. **Recharger les plugins** relit les scripts depuis le disque et réinitialise les valeurs de leurs panneaux.
 
@@ -441,6 +564,10 @@ Les plugins actifs apparaissent aussi dans la section **Plugins** de l’onglet 
 
 ## MCP
 Collaboration → Démarrer le serveur pour un agent (MCP) permet à un agent d’IA ou à un autre outil de piloter l’éditeur ouvert via le Model Context Protocol. La fenêtre affiche l’adresse locale avec **Copier**, et **Arrêter le serveur** l’arrête ; tant qu’il tourne, la barre de titre affiche **MCP actif**. L’option de ligne de commande `--mcp` lance la même interface sans fenêtre. Les clients peuvent découvrir des outils pour la géométrie, les ressources, les propriétés, l’animation, l’export et les sessions. MCP et les plugins de l’éditeur sont deux interfaces différentes.
+
+Copiez toute la connexion, avec le jeton après `#`, vers l’agent. Elle donne accès à l’édition et doit rester privée. Le serveur écoute uniquement sur cet ordinateur ; stdin/stdout est un mode distinct.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Ligne de commande
 Le programme s’appelle `heron-brush`. Sans option, il ouvre l’écran d’accueil.
@@ -456,7 +583,10 @@ Le programme s’appelle `heron-brush`. Sans option, il ouvre l’écran d’acc
 - `--render-preview <in.map> <out.png> [size]` : écrire une miniature PNG d’une carte, de 512 pixels par défaut.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]` : exécuter un script de plugin sur une carte avec tout sélectionné et écrire le résultat (par défaut dans le fichier d’entrée). `key=value` répond aux réglages du plugin.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Dépannage
+
 ## Quand quelque chose semble anormal
 - Matériau manquant : vérifiez le dossier ou le paquet de matériaux et les chemins du projet de l’export.
 - Mauvaise taille de modèle : comparez avec le repère de joueur de 64 unités et l’échelle d’export.

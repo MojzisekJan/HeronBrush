@@ -19,6 +19,10 @@ Dopóki zapisana mapa ma niezapisane zmiany, co dziesięć minut w folderze `aut
 
 Jeśli otworzysz mapę, gdy Heron Brush już działa, trafi ona do działającego okna, które wysunie się na pierwszy plan. Aby otworzyć osobne okno, użyj w wierszu poleceń `--new-instance` (zob. Wiersz poleceń).
 
+Odzyskiwanie chroni również mapy bez nazwy po przerwie. Zapisanie lub odrzucenie usuwa kopię. Po awarii przywróć ją i zapisz; pliki modeli nie są kopiowane.
+
+**Preferencje** → **Przegląd** → **Edycja** → **Zachowuj kopie odzyskiwania po awarii**; **Odstęp kopii odzyskiwania (s)**: 30 s; `recovery/`.
+
 # Interfejs
 Główne okno ma pasek tytułu z menu, pod nim pasek narzędzi, widoki mapy, inspektor po prawej i pasek stanu u dołu.
 
@@ -44,6 +48,10 @@ Są cztery widoki: widok 3D i trzy płaskie widoki: Z góry (XY), Z przodu (XZ) 
 
 Kliknij prawym przyciskiem bez przeciągania w dowolnym widoku, aby otworzyć menu kontekstowe dla zaznaczenia i tego, co jest pod kursorem. Zawiera ono grupowanie, warstwy, połączone grupy, tworzenie encji, przenoszenie brushów do encji i z niej, kopiowanie nazwy materiału i pokazanie go w przeglądarce materiałów.
 
+**Edycja** → **Zaznacz pętlę**
+
+Wybór pętli podąża za nakładającymi się brushami i narożnymi złączami, również pokojami i T. Sam styk krawędzi lub podłoga nie łączy wszystkich ścian.
+
 ## Inspektor
 Inspektor po prawej ma cztery karty. Przeciągnij jego lewą krawędź, aby zmienić szerokość.
 
@@ -54,6 +62,8 @@ Inspektor po prawej ma cztery karty. Przeciągnij jego lewą krawędź, aby zmie
 
 `Ctrl+5` ukrywa lub pokazuje inspektor, a `Ctrl+Alt+T` ukrywa lub pokazuje pasek narzędzi, co daje widokom więcej miejsca.
 
+**Mapa** → **Problemy**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## Pasek stanu i panel komunikatów
 Pasek stanu u dołu pokazuje ostatni komunikat edytora. Błędy są wyświetlane na czerwono. Kliknij pasek albo naciśnij `Ctrl+4`, aby otworzyć panel komunikatów z pełną historią. Większość poleceń zgłasza tu, co zrobiła, na przykład ile brushów zostało przyciętych.
 
@@ -61,6 +71,7 @@ Pasek stanu u dołu pokazuje ostatni komunikat edytora. Błędy są wyświetlane
 Okna dialogowe, takie jak Preferencje, Eksport i Renderuj obraz, otwierają się jako osobne okna. Preferencje → Widok → Schemat kolorów pozwala wybrać Zgodnie z systemem, Jasny lub Ciemny. **Krycie paneli (%)** na stronie Przegląd sprawia, że panele prześwitują nad widokami. Okno rysuje własne przyciski w stylu systemu: natywne na macOS, w stylu Windows 11 na Windows i w stylu GNOME na Linuksie.
 
 # Nawigacja i klawiatura
+
 ## Poruszanie się w widoku 3D
 Przytrzymaj prawy przycisk myszy i przeciągaj, aby się rozglądać. Przeciąganie środkowym przyciskiem przesuwa widok. Kółko przesuwa kamerę do przodu i do tyłu. `W`, `A`, `S` i `D` lecą do przodu, w lewo, do tyłu i w prawo, `Q` wznosi, a `X` opuszcza kamerę; przytrzymaj `Shift`, aby robić większe kroki. Gdy w Preferencje → Mysz włączona jest opcja **Alt + przeciąganie środkowym przyciskiem porusza kamerą**, Alt ze środkowym przyciskiem przesuwa kamerę wzdłuż kierunku patrzenia. Prędkości, odwrócenia osi i pole widzenia znajdziesz w Preferencje → Mysz.
 
@@ -72,8 +83,12 @@ Przeciągaj środkowym przyciskiem, aby przesuwać widok, a kółkiem przybliża
 ## Siatka i przyciąganie
 `+` i `-` zmieniają rozmiar siatki, a klawisze cyfr od `1` do `9` wybierają rozmiar bezpośrednio, od 1 do 256 jednostek. `0` lub `#` pokazuje albo ukrywa siatkę, a `Alt+0` włącza lub wyłącza przyciąganie. `S` przyciąga wierzchołki zaznaczonych brushów do bieżącej siatki, `Ctrl+Shift+V` do całych jednostek, a `Ctrl+Alt+Shift+V` do siatki.
 
+Siatka zachowuje bieżący rozmiar w 2D i na powierzchniach 3D. Drobne linie zanikają w oddali, krycie jest regulowane. Działa z MatCap, nie trafia do renderów.
+
+**Preferencje** → **Widok** → **Siatka** → **Krycie siatki na ścianach**
+
 ## Najczęstsze skróty
-- `F3` lub `Ctrl+Shift+P`: wyszukuje dowolne polecenie z menu po nazwie, a `Enter` je uruchamia. `F10` otwiera menu, a strzałki się po nich poruszają.
+- `F3` / `Ctrl+Shift+P`: Szukaj narzędzi i poleceń według fragmentu nazwy, a następnie zatwierdź wynik. `Enter`: **Uruchom**. `F10`: **Plik**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: zapisz mapę. `Ctrl+Shift+S`: zapisz jako.
 - `Ctrl+Z`: cofnij. `Ctrl+Shift+Z` lub `Ctrl+Y`: ponów.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: kopiuj, wytnij i wklej. Wklejanie umieszcza obiekty przy kursorze; `Ctrl+Alt+V` zachowuje ich pierwotne współrzędne. Gdy zaznaczone są ściany, kopiowanie pobiera ich materiał i ustawienia UV.
@@ -101,6 +116,9 @@ Przeciągaj środkowym przyciskiem, aby przesuwać widok, a kółkiem przybliża
 ## Układ skrótów Blendera
 Preferencje → Klawiatura → Układ skrótów oferuje Heron Brush (domyślny, używany w całym tym podręczniku) i Blender. W układzie Blender: `G` zaznacza i przesuwa, `R` obraca, `S` skaluje, `E` wyciąga, `1`, `2` i `3` wybierają narzędzia wierzchołków, krawędzi i ścian, `K` tnie, `B` zaznacza, `A` zaznacza wszystko, a `Alt+A` usuwa zaznaczenie, `X` usuwa, `Shift+D` duplikuje, `H` ukrywa, a `Alt+H` pokazuje wszystko, zaś `Ctrl+Shift+Z` ponawia. Wszystko inne działa tak samo w obu układach.
 
+## Sterowanie dotykowe i eksperymentalny iPad
+Natywny iPad to eksperymentalna wersja dla symulatora. Dotknięcie wybiera, przytrzymanie otwiera menu; palec obraca, dwa przesuwają, uszczypnięcie przybliża. Pasek oferuje modyfikatory i klawiaturę. Nie uruchamia procesów komputerowych.
+
 # Brushe i narzędzia modelowania
 Brushe to wypukłe bryły wyznaczone przez płaszczyzny. Złożone obiekty buduj z kilku prostych brushów, zamiast próbować zrobić jeden brush wklęsły. Tam, gdzie wystarczy prosty kształt, utrzymuj małą liczbę brushów.
 
@@ -111,6 +129,13 @@ Wybierz narzędzie Brush (`B`) i przeciągnij w widoku. Pasek narzędzi pokazuje
 Kliknij brush, aby go zaznaczyć, a kliknij z `Ctrl`, aby dodać go do zaznaczenia lub z niego usunąć. Gdy nic nie jest zaznaczone, przeciągnięcie rysuje nowy brush, tak jak narzędzie Brush; gdy jest zaznaczenie, kliknięcie w pustym miejscu je usuwa. Przeciągnięcie z `Ctrl` od pustego miejsca rysuje prostokąt zaznaczenia. W widoku 3D kliknięcie z `Shift` zaznacza pojedynczą ścianę, a kliknięcie z `Ctrl+Shift` dodaje kolejne ściany. Przeciągnięcie z `Ctrl` zaczęte na niezaznaczonym obiekcie dodaje wszystko, nad czym przejdzie wskaźnik, a przeciągnięcie z `Ctrl+Shift` w ten sam sposób dodaje ściany. Przeciąganie zaznaczonego brusha go przesuwa, a przeciąganie z `Ctrl` przesuwa jego kopię.
 
 W widoku 3D przeciągnij z `Shift` ścianę zaznaczonego brusha, aby ją wyciągnąć. Kliknij z `Alt` inną ścianę, aby skopiować na nią materiał i wyrównanie zaznaczonej ściany; `Alt+Ctrl` kopiuje tylko materiał, a `Alt+Shift` kopiuje obrót.
+
+## Wybieranie podobnych ścian
+`Shift` + LMB: **Ściana**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Edycja** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
 
 ## Narzędzia kształtowania
 - **Zaznacz** (`Esc`): zaznaczanie i przesuwanie.
@@ -131,6 +156,8 @@ W widoku 3D przeciągnij z `Shift` ścianę zaznaczonego brusha, aby ją wyciąg
 - `Ctrl+Shift+K`: wydrąż zaznaczenie, ze ściankami o grubości jednego kroku siatki.
 - `Ctrl+L`: część wspólna zaznaczenia.
 
+Łączenie narożników obsługuje pokoje, T, skrzyżowania, różne wysokości i ukośne cięcia. Zaokrąglenia wymagają obsługiwanego L. Ukryte styki dostają `skip`; pętla tekstury zachowuje szew. Nieprawidłowe nakładanie jest odrzucane.
+
 ## Wyciąganie, zaokrąglenie, patch i faza
 **Wyciąganie** tworzy geometrię wzdłuż ścieżki z zaznaczonych ścian. Zaznacz ściany (w narzędziu Wyciąganie kliknięciem z `Alt`), a potem w sekcji Wyciąganie karty Ściana ustaw **Przesunięcie**, **Obrót** (oś i kąt), **Skala**, **Kroki** i **Ścieżka** (wyrównanie Całkowite lub Dowolne; Łuk, Prosta lub Łuk S) i naciśnij **Wyciąganie**. Wiersz pod kontrolkami podaje, ile brushów powstanie.
 
@@ -144,6 +171,8 @@ Sekcja **Zaokrąglenie** zaokrągla wybrane krawędzie z parametrami **Promień*
 Geometria → Wstaw tekst 3D (także ostatnia pozycja listy kształtów narzędzia Brush) buduje brushe z tekstu. Używa Heron Block, wbudowanej czcionki wielokątnej ze ściętymi narożnikami, proporcjonalnymi szerokościami i czeskimi znakami diakrytycznymi; małe litery mają postać wielkich. Wpisz **Tekst**, ustaw **Wysokość** (wysokość wielkich liter; znaki diakrytyczne wystają ponad nią) i **Głębokość**, obserwuj podgląd na żywo i naciśnij **Wstaw**.
 
 Jeśli operacja nie może utworzyć poprawnej geometrii, zmień jej wymiary albo cofnij ją i uprość kształt.
+
+Podgląd tekstu jest widoczny w 3D/2D. Zmień tekst, wymiary i pozycję przed wstawieniem; Zamknij lub Esc anuluje. Przyciągana jest cała obwiednia, nie pojedyncze wierzchołki. Wewnętrzne styki mają `skip`; litery i cyfry tworzą grupę i jeden krok cofania.
 
 ## Szyki
 Geometria → Szyk kopiuje zaznaczenie i pokazuje kopie na mapie, gdy zmieniasz wartości. Liczby obejmują oryginał, a szyk tworzy najwyżej 1024 kopie.
@@ -183,6 +212,7 @@ Aby uzyskać teren jak w grach wokselowych, podziel na słupy **Kwadrat** i w ok
 **Swobodnie** nie potrzebuje słupów i działa na dowolnych brushach. Podnieś dodaje teren w kuli wokół wskaźnika, a Obniż go usuwa, więc teren może tworzyć nawisy i jaskinie. Wygładź go wyrównuje, a Wyrównaj doprowadza do poziomu, w którym zaczęło się pociągnięcie. Każde dotknięcie odbudowuje na siatce brushe, które obejmuje, zaokrąglone, a wszystko poza kulą zostawia bez zmian, łącznie z ostrymi krawędziami. Wynikiem są zwykłe brushe, więc działają na nich wszystkie inne narzędzia, a **Scal słupy** potem zmniejsza ich liczbę. Gęstsza siatka daje gładszą powierzchnię i więcej brushów.
 
 # Materiały i UV
+
 ## Wczytywanie i nakładanie materiałów
 Otwórz sekcję **Materiały** na karcie Ściana. **Wczytaj folder** dodaje folder obrazów, a **Wczytaj .wad** dodaje pakiet tekstur; oba pojawiają się w **Kolekcje**, gdzie krzyżyk usuwa wybraną pozycję. Wpisz tekst w **Filtruj materiały**, aby zawęzić listę. Kliknij materiał, aby uczynić go bieżącym, a **Zastosuj do zaznaczenia** nałoży go na wszystkie zaznaczone ściany. **Zaznacz** oferuje Zaznacz brushe z tym materiałem i Zaznacz ściany z tym materiałem. **Zastąp** zamienia jeden materiał na inny w całej mapie lub tylko w zaznaczeniu.
 
@@ -196,6 +226,21 @@ Sekcja **UV** na karcie Ściana pokazuje materiał i obrys zaznaczonej ściany. 
 - Każde przeciągnięcie to jeden krok cofania, a `Esc` anuluje trwające przeciąganie.
 
 Pod płótnem są **Przesunięcie**, **Skala**, **Kąt**, a gdy gra ich używa, także **Flagi zawartości**, **Flagi powierzchni** i **Wartość powierzchni**. Przyciski to **Wyzeruj**, **Wyrównaj do świata**, **Dopasuj**, **Odbij H**, **Odbij V** i dwa obroty o 90°. **Wyrównaj** obraca materiał wzdłuż jednej z krawędzi ściany (naciśnij ponownie, aby przejść do następnej krawędzi, z `Shift` do poprzedniej). Cztery przyciski justowania dosuwają materiał do krawędzi. **Dopasuj U** i **Dopasuj V** skalują tak, by ścianę pokrywała całkowita liczba powtórzeń; naciśnij ponownie, aby przejść do następnej liczby, i przytrzymaj `Ctrl`, aby zachować podział arkusza trim sheet.
+
+## Praca z UV
+Trzymaj wskaźnik nad płótnem UV. Poruszaj myszą lub wpisz liczbę; `2/` daje 0,5. Zatwierdzona transformacja to jeden krok cofania.
+
+- `G`: **Przesunięcie**; `R`: **Obróć**; `S`: **Skala**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Przyciąganie** **Wyłączone**.
+- `Enter` / LMB: **Zastosuj**; `Esc` / RMB: **Anuluj**.
+- `2/`: 0.5.
+
+Przyciąganie używa siatki, wierzchołków lub pikseli. Pivot określa obrót i skalowanie. Gęstość to piksele na jednostkę mapy; zastosuj ją lub przejmij z aktywnej ściany. Osobne okno zawiera materiały.
+
+- **Przyciąganie**: **Siatka** / **Wierzchołek** / **Piksel**; **Kąt**.
+- **Punkt obrotu**: **Środek** / **Początek układu** / **Kursor** / **Indywidualne środki**.
+- **Gęstość tekseli**: px/unit; **Zastosuj** / **Dopasuj do aktywnej**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## Klawisze UV
 Gdy zaznaczone są ściany, klawisze strzałek przesuwają materiał, `[` i `]` obracają go o 15°, `,` i `.` zmniejszają lub zwiększają dwukrotnie jego skalę, `Ctrl+F` i `Ctrl+Alt+F` go odbijają, `Shift+R` go resetuje, `Alt+Shift+R` wyrównuje go do osi świata, a `Ctrl+Shift+F` dopasowuje go do każdej ściany.
@@ -231,15 +276,27 @@ Pod podglądem jest szyna ze znacznikiem dla każdego punktu. Kliknij szynę, ab
 Kierunek gradientu ma znaczenie: ustaw go wzdłuż spadku dachu albo wzdłuż zakrzywionego obiektu, a nie w poprzek niepowiązanych ścian. Po malowaniu obejrzyj model z obu stron.
 
 ## Materiał powierzchni
-**Materiał powierzchni** ustawia **Chropowatość** (0 to połysk, 100 to mat), **Metaliczność** (0 dla drewna, kamienia lub plastiku, 100 dla metalu) i **Emisja** (od 0 do 8; powierzchnia świeci własnym kolorem, także gradientami, ale nie oświetla pobliskich obiektów). Zmiany są stosowane na żywo do zaznaczonych ścian lub brushów. **Użyj domyślnej powierzchni** usuwa nadpisanie. Wszystkie zmiany można cofnąć.
+Chropowatość, metaliczność i emisja określają powierzchnię; lakier, anizotropia UV i sheen dodają odbicia. Wypieczone sondy rozproszone przenoszą emisję na pobliskie powierzchnie. Obsługa eksportów jest różna.
 
-Efekty powierzchni widać w oświetlonym widoku 3D i na renderach z kamery. Wyświetlanie płaskie i siatka krawędzi celowo pomijają odblaski. Bloom może dodać poświatę wokół powierzchni emisyjnych. Godot i glTF/GLB otrzymują wartości materiału, a importer Unity zamienia chropowatość na gładkość (smoothness). Ograniczenia poszczególnych celów opisuje `docs/surface-materials.md`.
+**Chropowatość**; **Metaliczność**; **Emisja**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Kolor połysku tkaniny**; **Chropowatość połysku tkaniny**.
+
+**Chropowatość**: 0–100; **Metaliczność**: 0–100; **Emisja**: 0–8. **Użyj domyślnej powierzchni**.
 
 # Assety, warstwy i grupy
+
 ## Biblioteka assetów
 Otwórz kartę **Assety**. Folder modeli `.map` dodasz przyciskiem **Dodaj folder**; wbudowana biblioteka jest dostępna zawsze. Wpisz tekst w **Filtruj assety**, aby wyszukiwać. Kliknij model, aby go zaznaczyć, a potem kliknij go dwukrotnie, naciśnij `Enter` lub kliknij **Wstaw**, aby dodać go tam, gdzie ostatnio był kursor. Model możesz też przeciągnąć do widoku. Brushe assetu są wstawiane jako jedna grupa, więc model porusza się jako całość.
 
 **Zapisz zaznaczenie jako asset** zapisuje zaznaczone brushe do biblioteki jako plik `.map`. Assety z biblioteki to zwykłe edytowalne brushe, a nie zaimportowane siatki.
+
+## Import OBJ i GLB
+Tylko komputer: importuj statyczne OBJ/GLB. Zapisz jako przenosi pliki modelu; przenoś folder razem z mapą. Modele animowane i bezpośrednie .gltf nie są obsługiwane; brak automatycznej kolizji.
+
+**Geometria** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Warstwy
 Lista **Warstwy** na karcie Mapa porządkuje duże obszary. Wpisz nazwę i kliknij **Dodaj**, aby utworzyć warstwę, albo naciśnij `Enter`, aby zmienić nazwę bieżącej. Każdą warstwę można ukryć, zablokować albo wyłączyć z eksportu. **Przenieś tutaj** przenosi zaznaczenie do bieżącej warstwy. Menu kontekstowe w widokach oferuje też Przenieś do warstwy, Ustaw jako aktywną warstwę, Ukryj warstwy i Izoluj warstwy.
@@ -256,13 +313,17 @@ Popularne definicje encji są wbudowane i zawsze dostępne: światła, punkty st
 ## Umieszczanie encji
 W przeglądarce **Encje** na karcie Encja wpisz tekst w **Filtruj klasy** i wybierz klasę. Dla klasy punktowej, na przykład światła, kliknij **Umieść** lub kliknij klasę dwukrotnie; `Insert` umieszcza encję w środku zaznaczenia. Dla klasy bryłowej, na przykład drzwi lub wyzwalacza, zaznacz brushe i kliknij **Utwórz**. Klasy można też przeciągać do widoku.
 
+Zaznaczone brushe pokazują klasy takie jak `trigger_once`; usuń zaznaczenie dla klas punktowych jak `info_player_start`. Właściwości należą do encji nadrzędnej, edytowanej tylko raz.
+
 ## Właściwości
 Lista właściwości edytuje zaznaczoną encję. Encje tej samej klasy edytuje się razem. **Dodaj właściwość** dodaje klucz, którego definicja może nie znać; **Domyślne** może przywrócić istniejącym właściwościom wartości domyślne albo dodać brakujące. Właściwości, które klasa definiuje, ale encja ich nie ma, są przyciemnione; wpisanie wartości je dodaje. Do łączenia encji używaj targetname i target.
 
 ## Co potrafi eksport
 Dyrektywy Godota tworzą natywne węzły, ciała kolizyjne i obszary wyzwalaczy. Unity i Unreal obsługują natywnie popularne światła, a Unreal tworzy też aktory PlayerStart. Pozostałe dane są zachowywane w takim zakresie, na jaki pozwala importer docelowego silnika.
 
-Sama encja drzwi nie dodaje zachowania w grze. Ruch, reakcje na wyzwalacze, kontrolery gracza i skrypty projektu nadal wymagają pracy w silniku. Defold eksportuje właściwości encji i obiekty kolizyjne; Flax umieszcza modele i ogólne encje. Sprawdź wynik w silniku, zanim zbudujesz na nim rozgrywkę.
+Sama encja drzwi nie dodaje zachowania w grze.
+
+Defold / Flax: Powiązania dodają prefaby, skrypty, typowane właściwości i fizykę.
 
 # Animacja
 Heron Brush potrafi podglądać prosty ruch i edytować animacje encji bryłowych oparte na klatkach kluczowych, a następnie eksportować je do kilku silników.
@@ -376,8 +437,24 @@ Okno połączenia na żywo w Unity musi pozostać otwarte. Aktualizacje są wstr
 
 Połączenie zapisuje do osobnego wygenerowanego folderu i nie zmienia końcowego eksportu ani pliku game.project. **Odświeżaj uruchomioną grę** aktualizuje także grę uruchomioną z Defolda; dodanie obiektów lub zmiana kolizji może wymagać ponownego uruchomienia poziomu. Nieudane połączenia są ponawiane automatycznie.
 
+Dodatek jest opcjonalny. Umieść kontroler w początku głównej kolekcji ze skalą jeden; obiekty trwałe trzymaj poza generowaną mapą i nie dodawaj również podglądu. Ponowny eksport czyta zapis, połączenie także niezapisane zmiany. Zatrzymaj je przed eksportem. Po aktualizacji zainstaluj dodatek ponownie i przebuduj grę.
+
+1. **Eksport** → **Defold** → **Zainstaluj dodatek Defold**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Uruchom połączenie na żywo** → **Odświeżaj uruchomioną grę**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Wyeksportuj mapę do folderu Content projektu i kliknij **Zainstaluj dodatek Flax**. Pozwól Flaxowi go skompilować, uruchom połączenie, a następnie w otwartej scenie Flax wybierz Tools → Heron Brush: attach live map. Wygenerowany korzeń zachowuje swoje położenie, a inne obiekty pozostają nienaruszone. Scenę zapisuj sam. Aktualizacje są wstrzymywane w Play Mode. Tools → Heron Brush: stop live map wstrzymuje odbiór.
+
+Powiązania dodają prefaby, skrypty, typowane właściwości i fizykę. Rebuild zastępuje poziom zachowując położenie; Build tworzy kopię. Własne obiekty trzymaj poza generowanym korzeniem i sam zapisz scenę.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Wspólne sesje na żywo
 Współpraca → Sesja na żywo otwiera okno do prowadzenia sesji albo dołączania do sesji innego użytkownika Heron Brush. Pozwala to wspólnie edytować mapę z innymi osobami; to coś innego niż połączenie na żywo z silnikiem.
@@ -390,10 +467,18 @@ Standardowa kompilacja działa w sieci lokalnej, a **Port sieci lokalnej** ustaw
 Zamknięcie okna nie kończy sesji; jej stan pokazuje wskaźnik na pasku tytułu. **Zatrzymaj sesję** lub **Opuść sesję** ją kończy. Gdy dwie osoby edytują ten sam obiekt, o ostatecznej wersji decyduje kolejność gospodarza, a cofnięcie też jest wspólną edycją. W miarę możliwości pracujcie w osobnych obszarach i zapisujcie punkty kontrolne.
 
 # Wyświetlanie 3D i drugi monitor
+
 ## Tryby wyświetlania
 Sekcja **Widok** na karcie Mapa przełącza, co rysują widoki: Brushe, Encje punktowe, Modele encji, Nazwy klas encji, Obrysy grup, Patche, Materiały, Pokaż pominięte ściany, Podgląd animacji, Siatka krawędzi, Krawędzie i Obrysy encji bryłowych. Siatka krawędzi rysuje krawędzie trójkątów, także przekątne i krawędzie za powierzchniami, bez materiałów. To tymczasowy widok do debugowania, który nie wpływa na eksport ani rendery.
 
 Oświetlenie, cienie, okluzja otoczenia (ambient occlusion), odbicia, bloom i wygładzanie widoku 3D znajdziesz w Preferencje → Renderer. To ustawienia podglądu; końcowe obrazy używają własnych ustawień kamery renderowania.
+
+## Cavity, MatCap i widok przekroju
+Zmienia się tylko widok roboczy. Cavity podkreśla krawędzie i narożniki z promieniem w pikselach i osobnymi siłami. MatCap śledzi kamerę. Przekrój ogranicza obraz i wybieranie; 2D pozostaje pełne. Geometria, eksport i render nie zmieniają się.
+
+- **Preferencje** → **Renderer** → **Uwypuklenie krawędzi**: **Podkreśl krawędzie i narożniki**; **Promień** / **Wypukłości** / **Wklęsłości**.
+- **Widok** → **MatCap**: **Wyłączone** / **Glina** / **Chrom** / **Normalne**.
+- **Widok** → **Widok przekroju**; **Mapa** → **Widok przekroju**: X/Y/Z; **Pozycja**; **Odwróć przekrój**; **Wyśrodkuj przekrój na zaznaczeniu**.
 
 ## Osobne okno 3D
 Widok → Widok 3D w osobnym oknie przenosi widok 3D do osobnego okna, które możesz umieścić na innym monitorze. Współdzieli kamerę, dokument i narzędzia, a płaskie widoki zajmują jego miejsce w głównym oknie. Jego menu oferuje Materiały, Widok bryłowy i Siatka krawędzi; podmenu Widok z pozycjami Pokaż pominięte ściany, Podgląd animacji, Krawędzie, Obrysy grup, Encje punktowe, Modele encji i Obrysy encji bryłowych; Ustaw ostrość na zaznaczeniu; Z przodu, Z boku i Z góry, które obracają kamerę wokół zaznaczenia (lub punktu przed kamerą); Umieść kamerę według widoku 3D; Pełny ekran (`F11`); Renderuj obraz; oraz Wróć do głównego okna. Zamknięcie okna z powrotem dokuje widok.
@@ -401,7 +486,20 @@ Widok → Widok 3D w osobnym oknie przenosi widok 3D do osobnego okna, które mo
 ## Niebo proceduralne
 Niebo proceduralne jest w widoku 3D domyślnie włączone i można je wyłączyć w Preferencje → Renderer → Światło. Kamery renderowania mają własny przełącznik **Niebo proceduralne**, zapisywany z mapą. Kolory nieba, horyzontu i ziemi pochodzą z ustawień otoczenia, a słońce podąża za oświetleniem sceny. Niebo nie ma geometrii i nie jest eksportowane.
 
-# Kamery renderowania i obrazy PNG
+## Środowisko HDR i lokalne sondy światła
+Środowisko oświetla widok i render. Obrót i intensywność regulują światło, tło jest oddzielne. Zapisz mapę i zachowaj plik HDR/EXR.
+
+**Renderuj obraz** → **Oświetlenie** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Umieść sondę w pomieszczeniu, dopasuj objętość bez sąsiednich pokoi i wypiecz światło. Poczekaj przed renderowaniem; ustawienia są zapisywane.
+
+**Renderuj obraz** → **Oświetlenie** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# Kamery renderujące, obrazy i animacje
 Plik → Renderuj obraz otwiera okno renderowania: kamera i jej ustawienia po lewej, a po prawej podgląd na żywo, który odświeża się przy każdej zmianie. Kamery są zapisywane w pliku `.map` w warstwie Render cameras, dostępnej tylko w edytorze i pomijanej przy eksporcie do silników.
 
 ## Ustawianie kamery
@@ -415,8 +513,20 @@ Skadruj ujęcie w widoku 3D i naciśnij `Ctrl+Alt+0` (lub `Ctrl+Alt+Num0`) albo 
 
 **Zapisz kamerę i ustawienia** zapisuje formularz w mapie; zapisz mapę, aby zachować go na dysku.
 
+Ustaw próbkowanie, balans bieli, kolor i mapowanie tonów. Efekty obiektywu dodają winietę, ziarno i aberrację chromatyczną. Zapisz kamerę i mapę.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Efekty obiektywu**: **Winieta**; **Miękkość winiety**; **Ziarno filmowe**; **Rozmiar ziarna**; **Aberracja chromatyczna**.
+
 ## Renderowanie
-**Renderuj PNG** pyta, gdzie zapisać plik, i rozpoczyna renderowanie progresywne, które w podglądzie wypełnia się próbka po próbce. Więcej próbek wygląda lepiej, ale trwa dłużej. **Anuluj renderowanie** przerywa bez zapisywania pliku. Renderer korzysta z rastrowego potoku edytora, a nie ze śledzenia ścieżek (path tracing). Plik PNG ma nieprzezroczyste tło, a animacje nie są renderowane. Bardzo duże obrazy mogą na chwilę wstrzymać edytor.
+PNG tworzy obraz nieruchomy. GIF odtwarza automatyczne animacje od zera; obiekty oczekujące na wyzwalacz stoją. Każda klatka jest pełnym renderem, GIF ma 256 kolorów. EXR zachowuje liniowe HDR z wgpu.
+
+**Renderuj PNG** / **Renderuj GIF** / **Render EXR**; **Anuluj renderowanie**.
+
+**Animacja**: **Długość (sekundy)** / **Klatki na sekundę** / **Długość z animacji**.
 
 # Preferencje
 Plik → Preferencje (`Ctrl+,`) otwiera ustawienia. Zmiany działają od razu i są zapisywane. Pasek boczny zawiera strony Przegląd, Gry, Widok, Kolory, Mysz, Klawiatura i Renderer. Pole wyszukiwania u góry znajduje ustawienie na dowolnej stronie po nazwie lub opisie. Każde zmienione ustawienie ma własny przycisk przywracający wartość domyślną, a **Przywróć domyślne** resetuje bieżącą stronę.
@@ -430,10 +540,23 @@ Plik → Preferencje (`Ctrl+,`) otwiera ustawienia. Zmiany działają od razu i 
 - **Klawiatura**: układ skrótów, Heron Brush lub Blender.
 - **Renderer**: realistyczne cieniowanie, obrys zaznaczenia, światło, cienie, okluzja otoczenia, odbicia, bloom i powierzchnie.
 
+**Preferencje** → **Klawiatura** → **Custom shortcuts**
+
+Kliknij skrót i naciśnij nowy klawisz. Wyczyść wyłącza, Reset przywraca domyślne. Konflikty są widoczne, zmiany natychmiastowe.
+
+**Pomoc** → **Application updates**
+
+Sprawdzaj wydania ręcznie lub przy starcie. Pobranie i instalacja wymagają kliknięcia. Zapisz i uruchom ponownie; metoda zależy od platformy i pakietu.
+
+**Plik** → **Build and run**
+
+Profile wykonują eksport, kopiowanie i programy kolejno. Ścieżki względne używają katalogu roboczego; jeden argument na wiersz bez cudzysłowów powłoki. Błąd zatrzymuje profil; zamknięcie okna nie zatrzymuje pracy. `.heron-brush/build.json`.
+
 ## Język
 **Język** oferuje Zgodnie z systemem i każdy przetłumaczony język. Interfejs zmienia się natychmiast. Podręcznik otwiera się w języku interfejsu, jeśli istnieje jego tłumaczenie, a w przeciwnym razie po angielsku.
 
 # Wtyczki i MCP
+
 ## Wtyczki
 Wtyczki rozszerzają edytor o skrypty Rhai. Plik → Wtyczki otwiera okno Wtyczki. **Zainstaluj wtyczkę** instaluje plik `.rhai`, a **Zainstaluj folder wtyczki** instaluje folder zawierający `main.rhai`; opcjonalne metadane `plugin.toml` opisują wtyczkę i jej ustawienia. Wtyczki są pogrupowane w **Aktywne wtyczki** i **Nieaktywne wtyczki**, a **Włącz wtyczkę** włącza lub wyłącza wtyczkę; ustawienie przetrwa ponowne uruchomienie. **Wczytaj wtyczki ponownie** odczytuje skrypty z dysku jeszcze raz i resetuje wartości w ich panelach.
 
@@ -441,6 +564,10 @@ Aktywne wtyczki pojawiają się też w sekcji **Wtyczki** na karcie Mapa ze swoi
 
 ## MCP
 Współpraca → Udostępnij agentowi (MCP) pozwala agentowi AI lub innemu narzędziu sterować otwartym edytorem przez Model Context Protocol. Okno pokazuje adres lokalny z przyciskiem **Kopiuj**, a **Zatrzymaj serwer** go wyłącza; dopóki serwer działa, pasek tytułu pokazuje **MCP aktywny**. Opcja wiersza poleceń `--mcp` uruchamia ten sam interfejs bez okna. Klienci mogą odkrywać narzędzia do geometrii, assetów, właściwości, animacji, eksportu i sesji. MCP i wtyczki edytora to różne interfejsy.
+
+Skopiuj agentowi całe połączenie z tokenem po `#`. Daje dostęp do edycji: zachowaj je prywatnie. Serwer nasłuchuje tylko lokalnie; stdin/stdout to osobny tryb.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Wiersz poleceń
 Program nazywa się `heron-brush`. Bez opcji otwiera ekran powitalny.
@@ -456,7 +583,10 @@ Program nazywa się `heron-brush`. Bez opcji otwiera ekran powitalny.
 - `--render-preview <in.map> <out.png> [size]`: zapisz miniaturę mapy w PNG, domyślnie 512 pikseli.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]`: uruchom skrypt wtyczki na mapie z zaznaczonym wszystkim i zapisz wynik (domyślnie z powrotem do pliku wejściowego). `key=value` podaje wartości ustawień wtyczki.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Rozwiązywanie problemów
+
 ## Gdy coś wygląda źle
 - Brakujący materiał: sprawdź folder lub pakiet materiałów oraz ścieżki projektu w eksporcie.
 - Zły rozmiar modelu: porównaj go z 64-jednostkowym znacznikiem gracza i skalą eksportu.

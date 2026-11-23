@@ -19,6 +19,10 @@ Mens et gemt kort har ikke-gemte ændringer, skrives nummererede sikkerhedskopie
 
 Hvis du åbner et kort, mens Heron Brush allerede kører, overdrages det til det kørende vindue, som kommer i forgrunden. Brug `--new-instance` på kommandolinjen, når du vil have et separat vindue (se Kommandolinje).
 
+Gendannelse beskytter også unavngivne kort efter pauser. Gem eller kassér fjerner kopien. Gendan og gem efter nedbrud; modelfiler kopieres ikke.
+
+**Indstillinger** → **Oversigt** → **Redigering** → **Behold gendannelseskopier ved nedbrud**; **Interval for gendannelseskopi (s)**: 30 s; `recovery/`.
+
 # Brugerfladen
 Hovedvinduet har en titellinje med menuerne, en værktøjslinje under den, kortvisningerne, inspektøren til højre og en statuslinje langs bunden.
 
@@ -44,6 +48,10 @@ Der er fire visninger: 3D-visningen og tre flade visninger, Top (XY), Front (XZ)
 
 Højreklik uden at trække i en vilkårlig visning for at åbne en genvejsmenu for markeringen og det, der er under markøren. Den tilbyder gruppering, lag, sammenkædede grupper, oprettelse af entiteter, flytning af brushes ind i eller ud af en entitet, kopiering af et materialenavn og visning af det i materialebrowseren.
 
+**Rediger** → **Vælg sløjfe**
+
+Sløjfevalg følger overlappende brushes og hjørnesamlinger, også rum og T-samlinger. Ren kantkontakt og gulve forbinder ikke alle vægge.
+
 ## Inspektøren
 Inspektøren til højre har fire faner. Træk i dens venstre kant for at ændre bredden.
 
@@ -54,6 +62,8 @@ Inspektøren til højre har fire faner. Træk i dens venstre kant for at ændre 
 
 `Ctrl+5` skjuler eller viser inspektøren, og `Ctrl+Alt+T` skjuler eller viser værktøjslinjen, hvilket giver visningerne mere plads.
 
+**Kort** → **Problemer**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## Statuslinjen og outputruden
 Statuslinjen langs bunden viser editorens seneste meddelelse. Fejl vises med rødt. Klik på linjen, eller tryk på `Ctrl+4`, for at åbne outputruden med den fulde historik over meddelelser. De fleste kommandoer rapporterer her, hvad de gjorde, for eksempel hvor mange brushes der blev klippet.
 
@@ -61,6 +71,7 @@ Statuslinjen langs bunden viser editorens seneste meddelelse. Fejl vises med rø
 Dialoger som Indstillinger, Eksportér og Render billede åbner i deres egne vinduer. Indstillinger → Visning → Farveskema vælger mellem Følg skrivebordet, Lys og Mørk. **Panelernes uigennemsigtighed (%)** på siden Oversigt gør panelerne gennemsigtige over visningerne. Vinduet tegner sine egne knapper i dit systems stil: native på macOS, Windows 11-stil på Windows og GNOME-stil på Linux.
 
 # Navigation og tastatur
+
 ## Bevægelse i 3D-visningen
 Hold højre museknap nede, og træk for at se dig omkring. Træk med midterste knap for at panorere. Hjulet flytter frem og tilbage. `W`, `A`, `S` og `D` flyver frem, til venstre, tilbage og til højre, `Q` stiger og `X` daler; hold `Shift` nede for større skridt. Med **Alt + træk med midterste knap flytter kameraet** slået til under Indstillinger → Mus flytter Alt med midterste knap langs synsretningen. Hastigheder, invertering og synsfeltet findes under Indstillinger → Mus.
 
@@ -72,8 +83,12 @@ Træk med midterste knap for at panorere, og brug hjulet til at zoome omkring ma
 ## Gitter og fastgørelse
 `+` og `-` ændrer gitterstørrelsen, og taltasterne `1` til `9` vælger en størrelse direkte, fra 1 til 256 enheder. `0` eller `#` viser eller skjuler gitteret, og `Alt+0` slår fastgørelse til eller fra. `S` fastgør de markerede brushes' hjørnepunkter til det aktuelle gitter, `Ctrl+Shift+V` fastgør dem til hele enheder og `Ctrl+Alt+Shift+V` til gitteret.
 
+Gitteret følger aktuel størrelse i 2D og på 3D-flader. Fine linjer falmer på afstand; opaciteten kan justeres. Virker med MatCap og vises ikke i rendering.
+
+**Indstillinger** → **Visning** → **Gitter** → **Gitterets uigennemsigtighed på flader**
+
 ## Almindelige genveje
-- `F3` eller `Ctrl+Shift+P`: søg efter enhver menukommando ved navn og kør den med `Enter`. `F10` åbner menuerne, og piletasterne flytter rundt i dem.
+- `F3` / `Ctrl+Shift+P`: Søg værktøjer og menukommandoer med en del af navnet og bekræft resultatet. `Enter`: **Kør**. `F10`: **Fil**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: gem kortet. `Ctrl+Shift+S`: gem som.
 - `Ctrl+Z`: fortryd. `Ctrl+Shift+Z` eller `Ctrl+Y`: annuller fortryd.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: kopiér, klip ud og indsæt. Indsæt placerer objekterne ved markøren; `Ctrl+Alt+V` bevarer deres oprindelige koordinater. Med flader markeret tager kopiering deres materiale og UV-indstillinger.
@@ -101,6 +116,9 @@ Træk med midterste knap for at panorere, og brug hjulet til at zoome omkring ma
 ## Blender-tastaturgenvejene
 Indstillinger → Tastatur → Tastaturgenveje tilbyder Heron Brush (standarden, som bruges i hele denne manual) og Blender. Med Blender: `G` markerer og flytter, `R` roterer, `S` skalerer, `E` fejer, `1`, `2` og `3` vælger værktøjerne til hjørnepunkter, kanter og flader, `K` klipper, `B` markerer, `A` markerer alt og `Alt+A` fjerner markeringen, `X` sletter, `Shift+D` duplikerer, `H` skjuler og `Alt+H` viser alt, og `Ctrl+Shift+Z` annullerer fortryd. Alt andet er ens i begge.
 
+## Berøringsstyring og eksperimentel iPad-version
+Den native iPad-version er eksperimentel til simulator. Tryk vælger, langt tryk åbner menuen; én finger drejer, to panorerer, knib zoomer. Bjælken har modifikatorer og tastatur. Desktopprocesser kan ikke startes.
+
 # Brushes og modelleringsværktøjer
 Brushes er konvekse legemer defineret af planer. Byg komplekse objekter af flere simple brushes i stedet for at forsøge at gøre én brush konkav. Hold antallet af brushes lavt, hvor en simpel form er nok.
 
@@ -111,6 +129,13 @@ Vælg Brush-værktøjet (`B`), og træk i en visning. Værktøjslinjen viser **F
 Klik på en brush for at markere den, og `Ctrl`-klik for at føje den til markeringen eller fjerne den fra den. Når intet er markeret, tegner et træk en ny brush som med Brush-værktøjet; når noget er markeret, fjerner et klik på et tomt område markeringen. Et `Ctrl`-træk fra et tomt område tegner en markeringsramme. I 3D-visningen markerer `Shift`-klik en enkelt flade, og `Ctrl+Shift`-klik tilføjer flere flader. Et `Ctrl`-træk, der starter på et umarkeret objekt, tilføjer alt, som markøren passerer, og et `Ctrl+Shift`-træk tilføjer flader på samme måde. Når du trækker i en markeret brush, flyttes den, og et `Ctrl`-træk flytter en kopi af den.
 
 I 3D-visningen kan du `Shift`-trække i en flade på en markeret brush for at ekstrudere den. `Alt`-klik på en anden flade for at kopiere den markerede flades materiale og justering over på den; `Alt+Ctrl` kopierer kun materialet, og `Alt+Shift` kopierer rotationen.
+
+## Vælg lignende flader
+`Shift` + LMB: **Flade**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Rediger** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
 
 ## Formningsværktøjer
 - **Markér** (`Esc`): markér og flyt.
@@ -131,6 +156,8 @@ I 3D-visningen kan du `Shift`-trække i en flade på en markeret brush for at ek
 - `Ctrl+Shift+K`: udhul markeringen med vægge, der er ét gittertrin tykke.
 - `Ctrl+L`: dan fællesmængden af markeringen.
 
+Hjørnesamling accepterer rum, T-samlinger, krydsninger, forskellige højder og skrå geringer. Afrunding kræver egnet L-geometri. Skjulte kontakter får `skip`; tekstursløjfer beholder én søm. Ugyldige overlap afvises.
+
 ## Fejning, afrunding, patch og affasning
 **Fej** bygger geometri langs en sti ud fra markerede flader. Markér fladerne (i Fej-værktøjet med `Alt`-klik), indstil derefter **Strækning**, **Drejning** (akse og vinkel), **Skalér**, **Trin** og **Sti** (justering Heltal eller Fri; Bue, Lige eller S-kurve) i sektionen Fej under fanen Flade, og tryk på **Fej**. Linjen under kontrollerne fortæller, hvor mange brushes der bliver lavet.
 
@@ -144,6 +171,8 @@ Sektionen **Afrunding** runder de valgte kanter af med **Radius**, **Flader** og
 Geometri → Indsæt 3D-tekst (også det sidste punkt i Brush-værktøjets liste over former) bygger brushes af tekst. Den bruger Heron Block, en indbygget polygonskrifttype med afskårne hjørner, proportionale bredder og tjekkiske accenter; små bogstaver bruger versalformer. Skriv **Tekst**, indstil **Højde** (versalhøjden; accenter rager op over den) og **Dybde**, følg den levende forhåndsvisning, og tryk på **Indsæt**.
 
 Hvis en handling ikke kan lave gyldig geometri, så justér dens mål, eller fortryd og forenkl formen.
+
+Tekstforhåndsvisningen ses i 3D/2D. Ret tekst, mål og position inden indsættelse; Luk eller Esc annullerer. Hele afgrænsningsboksen fastgøres, ikke hvert hjørne. Indvendige kontaktflader bruger `skip`; bogstaver og tal bliver én gruppe og ét fortrydelsestrin.
 
 ## Arrays
 Geometri → Array kopierer markeringen og viser kopierne i kortet, mens du ændrer værdierne. Antallene medregner originalen, og et array laver højst 1024 kopier.
@@ -183,6 +212,7 @@ Til terræn som i voxelspil skal du dele i **Kvadrat**-søjler og vælge **Blokk
 **Fri** kræver ingen søjler og virker på alle brushes. Hæv tilføjer terræn i en kugle om markøren, og Sænk fjerner det, så terrænet kan få udhæng og huler. Glat jævner det, og Udjævn bringer det til højden, hvor strøget begyndte. Hvert tryk genopbygger de ramte brushes på gitteret, afrundede, og lader alt uden for kuglen være, skarpe kanter medregnet. Resultatet er almindelige brushes, så alle andre værktøjer virker på dem, og **Flet søjler** gør dem færre bagefter. Et finere gitter giver en glattere overflade og flere brushes.
 
 # Materialer og UV'er
+
 ## Indlæsning og anvendelse af materialer
 Åbn sektionen **Materialer** under fanen Flade. **Indlæs mappe** tilføjer en mappe med billeder, og **Indlæs .wad** tilføjer en teksturpakke; begge vises under **Samlinger**, hvor krydset fjerner en. Skriv i **Filtrer materialer** for at indsnævre listen. Klik på et materiale for at gøre det aktuelt, hvorefter **Anvend på markering** lægger det på alle markerede flader. **Markér** tilbyder Markér brushes med det og Markér flader med det. **Erstat** udskifter ét materiale med et andet i hele kortet eller kun i markeringen.
 
@@ -196,6 +226,21 @@ Sektionen **UV** under fanen Flade viser den markerede flades materiale og omrid
 - Hvert træk er ét fortrydelsestrin, og `Esc` annullerer et igangværende træk.
 
 Under lærredet er **Forskydning**, **Skalér**, **Vinkel** og, når spillet bruger dem, **Indholdsflag**, **Overfladeflag** og **Overfladeværdi**. Knapperne er **Nulstil**, **Nulstil til verden**, **Tilpas**, **Spejl H**, **Spejl V** og de to drejninger på 90°. **Juster** drejer materialet langs en af fladens kanter (tryk igen for den næste kant, `Shift` for den forrige). De fire justeringsknapper skubber materialet op mod en kant. **Tilpas U** og **Tilpas V** skalerer, så et helt antal kopier dækker fladen; tryk igen for det næste antal, og hold `Ctrl` nede for at bevare et trim sheets inddeling.
+
+## UV-arbejdsgang
+Hold markøren over UV-lærredet. Flyt musen eller skriv tal; `2/` giver 0,5. Hver bekræftet transformation er ét fortrydelsestrin.
+
+- `G`: **Flyt**; `R`: **Rotér**; `S`: **Skalér**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Fastgørelse** **Fra**.
+- `Enter` / LMB: **Anvend**; `Esc` / RMB: **Annuller**.
+- `2/`: 0.5.
+
+Fastgør til gitter, hjørner eller pixels. Vælg omdrejningspunkt og texeltæthed i pixels pr. kortenhed; anvend eller match den aktive flade. Det separate vindue har materialebrowseren.
+
+- **Fastgørelse**: **Gitter** / **Hjørnepunkt** / **Pixel**; **Vinkel**.
+- **Omdrejningspunkt**: **Centrum** / **Origo** / **Markør** / **Individuelle centre**.
+- **Texeltæthed**: px/unit; **Anvend** / **Match aktiv**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## UV-taster
 Med flader markeret flytter piletasterne materialet, `[` og `]` drejer det 15°, `,` og `.` halverer eller fordobler dets skala, `Ctrl+F` og `Ctrl+Alt+F` spejler det, `Shift+R` nulstiller det, `Alt+Shift+R` nulstiller det til verdensakserne, og `Ctrl+Shift+F` tilpasser det til hver flade.
@@ -231,15 +276,27 @@ Under forhåndsvisningen er en skinne med en markør for hvert stop. Klik på sk
 En gradients retning har betydning: læg den langs en tagflade eller et buet objekt, ikke på tværs af flader, der ikke hører sammen. Kontrollér modellen fra begge sider efter malingen.
 
 ## Overflademateriale
-**Overflademateriale** indstiller **Ruhed** (0 er blank, 100 er mat), **Metallisk** (0 for træ, sten eller plast, 100 for metal) og **Emission** (0 til 8; overfladen gløder i sin egen farve, også gradienter, men oplyser ikke objekter i nærheden). Ændringer anvendes live på de markerede flader eller brushes. **Brug standardoverflade** fjerner tilsidesættelsen. Alle ændringer kan fortrydes.
+Ruhed, metal og emission styrer fladen; klarlak, UV-anisotropi og sheen giver refleksioner. Bagte diffuse prober overfører emission til naboflader. Eksportunderstøttelse varierer.
 
-Overfladeeffekter vises i den oplyste 3D-visning og i kamerarenderinger. Flad visning og trådmodel udelader bevidst højlysene. Bloom kan tilføje en glød omkring selvlysende overflader. Godot og glTF/GLB modtager materialeværdierne, og Unity-importøren omsætter ruhed til glathed. Se `docs/surface-materials.md` for begrænsningerne ved hvert mål.
+**Ruhed**; **Metallisk**; **Emission**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Stofglansens farve**; **Stofglansens ruhed**.
+
+**Ruhed**: 0–100; **Metallisk**: 0–100; **Emission**: 0–8. **Brug standardoverflade**.
 
 # Assets, lag og grupper
+
 ## Asset-biblioteket
 Åbn fanen **Assets**. Tilføj en mappe med `.map`-modeller med **Tilføj mappe**; det indbyggede bibliotek er der altid. Skriv i **Filtrer assets** for at søge. Klik på en model for at markere den, og dobbeltklik derefter på den, tryk på `Enter`, eller klik på **Indsæt** for at tilføje den, hvor markøren sidst var. Du kan også trække en model ind i en visning. Asset-brushes indsættes som én gruppe, så modellen flyttes samlet.
 
 **Gem markering som asset** skriver de markerede brushes til biblioteket som en `.map`. Biblioteksassets er almindelige redigerbare brushes, ikke importerede meshes.
+
+## Importér OBJ og GLB
+Kun desktop: importér statiske OBJ/GLB. Gem som tager modelfiler med; flyt mappen sammen med kortet. Animerede modeller og direkte .gltf understøttes ikke; kollision oprettes ikke automatisk.
+
+**Geometri** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Lag
 Listen **Lag** under fanen Kort organiserer store områder. Skriv et navn, og klik på **Tilføj** for at lave et lag, eller tryk på `Enter` for at omdøbe det aktuelle. Hvert lag kan skjules, låses eller udelades fra eksporter. **Flyt hertil** flytter markeringen ind i det aktuelle lag. Genvejsmenuen i visningerne tilbyder også Flyt til lag, Gør til aktivt lag, Skjul lag og Isolér lag.
@@ -256,13 +313,17 @@ Almindelige entitetsdefinitioner er indbygget og altid tilgængelige: lys, spill
 ## Placering af entiteter
 I browseren **Entiteter** under fanen Entitet skriver du i **Filtrer klasser** og vælger en klasse. For en punktklasse som et lys klikker du på **Placér** eller dobbeltklikker på klassen; `Insert` placerer en i markeringens centrum. For en brush-klasse som en dør eller en trigger markerer du brushes og klikker på **Opret**. Klasser kan også trækkes ind i en visning.
 
+Valgte brushes viser klasser som `trigger_once`; fravælg for punktklasser som `info_player_start`. Egenskaberne tilhører den overordnede entitet, som kun redigeres én gang.
+
 ## Egenskaber
 Egenskabslisten redigerer den markerede entitet. Entiteter af samme klasse redigeres samlet. **Tilføj egenskab** tilføjer en nøgle, som definitionen måske ikke kender; **Standarder** kan sætte eksisterende egenskaber tilbage til deres standardværdier eller tilføje de manglende. Egenskaber, som klassen definerer, men som entiteten ikke har, vises nedtonet; når du skriver en værdi, tilføjes de. Brug targetname og target til at forbinde entiteter.
 
 ## Hvad en eksport kan
 Godots direktiver opretter native knuder, kollisionslegemer og triggerområder. Unity og Unreal understøtter native almindelige lys, og Unreal opretter også PlayerStart-aktører. Andre data bevares, så vidt målets importør tillader det.
 
-En dørentitet alene tilføjer ingen spilopførsel. Bevægelse, reaktioner på triggere, spillerstyring og projektscripts kræver stadig arbejde i motoren. Defold eksporterer entitetsegenskaber og kollisionsobjekter; Flax placerer modeller og generiske entiteter. Kontrollér resultatet i din motor, før du bygger gameplay oven på det.
+En dørentitet alene tilføjer ingen spilopførsel.
+
+Defold / Flax: Projektbindinger tilføjer prefabs, scripts, typede egenskaber og fysik.
 
 # Animation
 Heron Brush kan forhåndsvise simpel bevægelse og redigere keyframe-animationer af brush-entiteter og derefter eksportere dem til flere motorer.
@@ -376,8 +437,24 @@ Hold Unitys live-vindue åbent. Opdateringer holder pause i Play Mode og Prefab 
 
 Forbindelsen skriver til en separat genereret mappe og lader den endelige eksport og game.project være i fred. **Genindlæs kørende spil** opdaterer også et spil, der er startet fra Defold; tilføjelse af objekter eller ændring af kollision kan kræve, at banen genstartes. Mislykkede forbindelser forsøges igen automatisk.
 
+Tilføjelsen er valgfri. Placér controlleren i hovedsamlingens nulpunkt med skala én; hold varige spilobjekter uden for genereret kort og medtag ikke også forhåndsvisningen. Geneksport læser gemt kort, live-link også ugemte ændringer. Stop linket inden geneksport. Geninstallér tilføjelsen og byg spillet efter opdateringer.
+
+1. **Eksportér** → **Defold** → **Installer Defold-tilføjelse**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Start live-forbindelse** → **Genindlæs kørende spil**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Eksportér ind i projektets Content-mappe, og klik på **Installer Flax-tilføjelse**. Lad Flax kompilere den, start forbindelsen, og vælg derefter Tools → Heron Brush: attach live map i den åbne Flax-scene. Den genererede rod beholder sin placering, og andre objekter røres ikke. Gem selv scenen. Opdateringer holder pause i Play Mode. Tools → Heron Brush: stop live map sætter modtagelsen på pause.
+
+Projektbindinger tilføjer prefabs, scripts, typede egenskaber og fysik. Rebuild erstatter niveauet og bevarer placeringen; Build laver en kopi. Hold egne objekter uden for genereret rod, og gem scenen selv.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Fælles live-sessioner
 Samarbejde → Live-session åbner et vindue, hvor du kan være vært for eller deltage hos en anden Heron Brush-bruger. Dette deler kortredigering mellem personer; det er adskilt fra en live-forbindelse til en motor.
@@ -390,10 +467,18 @@ Standardudgaven virker på lokalnetværket, og **Port på lokalnetværk** angive
 Når vinduet lukkes, fortsætter sessionen; indikatoren i titellinjen viser dens tilstand. **Stop session** eller **Forlad session** afslutter den. Når to personer redigerer det samme objekt, afgør værtens rækkefølge den endelige version, og fortryd er også en fælles redigering. Arbejd så vidt muligt i hver sit område, og gem kontrolpunkter.
 
 # 3D-visning og en ekstra skærm
+
 ## Visningstilstande
 Sektionen **Visning** under fanen Kort skifter, hvad visningerne tegner: Brushes, Punktentiteter, Entitetsmodeller, Klassenavne for entiteter, Gruppeomrids, Patches, Materialer, Vis udeladte flader, Forhåndsvis animationer, Trådmodel, Kanter og Omrids af brush-entiteter. Trådmodel tegner trekanternes kanter, inklusive diagonaler og kanter bag overflader, uden materialer. Det er en midlertidig fejlfindingsvisning og påvirker hverken eksporter eller renderinger.
 
 Belysning, skygger, ambient occlusion, refleksioner, bloom og udglatning for 3D-visningen findes under Indstillinger → Renderer. Det er indstillinger for forhåndsvisningen; endelige billeder bruger renderkameraets egne indstillinger.
+
+## Cavity, MatCap og snitvisning
+Kun arbejdsvisningen ændres. Cavity fremhæver kanter og indvendige hjørner med radius i pixels og særskilte styrker. MatCap følger kameraet. Snittet begrænser visning og valg; 2D er komplet. Geometri, eksport og rendering ændres ikke.
+
+- **Indstillinger** → **Renderer** → **Hulrum**: **Fremhæv kanter og hjørner**; **Radius** / **Forhøjninger** / **Fordybninger**.
+- **Visning** → **MatCap**: **Fra** / **Ler** / **Krom** / **Normaler**.
+- **Visning** → **Snitvisning**; **Kort** → **Snitvisning**: X/Y/Z; **Position**; **Vend snit**; **Centrér snit på markering**.
 
 ## Et separat 3D-vindue
 Visning → 3D-visning i separat vindue flytter 3D-visningen ud i sit eget vindue, som du kan placere på en anden skærm. Det deler kamera, dokument og værktøjer, og de flade visninger overtager pladsen i hovedvinduet. Dets menu tilbyder Materialer, Massiv visning og Trådmodel; en undermenu Visning med Vis udeladte flader, Forhåndsvis animationer, Kanter, Gruppeomrids, Punktentiteter, Entitetsmodeller og Omrids af brush-entiteter; Fokusér på markering; Forfra, Side og Top, som drejer kameraet rundt om markeringen (eller et punkt foran kameraet); Placér kamera fra 3D-visning; Fuld skærm (`F11`); Render billede; og Tilbage til hovedvinduet. Når vinduet lukkes, dokkes visningen igen.
@@ -401,7 +486,20 @@ Visning → 3D-visning i separat vindue flytter 3D-visningen ud i sit eget vindu
 ## Procedurel himmel
 Den procedurelle himmel er slået til som standard i 3D-visningen og kan slås fra under Indstillinger → Renderer → Lys. Renderkameraer har deres egen kontakt **Procedurel himmel**, som gemmes med kortet. Farverne for himmel, horisont og jord kommer fra miljøindstillingerne, og solen følger scenens belysning. Himlen har ingen geometri og eksporteres ikke.
 
-# Renderkameraer og PNG-billeder
+## HDR-miljø og lokale lysprober
+Miljøet belyser visning og rendering. Rotation og intensitet styrer lyset; baggrunden er separat. Gem kortet og behold HDR/EXR-filen.
+
+**Render billede** → **Belysning** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Placér en probe i rummet, tilpas volumen uden at dække naborum og bag lyset. Vent inden rendering; indstillingerne gemmes.
+
+**Render billede** → **Belysning** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# Renderkameraer, billeder og animation
 Fil → Render billede åbner render-vinduet: kameraet og dets indstillinger til venstre og en levende forhåndsvisning til højre, der tegnes igen, når du ændrer dem. Kameraer gemmes i `.map` i et laget Render cameras, der kun findes i editoren og udelades fra motoreksporter.
 
 ## Placering af kameraet
@@ -415,8 +513,20 @@ Indram billedet i 3D-visningen, og tryk på `Ctrl+Alt+0` (eller `Ctrl+Alt+Num0`)
 
 **Gem kamera og indstillinger** gemmer formularen i kortet; gem kortet for at bevare det på disken.
 
+Indstil sampling, hvidbalance, farve og tonemapping. Linseeffekter tilføjer vignet, korn og kromatisk aberration. Gem kamera og kort.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Linseeffekter**: **Vignet**; **Vignettens blødhed**; **Filmkorn**; **Kornstørrelse**; **Kromatisk aberration**.
+
 ## Rendering
-**Render PNG** spørger, hvor der skal gemmes, og starter en progressiv rendering, der udfyldes sample for sample i forhåndsvisningen. Flere samples ser bedre ud, men tager længere tid. **Annuller rendering** stopper uden at skrive en fil. Rendereren bruger editorens rasterpipeline, ikke path tracing. PNG-filen har en uigennemsigtig baggrund, og animationer renderes ikke. Meget store billeder kan kortvarigt sætte editoren på pause.
+PNG laver stillbilleder. GIF afspiller automatiske animationer fra nul; triggerobjekter står stille. Hvert billede renderes fuldt; GIF bruger 256 farver. EXR bevarer lineær HDR med wgpu.
+
+**Render PNG** / **Render GIF** / **Render EXR**; **Annuller rendering**.
+
+**Animation**: **Længde (sekunder)** / **Billeder pr. sekund** / **Længde fra animation**.
 
 # Indstillinger
 Fil → Indstillinger (`Ctrl+,`) åbner indstillingerne. Ændringer træder i kraft med det samme og gemmes. Sidepanelet viser Oversigt, Spil, Visning, Farver, Mus, Tastatur og Renderer. Søgefeltet øverst finder en indstilling ud fra navn eller beskrivelse på alle sider. Hver ændret indstilling har sin egen knap til at gendanne standardværdien, og **Gendan standarder** nulstiller den aktuelle side.
@@ -430,10 +540,23 @@ Fil → Indstillinger (`Ctrl+,`) åbner indstillingerne. Ændringer træder i kr
 - **Tastatur**: tastaturgenvejene, Heron Brush eller Blender.
 - **Renderer**: realistisk skygning, markeringsomrids, lys, skygger, ambient occlusion, refleksioner, bloom og overflader.
 
+**Indstillinger** → **Tastatur** → **Custom shortcuts**
+
+Klik genvejen og tryk den nye tast. Ryd deaktiverer, Nulstil gendanner standarden. Konflikter vises; ændringer gælder straks.
+
+**Hjælp** → **Application updates**
+
+Kontrollér versioner manuelt eller ved start. Download og installation kræver et klik. Gem og genstart; metoden afhænger af platform og pakke.
+
+**Fil** → **Build and run**
+
+Profiler kører eksport, kopiering og programmer i rækkefølge. Relative stier bruger arbejdsmappen; ét argument pr. linje uden shellanførselstegn. Fejl stopper profilen; lukning stopper ikke jobbet. `.heron-brush/build.json`.
+
 ## Sprog
 **Sprog** tilbyder Følg skrivebordet og alle oversatte sprog. Brugerfladen skifter med det samme. Manualen åbner på brugerfladens sprog, når der findes en oversættelse af den, og ellers på engelsk.
 
 # Plugins og MCP
+
 ## Plugins
 Plugins udvider editoren med Rhai-scripts. Fil → Plugins åbner vinduet Plugins. **Installer et plugin** installerer en `.rhai`-fil, og **Installer en plugin-mappe** installerer en mappe, der indeholder `main.rhai`; valgfri `plugin.toml`-metadata beskriver pluginet og dets indstillinger. Plugins er grupperet under **Aktive plugins** og **Inaktive plugins**, og **Slå plugin til** slår et til eller fra; det bevares efter en genstart. **Genindlæs plugins** læser scriptsene fra disken igen og nulstiller deres panelværdier.
 
@@ -441,6 +564,10 @@ Aktive plugins vises også i sektionen **Plugins** under fanen Kort med deres in
 
 ## MCP
 Samarbejde → Server for en agent (MCP) lader en AI-agent eller et andet værktøj styre den åbne editor via Model Context Protocol. Vinduet viser den lokale adresse med **Kopiér**, og **Stop server** afslutter den; mens den kører, viser titellinjen **MCP aktiv**. Kommandolinjeindstillingen `--mcp` kører den samme grænseflade uden vindue. Klienter kan finde værktøjer til geometri, assets, egenskaber, animation, eksport og sessioner. MCP og editor-plugins er forskellige grænseflader.
+
+Kopiér hele forbindelsen til agenten inklusive token efter `#`. Den giver redigeringsadgang: hold den privat. Serveren lytter kun lokalt; stdin/stdout er separat.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Kommandolinje
 Programmet hedder `heron-brush`. Uden indstillinger åbner det velkomstskærmen.
@@ -456,7 +583,10 @@ Programmet hedder `heron-brush`. Uden indstillinger åbner det velkomstskærmen.
 - `--render-preview <in.map> <out.png> [size]`: skriv en PNG-miniature af et kort, 512 pixel som standard.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]`: kør et plugin-script på et kort med alt markeret, og skriv resultatet (som standard tilbage til inputtet). `key=value` besvarer pluginets indstillinger.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Fejlfinding
+
 ## Når noget ser forkert ud
 - Manglende materiale: kontrollér materialemappen eller -pakken og eksportens projektstier.
 - Forkert modelstørrelse: sammenlign med spillermarkøren på 64 enheder og eksportskalaen.

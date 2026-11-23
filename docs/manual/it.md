@@ -19,6 +19,10 @@ Finché una mappa salvata ha modifiche non salvate, ogni dieci minuti vengono sc
 
 Se apri una mappa mentre Heron Brush è già in esecuzione, la mappa viene passata alla finestra aperta, che viene portata in primo piano. Usa `--new-instance` dalla riga di comando quando vuoi una finestra separata (vedi Riga di comando).
 
+Il recupero protegge anche mappe senza nome dopo una pausa. Salvare o scartare elimina la copia. Dopo un arresto ripristinate e salvate; gli asset importati non vengono copiati.
+
+**Preferenze** → **Panoramica** → **Modifica** → **Conserva copie di ripristino in caso di arresto**; **Intervallo della copia di ripristino (s)**: 30 s; `recovery/`.
+
 # L'interfaccia
 La finestra principale ha una barra del titolo con i menu, sotto di essa la barra degli strumenti, poi le viste della mappa, l'ispettore a destra e una barra di stato in basso.
 
@@ -44,6 +48,10 @@ Le viste sono quattro: la vista 3D e tre viste piane, Dall'alto (XY), Frontale (
 
 Fai clic destro senza trascinare in una qualsiasi vista per aprire un menu contestuale relativo alla selezione e a ciò che si trova sotto il puntatore. Offre raggruppamento, livelli, gruppi collegati, creazione di entità, spostamento dei brush dentro o fuori da un'entità, copia del nome di un materiale e la sua visualizzazione nel browser dei materiali.
 
+**Modifica** → **Seleziona anello**
+
+La selezione ad anello segue sovrapposizioni e giunti, anche stanze e raccordi T. Contatti solo lungo spigoli e pavimenti non collegano tutti i muri.
+
 ## L'ispettore
 L'ispettore a destra ha quattro schede. Trascinane il bordo sinistro per cambiarne la larghezza.
 
@@ -54,6 +62,8 @@ L'ispettore a destra ha quattro schede. Trascinane il bordo sinistro per cambiar
 
 `Ctrl+5` nasconde o mostra l'ispettore e `Ctrl+Alt+T` nasconde o mostra la barra degli strumenti, lasciando più spazio alle viste.
 
+**Mappa** → **Problemi**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## La barra di stato e il pannello di output
 La barra di stato in basso mostra l'ultimo messaggio dell'editor. Gli errori sono in rosso. Fai clic sulla barra, oppure premi `Ctrl+4`, per aprire il pannello di output con la cronologia completa dei messaggi. La maggior parte dei comandi riporta qui cosa ha fatto, per esempio quanti brush sono stati tagliati.
 
@@ -61,6 +71,7 @@ La barra di stato in basso mostra l'ultimo messaggio dell'editor. Gli errori son
 Le finestre di dialogo come Preferenze, Esporta e Renderizza immagine si aprono in finestre proprie. Preferenze → Vista → Schema di colori permette di scegliere tra Segui il sistema, Chiaro e Scuro. **Opacità dei pannelli (%)** nella pagina Panoramica rende i pannelli trasparenti sopra le viste. La finestra disegna i propri pulsanti nello stile del sistema: nativo su macOS, stile Windows 11 su Windows e stile GNOME su Linux.
 
 # Navigazione e tastiera
+
 ## Muoversi nella vista 3D
 Tieni premuto il tasto destro del mouse e trascina per guardarti intorno. Trascina con il tasto centrale per fare il pan. La rotellina sposta avanti e indietro. `W`, `A`, `S` e `D` volano in avanti, a sinistra, indietro e a destra, `Q` sale e `X` scende; tieni premuto `Shift` per passi più lunghi. Con **Alt + trascinamento col tasto centrale muove la camera** attivato in Preferenze → Mouse, Alt con il tasto centrale sposta la camera lungo la direzione di vista. Velocità, inversioni e campo visivo si trovano in Preferenze → Mouse.
 
@@ -72,8 +83,12 @@ Trascina con il tasto centrale per fare il pan e usa la rotellina per zoomare at
 ## Griglia e aggancio
 `+` e `-` cambiano la dimensione della griglia, e i tasti numerici da `1` a `9` scelgono direttamente una dimensione, da 1 a 256 unità. `0` o `#` mostra o nasconde la griglia, e `Alt+0` attiva o disattiva l'aggancio. `S` aggancia i vertici dei brush selezionati alla griglia corrente, `Ctrl+Shift+V` li aggancia a unità intere e `Ctrl+Alt+Shift+V` alla griglia.
 
+La griglia segue il passo corrente su 2D e superfici 3D; le linee fini svaniscono lontano. Opacità regolabile, compatibile con MatCap, esclusa dai rendering.
+
+**Preferenze** → **Vista** → **Griglia** → **Opacità della griglia sulle facce**
+
 ## Scorciatoie comuni
-- `F3` o `Ctrl+Shift+P`: cerca qualsiasi comando dei menu per nome e lo esegue con `Invio`. `F10` apre i menu e le frecce vi si spostano.
+- `F3` / `Ctrl+Shift+P`: Cercate strumenti e comandi con parte del nome e confermate il risultato. `Enter`: **Esegui**. `F10`: **File**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: salva la mappa. `Ctrl+Shift+S`: salva con nome.
 - `Ctrl+Z`: annulla. `Ctrl+Shift+Z` o `Ctrl+Y`: ripeti.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: copia, taglia e incolla. Incolla mette gli oggetti al puntatore; `Ctrl+Alt+V` mantiene le loro coordinate originali. Con delle facce selezionate, la copia prende il loro materiale e le impostazioni UV.
@@ -101,6 +116,9 @@ Trascina con il tasto centrale per fare il pan e usa la rotellina per zoomare at
 ## La mappatura dei tasti di Blender
 Preferenze → Tastiera → Mappatura dei tasti offre Heron Brush (quella predefinita, usata in tutto questo manuale) e Blender. Con Blender: `G` seleziona e sposta, `R` ruota, `S` scala, `E` esegue il trascinamento, `1`, `2` e `3` scelgono gli strumenti vertice, spigolo e faccia, `K` taglia, `B` seleziona, `A` seleziona tutto e `Alt+A` annulla la selezione, `X` elimina, `Shift+D` duplica, `H` nasconde e `Alt+H` mostra tutto, e `Ctrl+Shift+Z` ripete. Tutto il resto è uguale in entrambe.
 
+## Controlli touch e versione iPad sperimentale
+La versione iPad è sperimentale per simulatore. Tocco seleziona, pressione lunga apre il menu, un dito orbita, due spostano, pizzico ingrandisce. Barra con modificatori e tastiera; niente avvio di processi desktop.
+
 # Brush e strumenti di modellazione
 I brush sono solidi convessi definiti da piani. Costruisci gli oggetti complessi con più brush semplici invece di cercare di rendere concavo un singolo brush. Mantieni basso il numero di brush dove basta una forma semplice.
 
@@ -111,6 +129,13 @@ Scegli lo strumento Brush (`B`) e trascina in una vista. La barra degli strument
 Fai clic su un brush per selezionarlo e `Ctrl`-clic per aggiungerlo alla selezione o toglierlo. Senza selezione, un trascinamento disegna un nuovo brush, come con lo strumento Brush; con una selezione, un clic in uno spazio vuoto la annulla. Un trascinamento con `Ctrl` da uno spazio vuoto disegna un riquadro di selezione. Nella vista 3D, `Shift`-clic seleziona una singola faccia e `Ctrl+Shift`-clic aggiunge altre facce. Un trascinamento con `Ctrl` che parte da un oggetto non selezionato aggiunge tutto ciò su cui passa il puntatore, e un trascinamento con `Ctrl+Shift` aggiunge facce allo stesso modo. Trascinando un brush selezionato lo sposti, e con `Ctrl` ne sposti una copia.
 
 Nella vista 3D, trascina con `Shift` una faccia di un brush selezionato per estruderla. `Alt`-clic su un'altra faccia copia su di essa il materiale e l'allineamento della faccia selezionata; `Alt+Ctrl` copia solo il materiale e `Alt+Shift` copia la rotazione.
+
+## Selezionare facce simili
+`Shift` + LMB: **Faccia**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Modifica** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
 
 ## Strumenti di modellazione
 - **Seleziona** (`Esc`): seleziona e sposta.
@@ -131,6 +156,8 @@ Nella vista 3D, trascina con `Shift` una faccia di un brush selezionato per estr
 - `Ctrl+Shift+K`: svuota la selezione, con pareti spesse un passo di griglia.
 - `Ctrl+L`: interseca la selezione.
 
+Unisci angoli accetta stanze, T, incroci, altezze diverse e tagli obliqui. Arrotondamenti solo per L compatibili. Contatti nascosti: `skip`; un anello di texture conserva una cucitura. Sovrapposizioni invalide sono rifiutate.
+
 ## Trascinamento, raccordo, patch e smusso
 **Trascinamento** crea geometria lungo un percorso a partire dalle facce selezionate. Seleziona le facce (nello strumento Trascinamento, con `Alt`-clic), poi imposta **Spostamento**, **Rotazione** (asse e angolo), **Scala**, **Passi** e **Percorso** (allineamento Intero o Libero; Arco, Retta o Curva a S) nella sezione Trascinamento della scheda Faccia e premi **Trascinamento**. La riga sotto i controlli indica quanti brush verranno creati.
 
@@ -144,6 +171,8 @@ La sezione **Raccordo** arrotonda gli spigoli scelti con **Raggio**, **Facce** e
 Geometria → Inserisci testo 3D (anche l'ultima voce dell'elenco delle forme dello strumento Brush) crea brush a partire da un testo. Usa Heron Block, un font poligonale integrato con angoli smussati, larghezze proporzionali e accenti cechi; le lettere minuscole usano le forme maiuscole. Digita il **Testo**, imposta **Altezza** (l'altezza delle maiuscole; gli accenti la superano) e **Profondità**, osserva l'anteprima dal vivo e premi **Inserisci**.
 
 Se un'operazione non riesce a produrre una geometria valida, regola le sue dimensioni oppure annulla e semplifica la forma.
+
+L’anteprima modificabile appare in 3D/2D; cambiate testo, dimensioni e posizione prima dell’inserimento. Chiudi o Esc annulla. Si aggancia il bounding box, non i singoli vertici; i contatti interni usano `skip`. Lettere e cifre formano un gruppo e un annullamento.
 
 ## Serie
 Geometria → Serie copia la selezione e mostra le copie nella mappa mentre cambi i valori. I numeri includono l'originale e una serie crea al massimo 1024 copie.
@@ -183,6 +212,7 @@ Per un terreno come nei giochi voxel, dividi in colonne **Quadrato** e scegli **
 **Libero** non ha bisogno di colonne: funziona su qualsiasi brush. Alza aggiunge terreno in una sfera attorno al puntatore e Abbassa lo toglie, così il terreno può sporgere e scavarsi in grotte. Leviga lo uniforma e Appiattisci lo porta al livello in cui il tratto è iniziato. Ogni tocco ricostruisce sulla griglia i brush che raggiunge, arrotondati, e lascia com'era tutto ciò che è fuori dalla sfera, spigoli vivi compresi. Il risultato sono brush normali, su cui funziona ogni altro strumento, e **Unisci colonne** poi ne riduce il numero. Una griglia più fine dà una superficie più liscia e più brush.
 
 # Materiali e UV
+
 ## Caricare e applicare i materiali
 Apri la sezione **Materiali** della scheda Faccia. **Carica cartella** aggiunge una cartella di immagini e **Carica .wad** aggiunge un pacchetto di texture; entrambi compaiono sotto **Collezioni**, dove la croce ne rimuove uno. Digita in **Filtra i materiali** per restringere l'elenco. Fai clic su un materiale per renderlo corrente, poi **Applica alla selezione** lo assegna a tutte le facce selezionate. **Seleziona** offre Seleziona i brush che lo usano e Seleziona le facce che lo usano. **Sostituisci** scambia un materiale con un altro in tutta la mappa o solo nella selezione.
 
@@ -196,6 +226,21 @@ La sezione **UV** della scheda Faccia mostra il materiale e il contorno della fa
 - Ogni trascinamento è un singolo passo di annullamento, e `Esc` annulla un trascinamento in corso.
 
 Sotto la tela si trovano **Scostamento**, **Scala**, **Angolo** e, se il gioco li usa, **Flag di contenuto**, **Flag di superficie** e **Valore di superficie**. I pulsanti sono **Azzera**, **Allinea al mondo**, **Adatta**, **Ribalta H**, **Ribalta V** e le due rotazioni di 90°. **Allinea** orienta il materiale lungo uno degli spigoli della faccia (premi di nuovo per lo spigolo successivo, con `Shift` per quello precedente). I quattro pulsanti di giustificazione spingono il materiale contro un bordo. **Adatta U** e **Adatta V** scalano in modo che un numero intero di ripetizioni copra la faccia; premi di nuovo per il numero successivo e tieni premuto `Ctrl` per mantenere la suddivisione di un trim sheet.
+
+## Flusso UV
+Tenete il puntatore sulla tela UV. Muovete il mouse o digitate valori; `2/` vale 0,5. Una trasformazione confermata occupa un solo annullamento.
+
+- `G`: **Trasla**; `R`: **Ruota**; `S`: **Scala**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Aggancio** **Disattivato**.
+- `Enter` / LMB: **Applica**; `Esc` / RMB: **Annulla**.
+- `2/`: 0.5.
+
+Lo snap usa griglia, vertici o pixel. Il pivot governa rotazione e scala. La densità è in pixel per unità; applicatela alla selezione o copiatela dalla faccia attiva. La finestra separata include i materiali.
+
+- **Aggancio**: **Griglia** / **Vertice** / **Pixel**; **Angolo**.
+- **Perno**: **Centro** / **Origine** / **Cursore** / **Centri individuali**.
+- **Densità texel**: px/unit; **Applica** / **Come attiva**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## Tasti UV
 Con delle facce selezionate, i tasti freccia spostano il materiale, `[` e `]` lo ruotano di 15°, `,` e `.` ne dimezzano o raddoppiano la scala, `Ctrl+F` e `Ctrl+Alt+F` lo ribaltano, `Shift+R` lo azzera, `Alt+Shift+R` lo riallinea agli assi del mondo e `Ctrl+Shift+F` lo adatta a ciascuna faccia.
@@ -231,15 +276,27 @@ Sotto l'anteprima c'è una guida con un indicatore per ogni punto. Fai clic sull
 La direzione di una sfumatura conta: orientala lungo la pendenza di un tetto o lungo un oggetto curvo, non attraverso facce che non hanno relazione tra loro. Dopo aver dipinto, controlla il modello da entrambi i lati.
 
 ## Materiale della superficie
-**Materiale della superficie** imposta **Rugosità** (0 è lucido, 100 è opaco), **Metallicità** (0 per legno, pietra o plastica, 100 per il metallo) ed **Emissione** (da 0 a 8; la superficie brilla del proprio colore, sfumature comprese, ma non illumina gli oggetti vicini). Le modifiche si applicano dal vivo alle facce o ai brush selezionati. **Usa superficie predefinita** rimuove la personalizzazione. Tutte le modifiche si possono annullare.
+Rugosità, metallo ed emissione definiscono la superficie; vernice, anisotropia UV e sheen aggiungono riflessi. Le sonde diffuse precalcolate trasferiscono l’emissione ai vicini. Il supporto negli export varia.
 
-Gli effetti della superficie sono visibili nella vista 3D illuminata e nei rendering della camera. La visualizzazione piatta e quella a reticolo tralasciano di proposito i riflessi speculari. Il bloom può aggiungere un alone attorno alle superfici emissive. Godot e glTF/GLB ricevono i valori del materiale, e l'importatore di Unity converte la rugosità in levigatezza. Vedi `docs/surface-materials.md` per i limiti di ciascuna destinazione.
+**Rugosità**; **Metallicità**; **Emissione**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Colore del riflesso tessile**; **Rugosità del riflesso tessile**.
+
+**Rugosità**: 0–100; **Metallicità**: 0–100; **Emissione**: 0–8. **Usa superficie predefinita**.
 
 # Asset, livelli e gruppi
+
 ## La libreria di asset
 Apri la scheda **Asset**. Aggiungi una cartella di modelli `.map` con **Aggiungi cartella**; la libreria integrata è sempre presente. Digita in **Filtra gli asset** per cercare. Fai clic su un modello per selezionarlo, poi fai doppio clic, premi `Enter` o fai clic su **Inserisci** per aggiungerlo dove si trovava per ultimo il puntatore. Puoi anche trascinare un modello in una vista. I brush di un asset vengono inseriti come un unico gruppo, così il modello si sposta tutto insieme.
 
 **Salva la selezione come asset** scrive i brush selezionati nella libreria come file `.map`. Gli asset della libreria sono normali brush modificabili, non mesh importate.
+
+## Importare OBJ e GLB
+Solo desktop: importate OBJ/GLB statici. Salva con nome copia anche gli asset; spostateli insieme alla mappa. Niente modelli animati o .gltf diretto, né collisione automatica.
+
+**Geometria** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Livelli
 L'elenco **Livelli** della scheda Mappa organizza le aree estese. Digita un nome e fai clic su **Aggiungi** per creare un livello, oppure premi `Enter` per rinominare quello corrente. Ogni livello può essere nascosto, bloccato o escluso dalle esportazioni. **Sposta qui** sposta la selezione nel livello corrente. Il menu contestuale delle viste offre anche Sposta nel livello, Rendi livello attivo, Nascondi livelli e Isola livelli.
@@ -256,13 +313,17 @@ Le definizioni delle entità più comuni sono integrate e sempre disponibili: lu
 ## Posizionare le entità
 Nel browser **Entità** della scheda Entità, digita in **Filtra le classi** e scegli una classe. Per una classe puntuale, come una luce, fai clic su **Posiziona** o fai doppio clic sulla classe; `Insert` ne posiziona una al centro della selezione. Per una classe brush, come una porta o un trigger, seleziona i brush e fai clic su **Genera**. Le classi si possono anche trascinare in una vista.
 
+I brush selezionati mostrano classi come `trigger_once`; deselezionate per trovare `info_player_start`. Le proprietà appartengono all’entità contenitrice, elaborata una sola volta.
+
 ## Proprietà
 L'elenco delle proprietà modifica l'entità selezionata. Le entità della stessa classe vengono modificate insieme. **Aggiungi proprietà** aggiunge una chiave che la definizione potrebbe non conoscere; **Valori predefiniti** può riportare le proprietà esistenti ai valori predefiniti oppure aggiungere quelle mancanti. Le proprietà che la classe definisce ma che l'entità non ha sono mostrate attenuate; digitando un valore vengono aggiunte. Usa targetname e target per collegare le entità.
 
 ## Cosa può fare un'esportazione
 Le direttive di Godot creano nodi nativi, corpi di collisione e aree trigger. Unity e Unreal supportano le luci comuni native, e Unreal crea anche attori PlayerStart. Gli altri dati vengono conservati per quanto lo consente l'importatore della destinazione.
 
-Un'entità porta da sola non aggiunge alcun comportamento di gioco. Movimento, risposte ai trigger, controller del giocatore e script del progetto vanno comunque realizzati nel motore. Defold esporta le proprietà delle entità e gli oggetti di collisione; Flax posiziona modelli ed entità generiche. Controlla il risultato nel tuo motore prima di costruirci sopra il gameplay.
+Un'entità porta da sola non aggiunge alcun comportamento di gioco.
+
+Defold / Flax: Le associazioni aggiungono prefab, script, proprietà tipizzate e fisica.
 
 # Animazione
 Heron Brush può mostrare l'anteprima di movimenti semplici e modificare animazioni a fotogrammi chiave delle entità brush, per poi esportarle verso diversi motori.
@@ -376,8 +437,24 @@ Tieni aperta la finestra live di Unity. Gli aggiornamenti si sospendono in Play 
 
 Il collegamento scrive in una cartella generata separata e non tocca l'esportazione finale né game.project. **Ricarica il gioco in esecuzione** aggiorna anche un gioco avviato da Defold; aggiungere oggetti o cambiare la collisione può richiedere il riavvio del livello. In caso di errori di connessione, i tentativi vengono ripetuti automaticamente.
 
+L’addon è facoltativo. Il controller va nell’origine della raccolta principale con scala uno; mantenete gli oggetti persistenti fuori dalla mappa generata e non aggiungete anche l’anteprima. Il re-export legge il salvato, il collegamento include modifiche non salvate. Fermatelo prima del re-export. Dopo aggiornamenti reinstallate l’addon e ricompilate.
+
+1. **Esporta** → **Defold** → **Installa estensione Defold**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Avvia collegamento live** → **Ricarica il gioco in esecuzione**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Esporta nella cartella Content del progetto e fai clic su **Installa componente Flax**. Lascia che Flax lo compili, avvia il collegamento, poi scegli Tools → Heron Brush: attach live map nella scena Flax aperta. La radice generata mantiene la sua posizione e gli altri oggetti non vengono toccati. Salva tu la scena. Gli aggiornamenti si sospendono in Play Mode. Tools → Heron Brush: stop live map sospende la ricezione.
+
+Le associazioni aggiungono prefab, script, proprietà tipizzate e fisica. Rebuild sostituisce il livello mantenendone la posizione; Build crea una copia. Tenete gli oggetti personali fuori dalla radice generata e salvate la scena.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Sessioni collaborative dal vivo
 Collaborazione → Sessione dal vivo apre una finestra per ospitare un altro utente di Heron Brush o unirti a lui. In questo modo più persone modificano la mappa insieme; è una funzione distinta dal collegamento live con un motore.
@@ -390,10 +467,18 @@ La build standard funziona sulla rete locale, e **Porta di rete locale** imposta
 Chiudendo la finestra la sessione continua; l'indicatore nella barra del titolo ne mostra lo stato. **Termina sessione** o **Lascia la sessione** la chiude. Quando due persone modificano lo stesso oggetto, è l'ordine dell'host a decidere la versione finale, e anche l'annullamento è una modifica condivisa. Quando possibile, lavorate su aree separate e salvate dei punti di controllo.
 
 # Visualizzazione 3D e secondo monitor
+
 ## Modalità di visualizzazione
 La sezione **Vista** della scheda Mappa stabilisce cosa disegnano le viste: Brush, Entità puntuali, Modelli delle entità, Nomi di classe delle entità, Contorni dei gruppi, Patch, Materiali, Mostra facce omesse, Anteprima animazioni, Reticolo, Spigoli e Contorni delle entità brush. Reticolo disegna gli spigoli dei triangoli, comprese le diagonali e gli spigoli dietro le superfici, senza materiali. È una vista di debug temporanea e non influisce su esportazioni e rendering.
 
 Illuminazione, ombre, occlusione ambientale, riflessi, bloom e antialiasing della vista 3D si trovano in Preferenze → Renderer. Sono impostazioni di anteprima; le immagini finali usano le impostazioni proprie della camera di rendering.
+
+## Cavity, MatCap e vista in sezione
+Questi effetti riguardano solo la vista di lavoro. Cavity distingue spigoli e rientranze, con raggio in pixel e intensità separate. MatCap segue la camera. La sezione limita vista e selezione; la vista 2D resta completa. Geometria, export e rendering non cambiano.
+
+- **Preferenze** → **Renderer** → **Cavità**: **Evidenzia spigoli e angoli**; **Raggio** / **Rilievi** / **Rientranze**.
+- **Vista** → **MatCap**: **Disattivato** / **Argilla** / **Cromo** / **Normali**.
+- **Vista** → **Vista in sezione**; **Mappa** → **Vista in sezione**: X/Y/Z; **Posizione**; **Inverti sezione**; **Centra sezione sulla selezione**.
 
 ## Una finestra 3D separata
 Vista → Vista 3D in una finestra separata sposta la vista 3D in una finestra propria, che puoi mettere su un altro monitor. Condivide camera, documento e strumenti, e le viste piane occupano lo spazio nella finestra principale. Il suo menu offre Materiali, Vista solida e Reticolo; un sottomenu Vista con Mostra facce omesse, Anteprima animazioni, Spigoli, Contorni dei gruppi, Entità puntuali, Modelli delle entità e Contorni delle entità brush; Metti a fuoco la selezione; Frontale, Laterale e Dall'alto, che ruotano la camera attorno alla selezione (o a un punto davanti alla camera); Posiziona la camera dalla vista 3D; Schermo intero (`F11`); Renderizza immagine; e Torna alla finestra principale. Chiudendo la finestra la vista torna agganciata.
@@ -401,7 +486,20 @@ Vista → Vista 3D in una finestra separata sposta la vista 3D in una finestra p
 ## Cielo procedurale
 Il cielo procedurale è attivo per impostazione predefinita nella vista 3D e si può disattivare in Preferenze → Renderer → Luce. Le camere di rendering hanno un proprio interruttore **Cielo procedurale**, salvato con la mappa. I colori di cielo, orizzonte e terreno provengono dalle impostazioni dell'ambiente, e il sole segue l'illuminazione della scena. Il cielo non ha geometria e non viene esportato.
 
-# Camere di rendering e immagini PNG
+## Ambiente HDR e sonde locali
+L’ambiente illumina vista e rendering; lo sfondo è indipendente. Regolate rotazione e intensità, salvate la mappa e conservate il file HDR/EXR.
+
+**Renderizza immagine** → **Illuminazione** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Inserite la sonda nella stanza, adattate il volume senza invadere stanze vicine e calcolate la luce. Attendete il completamento prima del rendering; i parametri sono salvati.
+
+**Renderizza immagine** → **Illuminazione** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# Camere di rendering, immagini e animazioni
 File → Renderizza immagine apre la finestra di rendering: la camera e le sue impostazioni a sinistra e a destra un'anteprima dal vivo che si ridisegna man mano che le modifichi. Le camere vengono salvate nel file `.map` in un livello Render cameras riservato all'editor, escluso dalle esportazioni verso i motori.
 
 ## Posizionare la camera
@@ -415,8 +513,20 @@ Inquadra la scena nella vista 3D e premi `Ctrl+Alt+0` (o `Ctrl+Alt+Num0`), oppur
 
 **Salva camera e impostazioni** memorizza il modulo nella mappa; salva la mappa per conservarlo su disco.
 
+Regolate campionamento, bilanciamento del bianco, colore e tone mapping. Gli effetti ottici aggiungono vignetta, grana e aberrazione cromatica. Salvate camera e mappa.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Effetti obiettivo**: **Vignettatura**; **Morbidezza della vignettatura**; **Grana della pellicola**; **Dimensione della grana**; **Aberrazione cromatica**.
+
 ## Rendering
-**Renderizza PNG** chiede dove salvare e avvia un rendering progressivo, che si completa campione dopo campione nell'anteprima. Più campioni danno un aspetto migliore ma richiedono più tempo. **Annulla rendering** si interrompe senza scrivere alcun file. Il renderer usa la pipeline di rasterizzazione dell'editor, non il path tracing. Il PNG ha uno sfondo opaco e le animazioni non vengono renderizzate. Le immagini molto grandi possono bloccare brevemente l'editor.
+PNG produce immagini fisse; GIF riproduce da zero le animazioni automatiche, non quelle in attesa di trigger. Ogni fotogramma è un rendering completo; GIF usa 256 colori. EXR conserva HDR lineare con wgpu.
+
+**Renderizza PNG** / **Renderizza GIF** / **Render EXR**; **Annulla rendering**.
+
+**Animazione**: **Durata (secondi)** / **Fotogrammi al secondo** / **Durata dall'animazione**.
 
 # Preferenze
 File → Preferenze (`Ctrl+,`) apre le impostazioni. Le modifiche si applicano subito e vengono salvate. La barra laterale elenca Panoramica, Giochi, Vista, Colori, Mouse, Tastiera e Renderer. Il campo di ricerca in alto trova un'impostazione per nome o descrizione in qualsiasi pagina. Ogni impostazione modificata ha un proprio pulsante per ripristinarne il valore predefinito, e **Ripristina i valori predefiniti** reimposta la pagina corrente.
@@ -430,10 +540,23 @@ File → Preferenze (`Ctrl+,`) apre le impostazioni. Le modifiche si applicano s
 - **Tastiera**: la mappatura dei tasti, Heron Brush o Blender.
 - **Renderer**: ombreggiatura realistica, contorno della selezione, luce, ombre, occlusione ambientale, riflessi, bloom e superfici.
 
+**Preferenze** → **Tastiera** → **Custom shortcuts**
+
+Cliccate la scorciatoia e premete il nuovo tasto. Cancella disattiva, Ripristina recupera il preset. Conflitti segnalati, modifiche immediate.
+
+**Aiuto** → **Application updates**
+
+Controllate le versioni manualmente o all’avvio. Download e installazione richiedono un clic. Salvate e riavviate; il metodo dipende da piattaforma e pacchetto.
+
+**File** → **Build and run**
+
+I profili eseguono export, copie e programmi in ordine. Percorsi relativi alla cartella di lavoro, un argomento per riga senza virgolette shell. Gli errori fermano il profilo; chiudere il dialogo non ferma il lavoro. `.heron-brush/build.json`.
+
 ## Lingua
 **Lingua** offre Segui il sistema e tutte le lingue tradotte. L'interfaccia cambia subito. Il manuale si apre nella lingua dell'interfaccia quando ne esiste una traduzione, altrimenti in inglese.
 
 # Plugin e MCP
+
 ## Plugin
 I plugin estendono l'editor con script Rhai. File → Plugin apre la finestra Plugin. **Installa un plugin** installa un file `.rhai` e **Installa una cartella di plugin** installa una cartella che contiene `main.rhai`; i metadati facoltativi in `plugin.toml` descrivono il plugin e le sue impostazioni. I plugin sono raggruppati sotto **Plugin attivi** e **Plugin inattivi**, e **Abilita plugin** ne attiva o disattiva uno; la scelta resta valida anche dopo un riavvio. **Ricarica plugin** rilegge gli script dal disco e reimposta i valori dei loro pannelli.
 
@@ -441,6 +564,10 @@ I plugin attivi compaiono anche nella sezione **Plugin** della scheda Mappa con 
 
 ## MCP
 Collaborazione → Rendi disponibile a un agente (MCP) permette a un agente IA o a un altro strumento di controllare l'editor aperto tramite il Model Context Protocol. La finestra mostra l'indirizzo locale con **Copia**, e **Arresta server** lo chiude; mentre è in esecuzione, la barra del titolo mostra **MCP attivo**. L'opzione da riga di comando `--mcp` esegue la stessa interfaccia senza finestra. I client possono scoprire strumenti per geometria, asset, proprietà, animazione, esportazione e sessioni. MCP e i plugin dell'editor sono interfacce diverse.
+
+Copiate tutta la connessione, token dopo `#` incluso, nell’agente. Concede accesso di modifica: mantenetela privata. Server solo locale; stdin/stdout è separato.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Riga di comando
 Il programma è `heron-brush`. Senza opzioni apre la schermata di benvenuto.
@@ -456,7 +583,10 @@ Il programma è `heron-brush`. Senza opzioni apre la schermata di benvenuto.
 - `--render-preview <in.map> <out.png> [size]`: scrive una miniatura PNG di una mappa, di 512 pixel per impostazione predefinita.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]`: esegue uno script di plugin su una mappa con tutto selezionato e ne scrive il risultato (per impostazione predefinita nel file di input). `key=value` risponde alle impostazioni del plugin.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Risoluzione dei problemi
+
 ## Quando qualcosa non va
 - Materiale mancante: controlla la cartella o il pacchetto dei materiali e i percorsi del progetto nell'esportazione.
 - Dimensioni del modello errate: confronta con il segnaposto del giocatore di 64 unità e con la scala di esportazione.

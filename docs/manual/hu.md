@@ -19,6 +19,10 @@ Amíg egy mentett térképen nem mentett módosítások vannak, tízpercenként 
 
 Ha egy térképet akkor nyit meg, amikor a Heron Brush már fut, a futó ablak kapja meg, és az előtérbe kerül. Ha külön ablakot szeretne, használja a parancssorban a `--new-instance` kapcsolót (lásd: Parancssor).
 
+A helyreállítás a névtelen térképeket is védi szünet után. Mentés vagy elvetés törli a másolatot. Összeomlás után állítsa helyre és mentse; modellfájlokat nem másol.
+
+**Beállítások** → **Áttekintés** → **Szerkesztés** → **Összeomlás utáni helyreállító másolatok megőrzése**; **Helyreállító másolat időköze (s)**: 30 s; `recovery/`.
+
 # A felület
 A főablakban felül a menüket tartalmazó címsor, alatta az eszközsáv, majd a térképnézetek, jobb oldalon a vizsgáló, alul pedig az állapotsor található.
 
@@ -44,6 +48,10 @@ Négy nézet van: a 3D nézet és három sík nézet, Felül (XY), Elöl (XZ) é
 
 Bármelyik nézetben húzás nélkül jobb gombbal kattintva helyi menü nyílik a kijelöléshez és a mutató alatti elemhez. Ebben csoportosítás, rétegek, csatolt csoportok, entitások létrehozása, brush-ok entitásba helyezése vagy onnan kivétele, egy anyag nevének másolása és az anyag megmutatása az anyagböngészőben érhető el.
 
+**Szerkesztés** → **Hurok kijelölése**
+
+A hurokkijelölés átfedő brushokat és sarokkötéseket követ, szobákat és T-kötéseket is. Puszta élérintkezés és padló nem kapcsolja össze az összes falat.
+
 ## A vizsgáló
 A jobb oldali vizsgálónak négy lapja van. A szélességét a bal szélének húzásával módosíthatja.
 
@@ -54,6 +62,8 @@ A jobb oldali vizsgálónak négy lapja van. A szélességét a bal szélének h
 
 A `Ctrl+5` elrejti vagy megjeleníti a vizsgálót, a `Ctrl+Alt+T` pedig az eszközsávot, így a nézetek több helyet kapnak.
 
+**Térkép** → **Problémák**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## Az állapotsor és a kimeneti panel
 Az alsó állapotsor a szerkesztő legutóbbi üzenetét mutatja. A hibák pirossal jelennek meg. A sávra kattintva vagy a `Ctrl+4` billentyűkkel megnyílik a kimeneti panel az üzenetek teljes előzményével. A legtöbb parancs itt jelzi, mit tett, például hány brush-t vágott el.
 
@@ -61,6 +71,7 @@ Az alsó állapotsor a szerkesztő legutóbbi üzenetét mutatja. A hibák piros
 A párbeszédablakok, például a Beállítások, az Exportálás és a Kép renderelése, saját ablakban nyílnak meg. A Beállítások → Nézet → Színséma lehetőségei: Asztali beállítás követése, Világos vagy Sötét. Az Áttekintés oldalon található **Panel átlátszatlansága (%)** áttetszővé teszi a paneleket a nézetek fölött. Az ablak a saját gombjait a rendszer stílusában rajzolja meg: macOS-en natívan, Windowson Windows 11 stílusban, Linuxon GNOME stílusban.
 
 # Navigáció és billentyűzet
+
 ## Mozgás a 3D nézetben
 Tartsa lenyomva a jobb egérgombot, és húzással nézzen körül. A középső gombbal húzva pásztázhat. A görgő előre és hátra mozgat. A `W`, `A`, `S` és `D` előre, balra, hátra és jobbra repít, a `Q` emelkedik, az `X` süllyed; nagyobb lépésekhez tartsa lenyomva a `Shift` billentyűt. Ha a Beállítások → Egér oldalon be van kapcsolva az **Alt + középső húzás mozgatja a kamerát**, az Alt a középső gombbal a nézés irányában mozgat. A sebességek, az invertálások és a látószög a Beállítások → Egér oldalon találhatók.
 
@@ -72,8 +83,12 @@ A `Ctrl+U` minden nézetben bekeretezi a kijelölést. A Nézet → Ugrás (`Ctr
 ## Rács és illesztés
 A `+` és a `-` módosítja a rácsméretet, az `1`–`9` számbillentyűk pedig közvetlenül választanak méretet 1 és 256 egység között. A `0` vagy a `#` megjeleníti vagy elrejti a rácsot, az `Alt+0` pedig be- vagy kikapcsolja az illesztést. Az `S` a kijelölt brush-ok csúcsait az aktuális rácshoz illeszti, a `Ctrl+Shift+V` egész egységekhez, a `Ctrl+Alt+Shift+V` pedig a rácshoz.
 
+A rács az aktuális méretet követi 2D-ben és 3D-felületeken. A vékony vonalak távol halványulnak, az átlátszatlanság állítható. MatCap mellett is működik, renderbe nem kerül.
+
+**Beállítások** → **Nézet** → **Rács** → **Rács átlátszatlansága a lapokon**
+
 ## Gyakori billentyűparancsok
-- `F3` vagy `Ctrl+Shift+P`: bármely menüparancs keresése név szerint, futtatás `Enter`-rel. Az `F10` megnyitja a menüket, a nyilakkal lehet bennük mozogni.
+- `F3` / `Ctrl+Shift+P`: Az eszközöket és parancsokat névrészlettel keresse, majd erősítse meg a találatot. `Enter`: **Futtatás**. `F10`: **Fájl**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: a térkép mentése. `Ctrl+Shift+S`: mentés másként.
 - `Ctrl+Z`: visszavonás. `Ctrl+Shift+Z` vagy `Ctrl+Y`: újra.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: másolás, kivágás és beillesztés. A beillesztés a mutatóhoz teszi az objektumokat; a `Ctrl+Alt+V` megtartja az eredeti koordinátáikat. Kijelölt lapok esetén a másolás az anyagukat és az UV-beállításaikat veszi át.
@@ -101,6 +116,9 @@ A `+` és a `-` módosítja a rácsméretet, az `1`–`9` számbillentyűk pedig
 ## A Blender billentyűkiosztás
 A Beállítások → Billentyűzet → Billentyűkiosztás lehetőségei a Heron Brush (az alapértelmezett, ezt használja a kézikönyv) és a Blender. Blender kiosztással: a `G` kijelöl és mozgat, az `R` forgat, az `S` méretez, az `E` söpör, az `1`, `2` és `3` a csúcs-, él- és lapeszközt választja, a `K` vág, a `B` kijelöl, az `A` mindent kijelöl, az `Alt+A` megszünteti a kijelölést, az `X` töröl, a `Shift+D` kettőz, a `H` elrejt, az `Alt+H` mindent megjelenít, a `Ctrl+Shift+Z` pedig újra végrehajt. Minden más mindkét kiosztásban ugyanaz.
 
+## Érintésvezérlés és kísérleti iPad-verzió
+A natív iPad kísérleti szimulátorverzió. Koppintás kijelöl, hosszú nyomás menüt nyit; egy ujj forgat, kettő mozgat, csippentés nagyít. A sáv módosítókat és billentyűzetet ad. Asztali folyamat nem indítható.
+
 # Brush-ok és modellező eszközök
 A brush-ok síkokkal határolt konvex testek. Az összetett objektumokat több egyszerű brush-ból építse fel, ne próbáljon egyetlen brush-t konkávvá tenni. Ahol egy egyszerű alakzat is elég, tartsa alacsonyan a brush-ok számát.
 
@@ -111,6 +129,13 @@ Válassza a Brush eszközt (`B`), és húzzon egy nézetben. Az eszközsáv a **
 Egy brush-ra kattintva kijelöli, `Ctrl`-kattintással pedig hozzáadja a kijelöléshez vagy kiveszi belőle. Ha nincs kijelölés, a húzás új brush-t rajzol, mint a Brush eszköz; ha van kijelölés, egy üres helyre kattintás megszünteti. Üres helyről `Ctrl`-húzással kijelölő téglalapot rajzol. A 3D nézetben a `Shift`-kattintás egyetlen lapot jelöl ki, a `Ctrl+Shift`-kattintás további lapokat ad hozzá. Egy nem kijelölt objektumon kezdett `Ctrl`-húzás mindent hozzáad, amin a mutató áthalad, a `Ctrl+Shift`-húzás pedig ugyanígy lapokat ad hozzá. Egy kijelölt brush húzása mozgatja azt, a `Ctrl`-húzás pedig egy másolatát mozgatja.
 
 A 3D nézetben egy kijelölt brush lapját `Shift`-húzással kihúzhatja. Egy másik lapra `Alt`-kattintva rámásolja a kijelölt lap anyagát és igazítását; az `Alt+Ctrl` csak az anyagot, az `Alt+Shift` a forgatást másolja.
+
+## Hasonló lapok kijelölése
+`Shift` + LMB: **Lap**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Szerkesztés** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
 
 ## Alakító eszközök
 - **Kijelölés** (`Esc`): kijelölés és mozgatás.
@@ -131,6 +156,8 @@ A 3D nézetben egy kijelölt brush lapját `Shift`-húzással kihúzhatja. Egy m
 - `Ctrl+Shift+K`: a kijelölés kiüregesítése egy rácslépés vastag falakkal.
 - `Ctrl+L`: a kijelölés metszete.
 
+A sarokillesztés szobákat, T-ket, keresztezéseket, különböző magasságokat és ferde gérvágást kezel. Lekerekítéshez támogatott L kell. Rejtett érintkezések: `skip`; textúrahuroknál egy varrat marad. Hibás átfedést visszautasít.
+
 ## Söprés, lekerekítés, patch és letörés
 A **Söprés** a kijelölt lapokból egy útvonal mentén épít geometriát. Jelölje ki a lapokat (a Söprés eszközben `Alt`-kattintással), majd a Lap lap Söprés szakaszában állítsa be az **Út**, a **Forgatás** (tengely és szög), a **Méretezés**, a **Lépcsőfokok** és az **Útvonal** értékét (Egész szám vagy Szabad igazítás; Ív, Egyenes vagy S-ív), és nyomja meg a **Söprés** gombot. A vezérlők alatti sor megmondja, hány brush készül.
 
@@ -144,6 +171,8 @@ A **Behúzás és letörés** a kijelölt lapokon működik: a **Behúzás** a l
 A Geometria → 3D szöveg beszúrása (a Brush eszköz alakzatlistájának utolsó eleme is) szövegből épít brush-okat. A Heron Block nevű beépített sokszögbetűtípust használja, amely levágott sarkokkal, arányos szélességekkel és cseh ékezetekkel rendelkezik; a kisbetűk nagybetűs formát kapnak. Írja be a **Szöveg** mezőbe a szöveget, állítsa be a **Magasság** (a nagybetűk magassága; az ékezetek fölé nyúlnak) és a **Mélység** értékét, figyelje az élő előnézetet, és nyomja meg a **Beszúrás** gombot.
 
 Ha egy művelet nem tud érvényes geometriát létrehozni, módosítsa a méreteit, vagy vonja vissza, és egyszerűsítse az alakzatot.
+
+A szövegelőnézet 3D/2D-ben látszik. Beillesztés előtt módosítsa a szöveget, méretet és helyet; Bezárás vagy Esc elveti. A teljes befoglalókeret illeszkedik, nem minden csúcs. Belső érintkezések: `skip`; betűk és számok egy csoportot és visszavonást alkotnak.
 
 ## Tömbök
 A Geometria → Tömb lemásolja a kijelölést, és a másolatokat a térképen mutatja, amíg az értékeket módosítod. A darabszámok az eredetit is tartalmazzák, és egy tömb legfeljebb 1024 másolatot készít.
@@ -183,6 +212,7 @@ Voxeljátékokhoz hasonló terephez bontsd **Négyzet** oszlopokra, és a(z) **F
 A(z) **Szabad** mód nem igényel oszlopokat, bármilyen brushokon működik. Az Emelés a mutató körüli gömbben terepet ad hozzá, a Süllyesztés elvesz, így kiugrások és barlangok is készülhetnek. A Simítás kiegyenlíti, a Simítás síkba pedig arra a szintre hozza, ahol a húzás kezdődött. Minden érintés a rácson lekerekítve újraépíti az érintett brushokat, a gömbön kívül pedig mindent úgy hagy, ahogy volt, az éles éleket is. Az eredmény közönséges brush, így minden más eszköz működik rajta, és a(z) **Oszlopok egyesítése** utána csökkenti a számukat. Sűrűbb rács simább felületet és több brusht ad.
 
 # Anyagok és UV-k
+
 ## Anyagok betöltése és alkalmazása
 Nyissa meg a Lap lap **Anyagok** szakaszát. A **Mappa betöltése** egy képeket tartalmazó mappát, a **.wad betöltése** egy textúracsomagot ad hozzá; mindkettő a **Gyűjtemények** alatt jelenik meg, ahol a kereszt eltávolítja őket. A lista szűkítéséhez írjon az **Anyagok szűrése** mezőbe. Egy anyagra kattintva az lesz az aktuális, majd az **Alkalmazás a kijelölésre** minden kijelölt lapra felteszi. A **Kijelölés** menü a Brush-ok kijelölése, amelyek ezt használják és a Lapok kijelölése, amelyek ezt használják lehetőséget kínálja. A **Csere** egy anyagot egy másikra cserél az egész térképen vagy csak a kijelölésben.
 
@@ -196,6 +226,21 @@ A Lap lap **UV** szakasza a kijelölt lap anyagát és körvonalát mutatja. Eg�
 - Minden húzás egy visszavonási lépés, és az `Esc` megszakítja a folyamatban lévő húzást.
 
 A vászon alatt az **Eltolás**, a **Méretezés**, a **Szög**, és ha a játék használja őket, a **Tartalomjelzők**, a **Felületjelzők** és a **Felületi érték** található. A gombok: **Visszaállítás**, **Visszaállítás a világhoz**, **Illesztés**, **Vízsz. tükrözés**, **Függ. tükrözés** és a két 90°-os forgatás. Az **Igazítás** az anyagot a lap egyik éléhez fordítja (ismételt megnyomás a következő élhez, `Shift` az előzőhöz). A négy igazítógomb az anyagot egy élhez tolja. Az **U illesztése** és a **V illesztése** úgy méretez, hogy egész számú másolat fedje le a lapot; ismételt megnyomással a következő darabszámra vált, a `Ctrl` lenyomva tartásával pedig megmarad a trim sheet felosztása.
+
+## UV-munkafolyamat
+Tartsa a mutatót az UV-vászon felett. Mozgassa az egeret vagy írjon számot; `2/` értéke 0,5. Egy megerősített átalakítás egy visszavonás.
+
+- `G`: **Eltolás**; `R`: **Forgatás**; `S`: **Méretezés**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Illesztés** **Ki**.
+- `Enter` / LMB: **Alkalmaz**; `Esc` / RMB: **Mégse**.
+- `2/`: 0.5.
+
+Az illesztés rácsot, csúcsokat vagy pixeleket használ. Válasszon forgáspontot és képpont/térképegység sűrűséget; alkalmazza vagy vegye át az aktív lapról. A külön ablak anyagböngészőt is tartalmaz.
+
+- **Illesztés**: **Rács** / **Csúcs** / **Képpont**; **Szög**.
+- **Forgáspont**: **Középpont** / **Origó** / **Kurzor** / **Egyéni középpontok**.
+- **Texelsűrűség**: px/unit; **Alkalmaz** / **Aktívhoz igazítás**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## UV-billentyűk
 Kijelölt lapoknál a nyílbillentyűk az anyagot mozgatják, a `[` és a `]` 15°-kal elforgatja, a `,` és a `.` felezi vagy duplázza a méretét, a `Ctrl+F` és a `Ctrl+Alt+F` tükrözi, a `Shift+R` visszaállítja, az `Alt+Shift+R` a világ tengelyeihez állítja vissza, a `Ctrl+Shift+F` pedig minden laphoz illeszti.
@@ -231,15 +276,27 @@ Az előnézet alatt egy sín található, minden színponthoz egy jelölővel. A
 A színátmenet iránya fontos: egy tető lejtése vagy egy ívelt objektum mentén tájolja, ne egymással össze nem függő lapokon keresztül. Festés után mindkét oldalról ellenőrizze a modellt.
 
 ## Felület anyaga
-A **Felület anyaga** az **Érdesség** (0 fényes, 100 matt), a **Fémes** (0 fához, kőhöz vagy műanyaghoz, 100 fémhez) és a **Kibocsátás** (0–8; a felület a saját színében világít, a színátmeneteket is beleértve, de a közeli tárgyakat nem világítja meg) értékét állítja be. A módosítások élőben érvényesülnek a kijelölt lapokon vagy brush-okon. Az **Alapértelmezett felület használata** eltávolítja a felülbírálást. Minden módosítás visszavonható.
+Az érdesség, fémesség és emisszió határozza meg a felületet; lakk, UV-anizotrópia és sheen ad csillogást. A kiszámított diffúz próbák az emissziót a környezetre viszik. Az export támogatása eltérő.
 
-A felületi hatások a megvilágított 3D nézetben és a kamerás renderekben látszanak. A sík és a drótvázas megjelenítés szándékosan elhagyja a csillanásokat. A ragyogás fényudvart adhat a kibocsátó felületek köré. A Godot és a glTF/GLB megkapja az anyagértékeket, a Unity importáló pedig az érdességet simasággá alakítja. Az egyes célok korlátait lásd: `docs/surface-materials.md`.
+**Érdesség**; **Fémes**; **Kibocsátás**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Szövetfény színe**; **Szövetfény érdessége**.
+
+**Érdesség**: 0–100; **Fémes**: 0–100; **Kibocsátás**: 0–8. **Alapértelmezett felület használata**.
 
 # Eszközök, rétegek és csoportok
+
 ## Az eszközkönyvtár
 Nyissa meg az **Eszközök** lapot. A **Mappa hozzáadása** gombbal `.map` modelleket tartalmazó mappát adhat hozzá; a beépített könyvtár mindig elérhető. Kereséshez írjon az **Eszközök szűrése** mezőbe. Egy modellre kattintva kijelöli, majd dupla kattintással, az `Enter` billentyűvel vagy a **Beszúrás** gombbal oda szúrja be, ahol a mutató legutóbb volt. Egy modellt egy nézetbe is húzhat. Az eszközök brush-ai egy csoportként kerülnek be, így a modell egyben mozog.
 
 A **Kijelölés mentése eszközként** a kijelölt brush-okat `.map` fájlként írja a könyvtárba. A könyvtár eszközei közönséges, szerkeszthető brush-ok, nem importált hálók.
+
+## OBJ és GLB importálása
+Csak asztali gépen: statikus OBJ/GLB importálható. A Mentés másként átviszi a modellfájlokat; mappájukat a térképpel együtt mozgassa. Animált modell és közvetlen .gltf nem támogatott; ütközés nem készül automatikusan.
+
+**Geometria** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Rétegek
 A Térkép lap **Rétegek** listája a nagy területek rendszerezésére szolgál. Írjon be egy nevet, és kattintson a **Hozzáadás** gombra új réteg létrehozásához, vagy nyomja meg az `Enter` billentyűt az aktuális réteg átnevezéséhez. Minden réteg elrejthető, zárolható vagy kihagyható az exportokból. A **Mozgatás ide** az aktuális rétegre helyezi a kijelölést. A nézetek helyi menüje az Áthelyezés rétegre, az Aktív réteggé tétel, a Rétegek elrejtése és a Rétegek elkülönítése lehetőséget is kínálja.
@@ -256,13 +313,17 @@ A gyakori entitásdefiníciók beépítettek és mindig elérhetők: fények, j�
 ## Entitások elhelyezése
 Az Entitás lap **Entitások** böngészőjében írjon az **Osztályok szűrése** mezőbe, és válasszon egy osztályt. Pontosztálynál, például fénynél, kattintson az **Elhelyezés** gombra, vagy kattintson duplán az osztályra; az `Insert` egyet a kijelölés középpontjába helyez. Brush-osztálynál, például ajtónál vagy eseményindítónál, jelölje ki a brush-okat, és kattintson a **Létrehozás** gombra. Az osztályokat egy nézetbe is húzhatja.
 
+Kijelölt brushokkal a `trigger_once` jellegű osztályok látszanak; a `info_player_start` pontentitáshoz szüntesse meg a kijelölést. A tulajdonságok a szülőentitáshoz tartoznak, amelyet csak egyszer szerkeszt.
+
 ## Tulajdonságok
 A tulajdonságlista a kijelölt entitást szerkeszti. Az azonos osztályú entitások együtt szerkeszthetők. A **Tulajdonság hozzáadása** olyan kulcsot is hozzáad, amelyet a definíció esetleg nem ismer; az **Alapértékek** a meglévő tulajdonságokat visszaállíthatja az alapértékükre, vagy hozzáadhatja a hiányzókat. Az osztály által definiált, de az entitásnál hiányzó tulajdonságok halványan jelennek meg; érték beírásával hozzáadódnak. Az entitások összekapcsolásához használja a targetname és a target tulajdonságot.
 
 ## Mire képes egy export
 A Godot direktívái natív csomópontokat, ütközőtesteket és eseményindító területeket hoznak létre. A Unity és az Unreal támogatja a gyakori natív fényeket, az Unreal ezenfelül PlayerStart actorokat is létrehoz. A többi adat annyira marad meg, amennyire a cél importálója engedi.
 
-Egy ajtóentitás önmagában nem ad játékbeli viselkedést. A mozgást, az eseményindítókra adott válaszokat, a játékosvezérlőket és a projekt szkriptjeit továbbra is a motorban kell elkészíteni. A Defold az entitások tulajdonságait és ütközőobjektumait exportálja; a Flax modelleket és általános entitásokat helyez el. Mielőtt játékmenetet építene rá, ellenőrizze az eredményt a motorjában.
+Egy ajtóentitás önmagában nem ad játékbeli viselkedést.
+
+Defold / Flax: Projektkötések prefabot, szkriptet, típusos tulajdonságot és fizikát adnak.
 
 # Animáció
 A Heron Brush képes egyszerű mozgások előnézetére és a brush-entitások kulcskockás animációinak szerkesztésére, majd ezeket több motorba is exportálja.
@@ -376,8 +437,24 @@ Tartsa nyitva a Unity élő ablakát. Play Mode és Prefab Mode alatt a frissít
 
 A kapcsolat egy külön generált mappába ír, a végleges exportot és a game.project fájlt érintetlenül hagyja. Ha bekapcsolja **A futó játék gyors újratöltése** beállítást, a Defoldból indított játék is frissül; objektumok hozzáadásához vagy az ütközés módosításához a pálya újraindítására lehet szükség. A sikertelen kapcsolódásokat automatikusan újra megpróbálja.
 
+A kiegészítő választható. A vezérlőt a fő kollekció origójába, egységnyi skálával tegye; az állandó játékobjektumok maradjanak a generált térképen kívül, és ne adja hozzá a külön előnézetet is. Az újraexport mentett adatot olvas, az élő kapcsolat a nem mentett változásokat is. Export előtt állítsa le. Frissítés után telepítse újra és építse újra a játékot.
+
+1. **Exportálás** → **Defold** → **Defold-bővítmény telepítése**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Élő kapcsolat indítása** → **A futó játék gyors újratöltése**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Exportáljon a projekt Content mappájába, és kattintson a **Flax-bővítmény telepítése** gombra. Hagyja, hogy a Flax lefordítsa, indítsa el a kapcsolatot, majd a megnyitott Flax jelenetben válassza a Tools → Heron Brush: attach live map menüpontot. A generált gyökér megtartja az elhelyezését, a többi objektum érintetlen marad. A jelenetet saját maga mentse. Play Mode alatt a frissítések szünetelnek. A Tools → Heron Brush: stop live map szünetelteti a fogadást.
+
+Projektkötések prefabot, szkriptet, típusos tulajdonságot és fizikát adnak. A Rebuild a helyén cseréli a pályát; a Build másolatot készít. Saját objektumok maradjanak a generált gyökéren kívül; mentse a jelenetet.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Közös élő munkamenetek
 Az Együttműködés → Élő munkamenet egy ablakot nyit, amelyben munkamenetet indíthat egy másik Heron Brush-felhasználónak, vagy csatlakozhat hozzá. Ez a térkép szerkesztését osztja meg emberek között; független a motorral való élő kapcsolattól.
@@ -390,10 +467,18 @@ A normál kiadás a helyi hálózaton működik, a portot a **Helyi hálózati p
 Az ablak bezárása után a munkamenet tovább fut; az állapotát a címsor jelzője mutatja. A **Munkamenet leállítása** vagy a **Kilépés a munkamenetből** befejezi. Ha ketten ugyanazt az objektumot szerkesztik, a gazda sorrendje dönti el a végleges változatot, és a visszavonás is közös módosításnak számít. Ahol lehet, külön területeken dolgozzanak, és mentsenek ellenőrzőpontokat.
 
 # 3D megjelenítés és második monitor
+
 ## Megjelenítési módok
 A Térkép lap **Nézet** szakasza azt kapcsolja, mit rajzoljanak a nézetek: Brush-ok, Pontentitások, Entitásmodellek, Entitások osztálynevei, Csoportok körvonala, Patch-ek, Anyagok, Kihagyott lapok megjelenítése, Animációk előnézete, Drótváz, Élek és Brush-entitások körvonala. A Drótváz a háromszögek éleit rajzolja meg, az átlókat és a felületek mögötti éleket is, anyagok nélkül. Ez ideiglenes hibakereső nézet, és nem befolyásolja az exportokat vagy a rendereket.
 
 A 3D nézet megvilágítása, árnyékai, környezeti takarása, tükröződései, ragyogása és simítása a Beállítások → Megjelenítő oldalon található. Ezek előnézeti beállítások; a végleges képek a renderkamera saját beállításait használják.
+
+## Cavity, MatCap és metszetnézet
+Csak a munkanézet változik. Cavity a külső éleket és belső sarkokat külön erősséggel, képpontban mért sugárral emeli ki. MatCap a kamerát követi. A metszet a látványt és kijelölést vágja; 2D teljes marad. Geometria, export és render nem változik.
+
+- **Beállítások** → **Megjelenítő** → **Domborulatok és mélyedések**: **Élek és sarkok kiemelése**; **Sugár** / **Domborulatok** / **Mélyedések**.
+- **Nézet** → **MatCap**: **Ki** / **Agyag** / **Króm** / **Normálvektorok**.
+- **Nézet** → **Metszetnézet**; **Térkép** → **Metszetnézet**: X/Y/Z; **Pozíció**; **Metszet megfordítása**; **Metszet középre igazítása a kijelölésen**.
 
 ## Külön 3D ablak
 A Nézet → 3D nézet külön ablakban saját ablakba helyezi a 3D nézetet, amelyet másik monitorra is áttehet. Ugyanazt a kamerát, dokumentumot és eszközöket használja, a főablakban pedig a sík nézetek foglalják el a helyet. A menüje az Anyagok, a Tömör nézet és a Drótváz lehetőséget kínálja; egy Nézet almenüt a Kihagyott lapok megjelenítése, Animációk előnézete, Élek, Csoportok körvonala, Pontentitások, Entitásmodellek és Brush-entitások körvonala elemekkel; a Fókusz a kijelölésre; az Elöl, Oldalt és Felül pontot, amelyek a kamerát a kijelölés (vagy egy a kamera előtti pont) köré fordítják; a Kamera elhelyezése a 3D nézetből; a Teljes képernyő (`F11`); a Kép renderelése; és a Vissza a főablakhoz pontot. Az ablak bezárása visszadokkolja a nézetet.
@@ -401,7 +486,20 @@ A Nézet → 3D nézet külön ablakban saját ablakba helyezi a 3D nézetet, am
 ## Procedurális égbolt
 A procedurális égbolt a 3D nézetben alapértelmezés szerint be van kapcsolva, és a Beállítások → Megjelenítő → Fény oldalon kapcsolható ki. A renderkameráknak saját **Procedurális égbolt** kapcsolójuk van, amely a térképpel együtt mentődik. Az égbolt, a horizont és a talaj színe a környezeti beállításokból származik, a nap pedig a jelenet megvilágítását követi. Az égboltnak nincs geometriája, és nem exportálódik.
 
-# Renderkamerák és PNG-képek
+## HDR-környezet és helyi fénypróbák
+A környezet a nézetet és a renderelést világítja. Forgatás és intenzitás állítja a fényt; a háttér külön kapcsolható. Mentse a térképet, tartsa elérhetően a HDR/EXR-fájlt.
+
+**Kép renderelése** → **Megvilágítás** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Tegyen próbát a szobába, illessze térfogatát a szomszédos szobák nélkül, és számítsa ki a fényt. Renderelés előtt várja meg; a beállítások mentődnek.
+
+**Kép renderelése** → **Megvilágítás** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# Renderkamerák, képek és animáció
 A Fájl → Kép renderelése megnyitja a renderablakot: bal oldalon a kamera és a beállításai, jobb oldalon egy élő előnézet, amely a módosításokkor újrarajzolódik. A kamerák a `.map` fájlban, egy csak a szerkesztőben létező Render cameras rétegben mentődnek, amely kimarad a motorexportokból.
 
 ## A kamera elhelyezése
@@ -415,8 +513,20 @@ A Fájl → Kép renderelése megnyitja a renderablakot: bal oldalon a kamera é
 
 A **Kamera és beállítások mentése** a térképbe menti az űrlapot; a lemezen való megőrzéshez mentse a térképet.
 
+Állítsa a mintavételt, fehéregyensúlyt, színeket és tónusleképezést. A lencsehatások vignettát, szemcsét és kromatikus aberrációt adnak. Mentse a kamerát és a térképet.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Objektíveffektusok**: **Vignettálás**; **Vignettálás lágysága**; **Filmszemcse**; **Szemcseméret**; **Kromatikus aberráció**.
+
 ## Renderelés
-A **PNG renderelése** megkérdezi, hová mentse, és fokozatos renderelést indít, amely mintáról mintára töltődik ki az előnézetben. Több minta szebb eredményt ad, de tovább tart. A **Renderelés megszakítása** fájl kiírása nélkül leáll. A renderelő a szerkesztő raszteres folyamatát használja, nem sugárkövetést. A PNG átlátszatlan hátterű, és az animációk nem renderelődnek. Nagyon nagy képek rövid időre megakaszthatják a szerkesztőt.
+A PNG állókép. A GIF az automatikus animációkat nullától játssza; az aktiválásra váró tárgyak állnak. Minden képkocka teljes render, a GIF 256 színű. Az EXR wgpu-val lineáris HDR-t őriz.
+
+**PNG renderelése** / **GIF renderelése** / **Render EXR**; **Renderelés megszakítása**.
+
+**Animáció**: **Hossz (másodperc)** / **Képkocka másodpercenként** / **Hossz az animációból**.
 
 # Beállítások
 A Fájl → Beállítások (`Ctrl+,`) megnyitja a beállításokat. A módosítások azonnal érvényesülnek és mentődnek. Az oldalsáv az Áttekintés, Játékok, Nézet, Színek, Egér, Billentyűzet és Megjelenítő oldalt sorolja fel. A felül lévő keresőmező bármelyik oldalon név vagy leírás alapján megtalálja a beállítást. Minden módosított beállításnak saját gombja van az alapértéke visszaállításához, az **Alapértékek visszaállítása** pedig az aktuális oldalt állítja vissza.
@@ -430,10 +540,23 @@ A Fájl → Beállítások (`Ctrl+,`) megnyitja a beállításokat. A módosít�
 - **Billentyűzet**: a billentyűkiosztás, Heron Brush vagy Blender.
 - **Megjelenítő**: valósághű árnyalás, kijelölés körvonala, fény, árnyékok, környezeti takarás, tükröződések, ragyogás és felületek.
 
+**Beállítások** → **Billentyűzet** → **Custom shortcuts**
+
+Kattintson a gyorsbillentyűre és nyomja meg az újat. Törlés kikapcsolja, visszaállítás visszaadja az alapot. Ütközések látszanak, módosítások azonnaliak.
+
+**Súgó** → **Application updates**
+
+Kiadásokat kézzel vagy induláskor keressen. Letöltéshez és telepítéshez kattintás kell. Mentsen és indítsa újra; a mód platformtól és csomagtól függ.
+
+**Fájl** → **Build and run**
+
+A profilok sorban exportálnak, másolnak és programot futtatnak. Relatív út a munkamappából indul; soronként egy argumentum, shellidézőjelek nélkül. Hiba leállítja a profilt; bezárás nem állítja le a munkát. `.heron-brush/build.json`.
+
 ## Nyelv
 A **Nyelv** a Rendszernyelv követése lehetőséget és minden lefordított nyelvet kínál. A felület azonnal átvált. A kézikönyv a felület nyelvén nyílik meg, ha létezik a fordítása, egyébként angolul.
 
 # Bővítmények és MCP
+
 ## Bővítmények
 A bővítmények Rhai szkriptekkel bővítik a szerkesztőt. A Fájl → Bővítmények megnyitja a Bővítmények ablakot. A **Bővítmény telepítése** egy `.rhai` fájlt, a **Bővítménymappa telepítése** egy `main.rhai` fájlt tartalmazó mappát telepít; az opcionális `plugin.toml` metaadat leírja a bővítményt és a beállításait. A bővítmények az **Aktív bővítmények** és az **Inaktív bővítmények** csoportban jelennek meg, a **Bővítmény engedélyezése** pedig be- vagy kikapcsol egyet; ez újraindítás után is megmarad. A **Bővítmények újratöltése** újra beolvassa a szkripteket a lemezről, és alaphelyzetbe állítja a paneljeik értékeit.
 
@@ -441,6 +564,10 @@ Az aktív bővítmények a Térkép lap **Bővítmények** szakaszában is megje
 
 ## MCP
 Az Együttműködés → Kiszolgálás ügynöknek (MCP) lehetővé teszi, hogy egy MI-ügynök vagy más eszköz a Model Context Protocolon keresztül vezérelje a megnyitott szerkesztőt. Az ablak a helyi címet mutatja a **Másolás** gombbal, a **Kiszolgáló leállítása** pedig leállítja; amíg fut, a címsorban az **MCP aktív** felirat látható. A `--mcp` parancssori kapcsoló ugyanezt a felületet ablak nélkül futtatja. Az ügyfelek felfedezhetik a geometriához, eszközökhöz, tulajdonságokhoz, animációhoz, exportáláshoz és munkamenetekhez tartozó eszközöket. Az MCP és a szerkesztő bővítményei különböző felületek.
+
+Másolja az ügynöknek a teljes kapcsolatot a `#` utáni tokennel. Szerkesztési jogot ad: tartsa titokban. A szerver csak helyben figyel; stdin/stdout külön mód.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Parancssor
 A program neve `heron-brush`. Kapcsolók nélkül a kezdőképernyőt nyitja meg.
@@ -456,7 +583,10 @@ A `heron-brush map.map [entities.fgd] [materials/]` megnyit egy térképet, opci
 - `--render-preview <in.map> <out.png> [size]`: PNG-bélyegképet ír egy térképről, alapértelmezés szerint 512 képpont méretben.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]`: egy bővítményszkriptet futtat egy térképen, mindent kijelölve, és kiírja az eredményt (alapértelmezés szerint vissza a bemenetbe). A `key=value` a bővítmény beállításaira válaszol.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Hibaelhárítás
+
 ## Ha valami nem jól néz ki
 - Hiányzó anyag: ellenőrizze az anyagmappát vagy -csomagot és az export projektútvonalait.
 - Rossz modellméret: vesse össze a 64 egységes játékosjelölővel és az exportléptékkel.

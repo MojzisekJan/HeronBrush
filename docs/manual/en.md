@@ -30,8 +30,6 @@ The title bar shows the logo, the menus, the map name in the middle and the wind
 - **File**: Welcome, New map (`Ctrl+N`), Open map (`Ctrl+O`), Save (`Ctrl+S`), Save as (`Ctrl+Shift+S`), Revert to saved map, Export, Render image, Plugins and Preferences (`Ctrl+,`).
 - **Edit**: Undo (`Ctrl+Z`), Redo (`Ctrl+Shift+Z`), Cut, Copy, Paste, Duplicate (`Ctrl+D`), Delete, Select all (`Ctrl+A`), Repeat last commands (`Ctrl+R`) and Forget repeatable commands.
 - **View**: 3D view in separate window, Go to, Snap to grid (`Alt+0`), Show grid (`0`), Preview animations and Show omitted faces.
-
-**Show grid** controls the 2D grid and the world-space grid on surfaces in the 3D view. Both use the current grid size. In Preferences → View → Grid, **Grid opacity on faces** adjusts its opacity. Fine lines fade as they crowd together on screen; coarser major lines remain visible at a distance, including at grazing angles. The overlay also works in MatCap mode and is excluded from image renders.
 - **Geometry**: Insert 3D text, Join corner, Convert faces to patches, Move selection out of its entity and Sync linked groups.
 - **Animation**: Keyframe animation, Preview animations and Place camera from 3D view (`Ctrl+Alt+0`).
 - **Map**: Load, Reload and Unload point file; Load, Reload and Unload portal file. These show leak traces and portals written by map compilers.
@@ -48,11 +46,11 @@ After the tools come **Flip horizontally** and **Flip vertically**, then two swi
 ## Map views
 There are four views: the 3D view and three flat views, Top (XY), Front (XZ) and Side (YZ). Preferences → View → Layout chooses One pane, Two panes, Three panes or Four panes. Drag the dividers to resize the panes. Clicking in a view gives it the keyboard. `Space` moves a pane that shows one view at a time to its next view, and `Ctrl+Space` maximises the view under the keyboard and restores the layout again.
 
-Right-click without dragging in any view to open a context menu for the selection and what is under the pointer. It offers grouping, layers, linked groups, creating entities, moving brushes into or out of an entity, copying a material name and revealing it in the material browser. Over a brush it offers **Select loop**, which selects every brush joined to it: brushes that overlap it or meet it at a Join corner joint (a mitre, or a cut end against another brush), followed in both directions, such as all the walls of a room, plus the stem of a T. It stops where a wall joins nothing. Brushes that only touch along an edge or at a corner, or a wall standing on a floor, are not joined. **Edit → Select loop** does the same for every selected brush.
+Right-click without dragging in any view to open a context menu for the selection and what is under the pointer. It offers grouping, layers, linked groups, creating entities, moving brushes into or out of an entity, copying a material name and revealing it in the material browser.
 
-**View → MatCap** switches the working 3D view to Clay, Chrome or Normals. The same choice is in Preferences → Renderer → MatCap. These captures follow the camera and do not depend on scene lighting or exposure. Choose Off to return to the map materials. Renderer → Cavity can brighten outward edges and darken inward corners in either material or MatCap shading.
+**Edit** → **Select loop**
 
-**View → Section view** temporarily opens the map with a clipping plane. In Map → Section view, choose X, Y or Z, drag Position to move the plane, or use Flip section to keep its other side. Center section on selection places it through the selection, or through the map when nothing is selected. The 3D tools pick the visible region, while the flat views keep the complete map. This changes the working view without changing map geometry, the saved file, engine exports or Undo history. Turn Section view off to restore the full 3D view.
+Select loop follows overlapping brushes and Join corner joints, including rooms and T-junctions. Edge-only or corner-only contact does not connect brushes, and a floor does not join all walls into one loop.
 
 ## The inspector
 The inspector on the right has four tabs. Drag its left edge to change its width.
@@ -64,6 +62,8 @@ The inspector on the right has four tabs. Drag its left edge to change its width
 
 `Ctrl+5` hides or shows the inspector and `Ctrl+Alt+T` hides or shows the tool strip, which gives the views more room.
 
+**Map** → **Issues**: **Hide** / **Show hidden issues** / **Fix**; `Ctrl+Z`.
+
 ## The status bar and the output pane
 The status bar along the bottom shows the editor's latest message. Errors are drawn in red. Click the bar, or press `Ctrl+4`, to open the output pane with the full history of messages. Most commands report what they did here, for example how many brushes were clipped.
 
@@ -71,6 +71,7 @@ The status bar along the bottom shows the editor's latest message. Errors are dr
 Dialogs such as Preferences, Export and Render image open as windows of their own. Preferences → View → Colour scheme chooses Follow the desktop, Light or Dark. **Panel opacity (%)** on the Overview page makes the panels see-through over the views. The window draws its own buttons in the style of your system: native on macOS, Windows 11 style on Windows and GNOME style on Linux.
 
 # Navigation and keyboard
+
 ## Moving in the 3D view
 Hold the right mouse button and drag to look around. Drag with the middle button to pan. The wheel moves forward and back. `W`, `A`, `S` and `D` fly forward, left, back and right, `Q` rises and `X` descends; hold `Shift` for larger steps. With **Alt + middle-drag moves the camera** switched on in Preferences → Mouse, Alt with the middle button moves along the view direction. Speeds, inversions and the field of view are in Preferences → Mouse.
 
@@ -82,8 +83,12 @@ Drag with the middle button to pan and use the wheel to zoom around the pointer.
 ## Grid and snapping
 `+` and `-` change the grid size, and the number keys `1` to `9` choose a size directly, from 1 to 256 units. `0` or `#` shows or hides the grid, and `Alt+0` turns snapping on or off. `S` snaps the selected brushes' vertices to the current grid, `Ctrl+Shift+V` snaps them to whole units and `Ctrl+Alt+Shift+V` to the grid.
 
+Show grid controls both 2D grids and the grid on 3D surfaces. It follows the current grid size; fine lines fade at a distance. Grid opacity on faces adjusts its visibility. It works with MatCap and stays out of image renders.
+
+**Preferences** → **View** → **Grid** → **Grid opacity on faces**
+
 ## Common shortcuts
-- `F3` or `Ctrl+Shift+P`: search every menu command by name and run it with `Enter`. `F10` opens the menus, and the arrow keys move through them.
+- `F3` / `Ctrl+Shift+P`: Search tools and menu commands by a partial name; choose a result and confirm. The menu search also works without knowing a tool's shortcut. `Enter`: **Run**. `F10`: **File**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: save the map. `Ctrl+Shift+S`: save as.
 - `Ctrl+Z`: undo. `Ctrl+Shift+Z` or `Ctrl+Y`: redo.
 - `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: copy, cut and paste. Paste puts the objects at the pointer; `Ctrl+Alt+V` keeps their original coordinates. With faces selected, copy takes their material and UV settings.
@@ -110,6 +115,9 @@ Drag with the middle button to pan and use the wheel to zoom around the pointer.
 
 ## The Blender keymap
 Preferences → Keyboard → Keymap offers Heron Brush (the default, used throughout this manual) and Blender. With Blender: `G` selects and moves, `R` rotates, `S` scales, `E` sweeps, `1`, `2` and `3` choose the vertex, edge and face tools, `K` clips, `B` selects, `A` selects everything and `Alt+A` drops the selection, `X` deletes, `Shift+D` duplicates, `H` hides and `Alt+H` shows everything, and `Ctrl+Shift+Z` redoes. Everything else is the same in both.
+
+## Touch controls and experimental iPad version
+The native iPad version is an experimental simulator build, not a supported device release. Tap selects, a long press opens the context menu, one finger orbits, two fingers pan and pinch zooms. The editing shelf offers modifier switches and an on-screen keyboard. Desktop process launching is unavailable.
 
 # Brushes and modelling tools
 Brushes are convex solids defined by planes. Build complex objects from several simple brushes rather than trying to make one brush concave. Keep the brush count low where a simple shape is enough.
@@ -149,6 +157,13 @@ In the 3D view, `Shift`-drag a face of a selected brush to extrude it, together 
 
 If the window manager uses `Alt` to move windows (Cinnamon, Xfce and MATE do by default, so the editor never sees the click), press `Ctrl+C` on the source face, select the target faces and press `Ctrl+V`. Copy/paste also accepts Face-tool handles. The transfer carries the source face's paint as well: a flat colour, or a gradient whose placed ends are fitted to the target face. When the source has no paint, the target's paint is removed so its material shows.
 
+## Selecting similar faces
+`Shift` + LMB: **Face**; `Ctrl+Shift` + LMB: **Selection**.
+
+**Edit** → **Select similar faces**
+
+**Same material** / **Same plane** / **Linked by material** / **Linked by angle (30°)**.
+
 ## Shaping tools
 - **Select** (`Esc`): select and move.
 - **Vertex** (`V`), **Edge** (`E`), **Face** (`F`): drag corners, edges or faces. `Shift`-drag from the middle of an edge or face adds a corner there. With `Ctrl` a dragged corner lands on the grid itself rather than moving in grid steps. `Delete` removes the picked corners.
@@ -169,6 +184,8 @@ Open **Shape settings** from the toolbar to configure any drawn shape. Selecting
 - `Ctrl+K`: subtract the selected brushes from the brushes they touch.
 - `Ctrl+Shift+K`: hollow the selection, with walls one grid step thick.
 - `Ctrl+L`: intersect the selection.
+
+Join corner also accepts whole selections: overlapping room walls, T-junctions and crossings. Walls may have different heights; angled walls can be mitred. Rounded corners require supported L geometry. Hidden contacts use `skip`; texture continuation around a closed loop keeps one seam. Invalid or overlapping results are refused before editing.
 
 ## Sweep, fillet, patch and bevel
 **Sweep** builds geometry along a path from selected faces. Select faces with `Shift`-click using Select, then set **Travel**, **Turn** (axis and angle), **Scale**, **Steps** and **Path** (Integer or Free alignment; Arc, Straight or S-bend) in the Face tab's Sweep section, and press **Sweep**. The line under the controls says how many brushes it will make. Source materials,
@@ -225,6 +242,8 @@ Geometry → Insert 3D text (also the last entry of the Brush tool's shape list)
 
 If an operation cannot produce valid geometry, adjust its dimensions, or undo and simplify the shape.
 
+The editable text preview appears in the 3D and 2D views. Change Text, Height, Depth and Position before Insert; Close or Esc cancels it. With snapping enabled, the overall bounding box fits the grid, without rounding every glyph vertex. Internal contact faces use `skip`. Letters, digits and supported punctuation produce one grouped object and one Undo step.
+
 ## Arrays
 Geometry → Array copies the selection and shows the copies in the map while you change the values. Counts include the original, and an array makes at most 1024 copies.
 
@@ -263,6 +282,7 @@ For terrain like a voxel game's, split into **Square** columns and choose **Bloc
 **Freeform** needs no columns: it works on any brushes. Add moves the surface the way **Direction** says, adding ground, and Remove moves it back, taking ground away, both as wide as the ring; held on one spot they grow a column or dig a tunnel. A held dab works the spot the pointer first found and lands on the ground along the direction from there, so with **Up** a column grows straight up even seen at a slant. **Normal** pushes out of the face under the pointer, so a column's side grows a branch that hangs over the ground, and **Camera** pushes towards the view. Smooth evens the surface out and Flatten levels it to where the stroke began. Each dab rebuilds the brushes it reaches on the grid and leaves everything else as it was, sharp edges included. The ring reaches at least two grid steps, as the grid cannot shape anything narrower. The result is ordinary brushes, so every other tool works on it, and **Join brushes** makes them fewer afterwards. A finer grid gives a smoother surface and more brushes.
 
 # Materials and UVs
+
 ## Loading and applying materials
 Open the Face tab's **Materials** section. **Load folder** adds a folder of images and **Load .wad** adds a texture package; both appear under **Collections**, where the cross removes one. Type in **Filter materials** to narrow the list. Click a material to make it current and apply it immediately to the selected faces or brushes. Without a selection it only changes the current material. **Apply to selection** reapplies it. Assigning a texture removes solid or gradient paint on those faces while preserving their UV mapping. **Select** offers Select brushes with it and Select faces with it. **Replace** swaps one material for another across the map or only in the selection.
 
@@ -286,6 +306,21 @@ The Face tab's **UV** section shows the selected face's material and outline. Mo
 - Each drag is one undo step, and `Esc` cancels a drag in progress.
 
 Below the canvas are **Offset**, **Scale**, **Angle** and, when the game uses them, **Content flags**, **Surface flags** and **Surface value**. The buttons are **Reset**, **Reset to world**, **Fit**, **Flip H**, **Flip V** and the two 90° turns. **Align** turns the material along one of the face's edges (press again for the next edge, `Shift` for the previous one). The four justify buttons push the material against an edge. **Fit U** and **Fit V** scale so that a whole number of copies covers the face; press again for the next count, and hold `Ctrl` to keep a trim sheet's subdivision.
+
+## UV workflow
+Keep the pointer over the UV canvas, outside text fields. Move the pointer or type a number; a trailing slash takes the reciprocal, so `2/` gives 0.5. Each confirmed transform is one Undo step.
+
+- `G`: **Translate**; `R`: **Rotate**; `S`: **Scale**.
+- `X` / `Y`: U / V; `Shift`: ×0.1; `Ctrl` / `Cmd`: **Snapping** **Off**.
+- `Enter` / LMB: **Apply**; `Esc` / RMB: **Cancel**.
+- `2/`: 0.5.
+
+Snapping uses the chosen grid, face vertices or pixels. Choose a pivot for rotation and scaling. Texel density is pixels per map unit; Apply sets it on the selected faces, and Match active gives them the active face's density. The separate UV window includes the material browser.
+
+- **Snapping**: **Grid** / **Vertex** / **Pixel**; **Angle**.
+- **Pivot**: **Center** / **Origin** / **Cursor** / **Individual**.
+- **Texel density**: px/unit; **Apply** / **Match active**.
+- **Edge horizontal**: Click an edge in the UV view, then align it horizontally. **Edge vertical**: Click an edge in the UV view, then align it vertically.
 
 ## UV keys
 With faces selected, the arrow keys move the material, `[` and `]` turn it by 15°, `,` and `.` halve or double its scale, `Ctrl+F` and `Ctrl+Alt+F` flip it, `Shift+R` resets it, `Alt+Shift+R` resets it to world axes and `Ctrl+Shift+F` fits it to each face.
@@ -339,15 +374,27 @@ With the Select, Face or Paint tool, painted faces that are selected show their 
 Faces painted alike change together, and each drag or picker session is one undo step. Placed ends set the gradient's direction in place of its angle. **Fit to face** in the Colour section, shown for such a gradient, returns it to the whole face, and so does changing **Gradient angle**.
 
 ## Surface material
-**Surface material** sets **Roughness** (0 is glossy, 100 is matte), **Metallic** (0 for wood, stone or plastic, 100 for metal) and **Emission** (0 to 8; the surface glows in its own colour, including gradients, but does not light nearby objects). Changes apply live to the selected faces or brushes. **Use default surface** removes the override. All changes can be undone.
+Roughness controls gloss, Metallic distinguishes metal from nonmetal, and Emission makes the face glow. Clear coat adds a lacquer reflection, anisotropy follows the UV direction, and sheen adds a soft cloth-like highlight. Baked diffuse probes transfer emission to nearby surfaces. Export support varies by target.
 
-Surface effects show in the lit 3D view and in camera renders. Flat and wireframe display leave out the highlights on purpose. Bloom can add a glow around emissive surfaces. Godot and glTF/GLB receive the material values, and the Unity importer turns roughness into smoothness. See `docs/surface-materials.md` for the limits of each target.
+**Roughness**; **Metallic**; **Emission**; **Clear coat**; **Coat roughness**; **Anisotropy**; **Anisotropy angle**; **Sheen color**; **Sheen roughness**.
+
+**Roughness**: 0–100; **Metallic**: 0–100; **Emission**: 0–8. **Use default surface**.
 
 # Assets, layers and groups
+
 ## The asset library
 Open the **Assets** tab. Add a folder of `.map` models with **Add folder**; the built-in library is always there. Type in **Filter assets** to search. Click a model to select it, then double-click it, press `Enter` or click **Insert** to add it where the pointer last was. You can also drag a model into a view. Asset brushes are inserted as one group so the model moves as a whole.
 
 **Save selection as asset** writes the selected brushes to the library as a `.map`. Library assets are ordinary editable brushes, not imported meshes.
+
+## Importing OBJ and GLB
+Desktop only: import a static OBJ or GLB, or drop it into a view. Saved maps copy model assets into the folder below; Save as carries them into the new folder. Move this folder with the map. Skinned or animated models and direct .gltf import are unsupported; imported models have no collision by default.
+
+**Geometry** → **Import model**
+
+- `.heron-brush/models/`; OBJ: MTL + PNG/JPG; GLB: glTF 2.
+- `origin`: X/Y/Z; `angles`: pitch/yaw/roll; `modelscale`: 1 / X Y Z.
+- OBJ: `modelscale=1`; GLB: `modelscale=32`, Y-up → Z-up.
 
 ## Layers
 The Map tab's **Layers** list organises large areas. Type a name and click **Add** to make a layer, or press `Enter` to rename the current one. Each layer can be hidden, locked or left out of exports. **Move here** moves the selection into the current layer. The context menu in the views also offers Move to layer, Make active layer, Hide layers and Isolate layers.
@@ -364,13 +411,17 @@ Common entity definitions are built in and always available: lights, player star
 ## Placing entities
 In the Entity tab's **Entities** browser, type in **Filter classes** and choose a class. For a point class such as a light, click **Place** or double-click the class; `Insert` places one at the selection centre. For a brush class such as a door or trigger, select the brushes and click **Make**. Classes can also be dragged into a view.
 
+With brushes selected, the browser offers brush classes such as `trigger_once`. Clear the selection to find point classes such as `info_player_start`. Selecting a brush entity's brush shows its owner's properties; selecting several brushes of one entity edits it once.
+
 ## Properties
 The property list edits the selected entity. Entities of the same class are edited together. **Add property** adds a key the definition may not know; **Defaults** can put existing properties back to their defaults or add the missing ones. Properties the class defines but the entity does not have are shown dimmed; typing a value adds them. Use targetname and target to link entities.
 
 ## What an export can do
 Godot's directives create native nodes, collision bodies and trigger areas. Unity and Unreal support native common lights, and Unreal also creates PlayerStart actors. Other data is kept as far as the target's importer allows.
 
-A door entity alone does not add game behaviour. Movement, trigger responses, player controllers and project scripts still need work in the engine. Defold exports entity properties and collision objects; Flax places models and generic entities. Check the result in your engine before building gameplay on it.
+A door entity alone does not add game behaviour.
+
+Defold / Flax: Project bindings can attach prefabs and scripts, supply typed properties and configure physics.
 
 # Animation
 Heron Brush can preview simple motion and edit keyframe animations of brush entities, then export them to several engines.
@@ -484,8 +535,24 @@ Keep the Unity live window open. Updates pause in Play Mode and Prefab Mode. Onl
 
 The link writes to a separate generated folder and leaves the final export and game.project alone. **Hot reload running game** also updates a game started from Defold; adding objects or changing collision may require restarting the level. Connection failures are retried automatically.
 
+The addon is optional; the basic live link still works without it. With the addon, install the controller in your main collection at the origin with unit scale, and keep persistent gameplay outside the generated map. Do not include the preview collection as well. Re-export reads the saved map; live link includes unsaved edits. Stop the link before re-exporting. After updating Heron Brush, reinstall the addon and rebuild the game.
+
+1. **Export** → **Defold** → **Install Defold addon**.
+2. Defold: Project → Reload Editor Scripts → Heron Brush: Settings.
+3. `/heron_brush/controller.go` → `main.collection`; `position=0 0 0`; `scale=1 1 1`.
+4. Project → Heron Brush: Re-export Map; Bootstrap → Render: `heron_brush_live/preview.render`.
+5. **Start live link** → **Hot reload running game**.
+
+`heron_brush.json`: `defold_go`; `defold_component_<id>`; `defold_property_<component>__<property>`; `defold_body_type`; `defold_mass`; `defold_group`; `defold_mask`.
+
+Project → Heron Brush: Validate Bindings / Reload Level / Edit Export and Bindings.
+
 ## Flax
 Export into the project's Content folder and click **Install Flax addon**. Let Flax compile it, start the link, then choose Tools → Heron Brush: attach live map in the open Flax scene. The generated root keeps its placement and other objects are untouched. Save the scene yourself. Updates pause in Play Mode. Tools → Heron Brush: stop live map pauses reception.
+
+Project bindings can attach prefabs and scripts, supply typed properties and configure physics. Keep custom actors outside the generated root. Rebuild replaces the owned level after a successful import and preserves its placement; Build creates another copy. Save the engine scene yourself.
+
+`flax_prefab`; `flax_script_<id>`; `flax_property_<Script>__<field>`; `flax_body_type`; `flax_mass`.
 
 # Collaborative live sessions
 Collaboration → Live session opens a window for hosting or joining another Heron Brush user. This shares map editing between people; it is separate from an engine live link.
@@ -498,10 +565,18 @@ The standard build works on the local network, and **Local network port** sets t
 Closing the window keeps the session running; the title bar indicator shows its state. **Stop session** or **Leave session** ends it. When two people edit the same object, the host's order decides the final version, and undo is a shared edit too. Work on separate areas where you can, and save checkpoints.
 
 # 3D display and a second monitor
+
 ## Display modes
 The Map tab's **View** section switches what the views draw: Brushes, Point entities, Entity models, Entity classnames, Group outlines, Patches, Materials, Show omitted faces, Preview animations, Wireframe, Edges and Brush entity outlines. Wireframe draws triangle edges, including diagonals and edges behind surfaces, without materials. It is a temporary debugging view and does not affect exports or renders.
 
 Lighting, shadows, ambient occlusion, reflections, bloom and smoothing for the 3D view are in Preferences → Renderer. These are preview settings; final images use the render camera's own settings.
+
+## Cavity, MatCap and section views
+These controls affect the working 3D view, not saved geometry, exports or camera renders. Cavity brightens outward edges and darkens inward corners; Radius is in screen pixels, and Ridges and Valleys set the strengths separately. MatCap follows the camera rather than scene lights. Section view clips display and picking only; 2D views remain complete.
+
+- **Preferences** → **Renderer** → **Cavity**: **Emphasize edges and corners**; **Radius** / **Ridges** / **Valleys**.
+- **View** → **MatCap**: **Off** / **Clay** / **Chrome** / **Normals**.
+- **View** → **Section view**; **Map** → **Section view**: X/Y/Z; **Position**; **Flip section**; **Center section on selection**.
 
 ## A separate 3D window
 View → 3D view in separate window moves the 3D view into a window of its own, which you can put on another monitor. It shares the camera, the document and the tools, and the flat views take the space in the main window. Its menu offers Materials, Solid view and Wireframe; a View submenu with Show omitted faces, Preview animations, Edges, Group outlines, Point entities, Entity models and Brush entity outlines; Focus on selection; Front, Side and Top, which turn the camera around the selection (or a point ahead of the camera); Place camera from 3D view; Full screen (`F11`); Render image; and Return to main window. Closing the window docks the view again.
@@ -509,7 +584,20 @@ View → 3D view in separate window moves the 3D view into a window of its own, 
 ## Procedural sky
 The procedural sky is on by default in the 3D view and can be switched off in Preferences → Renderer → Light. Render cameras have their own **Procedural sky** switch, saved with the map. Sky, horizon and ground colours come from the environment settings, and the sun follows the scene lighting. The sky has no geometry and is not exported.
 
-# Render cameras and PNG images
+## HDR environment and local probes
+The environment is shared by the working view and rendered images. Rotation and intensity affect lighting; displaying the image as the background is a separate choice. Save the map to keep the environment settings and keep its HDR/EXR file available.
+
+**Render image** → **Lighting** → **HDR environment** → **Choose HDR / EXR**
+
+**Rotation**; **Environment intensity**; **Show environment as background**.
+
+Place a probe inside a room, fit its volume to the room, then bake. Local reflections and diffuse bounce light use the probe's volume; keep it away from adjoining rooms. Wait for the bake before rendering. Probes and their settings are saved with the map.
+
+**Render image** → **Lighting** → **Local light probes**
+
+**Add probe at 3D camera** → **Fit probe to selection** → **Bake scene lighting**. **Show probe volumes**; **Local reflections**.
+
+# Render cameras, images and animation
 File → Render image opens the render window: the camera and its settings on the left and a live preview on the right that redraws as you change them. Cameras are saved in the `.map` in an editor-only Render cameras layer that is left out of engine exports.
 
 ## Placing the camera
@@ -523,8 +611,20 @@ Frame the shot in the 3D view and press `Ctrl+Alt+0` (or `Ctrl+Alt+Num0`), or cl
 
 **Save camera and settings** stores the form in the map; save the map to keep it on disk.
 
+Sampling quality offers presets or a custom sample count. Color management adjusts white balance, tint, contrast, saturation and tone mapping. Lens effects add vignette, grain and chromatic aberration. Save camera settings and the map to retain these choices.
+
+**Sampling quality**: **Custom** / **Draft** / **Balanced** / **High** / **Very high** / **Maximum**.
+
+**Color management**: **White balance (K)**; **Tint**; **Contrast**; **Saturation**; **Tone mapping**.
+
+**Lens Effects**: **Vignette**; **Vignette softness**; **Film grain**; **Grain size**; **Chromatic aberration**.
+
 ## Rendering
-**Render PNG** asks where to save and starts a progressive render, which fills in sample by sample in the preview. More samples look better but take longer. **Cancel render** stops without writing a file. The renderer uses the editor's raster pipeline, not path tracing. The PNG has an opaque background, and animations are not rendered. Very large images can briefly pause the editor.
+PNG renders a still image. GIF plays animations that start automatically, from time zero; triggered objects remain still. Set duration and frame rate in Animation. Each frame is a full render, and GIF uses 256 colours. EXR is available with the wgpu renderer and keeps linear HDR values for later image processing.
+
+**Render PNG** / **Render GIF** / **Render EXR**; **Cancel render**.
+
+**Animation**: **Length (seconds)** / **Frames per second** / **Length from animation**.
 
 # Preferences
 File → Preferences (`Ctrl+,`) opens the settings. Changes apply immediately and are saved. The sidebar lists Overview, Games, View, Colours, Mouse, Keyboard and Renderer. The search field at the top finds a setting by name or description on any page. Each changed setting has its own button to restore its default, and **Restore defaults** resets the current page.
@@ -538,10 +638,23 @@ File → Preferences (`Ctrl+,`) opens the settings. Changes apply immediately an
 - **Keyboard**: the keymap, Heron Brush or Blender.
 - **Renderer**: realistic shading, selection outline, light, shadows, ambient occlusion, reflections, bloom and surfaces.
 
+**Preferences** → **Keyboard** → **Custom shortcuts**
+
+Click a command's key and press a replacement. Clear disables it, Reset restores the preset, and conflicts are shown until resolved. Changes apply immediately.
+
+**Help** → **Application updates**
+
+Check for published releases manually, or enable startup checks. Download and installation require a button press. Save your work and restart after installation. The available installation method depends on the platform and package.
+
+**File** → **Build and run**
+
+Desktop build profiles run ordered export, copy and executable steps. Relative paths use the profile working directory; each argument has its own line, without shell quotes. A failed step stops the profile. Closing the dialog leaves the job running. `.heron-brush/build.json`.
+
 ## Language
 **Language** offers Follow the desktop and every translated language. The interface changes at once. The manual opens in the interface language when a translation of it exists, and in English otherwise.
 
 # Plugins and MCP
+
 ## Plugins
 Plugins extend the editor with Rhai scripts. File → Plugins opens the Plugins window. **Install a plugin** installs a `.rhai` file and **Install a plugin folder** installs a folder containing `main.rhai`; optional `plugin.toml` metadata describes the plugin and its settings. Plugins are grouped under **Active plugins** and **Inactive plugins**, and **Enable plugin** switches one on or off; this survives a restart. **Reload plugins** reads the scripts from disk again and resets their panel values.
 
@@ -549,6 +662,10 @@ Active plugins also appear in the Map tab's **Plugins** section with their setti
 
 ## MCP
 Collaboration → Serve for an agent (MCP) lets an AI agent or another tool drive the open editor over the Model Context Protocol. The window shows the local address with **Copy**, and **Stop server** ends it; while it runs, the title bar shows **MCP active**. The `--mcp` command line option runs the same interface without a window. Clients can discover tools for geometry, assets, properties, animation, export and sessions. MCP and editor plugins are different interfaces.
+
+Copy the entire connection string, including the access token after `#`, into the agent's connection settings. It grants editing access to this editor session; keep it private. The desktop server listens on this computer only. Standard-input/output mode is separate and does not use this connection string.
+
+`127.0.0.1:port#token`; `--mcp`: stdin/stdout.
 
 # Command line
 The program is `heron-brush`. Without options it opens the welcome screen.
@@ -564,7 +681,10 @@ The program is `heron-brush`. Without options it opens the welcome screen.
 - `--render-preview <in.map> <out.png> [size]`: write a PNG thumbnail of a map, 512 pixels by default.
 - `--run-script <script.rhai> <in.map> [out.map] [key=value ...]`: run a plugin script over a map with everything selected and write the result (by default back to the input). `key=value` answers the plugin's settings.
 
+- `--defold-project <project> install|open|export|validate|reload`: Defold.
+
 # Troubleshooting
+
 ## When something looks wrong
 - Missing material: check the material folder or package and the export's project paths.
 - Wrong model size: compare against the 64-unit player marker and the export scale.
@@ -585,8 +705,3 @@ Include the editor version (Help → About), your operating system, a small map 
 
 ## Using this manual
 Choose a chapter in the contents on the left. `Ctrl+F` shows the contents and moves to the search field; `Esc` clears the search, or closes the manual when the search is empty. **Contents** hides or shows the chapter list and **Text size** changes the font size; both are remembered. The language list at the top switches between the available translations.
-
-
-Desktop File → Build and run stores ordered export/copy/run profiles beside project export settings. Preferences → Keyboard → Custom shortcuts lists 30 common commands with a filter: click a command's key and press the new one, **Clear** disables it, **Reset** restores the preset key and **Restore defaults** restores them all. A change applies at once; a conflict is marked and named until it is resolved. Issue rows offer Hide and deterministic UV/property fixes with Undo. Help → Application updates checks the planned MojzisekJan/HeronBrush repository; startup checks are off by default. See [Build, launch, shortcuts and updates](../build-and-updates.md) for arguments, variables, limits and release packaging.
-
-Desktop Geometry → Import model, or dropping an OBJ/GLB, inserts a static model entity. Saved maps receive copied assets beside the map, and Save as carries them into the new folder. Edit origin, angles and modelscale in the entity inspector. See [Static model import](../model-import.md) for formats, export behavior and current limitations.
