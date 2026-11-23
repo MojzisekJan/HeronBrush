@@ -233,7 +233,11 @@ impl WireNode {
 }
 
 fn validate_patch(patch: &Patch, bounds: &Bbox3d) -> Result<(), WireError> {
-    if patch.rows < 3 || patch.columns < 3 || patch.rows % 2 == 0 || patch.columns % 2 == 0 {
+    if patch.rows < 3
+        || patch.columns < 3
+        || patch.rows.is_multiple_of(2)
+        || patch.columns.is_multiple_of(2)
+    {
         return Err(WireError::Patch(
             "grid dimensions must be odd and at least 3".into(),
         ));

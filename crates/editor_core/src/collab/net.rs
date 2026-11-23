@@ -356,6 +356,11 @@ impl Link {
             .max_message_size(Some(MAX_EDIT_FRAME))
             .max_frame_size(Some(MAX_EDIT_FRAME));
         let origins = std::env::var("HERON_COLLAB_ALLOWED_ORIGINS").unwrap_or_default();
+        // Tungstenite fixes this callback's error type to an HTTP response.
+        #[expect(
+            clippy::result_large_err,
+            reason = "tungstenite Callback requires ErrorResponse by value"
+        )]
         let check_origin =
             move |request: &tungstenite::handshake::server::Request,
                   response: tungstenite::handshake::server::Response| {
@@ -637,7 +642,9 @@ impl Link {
         match self.inbox.recv_timeout(std::time::Duration::from_secs(3)) {
             Ok(line) => {
                 self.guard.incoming.pop(line.len());
-                line == serde_json::json!({"Authenticate": token}).to_string()
+                // Compare the serialized wire frame, not a JSON value with a string.
+                let expected = serde_json::json!({"Authenticate": token}).to_string();
+                line == expected
             }
             Err(_) => false,
         }
@@ -1210,5 +1217,22 @@ mod tests {
             recv_within(&guest, Duration::from_secs(5)).as_deref(),
             Some(r#"{"over":"iroh"}"#)
         );
+    }
+    #[test]
+    fn authentication_compares_exact_serialized_frames_with_escaped_tokens() {
+        let token = "a\"b\\c\n";
+        let valid = serde_json::json!({"Authenticate":token}).to_string();
+        for (frame, accepted) in [
+            (valid.clone(), true),
+            (
+                serde_json::json!({"Authenticate":"other"}).to_string(),
+                false,
+            ),
+            (serde_json::to_string(&valid).unwrap(), false),
+        ] {
+            let (host, guest) = linked_pair();
+            guest.send(&frame);
+            assert_eq!(host.authenticate(token), accepted);
+        }
     }
 }

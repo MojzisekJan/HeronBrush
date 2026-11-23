@@ -577,7 +577,9 @@ fn generate_painted_scaled(
                 ] {
                     let pixels: Vec<u8> = image
                         .pixels
-                        .chunks_exact(4)
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
                         .flat_map(|p| {
                             let v = (p[channel] as f32 * factor).round().clamp(0., 255.) as u8;
                             [v, v, v, 255]
@@ -606,7 +608,7 @@ fn generate_painted_scaled(
                 if let Some(pixels) = normal.pixels() {
                     let mut pixels = pixels.to_vec();
                     if normal.flip_y {
-                        for p in pixels.chunks_exact_mut(4) {
+                        for p in pixels.as_chunks_mut::<4>().0 {
                             p[1] = 255 - p[1];
                         }
                     }

@@ -109,8 +109,8 @@ impl Track {
     fn transform_time(&self, p: Vec3d, pivot: Vec3d, time: f64, normal: bool, wrap: bool) -> Vec3d {
         let (offset, r) = self.pose_time(time, wrap);
         let mut v = if normal { p } else { p - pivot };
-        for axis in 0..3 {
-            let (s, c) = r.v[axis].to_radians().sin_cos();
+        for (axis, angle) in r.v.iter().enumerate() {
+            let (s, c) = angle.to_radians().sin_cos();
             v = match axis {
                 0 => Vec3d::new(v.x(), c * v.y() - s * v.z(), s * v.y() + c * v.z()),
                 1 => Vec3d::new(c * v.x() + s * v.z(), v.y(), -s * v.x() + c * v.z()),
