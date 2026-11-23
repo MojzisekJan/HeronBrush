@@ -18,8 +18,8 @@ pub(super) fn material_size_in(
 }
 
 use super::{
-    brush_node, entity_node, mat_ext, node, patch_node, scalar, Axis, Document, Edit, HashSet,
-    Mat4x4d, Node, NodeId, NodeKind, Repeatable, Vec3d,
+    brush_node, entity_node, mat_ext, node, patch_node, scalar, Axis, Document, Edit, HashMap,
+    HashSet, Mat4x4d, Node, NodeId, NodeKind, Repeatable, Vec3d,
 };
 
 impl Document {
@@ -398,7 +398,7 @@ impl Document {
         }
         // Resolve all selected objects' groups in one walk. A lookup per selected
         // brush makes duplicating a large selection quadratic in the map size.
-        let roots: HashSet<NodeId> = if self.selection.len() <= 2 {
+        let mut roots: HashSet<NodeId> = if self.selection.len() <= 2 {
             self.selection
                 .iter()
                 .map(|id| {
@@ -412,6 +412,28 @@ impl Document {
                 .map(|id| outermost.get(id).copied().unwrap_or(*id))
                 .collect()
         };
+        // A duplicate of selected brushes gets a separate entity owner. Restrict
+        // that new owner to the selected children instead of cloning unselected ones.
+        let entity_members: HashMap<NodeId, HashSet<NodeId>> =
+            node::entities_with_ids(&self.tree.world)
+                .into_iter()
+                .filter(|(id, _)| !roots.contains(id))
+                .filter_map(|(id, entity)| {
+                    let members: HashSet<_> = entity
+                        .children
+                        .iter()
+                        .filter(|child| roots.contains(&child.id))
+                        .map(|child| child.id)
+                        .collect();
+                    (!members.is_empty()).then_some((id, members))
+                })
+                .collect();
+        let member_ids: HashSet<_> = entity_members
+            .values()
+            .flat_map(|members| members.iter().copied())
+            .collect();
+        roots.retain(|child| !member_ids.contains(child));
+        roots.extend(entity_members.keys().copied());
         let mut selected = HashSet::new();
 
         fn copy_node(
@@ -419,6 +441,7 @@ impl Document {
             source: &Node,
             delta: Vec3d,
             selected: &mut HashSet<NodeId>,
+            entity_members: &HashMap<NodeId, HashSet<NodeId>>,
         ) -> Option<Node> {
             let id = NodeId::next();
             let kind = match &source.kind {
@@ -453,7 +476,12 @@ impl Document {
                     moved.children = entity
                         .children
                         .iter()
-                        .map(|child| copy_node(document, child, delta, selected))
+                        .filter(|child| {
+                            entity_members
+                                .get(&source.id)
+                                .is_none_or(|members| members.contains(&child.id))
+                        })
+                        .map(|child| copy_node(document, child, delta, selected, entity_members))
                         .collect::<Option<_>>()?;
                     selected.insert(id);
                     NodeKind::Entity(moved)
@@ -469,7 +497,9 @@ impl Document {
                         children: group
                             .children
                             .iter()
-                            .map(|child| copy_node(document, child, delta, selected))
+                            .map(|child| {
+                                copy_node(document, child, delta, selected, entity_members)
+                            })
                             .collect::<Option<_>>()?,
                     })
                 }
@@ -484,6 +514,7 @@ impl Document {
             roots: &HashSet<NodeId>,
             delta: Vec3d,
             selected: &mut HashSet<NodeId>,
+            entity_members: &HashMap<NodeId, HashSet<NodeId>>,
         ) -> Option<Option<Node>> {
             let children = match &source.kind {
                 NodeKind::Group(g) => &g.children,
@@ -496,12 +527,12 @@ impl Document {
             let mut updated: Option<Vec<Node>> = None;
             for (index, child) in children.iter().enumerate() {
                 if roots.contains(&child.id) {
-                    let copy = copy_node(document, child, delta, selected)?;
+                    let copy = copy_node(document, child, delta, selected, entity_members)?;
                     let out = updated.get_or_insert_with(|| children[..index].to_vec());
                     out.push(child.clone());
                     out.push(copy);
                 } else if let Some(replacement) =
-                    duplicate_children(document, child, roots, delta, selected)?
+                    duplicate_children(document, child, roots, delta, selected, entity_members)?
                 {
                     updated
                         .get_or_insert_with(|| children[..index].to_vec())
@@ -545,14 +576,20 @@ impl Document {
             let mut additions = Vec::new();
             for source in &source_layer.children {
                 if roots.contains(&source.id) {
-                    let Some(copy) = copy_node(self, source, delta, &mut selected) else {
+                    let Some(copy) = copy_node(self, source, delta, &mut selected, &entity_members)
+                    else {
                         return 0;
                     };
                     additions.push(copy);
                 } else {
-                    let Some(changed) =
-                        duplicate_children(self, source, &roots, delta, &mut selected)
-                    else {
+                    let Some(changed) = duplicate_children(
+                        self,
+                        source,
+                        &roots,
+                        delta,
+                        &mut selected,
+                        &entity_members,
+                    ) else {
                         return 0;
                     };
                     if let Some(after) = changed {

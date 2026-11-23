@@ -1,7 +1,7 @@
 //! Document operations for groups.
 
 use super::{
-    brush_node, deep_renumber, identity_transformation, mat_ext, node, parse_transformation,
+    deep_renumber, identity_transformation, mat_ext, node, parse_transformation,
     preserve_protected_properties, transform_node, translate_paste, Document, Edit, EntityNode,
     Group, HashMap, HashSet, Mat4x4d, Node, NodeId, NodeKind, Vec3d,
 };
@@ -116,123 +116,88 @@ impl Document {
     /// them. The brushes stay selected, since what was just made is what is being worked
     /// on. Returns the entity's id.
     ///
-    /// A brush already in an entity is re-classed rather than moved: choosing another
-    /// class for a door is changing that door's class, not making a second one.
+    /// When all selected brushes share an entity, its properties are retained. A partial
+    /// selection creates a separate owner while unselected siblings keep their class.
     pub fn create_brush_entity(&mut self, classname: &str) -> Option<NodeId> {
-        if self.selection.is_empty() {
-            return None;
-        }
-
-        // Every entity all of whose brushes are selected is re-classed where it stands.
-        let existing: Vec<NodeId> = node::entities_with_ids(&self.tree.world)
-            .into_iter()
-            .filter(|(_, entity)| entity.is_brush_entity())
-            .map(|(id, _)| id)
-            .filter(|id| {
-                // `contents_of` names the entity as well as what is in it, and it is the
-                // brushes that are selected.
-                let brushes: Vec<NodeId> = node::contents_of(&self.tree.world, *id)
-                    .into_iter()
-                    .filter(|member| self.brush(*member).is_some())
-                    .collect();
-                !brushes.is_empty() && brushes.iter().all(|brush| self.selection.contains(brush))
-            })
-            .collect();
-        if !existing.is_empty() {
-            for id in &existing {
-                self.set_entity_property(
-                    *id,
-                    map_model::entity_properties::keys::CLASSNAME,
-                    classname,
-                );
+        let mut selected = self.selection.clone();
+        for (id, entity) in node::entities_with_ids(&self.tree.world) {
+            if selected.contains(&id) {
+                selected.extend(entity.children.iter().map(|n| n.id));
             }
-            return existing.first().copied();
         }
-
-        // Keep a selected brush group in place. Removing individual members and
-        // re-adding them at layer level would dissolve the group, including on Undo.
-        let group = node::groups_with_ids(&self.tree.world)
-            .into_iter()
-            .find(|(_, group)| {
-                !group.children.is_empty()
-                    && group
-                        .children
-                        .iter()
-                        .all(|n| matches!(n.kind, NodeKind::Brush(_)))
-                    && group.children.len() == self.selection.len()
-                    && group
-                        .children
-                        .iter()
-                        .all(|n| self.selection.contains(&n.id))
+        fn collect(nodes: &[Node], selected: &HashSet<NodeId>, out: &mut Vec<Node>) {
+            for node in nodes {
+                match &node.kind {
+                    NodeKind::Brush(_) | NodeKind::Patch(_) if selected.contains(&node.id) => {
+                        out.push(node.clone())
+                    }
+                    NodeKind::Group(group) => collect(&group.children, selected, out),
+                    NodeKind::Entity(entity) => collect(&entity.children, selected, out),
+                    NodeKind::Layer(layer) => collect(&layer.children, selected, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut taken = Vec::new();
+        for layer in &self.tree.world.layers {
+            collect(&layer.children, &selected, &mut taken);
+        }
+        let first = taken.first()?.id;
+        let (layer, scope) = self.object_scope(first)?;
+        let parent = self.open_group.or_else(|| {
+            scope.filter(|parent| {
+                let members = super::ids_under(std::slice::from_ref(
+                    node::find_node(&self.tree.world, *parent).expect("scope exists"),
+                ));
+                taken.iter().all(|node| members.contains(&node.id))
             })
-            .map(|(id, _)| id);
-        if let Some(group_id) = group {
-            let defaults = self.new_entity_defaults(classname);
-            let before = node::find_node(&self.tree.world, group_id)?.clone();
-            let mut after = before.clone();
-            let NodeKind::Group(group) = &mut after.kind else {
-                unreachable!()
-            };
-            let entity = Node::new(NodeKind::Entity(EntityNode {
-                properties: std::iter::once((
-                    map_model::entity_properties::keys::CLASSNAME.into(),
-                    classname.into(),
-                ))
-                .chain(defaults)
-                .collect(),
-                children: std::mem::take(&mut group.children),
-            }));
-            let id = entity.id;
-            group.children.push(entity);
-            self.apply_and_record(Edit::Changed {
-                before: vec![before],
-                after: vec![after],
-            });
-            return Some(id);
-        }
-
-        let loose: Vec<NodeId> = self
-            .selection
-            .iter()
-            .copied()
-            .filter(|id| self.brush(*id).is_some())
+        });
+        let owners: HashMap<_, _> = node::entities_with_ids(&self.tree.world)
+            .into_iter()
+            .flat_map(|(id, entity)| {
+                entity
+                    .children
+                    .iter()
+                    .map(move |child| (child.id, (id, entity)))
+            })
             .collect();
-        if loose.is_empty() {
-            return None;
-        }
-
-        // The brushes come out of the layer and go back in inside an entity, which is two
-        // halves of one edit: undo takes the entity away and puts the brushes back.
-        let taken: Vec<Node> = loose
-            .iter()
-            .filter_map(|id| self.brush(*id).map(|brush| brush_node(*id, brush.clone())))
-            .collect();
-        if taken.is_empty() {
-            return None;
-        }
-
-        let entity = Node::new(NodeKind::Entity(EntityNode {
-            properties: std::iter::once((
-                map_model::entity_properties::keys::CLASSNAME.to_string(),
-                classname.to_string(),
-            ))
-            .chain(self.new_entity_defaults(classname))
-            .collect(),
+        let common = owners.get(&first).filter(|(owner, _)| {
+            taken.iter().all(|node| {
+                owners
+                    .get(&node.id)
+                    .is_some_and(|(other, _)| other == owner)
+            })
+        });
+        let mut entity = EntityNode {
+            properties: common
+                .map(|(_, entity)| entity.properties.clone())
+                .unwrap_or_default(),
             children: taken.clone(),
-        }));
+        };
+        entity.set_property(map_model::entity_properties::keys::CLASSNAME, classname);
+        for (key, value) in self.new_entity_defaults(classname) {
+            entity.set_property(&key, value);
+        }
+        let entity = Node::new(NodeKind::Entity(entity));
         let id = entity.id;
-        let layer = self.current_layer();
-        self.apply_and_record(Edit::Batch(vec![
-            Edit::Removed {
-                layer,
-                nodes: taken,
-            },
-            Edit::Added {
-                layer,
-                nodes: vec![entity],
-            },
-        ]));
-        self.selection = loose.into_iter().collect();
+        let selected: HashSet<_> = taken.iter().map(|node| node.id).collect();
+        let replacements = selected.iter().map(|id| (*id, Vec::new())).collect();
+        let edit = if let Some(parent) = parent {
+            self.object_replacement_edit(&replacements, Some((parent, vec![entity])))?
+        } else {
+            Edit::Batch(vec![
+                self.object_replacement_edit(&replacements, None)?,
+                Edit::Added {
+                    layer,
+                    nodes: vec![entity],
+                },
+            ])
+        };
+        if !self.apply_object_edit(edit) {
+            return None;
+        }
+        self.selection = selected;
+        self.face_selection.clear();
         self.mark_changed();
         Some(id)
     }
@@ -1432,7 +1397,19 @@ impl Document {
                 // An entity's protected properties are its own -- a per-copy `targetname`,
                 // say -- so the rebuilt copy takes those back from the sibling it replaces.
                 // `preserveEntityProperties`.
-                preserve_protected_properties(&mut rebuilt.children, &sibling_group.children);
+                let source_before = previous
+                    .and_then(|nodes| nodes.get(&source_id))
+                    .and_then(|node| match &node.kind {
+                        NodeKind::Group(group) => Some(group),
+                        _ => None,
+                    })
+                    .unwrap_or(source_group);
+                preserve_protected_properties(
+                    &mut rebuilt.children,
+                    &source_group.children,
+                    &source_before.children,
+                    &sibling_group.children,
+                );
 
                 before.push(sibling_node.clone());
                 after.push(Node {

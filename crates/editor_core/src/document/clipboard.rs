@@ -219,7 +219,7 @@ impl Document {
         let count = pasted.len();
         // Selection tracks editable group members, not the container node. Keep
         // these IDs before wrapping an asset so bounds and transforms work at once.
-        self.selection = super::ids_under(&pasted);
+        let selected = super::ids_under(&pasted);
         if let Some(name) = group_name {
             pasted = vec![Node::new(NodeKind::Group(Group {
                 id: self.fresh_id(),
@@ -229,11 +229,25 @@ impl Document {
                 children: pasted,
             }))];
         }
+        let edit = if let Some(parent) = self.open_group {
+            let Some(edit) =
+                self.object_replacement_edit(&Default::default(), Some((parent, pasted)))
+            else {
+                return 0;
+            };
+            edit
+        } else {
+            Edit::Added {
+                layer: self.current_layer(),
+                nodes: pasted,
+            }
+        };
+        if !self.apply_object_edit(edit) {
+            return 0;
+        }
+        self.selection = selected;
         self.face_selection.clear();
-        self.apply_and_record(Edit::Added {
-            layer: self.current_layer(),
-            nodes: pasted,
-        });
+        self.mark_selection_changed();
         count
     }
 

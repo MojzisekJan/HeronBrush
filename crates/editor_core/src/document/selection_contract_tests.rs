@@ -1240,3 +1240,399 @@ fn selection_contract_paste_brush_entity_uses_geometry_bounds_and_selects_childr
         "undoing move and paste restores the original map"
     );
 }
+
+#[test]
+fn selection_contract_duplicate_entity_parts_creates_separate_owner_with_same_properties() {
+    for grouped in [false, true] {
+        for whole in [false, true] {
+            let mut d = scene();
+            let ids: Vec<_> = node::brushes_with_ids(d.tree_world())
+                .iter()
+                .map(|(id, _)| *id)
+                .collect();
+            let owner = entity(&mut d, &ids[..2]);
+            d.set_entity_property(owner, "targetname", "door_a");
+            let parent = grouped.then(|| wrap(&mut d, "Container"));
+            d.open_group = parent;
+            d.selection = ids[..if whole { 2 } else { 1 }].iter().copied().collect();
+            let before = d.to_map_text();
+            assert!(d.duplicate_selection_by(Vec3d::new(32., 0., 0.)) > 0);
+            assert_eq!(node::entities_with_ids(d.tree_world()).len(), 2);
+            let copied = d.selected_entities()[0].0;
+            assert_ne!(copied, owner);
+            assert_eq!(
+                d.selected_entities()[0].1.children.len(),
+                if whole { 2 } else { 1 }
+            );
+            assert_eq!(
+                d.selected_entities()[0].1.property("targetname"),
+                Some("door_a")
+            );
+            let NodeKind::Entity(original) = &node::find_node(d.tree_world(), owner).unwrap().kind
+            else {
+                panic!()
+            };
+            assert_eq!(
+                original.children.len(),
+                2,
+                "duplication leaves the original owner intact"
+            );
+            if let Some(parent) = parent {
+                assert!(node::contents_of(d.tree_world(), parent).contains(&copied));
+            }
+            round_trip(&mut d, &before);
+        }
+    }
+}
+
+#[test]
+fn selection_contract_new_class_on_part_of_entity_preserves_properties_parent_and_remainder() {
+    let mut d = scene();
+    let ids: Vec<_> = node::brushes_with_ids(d.tree_world())
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    let owner = entity(&mut d, &ids[..2]);
+    d.set_entity_property(owner, "targetname", "door_a");
+    let parent = wrap(&mut d, "Container");
+    d.open_group = Some(parent);
+    d.selection = [ids[0]].into_iter().collect();
+    let before = d.to_map_text();
+    let new_owner = d.create_brush_entity("func_wall").unwrap();
+    assert_ne!(new_owner, owner);
+    assert_eq!(
+        d.selected_entities()[0].1.property("targetname"),
+        Some("door_a")
+    );
+    assert_eq!(d.classname_of(owner).as_deref(), Some("func_door"));
+    assert_eq!(d.entity_around(ids[1]).unwrap().id, owner);
+    assert!(node::contents_of(d.tree_world(), parent).contains(&new_owner));
+    round_trip(&mut d, &before);
+}
+
+#[test]
+fn selection_contract_new_class_handles_mixed_entity_and_world_brush_selection_atomically() {
+    let mut d = scene();
+    let ids: Vec<_> = node::brushes_with_ids(d.tree_world())
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    entity(&mut d, &ids[..2]);
+    d.selection = ids.iter().copied().collect();
+    let before = d.to_map_text();
+    let owner = d.create_brush_entity("func_wall").unwrap();
+    assert_eq!(node::entities_with_ids(d.tree_world()).len(), 1);
+    assert_eq!(d.selected_entities()[0].1.children.len(), 3);
+    assert_eq!(d.classname_of(owner).as_deref(), Some("func_wall"));
+    round_trip(&mut d, &before);
+}
+
+#[test]
+fn selection_contract_delete_last_entity_child_removes_empty_owners_and_groups() {
+    for grouped in [false, true] {
+        let mut d = scene();
+        let ids: Vec<_> = node::brushes_with_ids(d.tree_world())
+            .iter()
+            .map(|(id, _)| *id)
+            .collect();
+        let owner = entity(&mut d, &ids[..1]);
+        let parent = if grouped {
+            d.selection = [ids[0]].into_iter().collect();
+            d.group_selection("Door")
+        } else {
+            None
+        };
+        d.open_group = parent;
+        d.selection = [ids[0]].into_iter().collect();
+        let before = d.to_map_text();
+        assert!(d.delete_selection() > 0);
+        assert!(node::find_node(d.tree_world(), owner).is_none());
+        if let Some(parent) = parent {
+            assert!(node::find_node(d.tree_world(), parent).is_none());
+            assert_eq!(d.open_group(), None);
+        }
+        assert_eq!(d.brush_count(), 2);
+        round_trip(&mut d, &before);
+    }
+}
+
+fn overlapping_entity_scene() -> (Document, NodeId, Vec<NodeId>) {
+    let mut d = Document::new(Default::default());
+    for (min, max) in [
+        (Vec3d::zero(), Vec3d::new(64., 64., 64.)),
+        (Vec3d::new(32., 0., 0.), Vec3d::new(96., 64., 64.)),
+        (Vec3d::new(256., 0., 0.), Vec3d::new(320., 64., 64.)),
+    ] {
+        let brush =
+            map_model::shapes::create_cuboid(&d.world_bounds(), &Bbox3d::new(min, max), "brick")
+                .unwrap();
+        d.add_brushes(vec![brush]);
+    }
+    let ids: Vec<_> = node::brushes_with_ids(d.tree_world())
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    let owner = entity(&mut d, &ids);
+    (d, owner, ids)
+}
+
+#[test]
+fn selection_contract_csg_merge_keeps_first_entity_owner_and_unselected_sibling() {
+    let (mut d, owner, ids) = overlapping_entity_scene();
+    let parent = wrap(&mut d, "Container");
+    d.open_group = Some(parent);
+    d.selection = ids[..2].iter().copied().collect();
+    let before = d.to_map_text();
+    assert!(d.merge_selection());
+    let merged = *d.selection_ids().iter().next().unwrap();
+    assert_eq!(d.entity_around(merged).unwrap().id, owner);
+    assert_eq!(d.entity_around(ids[2]).unwrap().id, owner);
+    assert_eq!(d.brush_count(), 2);
+    round_trip(&mut d, &before);
+}
+
+#[test]
+fn selection_contract_csg_intersection_stays_in_group_and_is_one_undo_step() {
+    let (mut d, owner, ids) = overlapping_entity_scene();
+    let parent = wrap(&mut d, "Container");
+    d.open_group = Some(parent);
+    let layer = d.add_layer("Detail");
+    d.tree.world.layers[layer].children = std::mem::take(&mut d.tree.world.layers[0].children);
+    d.selection = ids[..2].iter().copied().collect();
+    let before = d.to_map_text();
+    assert!(d.intersect_selection());
+    let result = *d.selection_ids().iter().next().unwrap();
+    assert!(
+        d.entity_around(result).is_none(),
+        "TrenchBroom puts intersections beside the owner entity"
+    );
+    assert_eq!(node::layer_of(d.tree_world(), result), Some(layer));
+    assert!(node::contents_of(d.tree_world(), parent).contains(&result));
+    assert_eq!(d.entity_around(ids[2]).unwrap().id, owner);
+    round_trip(&mut d, &before);
+}
+
+#[test]
+fn selection_contract_csg_subtraction_keeps_fragments_under_the_target_owner() {
+    let (mut d, owner, ids) = overlapping_entity_scene();
+    let parent = wrap(&mut d, "Container");
+    d.open_group = Some(parent);
+    let layer = d.add_layer("Detail");
+    d.tree.world.layers[layer].children = std::mem::take(&mut d.tree.world.layers[0].children);
+    d.selection = [ids[1]].into_iter().collect();
+    let before = d.to_map_text();
+    assert_eq!(d.subtract_selection(), 1);
+    for &id in d.selection_ids() {
+        assert_eq!(d.entity_around(id).unwrap().id, owner);
+        assert_eq!(node::layer_of(d.tree_world(), id), Some(layer));
+    }
+    assert_eq!(d.entity_around(ids[2]).unwrap().id, owner);
+    round_trip(&mut d, &before);
+}
+
+#[test]
+fn selection_contract_clip_away_entity_children_removes_empty_owner_without_affecting_siblings() {
+    for whole in [false, true] {
+        let mut d = scene();
+        let ids: Vec<_> = node::brushes_with_ids(d.tree_world())
+            .iter()
+            .map(|(id, _)| *id)
+            .collect();
+        let owner = entity(&mut d, &ids[..2]);
+        let parent = wrap(&mut d, "Container");
+        d.open_group = Some(parent);
+        d.selection = ids[..if whole { 2 } else { 1 }].iter().copied().collect();
+        let mut clip = crate::clip_tool::ClipTool::new();
+        for point in [
+            Vec3d::new(1024., 0., 0.),
+            Vec3d::new(1024., 64., 0.),
+            Vec3d::new(1024., 0., 64.),
+        ] {
+            assert!(clip.add_point(point, vec![Vec3d::new(1., 0., 0.)]));
+        }
+        for _ in 0..3 {
+            if clip
+                .clip_brush(&d.world_bounds(), d.brush(ids[0]).unwrap())
+                .is_empty()
+            {
+                break;
+            }
+            clip.toggle_side();
+        }
+        assert!(clip
+            .clip_brush(&d.world_bounds(), d.brush(ids[0]).unwrap())
+            .is_empty());
+        let before = d.to_map_text();
+        assert_eq!(d.clip_selection(&clip), if whole { 2 } else { 1 });
+        assert!(d.brush(ids[2]).is_some());
+        assert_eq!(node::find_node(d.tree_world(), owner).is_none(), whole);
+        assert!(node::find_node(d.tree_world(), parent).is_some());
+        round_trip(&mut d, &before);
+    }
+}
+
+#[test]
+fn selection_contract_disjoint_intersection_removes_operands_in_one_undo_like_trenchbroom() {
+    let (mut d, owner, ids) = overlapping_entity_scene();
+    d.selection = [ids[0], ids[2]].into_iter().collect();
+    let before = d.to_map_text();
+    assert!(d.intersect_selection());
+    assert_eq!(d.brush_count(), 1);
+    assert_eq!(d.entity_around(ids[1]).unwrap().id, owner);
+    assert!(d.selection_ids().is_empty());
+    round_trip(&mut d, &before);
+}
+
+#[test]
+fn selection_contract_paste_entity_part_into_open_group_keeps_owner_properties_and_scope() {
+    let mut d = scene();
+    let ids: Vec<_> = node::brushes_with_ids(d.tree_world())
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    let owner = entity(&mut d, &ids[..2]);
+    d.set_entity_property(owner, "targetname", "door_a");
+    let parent = wrap(&mut d, "Container");
+    d.open_group = Some(parent);
+    d.selection = [ids[0]].into_iter().collect();
+    let clipboard = d.copy_selection().unwrap();
+    let before = d.to_map_text();
+    assert_eq!(
+        d.paste_at(&clipboard, Some(Vec3d::new(512., 256., 128.))),
+        1
+    );
+    let pasted = d.selected_entities()[0].0;
+    assert_ne!(pasted, owner);
+    assert_eq!(d.selected_entities()[0].1.children.len(), 1);
+    assert_eq!(
+        d.selected_entities()[0].1.property("targetname"),
+        Some("door_a")
+    );
+    assert!(node::contents_of(d.tree_world(), parent).contains(&pasted));
+    assert_eq!(d.tree.world.layers[0].children.len(), 1);
+    assert_eq!(d.entity_around(ids[1]).unwrap().id, owner);
+    round_trip(&mut d, &before);
+}
+
+#[test]
+fn selection_contract_mixed_partial_edits_undo_redo_and_history_branch_restore_every_state() {
+    let mut d = scene();
+    let ids: Vec<_> = node::brushes_with_ids(d.tree_world())
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    entity(&mut d, &ids[..2]);
+    let parent = wrap(&mut d, "Container");
+    d.open_group = Some(parent);
+    let layer = d.add_layer("Detail");
+    d.tree.world.layers[layer].children = std::mem::take(&mut d.tree.world.layers[0].children);
+    let mut states = vec![d.to_map_text()];
+    d.selection = [ids[0]].into_iter().collect();
+    d.create_brush_entity("func_wall").unwrap();
+    states.push(d.to_map_text());
+    assert!(d.duplicate_selection_by(Vec3d::new(32., 0., 0.)) > 0);
+    states.push(d.to_map_text());
+    assert!(d.translate_selection(Vec3d::new(0., 32., 0.)));
+    states.push(d.to_map_text());
+    let clipboard = d.copy_selection().unwrap();
+    assert!(d.paste_at(&clipboard, Some(Vec3d::new(512., 256., 128.))) > 0);
+    states.push(d.to_map_text());
+    let pasted = d.selection.clone();
+    assert!(d.delete_selection() > 0);
+    states.push(d.to_map_text());
+    for expected in states[..states.len() - 1].iter().rev() {
+        d.undo().unwrap();
+        assert_eq!(&d.to_map_text(), expected);
+    }
+    for expected in &states[1..] {
+        d.redo().unwrap();
+        assert_eq!(&d.to_map_text(), expected);
+    }
+    d.undo().unwrap();
+    d.selection = pasted;
+    assert!(d.translate_selection(Vec3d::new(0., 0., 32.)));
+    assert!(
+        d.redo().is_none(),
+        "editing an undone state discards the old redo branch"
+    );
+    assert!(d.tree.world.layers[0].children.is_empty());
+    assert!(d
+        .selection
+        .iter()
+        .all(|id| node::layer_of(d.tree_world(), *id) == Some(layer)));
+}
+
+fn named_entity_in_group<'a>(
+    d: &'a Document,
+    group: NodeId,
+    name: &str,
+) -> (NodeId, &'a EntityNode) {
+    let contents = node::contents_of(d.tree_world(), group);
+    node::entities_with_ids(d.tree_world())
+        .into_iter()
+        .find(|(id, entity)| contents.contains(id) && entity.property("targetname") == Some(name))
+        .unwrap()
+}
+
+#[test]
+fn selection_contract_linked_structural_edits_preserve_protection_on_unselected_neighbor() {
+    for operation in 0..3 {
+        let mut d = scene();
+        let ids: Vec<_> = node::brushes_with_ids(d.tree_world())
+            .iter()
+            .map(|(id, _)| *id)
+            .collect();
+        let a = entity(&mut d, &ids[..2]);
+        d.set_entity_property(a, "targetname", "A");
+        d.set_entity_property(a, "speed", "100");
+        let b = entity(&mut d, &ids[2..]);
+        d.set_entity_property(b, "targetname", "B");
+        d.set_entity_property(b, "speed", "100");
+        let source = wrap(&mut d, "Assembly");
+        d.select_all();
+        let copy = d.create_linked_duplicate(128.).unwrap();
+        let copy_b = named_entity_in_group(&d, copy, "B").0;
+        d.set_entity_property_protected_on(&[copy_b], "speed", true);
+        d.set_entity_property(copy_b, "speed", "900");
+        d.open_group = Some(source);
+        let children: Vec<_> = named_entity_in_group(&d, source, "A")
+            .1
+            .children
+            .iter()
+            .map(|n| n.id)
+            .collect();
+        d.selection = if operation == 0 {
+            [children[0]].into_iter().collect()
+        } else {
+            children.into_iter().collect()
+        };
+        let before = d.to_map_text();
+        match operation {
+            0 => {
+                assert!(d.duplicate_selection_by(Vec3d::new(32., 0., 0.)) > 0);
+            }
+            1 => {
+                assert!(d.delete_selection() > 0);
+            }
+            _ => {
+                d.create_brush_entity("func_wall").unwrap();
+            }
+        }
+        let (_, b) = named_entity_in_group(&d, copy, "B");
+        assert_eq!(b.property("speed"), Some("900"));
+        assert_eq!(b.protected_properties(), vec!["speed"]);
+        let contents = node::contents_of(d.tree_world(), copy);
+        for (_, entity) in node::entities_with_ids(d.tree_world())
+            .into_iter()
+            .filter(|(id, _)| contents.contains(id))
+        {
+            if entity.property("targetname") != Some("B") {
+                assert!(!entity
+                    .protected_properties()
+                    .iter()
+                    .any(|key| key == "speed"));
+            }
+        }
+        round_trip(&mut d, &before);
+    }
+}

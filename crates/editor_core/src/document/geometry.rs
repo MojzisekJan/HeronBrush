@@ -6,13 +6,203 @@ use super::{
 };
 
 impl Document {
-    /// Subtracts the selection from every other brush.
-    ///
-    /// A carve: select the shape of the hole you want, and it is taken
-    /// out of everything it overlaps. The tools themselves are deleted, since their job
-    /// was to describe the hole.
-    ///
-    /// Returns how many brushes the subtraction changed.
+    /// Builds one edit that replaces objects in their existing parents. Containers
+    /// emptied by the replacements disappear; unrelated empty point entities remain.
+    pub(super) fn object_replacement_edit(
+        &self,
+        replacements: &HashMap<NodeId, Vec<Node>>,
+        append: Option<(NodeId, Vec<Node>)>,
+    ) -> Option<Edit> {
+        if let Some((parent, _)) = &append {
+            if !matches!(
+                node::find_node(&self.tree.world, *parent).map(|node| &node.kind),
+                Some(NodeKind::Group(_) | NodeKind::Entity(_) | NodeKind::Layer(_))
+            ) {
+                return None;
+            }
+        }
+        fn rewrite(
+            source: &Node,
+            replacements: &HashMap<NodeId, Vec<Node>>,
+            append: &Option<(NodeId, Vec<Node>)>,
+        ) -> Option<Vec<Node>> {
+            if let Some(nodes) = replacements.get(&source.id) {
+                return Some(nodes.clone());
+            }
+            let children = match &source.kind {
+                NodeKind::Group(group) => &group.children,
+                NodeKind::Entity(entity) => &entity.children,
+                NodeKind::Layer(layer) => &layer.children,
+                _ => return None,
+            };
+            let mut updated: Option<Vec<Node>> = None;
+            for (at, child) in children.iter().enumerate() {
+                if let Some(nodes) = rewrite(child, replacements, append) {
+                    updated
+                        .get_or_insert_with(|| children[..at].to_vec())
+                        .extend(nodes);
+                } else if let Some(updated) = &mut updated {
+                    updated.push(child.clone());
+                }
+            }
+            if let Some((parent, node)) = append {
+                if *parent == source.id {
+                    updated
+                        .get_or_insert_with(|| children.clone())
+                        .extend(node.iter().cloned());
+                }
+            }
+            let updated = updated?;
+            if updated.is_empty()
+                && !children.is_empty()
+                && matches!(source.kind, NodeKind::Entity(_) | NodeKind::Group(_))
+            {
+                return Some(Vec::new());
+            }
+            let kind = match &source.kind {
+                NodeKind::Group(group) => NodeKind::Group(node::Group {
+                    id: group.id.clone(),
+                    name: group.name.clone(),
+                    linked_group_id: group.linked_group_id.clone(),
+                    transformation: group.transformation.clone(),
+                    children: updated,
+                }),
+                NodeKind::Entity(entity) => NodeKind::Entity(node::EntityNode {
+                    properties: entity.properties.clone(),
+                    children: updated,
+                }),
+                NodeKind::Layer(layer) => NodeKind::Layer(node::Layer {
+                    id: layer.id.clone(),
+                    name: layer.name.clone(),
+                    sort_index: layer.sort_index,
+                    hidden: layer.hidden,
+                    locked: layer.locked,
+                    omit_from_export: layer.omit_from_export,
+                    color: layer.color.clone(),
+                    children: updated,
+                }),
+                _ => unreachable!(),
+            };
+            Some(vec![Node::with_id(source.id, kind)])
+        }
+        let mut parts = Vec::new();
+        for (layer, contents) in self.tree.world.layers.iter().enumerate() {
+            let original: Vec<_> = contents.children.iter().map(|n| n.id).collect();
+            let mut order = Vec::new();
+            let mut before = Vec::new();
+            let mut after = Vec::new();
+            let mut removed = Vec::new();
+            let mut added = Vec::new();
+            for root in &contents.children {
+                let Some(mut nodes) = rewrite(root, replacements, &append) else {
+                    order.push(root.id);
+                    continue;
+                };
+                order.extend(nodes.iter().map(|n| n.id));
+                if nodes.first().is_some_and(|n| n.id == root.id) {
+                    before.push(root.clone());
+                    after.push(nodes.remove(0));
+                } else {
+                    removed.push(root.clone());
+                }
+                added.extend(nodes);
+            }
+            let removed_ids: HashSet<_> = removed.iter().map(|n| n.id).collect();
+            let retained: Vec<_> = original
+                .iter()
+                .copied()
+                .filter(|id| !removed_ids.contains(id))
+                .collect();
+            let intermediate: Vec<_> = retained
+                .iter()
+                .copied()
+                .chain(added.iter().map(|n| n.id))
+                .collect();
+            if !removed.is_empty() {
+                // The inverse runs after removed roots return, restoring their slots.
+                parts.push(Edit::Reordered {
+                    layer,
+                    before: original,
+                    after: retained,
+                });
+            }
+            if !before.is_empty() {
+                parts.push(Edit::Changed { before, after });
+            }
+            if !removed.is_empty() {
+                parts.push(Edit::Removed {
+                    layer,
+                    nodes: removed,
+                });
+            }
+            if !added.is_empty() {
+                parts.push(Edit::Added {
+                    layer,
+                    nodes: added,
+                });
+            }
+            if intermediate != order {
+                parts.push(Edit::Reordered {
+                    layer,
+                    before: intermediate,
+                    after: order,
+                });
+            }
+        }
+        (!parts.is_empty()).then_some(Edit::Batch(parts))
+    }
+
+    /// The enclosing group and layer of an object, excluding its entity owner.
+    pub(super) fn object_scope(&self, id: NodeId) -> Option<(usize, Option<NodeId>)> {
+        fn find(nodes: &[Node], id: NodeId, parent: Option<NodeId>) -> Option<Option<NodeId>> {
+            for node in nodes {
+                if node.id == id {
+                    return Some(parent);
+                }
+                let result = match &node.kind {
+                    NodeKind::Group(group) => find(&group.children, id, Some(node.id)),
+                    NodeKind::Entity(entity) => find(&entity.children, id, parent),
+                    NodeKind::Layer(layer) => find(&layer.children, id, parent),
+                    _ => None,
+                };
+                if result.is_some() {
+                    return result;
+                }
+            }
+            None
+        }
+        self.tree
+            .world
+            .layers
+            .iter()
+            .enumerate()
+            .find_map(|(layer, nodes)| {
+                find(&nodes.children, id, None).map(|parent| (layer, parent))
+            })
+    }
+
+    /// Applies a structural edit and leaves the editing context in its nearest surviving group.
+    pub(super) fn apply_object_edit(&mut self, edit: Edit) -> bool {
+        if !self.fits_session(&edit) {
+            return false;
+        }
+        let mut ancestors = Vec::new();
+        let mut current = self.open_group;
+        while let Some(id) = current {
+            ancestors.push(id);
+            current = self.object_scope(id).and_then(|(_, parent)| parent);
+        }
+        self.apply_and_record(edit);
+        let open = ancestors
+            .into_iter()
+            .find(|id| node::find_node(&self.tree.world, *id).is_some());
+        if open != self.open_group {
+            self.open_group = open;
+            self.mark_changed();
+        }
+        true
+    }
+
     /// Replaces the selected brushes with one convex brush enclosing all their corners.
     ///
     /// `csgConvexMerge`. Two brushes that together make a convex shape become one; two
@@ -50,14 +240,23 @@ impl Document {
         let merged = Brush::from_polyhedron(geometry, &self.current_material)
             .with_face_attributes_from(&candidates);
 
-        // Deleting through the document records each layer and enclosing container,
-        // so Undo restores the sources exactly where they came from.
-        let ids = selected.iter().map(|(id, _)| *id).collect();
-        self.run_as_one_edit(|document| {
-            document.selection = ids;
-            document.delete_selection();
-            document.add_brushes(vec![merged]);
-        });
+        let first = selected[0].0;
+        let merged = Node::new(NodeKind::Brush(merged));
+        let id = merged.id;
+        let mut replacements: HashMap<_, _> = selected
+            .into_iter()
+            .map(|(id, _)| (id, Vec::new()))
+            .collect();
+        replacements.insert(first, vec![merged]);
+        let Some(edit) = self.object_replacement_edit(&replacements, None) else {
+            return false;
+        };
+        if !self.apply_object_edit(edit) {
+            return false;
+        }
+        self.selection = [id].into_iter().collect();
+        self.face_selection.clear();
+        self.mark_selection_changed();
         true
     }
 
@@ -72,6 +271,13 @@ impl Document {
             .unwrap_or(0)
     }
 
+    /// Subtracts the selection from every other brush.
+    ///
+    /// A carve: select the shape of the hole you want, and it is taken
+    /// out of everything it overlaps. The tools themselves are deleted, since their job
+    /// was to describe the hole.
+    ///
+    /// Returns how many brushes the subtraction changed.
     pub fn subtract_selection(&mut self) -> usize {
         let all = node::brushes_with_ids(&self.tree.world);
         let tools: Vec<Brush> = all
@@ -98,7 +304,7 @@ impl Document {
             .map(|(id, brush)| (*id, (*brush).clone()))
             .collect();
 
-        let mut removed: Vec<Node> = Vec::new();
+        let mut replacements = HashMap::new();
         let mut added: Vec<Node> = Vec::new();
         let mut changed = 0usize;
 
@@ -113,42 +319,28 @@ impl Document {
             }
 
             changed += 1;
-            removed.push(brush_node(id, target));
-            added.extend(
-                pieces
-                    .into_iter()
-                    .map(|piece| Node::new(NodeKind::Brush(piece))),
-            );
-        }
-
-        // The tools have done their job.
-        removed.extend(
-            node::brushes_with_ids(&self.tree.world)
+            let pieces: Vec<_> = pieces
                 .into_iter()
-                .filter(|(id, _)| self.selection.contains(id))
-                .map(|(id, brush)| brush_node(id, brush.clone())),
-        );
-
-        if removed.is_empty() {
+                .map(|piece| Node::new(NodeKind::Brush(piece)))
+                .collect();
+            added.extend(pieces.iter().cloned());
+            replacements.insert(id, pieces);
+        }
+        for (id, _) in node::brushes_with_ids(&self.tree.world) {
+            if self.selection.contains(&id) {
+                replacements.insert(id, Vec::new());
+            }
+        }
+        let Some(edit) = self.object_replacement_edit(&replacements, None) else {
+            return 0;
+        };
+        if !self.apply_object_edit(edit) {
             return 0;
         }
+        self.selection = added.iter().map(|node| node.id).collect();
+        self.face_selection.clear();
+        self.mark_selection_changed();
 
-        // Taking the tools out and putting the pieces in is one thing to whoever asked
-        // for a subtraction, so it is one step to undo.
-        let mut parts = vec![Edit::Removed {
-            layer: 0,
-            nodes: removed,
-        }];
-        if added.is_empty() {
-            self.selection.clear();
-        } else {
-            self.selection = added.iter().map(|node| node.id).collect();
-            parts.push(Edit::Added {
-                layer: 0,
-                nodes: added,
-            });
-        }
-        self.apply_and_record(Edit::Batch(parts));
         changed
     }
 
@@ -968,146 +1160,87 @@ impl Document {
         if !clip.can_clip() {
             return 0;
         }
-
-        fn rewrite(
-            source: &Node,
-            selected: &HashSet<NodeId>,
-            clip: &crate::clip_tool::ClipTool,
-            bounds: &Bbox3d,
-            picked: &mut HashSet<NodeId>,
-        ) -> Option<Vec<Node>> {
-            if let NodeKind::Brush(brush) = &source.kind {
-                if !selected.contains(&source.id) {
-                    return None;
-                }
-                return Some(
-                    clip.clip_brush(bounds, brush)
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, brush)| {
-                            let node = Node::with_id(
-                                if index == 0 {
-                                    source.id
-                                } else {
-                                    NodeId::next()
-                                },
-                                NodeKind::Brush(brush),
-                            );
-                            picked.insert(node.id);
-                            node
-                        })
-                        .collect(),
-                );
+        let mut replacements = HashMap::new();
+        let mut picked = HashSet::new();
+        for (id, brush) in node::brushes_with_ids(&self.tree.world) {
+            if !self.selection.contains(&id) {
+                continue;
             }
-            let children = match &source.kind {
-                NodeKind::Group(group) => &group.children,
-                NodeKind::Entity(entity) => &entity.children,
-                NodeKind::Layer(layer) => &layer.children,
-                _ => return None,
-            };
-            let mut changed = false;
-            let after: Vec<Node> = children
-                .iter()
-                .flat_map(
-                    |child| match rewrite(child, selected, clip, bounds, picked) {
-                        Some(nodes) => {
-                            changed = true;
-                            nodes
-                        }
-                        None => vec![child.clone()],
-                    },
-                )
+            let pieces = clip
+                .clip_brush(&self.world_bounds, brush)
+                .into_iter()
+                .enumerate()
+                .map(|(at, brush)| {
+                    let node = Node::with_id(
+                        if at == 0 { id } else { NodeId::next() },
+                        NodeKind::Brush(brush),
+                    );
+                    picked.insert(node.id);
+                    node
+                })
                 .collect();
-            if !changed {
-                return None;
-            }
-            let mut parent = source.clone();
-            match &mut parent.kind {
-                NodeKind::Group(group) => group.children = after,
-                NodeKind::Entity(entity) => entity.children = after,
-                NodeKind::Layer(layer) => layer.children = after,
-                _ => unreachable!(),
-            }
-            Some(vec![parent])
+            replacements.insert(id, pieces);
         }
-        let count = node::brushes_with_ids(&self.tree.world)
-            .iter()
-            .filter(|(id, _)| self.selection.contains(id))
-            .count();
-        if count == 0 {
+        let count = replacements.len();
+        let Some(edit) = self.object_replacement_edit(&replacements, None) else {
+            return 0;
+        };
+        if !self.apply_object_edit(edit) {
             return 0;
         }
-        let mut edits = Vec::new();
-        let mut picked = HashSet::new();
-        for (layer, contents) in self.tree.world.layers.iter().enumerate() {
-            for source in &contents.children {
-                if let Some(mut replacements) = rewrite(
-                    source,
-                    &self.selection,
-                    clip,
-                    &self.world_bounds,
-                    &mut picked,
-                ) {
-                    if replacements.is_empty() {
-                        edits.push(Edit::Removed {
-                            layer,
-                            nodes: vec![source.clone()],
-                        });
-                    } else {
-                        let first = replacements.remove(0);
-                        edits.push(Edit::Changed {
-                            before: vec![source.clone()],
-                            after: vec![first],
-                        });
-                        if !replacements.is_empty() {
-                            edits.push(Edit::Added {
-                                layer,
-                                nodes: replacements,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        self.apply_and_record(Edit::Batch(edits));
         self.selection = picked;
+        self.face_selection.clear();
+        self.mark_selection_changed();
         count
     }
 
     /// Replaces the selection with the part all of its brushes have in common.
     ///
-    /// Returns whether they had anything in common.
+    /// Removes the operands when their intersection is empty. The result stays in
+    /// the first operand's group or layer, and the operation undoes in one step.
+    /// Returns whether the operation was applied.
     pub fn intersect_selection(&mut self) -> bool {
-        let selected: Vec<(NodeId, Brush)> = node::brushes_with_ids(&self.tree.world)
+        let selected: Vec<_> = node::brushes_with_ids(&self.tree.world)
             .into_iter()
             .filter(|(id, _)| self.selection.contains(id))
-            .map(|(id, brush)| (id, brush.clone()))
             .collect();
         if selected.len() < 2 {
             return false;
         }
-
-        let mut common = selected[0].1.clone();
+        let Some((layer, parent)) = self.object_scope(selected[0].0) else {
+            return false;
+        };
+        let mut common = Some(selected[0].1.clone());
         for (_, brush) in &selected[1..] {
-            match csg::intersect(&common, brush) {
-                Some(overlap) => common = overlap,
-                None => return false,
+            common = common.and_then(|shape| csg::intersect(&shape, brush));
+        }
+        let result = common.map(|brush| Node::new(NodeKind::Brush(brush)));
+        let picked: HashSet<_> = result.iter().map(|node| node.id).collect();
+        let replacements = selected
+            .into_iter()
+            .map(|(id, _)| (id, Vec::new()))
+            .collect();
+        let append = parent.zip(result.clone().map(|node| vec![node]));
+        let Some(mut edit) = self.object_replacement_edit(&replacements, append) else {
+            return false;
+        };
+        if parent.is_none() {
+            if let Some(node) = result {
+                edit = Edit::Batch(vec![
+                    edit,
+                    Edit::Added {
+                        layer,
+                        nodes: vec![node],
+                    },
+                ]);
             }
         }
-
-        self.apply_and_record(Edit::Removed {
-            layer: 0,
-            nodes: selected
-                .into_iter()
-                .map(|(id, brush)| brush_node(id, brush))
-                .collect(),
-        });
-        let node = Node::new(NodeKind::Brush(common));
-        self.selection = std::iter::once(node.id).collect();
-        self.apply_and_record(Edit::Added {
-            layer: 0,
-            nodes: vec![node],
-        });
+        if !self.apply_object_edit(edit) {
+            return false;
+        }
+        self.selection = picked;
+        self.face_selection.clear();
+        self.mark_selection_changed();
         true
     }
 
@@ -1131,64 +1264,20 @@ impl Document {
 
     /// Deletes everything selected.
     ///
-    /// Returns how many brushes were deleted.
+    /// Returns how many selected objects were removed.
     pub fn delete_selection(&mut self) -> usize {
-        if self.selection.is_empty() {
+        let count = self.selection.len();
+        let replacements = self.selection.iter().map(|id| (*id, Vec::new())).collect();
+        let Some(edit) = self.object_replacement_edit(&replacements, None) else {
+            return 0;
+        };
+        if !self.apply_object_edit(edit) {
             return 0;
         }
-        let mut parts = Vec::new();
-        let mut count = 0;
-        let selected: Vec<_> = self.selection.iter().copied().collect();
-        for (layer, contents) in self.tree.world.layers.iter().enumerate() {
-            let mut removed = Vec::new();
-            for root in &contents.children {
-                if self.selection.contains(&root.id) {
-                    removed.push(root.clone());
-                    count += 1;
-                } else {
-                    let mut ids = HashSet::new();
-                    super::add_ids_under(root, &mut ids);
-                    let selected_count = ids.intersection(&self.selection).count();
-                    if selected_count > 0 {
-                        let mut after = root.clone();
-                        let children = match &mut after.kind {
-                            NodeKind::Group(g) => &mut g.children,
-                            NodeKind::Entity(e) => &mut e.children,
-                            NodeKind::Layer(l) => &mut l.children,
-                            _ => continue,
-                        };
-                        count += selected_count;
-                        node::remove_nodes(children, &selected);
-                        parts.push(Edit::Changed {
-                            before: vec![root.clone()],
-                            after: vec![after],
-                        });
-                    }
-                }
-            }
-            if !removed.is_empty() {
-                let before: Vec<_> = contents.children.iter().map(|n| n.id).collect();
-                let after = before
-                    .iter()
-                    .copied()
-                    .filter(|id| !self.selection.contains(id))
-                    .collect();
-                parts.push(Edit::Reordered {
-                    layer,
-                    before,
-                    after,
-                });
-                parts.push(Edit::Removed {
-                    layer,
-                    nodes: removed,
-                });
-            }
-        }
-        if parts.is_empty() {
-            return 0;
-        }
-        self.apply_and_record(Edit::Batch(parts));
-        count
+        self.selection.clear();
+        self.face_selection.clear();
+        self.mark_selection_changed();
+        count.max(1)
     }
 
     /// The outlines of the faces a Shift-drag from the pointer would extrude: the face

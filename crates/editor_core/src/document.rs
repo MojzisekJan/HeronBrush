@@ -956,24 +956,61 @@ fn deep_renumber(node: Node, ids: &map_model::ids::IdSource) -> Node {
     Node::new(kind)
 }
 
-/// Restores protected properties from the replaced linked-group member, traversing both child lists
-/// together.
-///
-/// The pairing is positional: a rebuilt group's children are a renumbered copy of the
-/// source group's, in the same order the sibling's own children were themselves built in,
-/// so the entity at a given position is the same entity in every member of the set.
-fn preserve_protected_properties(rebuilt: &mut [Node], corresponding: &[Node]) {
-    for (rebuilt_node, corr_node) in rebuilt.iter_mut().zip(corresponding) {
-        match (&mut rebuilt_node.kind, &corr_node.kind) {
-            (NodeKind::Entity(rebuilt_entity), NodeKind::Entity(corr_entity)) => {
-                preserve_entity_protected_properties(rebuilt_entity, corr_entity);
+/// Restores each surviving entity's per-copy properties through its original source
+/// identity. Structural edits can insert or remove siblings, changing their positions.
+fn preserve_protected_properties(
+    rebuilt: &mut [Node],
+    source: &[Node],
+    previous: &[Node],
+    corresponding: &[Node],
+) {
+    fn collect<'a>(
+        previous: &[Node],
+        corresponding: &'a [Node],
+        entities: &mut HashMap<NodeId, &'a node::EntityNode>,
+    ) {
+        for (source, copy) in previous.iter().zip(corresponding) {
+            match (&source.kind, &copy.kind) {
+                (NodeKind::Entity(source_entity), NodeKind::Entity(copy_entity)) => {
+                    entities.insert(source.id, copy_entity);
+                    collect(&source_entity.children, &copy_entity.children, entities);
+                }
+                (NodeKind::Group(source_group), NodeKind::Group(copy_group)) => {
+                    collect(&source_group.children, &copy_group.children, entities)
+                }
+                (NodeKind::Layer(source_layer), NodeKind::Layer(copy_layer)) => {
+                    collect(&source_layer.children, &copy_layer.children, entities)
+                }
+                _ => {}
             }
-            (NodeKind::Group(rebuilt_group), NodeKind::Group(corr_group)) => {
-                preserve_protected_properties(&mut rebuilt_group.children, &corr_group.children);
-            }
-            _ => {}
         }
     }
+    fn restore(
+        rebuilt: &mut [Node],
+        source: &[Node],
+        entities: &HashMap<NodeId, &node::EntityNode>,
+    ) {
+        for (copy, source) in rebuilt.iter_mut().zip(source) {
+            match (&mut copy.kind, &source.kind) {
+                (NodeKind::Entity(copy_entity), NodeKind::Entity(source_entity)) => {
+                    if let Some(previous_copy) = entities.get(&source.id) {
+                        preserve_entity_protected_properties(copy_entity, previous_copy);
+                    }
+                    restore(&mut copy_entity.children, &source_entity.children, entities);
+                }
+                (NodeKind::Group(copy_group), NodeKind::Group(source_group)) => {
+                    restore(&mut copy_group.children, &source_group.children, entities)
+                }
+                (NodeKind::Layer(copy_layer), NodeKind::Layer(source_layer)) => {
+                    restore(&mut copy_layer.children, &source_layer.children, entities)
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut entities = HashMap::new();
+    collect(previous, corresponding, &mut entities);
+    restore(rebuilt, source, &entities);
 }
 
 /// `preserveEntityProperties` for one entity: the union of both sides' protected keys is
