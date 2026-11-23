@@ -1636,3 +1636,97 @@ fn selection_contract_linked_structural_edits_preserve_protection_on_unselected_
         round_trip(&mut d, &before);
     }
 }
+
+#[test]
+fn selection_contract_subtraction_leaves_locked_hidden_and_individually_hidden_targets_unchanged() {
+    for mode in 0..3 {
+        let mut d = scene();
+        let ids: Vec<_> = node::brushes_with_ids(d.tree_world())
+            .iter()
+            .map(|(id, _)| *id)
+            .collect();
+        d.selection = [ids[1]].into_iter().collect();
+        assert!(d.translate_selection(Vec3d::new(-96., 0., 0.)));
+        let original = d.brush(ids[0]).unwrap().clone();
+        let layer = d.add_layer("Protected");
+        let at = d.tree.world.layers[0]
+            .children
+            .iter()
+            .position(|n| n.id == ids[0])
+            .unwrap();
+        let target = d.tree.world.layers[0].children.remove(at);
+        d.tree.world.layers[layer].children.push(target);
+        match mode {
+            0 => {
+                d.set_layer_locked(layer, true);
+            }
+            1 => {
+                d.set_layer_hidden(layer, true);
+            }
+            _ => {
+                d.selection = [ids[0]].into_iter().collect();
+                d.hide_selection();
+            }
+        }
+        d.selection = [ids[1]].into_iter().collect();
+        let before = d.to_map_text();
+        assert_eq!(
+            d.subtract_selection(),
+            0,
+            "protected targets are excluded from CSG"
+        );
+        assert_eq!(
+            d.brush(ids[0]).unwrap().vertex_positions(),
+            original.vertex_positions()
+        );
+        assert!(
+            d.brush(ids[1]).is_none(),
+            "the cutter is consumed even if no editable target is touched"
+        );
+        round_trip(&mut d, &before);
+    }
+}
+
+#[test]
+fn selection_contract_subtraction_does_not_change_objects_outside_the_open_group() {
+    let mut d = scene();
+    let ids: Vec<_> = node::brushes_with_ids(d.tree_world())
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    d.selection = [ids[1]].into_iter().collect();
+    assert!(d.translate_selection(Vec3d::new(-96., 0., 0.)));
+    let parent = d.group_selection("Cutters").unwrap();
+    d.open_group = Some(parent);
+    d.selection = [ids[1]].into_iter().collect();
+    let before = d.to_map_text();
+    let old = d.brush(ids[0]).unwrap().vertex_positions();
+    assert_eq!(d.subtract_selection(), 0);
+    assert_eq!(d.brush(ids[0]).unwrap().vertex_positions(), old);
+    round_trip(&mut d, &before);
+}
+
+#[test]
+fn selection_contract_csg_refuses_protected_operands_as_a_whole() {
+    for operation in 0..3 {
+        let mut d = scene();
+        let ids: Vec<_> = node::brushes_with_ids(d.tree_world())
+            .iter()
+            .map(|(id, _)| *id)
+            .collect();
+        let layer = d.add_layer("Protected");
+        let target = d.tree.world.layers[0].children.remove(0);
+        d.tree.world.layers[layer].children.push(target);
+        d.set_layer_locked(layer, true);
+        d.selection = ids[..2].iter().copied().collect();
+        let before = d.to_map_text();
+        let history = d.history.undo_len();
+        match operation {
+            0 => assert!(!d.merge_selection()),
+            1 => assert!(!d.intersect_selection()),
+            _ => assert_eq!(d.subtract_selection(), 0),
+        }
+        assert_eq!(d.to_map_text(), before);
+        assert_eq!(d.history.undo_len(), history);
+    }
+}

@@ -203,6 +203,15 @@ impl Document {
         true
     }
 
+    /// Checks operands together so a protected object cannot cause a partial edit.
+    fn selected_brushes_are_editable(&self) -> bool {
+        let open = self.open_group_contents();
+        node::brushes_by_layer(&self.tree.world)
+            .into_iter()
+            .filter(|(id, _, _)| self.selection.contains(id))
+            .all(|(id, _, layer)| self.is_editable_on(id, layer, &open))
+    }
+
     /// Replaces the selected brushes with one convex brush enclosing all their corners.
     ///
     /// `csgConvexMerge`. Two brushes that together make a convex shape become one; two
@@ -212,6 +221,9 @@ impl Document {
     /// Returns whether anything was merged. Nothing happens with fewer than two brushes
     /// selected, or when their corners do not enclose a volume.
     pub fn merge_selection(&mut self) -> bool {
+        if !self.selected_brushes_are_editable() {
+            return false;
+        }
         let selected: Vec<(NodeId, Brush)> = node::brushes_with_ids(&self.tree.world)
             .into_iter()
             .filter(|(id, _)| self.selection.contains(id))
@@ -280,6 +292,18 @@ impl Document {
     /// Returns how many brushes the subtraction changed.
     pub fn subtract_selection(&mut self) -> usize {
         let all = node::brushes_with_ids(&self.tree.world);
+        let open = self.open_group_contents();
+        let editable: HashSet<_> = node::brushes_by_layer(&self.tree.world)
+            .into_iter()
+            .filter(|(id, _, layer)| self.is_editable_on(*id, *layer, &open))
+            .map(|(id, _, _)| id)
+            .collect();
+        if all
+            .iter()
+            .any(|(id, _)| self.selection.contains(id) && !editable.contains(id))
+        {
+            return 0;
+        }
         let tools: Vec<Brush> = all
             .iter()
             .filter(|(id, _)| self.selection.contains(id))
@@ -296,7 +320,7 @@ impl Document {
             tools.iter().map(|tool| tool.bounds()).collect();
         let targets: Vec<(NodeId, Brush)> = all
             .iter()
-            .filter(|(id, _)| !self.selection.contains(id))
+            .filter(|(id, _)| !self.selection.contains(id) && editable.contains(id))
             .filter(|(_, brush)| {
                 let bounds = brush.bounds();
                 tool_bounds.iter().any(|tool| tool.intersects(&bounds))
@@ -1157,6 +1181,9 @@ impl Document {
     /// from and become the new selection, in one undoable step. Returns how many brushes
     /// were cut.
     pub fn clip_selection(&mut self, clip: &crate::clip_tool::ClipTool) -> usize {
+        if !self.selected_brushes_are_editable() {
+            return 0;
+        }
         if !clip.can_clip() {
             return 0;
         }
@@ -1200,6 +1227,9 @@ impl Document {
     /// the first operand's group or layer, and the operation undoes in one step.
     /// Returns whether the operation was applied.
     pub fn intersect_selection(&mut self) -> bool {
+        if !self.selected_brushes_are_editable() {
+            return false;
+        }
         let selected: Vec<_> = node::brushes_with_ids(&self.tree.world)
             .into_iter()
             .filter(|(id, _)| self.selection.contains(id))
