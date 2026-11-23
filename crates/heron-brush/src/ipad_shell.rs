@@ -193,7 +193,7 @@ pub fn shelf(ui: &mut Ui, rect: Rect, chrome: &mut Chrome, view: &mut Option<usi
                     .color(theme::accent_text()),
                 false,
             )
-            .on_hover_text(tr("Frame selection"))
+            .on_hover_text(tr("Focus on selection"))
             .clicked()
             {
                 chrome.action = Some(Action::FrameSelection);
