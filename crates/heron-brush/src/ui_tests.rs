@@ -485,3 +485,30 @@ fn custom_binding_bypasses_blender_translation_and_respects_text_focus() {
     );
     editor_core::preferences::set_current(Default::default());
 }
+
+#[test]
+fn selected_face_colour_is_loaded_into_picker_without_editing_map() {
+    use map_model::brush_face::{FaceColor, Rgb};
+    let (ctx, editor) = setup();
+    let mut page = crate::face_tools::ColourPage::default();
+    let id = map_model::node::brushes_with_ids(&editor.document.borrow().tree.world)[0].0;
+    for (face, rgb) in [(0, [12, 145, 220]), (1, [173, 25, 87])] {
+        let mut doc = editor.document.borrow_mut();
+        doc.select_face_only(editor_core::document::FaceRef { node: id, face });
+        doc.set_face_color(Some(
+            FaceColor::solid(Rgb::new(rgb[0], rgb[1], rgb[2])).with_alpha(153),
+        ));
+        let before = doc.to_map_text();
+        drop(doc);
+        for _ in 0..2 {
+            ctx.run_ui(input(), |ui| {
+                page.summary(ui, &editor);
+                page.show(ui, &editor);
+            })
+            .textures_delta
+            .clear();
+        }
+        assert_eq!(page.displayed_color(), rgb);
+        assert_eq!(editor.document.borrow().to_map_text(), before);
+    }
+}

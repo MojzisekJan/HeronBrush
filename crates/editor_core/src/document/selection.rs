@@ -1,10 +1,29 @@
 //! Document operations for selection.
 
 use super::{
-    apply_face_attributes, brush_node, node, pick, Bbox3d, Brush, Document, Edit,
-    FaceAttributeTransfer, FaceRef, Float, HashMap, HashSet, Node, NodeId, Picked, Polyhedron,
-    Ray3d, SelectionSnapshot, Vec3d,
+    Bbox3d, Brush, Document, Edit, FaceAttributeTransfer, FaceRef, Float, HashMap, HashSet, Node,
+    NodeId, Picked, Polyhedron, Ray3d, SelectionSnapshot, Vec3d, apply_face_attributes, brush_node,
+    node, pick,
 };
+
+/// Explicit painting makes skip faces visible; loading old metadata must keep skip intact.
+fn apply_face_paint(
+    face: &mut map_model::brush_face::BrushFace,
+    color: Option<map_model::brush_face::FaceColor>,
+) -> bool {
+    let remove_skip = color.is_some()
+        && face
+            .material_name
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case("skip"));
+    let changed = face.paint() != color || remove_skip;
+    if remove_skip {
+        face.material_name = map_model::shapes::DEFAULT_MATERIAL.into();
+    }
+    face.set_paint(color);
+    changed
+}
 
 impl Document {
     /// Returns whether the given node is selected.
@@ -270,11 +289,7 @@ impl Document {
         faces: &[FaceRef],
         color: Option<map_model::brush_face::FaceColor>,
     ) -> usize {
-        self.edit_faces_on(faces, |face| {
-            let changed = face.paint() != color;
-            face.set_paint(color);
-            changed
-        })
+        self.edit_faces_on(faces, |face| apply_face_paint(face, color))
     }
 
     /// Edits the given faces, whether or not they are the selection, as one undo step.
@@ -344,12 +359,43 @@ impl Document {
     pub fn set_face_color(&mut self, color: Option<map_model::brush_face::FaceColor>) -> usize {
         let mut changed = 0;
         self.edit_faces(|face| {
-            if face.paint() != color {
-                face.set_paint(color);
+            if apply_face_paint(face, color) {
                 changed += 1;
             }
         });
         changed
+    }
+
+    /// Distinct solid colours and gradient stops used in this map, including opacity.
+    /// Materials without face paint do not add a colour to the palette.
+    pub fn used_face_colors(&self) -> Vec<map_model::brush_face::FaceColor> {
+        use map_model::brush_face::{FaceColor, Rgb};
+        let mut colors = std::collections::BTreeSet::new();
+        for brush in node::brushes(&self.tree.world) {
+            for face in brush.faces() {
+                let Some(paint) = face.paint() else { continue };
+                let alpha = paint.alpha();
+                let mut add = |color: Rgb| {
+                    colors.insert((color.r, color.g, color.b, alpha));
+                };
+                match paint {
+                    FaceColor::Solid { color, .. } => add(color),
+                    FaceColor::Gradient { from, to, .. } => {
+                        add(from);
+                        add(to);
+                    }
+                    FaceColor::MultiGradient { stops, .. } => {
+                        for stop in stops.as_slice() {
+                            add(stop.color);
+                        }
+                    }
+                }
+            }
+        }
+        colors
+            .into_iter()
+            .map(|(r, g, b, alpha)| FaceColor::solid(Rgb::new(r, g, b)).with_alpha(alpha))
+            .collect()
     }
 
     /// The colour on the first selected face, for a panel to show.
@@ -1085,7 +1131,9 @@ impl Document {
         let faces = self.selected_edit_faces().into_iter().filter_map(|face| {
             self.brush(face.node)
                 .map(|brush| {
-                    brush.geometry().face_positions(map_model::polyhedron::FaceId(face.face as u32))
+                    brush
+                        .geometry()
+                        .face_positions(map_model::polyhedron::FaceId(face.face as u32))
                 })
                 .and_then(Bbox3d::merge_all)
         });

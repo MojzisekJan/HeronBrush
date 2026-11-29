@@ -1287,3 +1287,130 @@ fn next_audit_copy_partial_brush_entity_preserves_properties_and_only_selected_c
     assert_eq!(entities[0].1.property("targetname"), Some("door_a"));
     assert_eq!(entities[0].1.children.len(), 1);
 }
+
+#[test]
+fn painting_skip_faces_makes_solids_and_gradients_visible_in_one_undo_step() {
+    use map_model::brush_face::{ColorStop, FaceColor, GradientStops, Rgb};
+    let multi = FaceColor::MultiGradient {
+        stops: GradientStops::new(&[
+            ColorStop {
+                position: 0.0,
+                color: Rgb::new(255, 0, 0),
+            },
+            ColorStop {
+                position: 0.5,
+                color: Rgb::new(0, 255, 0),
+            },
+            ColorStop {
+                position: 1.0,
+                color: Rgb::new(0, 0, 255),
+            },
+        ])
+        .unwrap(),
+        radial: true,
+        angle: 35.0,
+        alpha: 180,
+        ends: None,
+    };
+    for paint in [
+        FaceColor::solid(Rgb::new(0, 0, 0)),
+        FaceColor::gradient(Rgb::new(255, 0, 0), Rgb::new(0, 0, 255), 45.0).with_alpha(128),
+        multi,
+    ] {
+        for explicit in [false, true] {
+            for stale_paint in [false, true] {
+                let mut d = scene();
+                d.edit_faces(|f| {
+                    f.material_name = "special/SKIP".into();
+                    if stale_paint {
+                        f.set_paint(Some(paint));
+                    }
+                });
+                let id = d.selectable_brushes()[0].0;
+                let target = FaceRef { node: id, face: 0 };
+                let untouched = FaceRef { node: id, face: 1 };
+                d.select_face_only(target);
+                let old = d.face_at(target).unwrap().clone();
+                let other = d.face_at(untouched).unwrap().clone();
+                let before = d.to_map_text();
+                let undo = d.history.undo_len();
+                let filters = crate::view_filters::ViewFilters::default();
+                assert!(!d.preview_mesh(&filters).triangles.iter().any(|t| t.painted));
+                let changed = if explicit {
+                    d.set_face_color_on(&[target], Some(paint))
+                } else {
+                    d.set_face_color(Some(paint))
+                };
+                assert_eq!(changed, 1);
+                let face = d.face_at(target).unwrap();
+                assert_eq!(
+                    face.material_name.as_str(),
+                    map_model::shapes::DEFAULT_MATERIAL
+                );
+                assert_eq!(face.paint(), Some(paint));
+                assert_eq!(face.uv_attributes, old.uv_attributes);
+                assert_eq!(face.export_hidden, old.export_hidden);
+                assert_eq!(*d.face_at(untouched).unwrap(), other);
+                let mesh = d.preview_mesh(&filters);
+                let painted: Vec<_> = mesh.triangles.iter().filter(|t| t.painted).collect();
+                assert!(!painted.is_empty());
+                assert!(painted.iter().all(|t| t.material.is_none() && !t.selected));
+                assert!(
+                    painted
+                        .iter()
+                        .all(|t| (t.alpha - f32::from(paint.alpha()) / 255.0).abs() < 1e-6)
+                );
+                match paint {
+                    FaceColor::Solid { .. } => assert!(painted.iter().all(|t| t.color == [0.0; 3])),
+                    _ => assert!(painted.iter().all(|t| t.corner_colors.is_some())),
+                }
+                assert_eq!(d.history.undo_len(), undo + 1);
+                let after = d.to_map_text();
+                let parsed = map_model::io::map_reader::read_map(&after, None).unwrap();
+                let reopened = Document::from_map(&parsed, Default::default(), None);
+                assert!(
+                    reopened
+                        .selectable_brushes()
+                        .iter()
+                        .any(|(_, b)| b.faces().iter().any(|f| f.material_name.as_str()
+                            == map_model::shapes::DEFAULT_MATERIAL
+                            && f.paint() == Some(paint)))
+                );
+                d.undo().unwrap();
+                assert_eq!(d.to_map_text(), before);
+                d.redo().unwrap();
+                assert_eq!(d.to_map_text(), after);
+                let revision = d.revision();
+                assert_eq!(d.set_face_color_on(&[target], Some(paint)), 0);
+                assert_eq!(d.revision(), revision);
+            }
+        }
+    }
+}
+
+#[test]
+fn removing_paint_keeps_skip_and_painting_keeps_ordinary_materials() {
+    use map_model::brush_face::{FaceColor, Rgb};
+    let mut d = scene();
+    let paint = FaceColor::solid(Rgb::new(0, 0, 0));
+    d.edit_faces(|f| {
+        f.material_name = "special/skip".into();
+        f.set_paint(Some(paint));
+    });
+    d.set_face_color(None);
+    assert!(d.selectable_brushes().iter().all(|(_, b)| {
+        b.faces()
+            .iter()
+            .all(|f| f.material_name.as_str() == "special/skip" && f.paint().is_none())
+    }));
+    d.edit_faces(|f| {
+        f.material_name = "stone".into();
+        f.export_hidden = true;
+    });
+    d.set_face_color(Some(paint));
+    assert!(d.selectable_brushes().iter().all(|(_, b)| {
+        b.faces()
+            .iter()
+            .all(|f| f.material_name.as_str() == "stone" && f.export_hidden)
+    }));
+}

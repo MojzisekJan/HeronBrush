@@ -7541,3 +7541,22 @@ fn entity_properties_apply_defaults_to_selected_brush_owners() {
     assert!(d.set_default_properties(DefaultProperties::Missing) > 0);
     assert_eq!(d.selected_entities()[0].1.property("wait"), Some("4"));
 }
+
+#[test]
+fn used_face_palette_tracks_solids_gradient_stops_opacity_and_undo() {
+    use map_model::brush_face::{FaceColor,Rgb};
+    let mut doc=Document::new(Default::default());
+    let brush=map_model::shapes::create_cuboid(&doc.world_bounds(),&Bbox3d::from_scalars(-8.,8.),"stone").unwrap();
+    doc.add_brushes(vec![brush]);
+    let id=map_model::node::brushes_with_ids(&doc.tree.world)[0].0;
+    let face=FaceRef{node:id,face:0};
+    let red=FaceColor::solid(Rgb::new(255,0,0)).with_alpha(128);
+    doc.set_face_color_on(&[face],Some(red));
+    assert_eq!(doc.used_face_colors(),vec![red]);
+    let gradient=FaceColor::Gradient{from:Rgb::new(255,0,0),to:Rgb::new(0,0,255),angle:0.,alpha:128};
+    doc.set_face_color_on(&[FaceRef{node:id,face:1}],Some(gradient));
+    assert_eq!(doc.used_face_colors().len(),2);
+    assert!(doc.used_face_colors().contains(&red));
+    doc.undo();assert_eq!(doc.used_face_colors(),vec![red]);
+    doc.undo();assert!(doc.used_face_colors().is_empty());
+}

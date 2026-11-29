@@ -148,6 +148,8 @@ impl Inspector {
                         if std::mem::take(&mut self.open_uv_section) {
                             crate::widgets::open_section(ui, "face-uv");
                         }
+                        let reveal_colour = self.colour.summary(ui, editor);
+                        if reveal_colour { crate::widgets::open_section(ui, "face-colour"); }
                         let open = self.uv.window_open();
                         let mut detach = false;
                         crate::widgets::section_with_action(
@@ -173,6 +175,7 @@ impl Inspector {
                             |ui| self.uv.controls(ui, document),
                         );
                         section(ui, "face-colour", tr("Colour"), true, |ui| {
+                            if reveal_colour { ui.scroll_to_cursor(Some(egui::Align::Min)); }
                             self.colour.show(ui, editor)
                         });
                         section(ui, "face-sweep", tr("Sweep"), true, |ui| {

@@ -352,6 +352,8 @@ fn swatch_width(width: f32, count: usize) -> f32 {
 /// The Colour page.
 pub struct ColourPage {
     last_color: Option<FaceColor>,
+    palette_revision: Option<u64>,
+    used_colors: Vec<FaceColor>,
     /// The Mix colour.
     color: [u8; 3],
     /// The opacity the next paint goes on with, in percent.
@@ -374,6 +376,8 @@ impl Default for ColourPage {
     fn default() -> Self {
         Self {
             last_color: None,
+            palette_revision: None,
+            used_colors: Vec::new(),
             color: [212, 52, 52],
             opacity: 100.0,
             gradient: GradientDraft::default(),
@@ -401,6 +405,102 @@ enum Paint {
 impl ColourPage {
     fn alpha(&self) -> u8 {
         (self.opacity / 100.0 * 255.0).round().clamp(0.0, 255.0) as u8
+    }
+
+    /// A compact, always-visible readout and reusable palette above the UV editor.
+    /// Returns true when the user asks to reveal the complete Colour controls.
+    pub fn summary(&mut self, ui: &mut egui::Ui, editor: &Editor) -> bool {
+        let (picked, current, faces) = {
+            let doc = editor.document.borrow();
+            let picked = doc.faces_at(&editor.handles.borrow().selected_face_centres());
+            let current = if let Some(face) = picked.first() {
+                doc.brush(face.node).and_then(|b| {
+                    b.source_face_index(face.face)
+                        .and_then(|i| b.faces()[i].paint())
+                })
+            } else {
+                doc.first_selected_face_color()
+            };
+            if self.palette_revision != Some(doc.content_revision()) {
+                self.used_colors = doc.used_face_colors();
+                self.palette_revision = Some(doc.content_revision());
+            }
+            let faces = if picked.is_empty() {
+                doc.paintable_face_count()
+            } else {
+                picked.len()
+            };
+            (picked, current, faces)
+        };
+        let mut reveal = false;
+        ui.horizontal(|ui| {
+            ui.label(tr("Colour"));
+            match current {
+                Some(FaceColor::Solid { color, alpha }) => {
+                    reveal |= swatch(ui, color, "Colour", 24.0).clicked();
+                    ui.monospace(colour_picker::hex(
+                        rgb_array(color),
+                        (alpha < 255).then_some(f32::from(alpha) / 255.0),
+                    ));
+                }
+                Some(_) => {
+                    ui.label(tr("Gradient"));
+                }
+                None => {
+                    ui.label(tr("Material"));
+                }
+            }
+            reveal |= ui.small_button(tr("Edit")).clicked();
+        });
+        let mut paint = None;
+        if !self.used_colors.is_empty() {
+            widgets::section(ui, "face-used-colours", tr("Used colours"), true, |ui| {
+                let columns = ((ui.available_width() + SWATCH_GAP) / (28.0 + SWATCH_GAP))
+                    .floor()
+                    .max(1.0) as usize;
+                let rows = self.used_colors.len().div_ceil(columns);
+                egui::ScrollArea::vertical()
+                    .id_salt("used-colour-swatches")
+                    .max_height(76.0)
+                    .show_rows(ui, 22.0, rows, |ui, range| {
+                        for row in range {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = SWATCH_GAP;
+                                for color in
+                                    self.used_colors.iter().skip(row * columns).take(columns)
+                                {
+                                    let FaceColor::Solid { color: rgb, alpha } = *color else {
+                                        continue;
+                                    };
+                                    ui.add_enabled_ui(faces > 0, |ui| {
+                                        let response = swatch(ui, rgb, "Colour", 28.0)
+                                            .on_hover_text(colour_picker::hex(
+                                                rgb_array(rgb),
+                                                (alpha < 255).then_some(f32::from(alpha) / 255.0),
+                                            ));
+                                        if response.clicked() {
+                                            paint = Some(*color);
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                    });
+            });
+        }
+        if let Some(paint) = paint {
+            let mut doc = editor.document.borrow_mut();
+            if picked.is_empty() {
+                doc.set_face_color(Some(paint));
+            } else {
+                doc.set_face_color_on(&picked, Some(paint));
+            }
+        }
+        reveal
+    }
+    #[cfg(test)]
+    pub(crate) fn displayed_color(&self) -> [u8; 3] {
+        self.color
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, editor: &Editor) {
@@ -438,6 +538,9 @@ impl ColourPage {
             if let Some(colour) = current {
                 self.opacity = f64::from(colour.alpha()) / 255.0 * 100.0;
                 self.gradient.load(colour);
+                if let FaceColor::Solid { color, .. } = colour {
+                    self.color = rgb_array(color);
+                }
             }
         }
         status(ui, &colour_status(faces, current));
@@ -636,6 +739,9 @@ impl ColourPage {
         // What was just painted is what the controls already say, so the next frame need
         // not reload them (which would reorder the stops under a drag).
         self.last_color = color;
+        if let Some(FaceColor::Solid { color, .. }) = color {
+            self.color = rgb_array(color);
+        }
     }
 
     /// One stop's row: its colour, its position and the button that removes it.
