@@ -23,6 +23,11 @@ Gjenoppretting beskytter også navnløse kart etter pauser. Lagring eller forkas
 
 **Innstillinger** → **Oversikt** → **Redigering** → **Behold gjenopprettingskopier ved krasj**; **Intervall for gjenopprettingskopi (s)**: 30 s; `recovery/`.
 
+### Git-prosjekt
+Git-prosjekter på datamaskinen støtter GitHub, GitLab, Codeberg, Bitbucket og andre HTTPS- eller SSH-servere. Installer Git og bruk påloggingsbehandleren eller SSH-agenten. Åpne **Git-prosjekt** fra velkomstskjermen eller Fil-menyen. Velg **Lokal mappe** og **Åpne**, eller skriv inn **Repository-URL**, **Name** på en ny undermappe og velg **Klon**. **Opprett repository** oppretter et lokalt repository; **Koble til fjernrepository** kobler det til senere.
+
+Lagre kartet, kryss av de nødvendige filene med teksturer og modeller, og skriv inn **Commit-melding**. **Commit** lagrer lokalt; **Publiser** committer og pusher. **Hent** sjekker serveren. **Oppdater prosjekt** tillater bare fast-forward av et rent prosjekt med lagret kart og stoppet liveøkt. Ulike historikker beholdes: bruk **Sammenlign innkommende kart** før sammenslåing i Git. I **Historikk** viser **Sammenlign kart** tillegg grønt, fjerninger rødt og endringer gult i 2D og 3D; redigering fjerner visningen. **Åpne revisjonskopi** åpner revisjonen og dens versjonsstyrte ressurser i en separat valgt mappe uten å bytte opprinnelig gren. Kun i skrivebordsutgaven.
+
 # Grensesnittet
 Hovedvinduet har en tittellinje med menyene, en verktøylinje under den, kartvisningene, inspektøren til høyre og en statuslinje nederst.
 

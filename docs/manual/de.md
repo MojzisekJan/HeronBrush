@@ -23,6 +23,11 @@ Wiederherstellung schützt auch unbenannte Maps. Kopien entstehen nach Bearbeitu
 
 **Einstellungen** → **Übersicht** → **Bearbeiten** → **Wiederherstellungskopien für Abstürze behalten**; **Intervall der Wiederherstellungskopie (s)**: 30 s; `recovery/`.
 
+### Git-Projekt
+Git-Projekte im Desktop-Editor unterstützen GitHub, GitLab, Codeberg, Bitbucket und andere HTTPS- oder SSH-Server. Installieren Sie Git und nutzen Sie dessen Zugangsdatenverwaltung oder SSH-Agenten. Öffnen Sie **Git-Projekt** im Startbildschirm oder im Dateimenü. Wählen Sie **Lokaler Ordner** und **Öffnen**, oder geben Sie **Repository-URL**, den **Name** eines neuen Unterordners und **Klonen** an. **Repository erstellen** erstellt ein lokales Repository; **Remote verbinden** verbindet es später.
+
+Speichern Sie die Map, markieren Sie die benötigten Dateien samt Texturen und Modellen und geben Sie eine **Commit-Nachricht** ein. **Commit** speichert lokal; **Veröffentlichen** committet und pusht. **Abrufen** prüft den Server. **Projekt aktualisieren** führt nur ein Fast-Forward eines sauberen Projekts bei gespeicherter Map und beendeter Live-Sitzung aus. Abweichende Verläufe bleiben erhalten: Nutzen Sie **Eingehende Map vergleichen** vor einer manuellen Zusammenführung in Git. **Verlauf** und **Map vergleichen** zeigen in 2D und 3D Ergänzungen grün, Entfernungen rot und Änderungen gelb; Bearbeiten beendet die Vorschau. **Revisionskopie öffnen** öffnet die Revision samt versionierten Assets in einem separaten gewählten Ordner, ohne den ursprünglichen Branch zu wechseln. Nur im Desktop-Editor verfügbar.
+
 # Die Benutzeroberfläche
 Das Hauptfenster besteht aus einer Titelleiste mit den Menüs, der Werkzeugleiste darunter, den Map-Ansichten, dem Inspektor rechts und einer Statusleiste am unteren Rand.
 

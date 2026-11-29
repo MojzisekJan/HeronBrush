@@ -23,6 +23,11 @@ Il recupero protegge anche mappe senza nome dopo una pausa. Salvare o scartare e
 
 **Preferenze** → **Panoramica** → **Modifica** → **Conserva copie di ripristino in caso di arresto**; **Intervallo della copia di ripristino (s)**: 30 s; `recovery/`.
 
+### Progetto Git
+I progetti Git desktop supportano GitHub, GitLab, Codeberg, Bitbucket e altri server HTTPS o SSH. Installa Git e usa il suo gestore credenziali o l’agente SSH. Apri **Progetto Git** dalla schermata iniziale o dal menu File. Scegli **Cartella locale** e **Apri**, oppure inserisci **URL del repository**, il **Name** di una nuova sottocartella e **Clona**. **Crea repository** crea un repository locale; **Collega repository remoto** lo collega in seguito.
+
+Salva la mappa, seleziona i file necessari comprese texture e modelli e inserisci **Messaggio del commit**. **Commit** salva localmente; **Pubblica** esegue commit e push. **Recupera** controlla il server. **Aggiorna progetto** accetta solo avanzamenti rapidi di un progetto pulito con mappa salvata e sessione live interrotta. Le cronologie divergenti restano intatte: usa **Confronta mappa in arrivo** prima di unirle con Git. In **Cronologia**, **Confronta mappa** mostra aggiunte verdi, rimozioni rosse e modifiche gialle in 2D e 3D; modificare cancella l’anteprima. **Apri copia della revisione** apre revisione e risorse versionate in una cartella separata scelta senza cambiare il ramo originale. Solo per desktop.
+
 # L'interfaccia
 La finestra principale ha una barra del titolo con i menu, sotto di essa la barra degli strumenti, poi le viste della mappa, l'ispettore a destra e una barra di stato in basso.
 

@@ -24,6 +24,8 @@ mod egui_canvas;
 mod entity_graph_page;
 mod entity_page;
 mod export_page;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+mod git_project_page;
 #[cfg(target_os = "ios")]
 pub mod ios;
 #[cfg(target_os = "macos")]
@@ -469,6 +471,8 @@ struct App {
     exports: export_page::ExportPage,
     builds: build_page::BuildPage,
     updates: update_page::UpdatePage,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    git_project: git_project_page::GitProjectPage,
     plugins: plugin_page::PluginPage,
     preferences: preferences_page::PreferencesPage,
     shapes: shape_dialogs::ShapeDialogs,
@@ -620,6 +624,8 @@ impl App {
             exports: export_page::ExportPage::default(),
             builds: build_page::BuildPage::default(),
             updates: update_page::UpdatePage::default(),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+            git_project: git_project_page::GitProjectPage::default(),
             plugins: plugin_page::PluginPage::default(),
             preferences: preferences_page::PreferencesPage::default(),
             shapes: shape_dialogs::ShapeDialogs::default(),
@@ -1243,6 +1249,15 @@ impl App {
 
     /// One frame of the window: everything [`eframe::App::ui`] does, timed or not.
     fn frame(&mut self, ui: &mut egui::Ui) {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+        if self.git_project.blocks_edits() {
+            ui.spinner();
+            ui.label(tr("Git project"));
+            self.git_project.cancel_button(ui);
+            self.show_git_project(ui.ctx());
+            file_dialog::show(ui.ctx());
+            return;
+        }
         // A paste from the menu in the browser: the clipboard text the page read.
         #[cfg(target_arch = "wasm32")]
         if let Some(text) = web::take_clipboard() {
@@ -1596,6 +1611,13 @@ impl App {
             );
             self.views(ui, views);
             self.inspector.show(ui, panel, &self.editor);
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+            if let Some(body) = self.inspector.git_body.take() {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+                    ui.set_clip_rect(body);
+                    self.git_panel(ui);
+                });
+            }
             let response = ui.interact(
                 divider.expand2(egui::vec2(0.0, 8.0)),
                 ui.scope_id().with("split-inspector-below"),
@@ -1640,6 +1662,13 @@ impl App {
             );
             self.views(ui, views);
             self.inspector.show(ui, column, &self.editor);
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+            if let Some(body) = self.inspector.git_body.take() {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+                    ui.set_clip_rect(body);
+                    self.git_panel(ui);
+                });
+            }
             let response = ui.interact(
                 divider.expand2(egui::vec2(4.0, 0.0)),
                 ui.scope_id().with("split-inspector"),
@@ -1700,6 +1729,8 @@ impl App {
         if self.animation.detached {
             self.animation.show(&ctx, &self.editor);
         }
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+        self.show_git_project(&ctx);
         self.session.show(&ctx, &self.editor, &mut self.mcp_state);
         self.entity_graph.show(&ctx, &self.editor);
         self.render_page.show(&ctx, &self.editor);
@@ -1798,6 +1829,8 @@ impl App {
             self.welcome_request(&ctx, request);
         }
         self.manual.show(&ctx);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+        self.show_git_project(&ctx);
         if self.preferences.show(&ctx) {
             preferences_page::apply_game(
                 &mut self.editor.document.borrow_mut(),

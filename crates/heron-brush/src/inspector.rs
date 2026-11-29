@@ -14,6 +14,8 @@ pub enum Tab {
     Entity,
     Face,
     Assets,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    Git,
 }
 
 /// The inspector's own state.
@@ -21,6 +23,8 @@ pub enum Tab {
 pub struct Inspector {
     /// The tab showing.
     pub tab: Tab,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    pub git_body: Option<Rect>,
     observed_face: Option<editor_core::document::FaceRef>,
     open_uv_section: bool,
     trigger: crate::trigger_panel::TriggerPanel,
@@ -114,6 +118,8 @@ impl Inspector {
             Pos2::new(rect.left() + 8.0, tabs.bottom() + 8.0),
             rect.max - egui::vec2(4.0, 0.0),
         );
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+        if self.tab == Tab::Git { self.git_body = Some(body); return; }
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(body)
@@ -184,11 +190,13 @@ impl Inspector {
                         });
                     }
                     Tab::Assets => self.assets.show(ui, document, grid),
+                    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+                    Tab::Git => unreachable!("Git uses the full panel body"),
                 }
             });
     }
 
-    /// Four compact tabs along the column's top, the current one marked by an accent
+    /// Compact tabs along the column's top, the current one marked by an accent
     /// underline and brighter text.
     fn tabs(&mut self, ui: &mut Ui, rect: Rect) {
         use editor_core::i18n::tr;
@@ -199,16 +207,28 @@ impl Inspector {
             rect.bottom() - 0.5,
             Stroke::new(1.0, theme::border()),
         );
+        let (show_assets, _show_git) = editor_core::preferences::pref(|p| (p.show_assets_tab, p.show_git_tab));
+        let visible = |tab: Tab| match tab {
+            Tab::Assets => show_assets,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+            Tab::Git => _show_git,
+            _ => true,
+        };
+        if !visible(self.tab) {
+            self.tab = Tab::Map;
+        }
         let all = [
             (Tab::Map, tr("Map")),
             (Tab::Entity, tr("Entity")),
             (Tab::Face, tr("Face")),
             (Tab::Assets, tr("Assets")),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+            (Tab::Git, "Git"),
         ];
         let mut x = rect.left() + 6.0;
         let mut responses = Vec::with_capacity(all.len());
-        for (index, (tab, label)) in all.into_iter().enumerate() {
-            let width = (crate::chrome::text_width(ui, label, theme::body()) + 22.0).max(if cfg!(target_os = "ios") { 76.0 } else { 0.0 });
+        for (index, (tab, label)) in all.into_iter().enumerate().filter(|(_, (tab, _))| visible(*tab)) {
+            let width = (crate::chrome::text_width(ui, label, theme::body()) + 18.0).max(if cfg!(target_os = "ios") { 76.0 } else { 0.0 });
             let slot =
                 Rect::from_min_size(Pos2::new(x, rect.top()), egui::vec2(width, rect.height()));
             x += width;

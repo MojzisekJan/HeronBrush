@@ -66,6 +66,9 @@ pub fn build(
 ) -> (Vec<Marked>, Vec<Marked>) {
     let mut points = Vec::new();
     let mut lines = Vec::new();
+    if let Some(comparison) = document.revision_comparison() {
+        lines.extend_from_slice(&comparison.lines);
+    }
 
     match tool {
         Tool::Vertex | Tool::Edge | Tool::Face | Tool::ControlPoint | Tool::Fillet => {
@@ -235,7 +238,7 @@ pub fn build(
 }
 
 /// The twelve edges of a box, as segment endpoints.
-fn box_edges(bounds: &Bbox3d, color: [f32; 4]) -> Vec<Marked> {
+pub(crate) fn box_edges(bounds: &Bbox3d, color: [f32; 4]) -> Vec<Marked> {
     let mut lines = Vec::with_capacity(24);
     for (first, second) in scale_tool::all_edges() {
         let (a, b) = scale_tool::points_for_bbox_edge(bounds, first, second);

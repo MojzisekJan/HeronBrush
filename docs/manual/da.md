@@ -23,6 +23,11 @@ Gendannelse beskytter også unavngivne kort efter pauser. Gem eller kassér fjer
 
 **Indstillinger** → **Oversigt** → **Redigering** → **Behold gendannelseskopier ved nedbrud**; **Interval for gendannelseskopi (s)**: 30 s; `recovery/`.
 
+### Git-projekt
+Git-projekter på computeren understøtter GitHub, GitLab, Codeberg, Bitbucket og andre HTTPS- eller SSH-servere. Installer Git og brug dets legitimationsstyring eller SSH-agent. Åbn **Git-projekt** fra velkomsten eller menuen Filer. Vælg **Lokal mappe** og **Åbn**, eller angiv **Repository-URL**, **Name** på en ny undermappe og **Klon**. **Opret repository** opretter et lokalt repository; **Forbind fjernrepository** forbinder det senere.
+
+Gem banen, markér de nødvendige filer, herunder teksturer og modeller, og angiv **Commitbesked**. **Commit** gemmer lokalt; **Udgiv** committer og pusher. **Hent** kontrollerer serveren. **Opdater projekt** tillader kun fast-forward af et rent projekt med gemt bane og stoppet livesession. Afvigende historikker bevares: brug **Sammenlign indgående bane** før sammenfletning i Git. I **Historik** viser **Sammenlign bane** tilføjelser grønt, fjernelser rødt og ændringer gult i 2D og 3D; redigering rydder visningen. **Åbn revisionskopi** åbner revisionen og dens versionsstyrede ressourcer i en separat valgt mappe uden at skifte den oprindelige gren. Kun på computeren.
+
 # Brugerfladen
 Hovedvinduet har en titellinje med menuerne, en værktøjslinje under den, kortvisningerne, inspektøren til højre og en statuslinje langs bunden.
 

@@ -111,3 +111,8 @@ pub mod updates;
 
 mod export_hash;
 mod imported_export;
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+pub mod git_project;
+
+pub mod revision_compare;

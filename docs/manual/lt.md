@@ -23,6 +23,11 @@ Atkūrimas saugo ir bevardžius žemėlapius po pauzės. Įrašymas ar atmetimas
 
 **Nuostatos** → **Apžvalga** → **Redagavimas** → **Laikyti atkūrimo kopijas po strigties**; **Atkūrimo kopijos intervalas (s)**: 30 s; `recovery/`.
 
+### Git projektas
+Kompiuterio Git projektai palaiko GitHub, GitLab, Codeberg, Bitbucket ir kitus HTTPS arba SSH serverius. Įdiekite Git ir naudokite jo prisijungimo duomenų tvarkytuvę arba SSH agentą. Atverkite **Git projektas** pradžios ekrane arba Failo meniu. Pasirinkite **Vietinis aplankas** ir **Atverti**, arba įveskite **Saugyklos URL**, naujo poaplankio **Name** ir **Klonuoti**. **Sukurti saugyklą** sukuria vietinę saugyklą; **Prijungti nuotolinę saugyklą** prijungia vėliau.
+
+Išsaugokite žemėlapį, pažymėkite reikiamus failus su tekstūromis ir modeliais, įveskite **Commit pranešimas**. **Commit** išsaugo vietoje; **Publikuoti** atlieka commit ir push. **Gauti** patikrina serverį. **Atnaujinti projektą** leidžia tik švaraus projekto fast-forward, kai žemėlapis išsaugotas ir tiesioginė sesija sustabdyta. Išsiskyrusios istorijos išlieka: prieš sujungdami Git naudokite **Palyginti gaunamą žemėlapį**. **Istorija** ir **Palyginti žemėlapį** 2D bei 3D rodo pridėtą žaliai, pašalintą raudonai ir pakeistą geltonai; redagavimas išvalo peržiūrą. **Atverti revizijos kopiją** atveria reviziją ir versijuotus išteklius atskirame pasirinktame aplanke nekeisdama pradinės šakos. Tik kompiuterio rengyklėje.
+
 # Sąsaja
 Pagrindiniame lange yra antraštės juosta su meniu, po ja įrankių juosta, žemėlapio vaizdai, inspektorius dešinėje ir būsenos juosta apačioje.
 

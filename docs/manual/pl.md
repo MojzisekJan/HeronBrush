@@ -23,6 +23,11 @@ Odzyskiwanie chroni również mapy bez nazwy po przerwie. Zapisanie lub odrzucen
 
 **Preferencje** → **Przegląd** → **Edycja** → **Zachowuj kopie odzyskiwania po awarii**; **Odstęp kopii odzyskiwania (s)**: 30 s; `recovery/`.
 
+### Projekt Git
+Projekty Git na komputerze obsługują GitHub, GitLab, Codeberg, Bitbucket i inne serwery HTTPS lub SSH. Zainstaluj Git i użyj jego menedżera poświadczeń lub agenta SSH. Otwórz **Projekt Git** z ekranu startowego lub menu Plik. Wybierz **Folder lokalny** i **Otwórz**, albo wpisz **URL repozytorium**, **Name** nowego podfolderu i wybierz **Klonuj**. **Utwórz repozytorium** tworzy lokalne repozytorium; **Połącz zdalne repozytorium** łączy je z serwerem.
+
+Zapisz mapę, zaznacz potrzebne pliki wraz z teksturami i modelami, wpisz **Opis commita**. **Commit** zapisuje lokalnie; **Opublikuj** wykonuje commit i push. **Pobierz informacje** sprawdza serwer. **Aktualizuj projekt** dopuszcza tylko fast-forward czystego projektu z zapisaną mapą i zatrzymaną sesją na żywo. Rozbieżne historie pozostają: użyj **Porównaj nadchodzącą mapę** przed scaleniem w Git. W **Historia**, **Porównaj mapę** pokazuje w 2D i 3D dodatki na zielono, usunięcia na czerwono i zmiany na żółto; edycja usuwa podgląd. **Otwórz kopię rewizji** otwiera rewizję z wersjonowanymi zasobami w osobnym wybranym folderze bez zmiany oryginalnej gałęzi. Tylko edytor komputerowy.
+
 # Interfejs
 Główne okno ma pasek tytułu z menu, pod nim pasek narzędzi, widoki mapy, inspektor po prawej i pasek stanu u dołu.
 

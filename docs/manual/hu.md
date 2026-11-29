@@ -23,6 +23,11 @@ A helyreállítás a névtelen térképeket is védi szünet után. Mentés vagy
 
 **Beállítások** → **Áttekintés** → **Szerkesztés** → **Összeomlás utáni helyreállító másolatok megőrzése**; **Helyreállító másolat időköze (s)**: 30 s; `recovery/`.
 
+### Git-projekt
+Az asztali Git-projektek támogatják a GitHub, GitLab, Codeberg, Bitbucket és más HTTPS- vagy SSH-kiszolgálókat. Telepítse a Gitet, és használja annak hitelesítőadat-kezelőjét vagy SSH-ügynökét. Nyissa meg a **Git-projekt** ablakot az üdvözlőképernyőn vagy a Fájl menüben. Válassza a **Helyi mappa** és **Megnyitás** lehetőséget, vagy adja meg a **Tároló URL-je** és az új almappa **Name** értékét, majd válassza a **Klónozás** gombot. A **Tároló létrehozása** helyi tárolót hoz létre; a **Távoli tároló csatlakoztatása** később csatlakoztatja.
+
+Mentse a pályát, jelölje be a szükséges fájlokat a textúrákkal és modellekkel együtt, majd adjon meg **Commit üzenete** értéket. A **Commit** helyileg ment; a **Közzététel** commitot és push-t végez. A **Lekérés** ellenőrzi a kiszolgálót. Az **Projekt frissítése** csak tiszta projekt fast-forward frissítését engedi, mentett pályával és leállított élő munkamenettel. Az eltérő előzmények megmaradnak: Git-egyesítés előtt használja a **Beérkező pálya összehasonlítása** gombot. A **Előzmények** és **Pálya összehasonlítása** 2D-ben és 3D-ben zölddel jelzi a hozzáadást, pirossal a törlést, sárgával a módosítást; szerkesztés törli az előnézetet. Az **Revízió másolatának megnyitása** külön kiválasztott mappába nyitja a revíziót és verziózott erőforrásait az eredeti ág váltása nélkül. Csak asztali szerkesztőben.
+
 # A felület
 A főablakban felül a menüket tartalmazó címsor, alatta az eszközsáv, majd a térképnézetek, jobb oldalon a vizsgáló, alul pedig az állapotsor található.
 

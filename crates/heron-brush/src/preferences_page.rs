@@ -41,6 +41,9 @@ const PAGES: [(&str, &[Section]); 7] = [
             (
                 translation_key("Window"),
                 &[
+                    ("show_assets_tab", translation_key("Show Assets tab")),
+                    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+                    ("show_git_tab", translation_key("Show Git tab")),
                     ("interface_scale", translation_key("Interface scale (%)")),
                     ("map_view_layout", translation_key("Layout")),
                     ("color_scheme", translation_key("Colour scheme")),
@@ -533,6 +536,8 @@ fn field(settings: &mut Preferences, name: &str, action: Action) -> bool {
         update_prereleases,
         manual_font_size,
         manual_show_contents,
+        show_assets_tab,
+        show_git_tab,
         show_simulation_preview_button,
         panel_opacity,
         interface_scale,
@@ -1671,6 +1676,9 @@ mod tests {
         // Every field of the store is in a table: the store writes one `key=value` line
         // per field after its version line, and the tables name as many distinct fields.
         let mut names: Vec<&str> = rows.iter().map(|(name, _)| *name).collect();
+        // The store also preserves desktop-only settings on mobile and web.
+        #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+        names.push("show_git_tab");
         names.sort_unstable();
         names.dedup();
         let store =

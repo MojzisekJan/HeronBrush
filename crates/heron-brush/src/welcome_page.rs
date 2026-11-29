@@ -57,6 +57,8 @@ enum Activation {
 /// What a menu button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Item {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    Project,
     New,
     Continue,
     Open,
@@ -298,6 +300,8 @@ impl WelcomePage {
         if last.is_some() {
             items.push(Item::Continue);
         }
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+        items.push(Item::Project);
         items.extend([Item::Open, Item::Switch, Item::Manual, Item::Preferences]);
         if area.width() < NARROW {
             return self.stacked_page(ui, area, &items, last, examples, &shown);
@@ -322,6 +326,8 @@ impl WelcomePage {
             .map(|item| match item {
                 Item::New | Item::Continue => 50.0 + 8.0,
                 Item::Open | Item::Switch => 42.0 + 8.0,
+                #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+                Item::Project => 42.0 + 8.0,
                 // Manual and Preferences share a 40-point row.
                 Item::Manual => 40.0 + 8.0,
                 Item::Preferences => 0.0,
@@ -709,6 +715,8 @@ impl WelcomePage {
                     (tr("Continue").to_uppercase(), Some(name), Look::Plain, 50.0)
                 }
                 Item::Open => (tr("Open map").to_uppercase() + "…", None, Look::Plain, 42.0),
+                #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+                Item::Project => (tr("Git project").to_uppercase(), None, Look::Plain, 42.0),
                 Item::Switch => {
                     let label = if examples {
                         tr("Recent maps")
@@ -735,6 +743,12 @@ impl WelcomePage {
             }
             if response.clicked() || pressed(index) {
                 match item {
+                    #[cfg(not(any(
+                        target_arch = "wasm32",
+                        target_os = "android",
+                        target_os = "ios"
+                    )))]
+                    Item::Project => request = Some(Request::Action(Action::GitProject)),
                     Item::New => request = Some(Request::Action(Action::New)),
                     Item::Continue => request = last.clone().map(Request::Map),
                     Item::Open => request = Some(Request::Action(Action::Open)),

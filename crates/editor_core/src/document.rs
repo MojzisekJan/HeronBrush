@@ -222,6 +222,7 @@ pub const RENDER_CAMERA_CLASS: &str = "_tb_render_camera";
 pub type PreviewOwner = (std::ops::Range<usize>, NodeId, Option<usize>);
 
 pub struct Document {
+    pub(crate) revision_comparison: Option<crate::revision_compare::Comparison>,
     /// Where the document was loaded from, if it came from a file.
     pub path: Option<PathBuf>,
     /// The map format the document uses.
@@ -1439,6 +1440,7 @@ impl Document {
         let world_bounds = Bbox3d::from_scalars(-bounds.half_extent(), bounds.half_extent());
 
         let mut document = Self {
+            revision_comparison: None,
             path,
             format,
             game,
@@ -2839,7 +2841,7 @@ impl Document {
     /// Recomputes the cached geometry the views draw.
     ///
     /// Preserve tessellation on selection-only changes; all other revisions miss the cache.
-    fn mark_selection_changed(&mut self) {
+    pub(crate) fn mark_selection_changed(&mut self) {
         let preview = self.shape_preview.take().filter(|s| {
             self.face_selection.is_empty()
                 && s.nodes.len() == self.selection.len()

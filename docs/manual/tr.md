@@ -23,6 +23,11 @@ Kurtarma, duraklama sonrası adsız haritaları da korur. Kaydetme veya vazgeçm
 
 **Tercihler** → **Genel bakış** → **Düzenleme** → **Çökme kurtarma kopyalarını tut**; **Kurtarma kopyası aralığı (sn)**: 30 s; `recovery/`.
 
+### Git projesi
+Masaüstü Git projeleri GitHub, GitLab, Codeberg, Bitbucket ve diğer HTTPS veya SSH sunucularını destekler. Git'i kurun ve kimlik bilgisi yöneticisini veya SSH aracısını kullanın. Karşılama ekranından veya Dosya menüsünden **Git projesi** açın. **Yerel klasör** ve **Aç** seçin veya **Depo URL'si**, yeni alt klasörün **Name** değerini girip **Klonla** seçin. **Depo oluştur** yerel depo oluşturur; **Uzak depoya bağlan** daha sonra bağlar.
+
+Haritayı kaydedin, doku ve modeller dahil gerekli dosyaları işaretleyin ve **Commit iletisi** girin. **Commit** yerelde kaydeder; **Yayımla** commit ve push yapar. **Getir** sunucuyu kontrol eder. **Projeyi güncelle** yalnızca temiz projede, harita kayıtlı ve canlı oturum durmuşken fast-forward yapar. Ayrılan geçmişler korunur: Git ile birleştirmeden önce **Gelen haritayı karşılaştır** kullanın. **Geçmiş** içindeki **Haritayı karşılaştır**, 2D ve 3D'de eklenenleri yeşil, kaldırılanları kırmızı, değişenleri sarı gösterir; düzenlemek önizlemeyi temizler. **Revizyon kopyasını aç**, revizyonu ve sürümlenen varlıkları asıl dalı değiştirmeden ayrı seçilen klasöre açar. Yalnızca masaüstü düzenleyicide.
+
 # Arayüz
 Ana pencerede menülerin bulunduğu bir başlık çubuğu, onun altında araç şeridi, harita görünümleri, sağda denetçi ve altta durum çubuğu bulunur.
 

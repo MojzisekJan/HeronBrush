@@ -23,6 +23,11 @@ Obnova ščiti tudi neimenovane zemljevide po premoru. Shranjevanje ali zavrnite
 
 **Nastavitve** → **Pregled** → **Urejanje** → **Hrani kopije za obnovitev po sesutju**; **Interval kopije za obnovitev (s)**: 30 s; `recovery/`.
 
+### Projekt Git
+Projekti Git za računalnike podpirajo GitHub, GitLab, Codeberg, Bitbucket in druge strežnike HTTPS ali SSH. Namestite Git in uporabite upravitelja poverilnic ali agenta SSH. Odprite **Projekt Git** na začetnem zaslonu ali v meniju Datoteka. Izberite **Krajevna mapa** in **Odpri**, ali vnesite **URL repozitorija**, **Name** nove podmape in **Kloniraj**. **Ustvari repozitorij** ustvari krajevni repozitorij; **Poveži oddaljeni repozitorij** ga poveže pozneje.
+
+Shranite zemljevid, označite potrebne datoteke s teksturami in modeli ter vnesite **Sporočilo commita**. **Commit** shrani krajevno; **Objavi** izvede commit in push. **Pridobi** preveri strežnik. **Posodobi projekt** dovoli le fast-forward čistega projekta s shranjenim zemljevidom in ustavljeno sejo v živo. Različne zgodovine ostanejo: pred združitvijo v Gitu uporabite **Primerjaj prihajajoči zemljevid**. V **Zgodovina**, **Primerjaj zemljevid** prikaže dodatke zeleno, odstranitve rdeče in spremembe rumeno v 2D in 3D; urejanje počisti predogled. **Odpri kopijo revizije** odpre revizijo in verzionirane vire v ločeni izbrani mapi brez preklopa izvorne veje. Samo namizni urejevalnik.
+
 # Uporabniški vmesnik
 Glavno okno ima naslovno vrstico z meniji, pod njo vrstico orodij, poglede zemljevida, inšpektor na desni in vrstico stanja na dnu.
 

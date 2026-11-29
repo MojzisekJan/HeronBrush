@@ -238,6 +238,8 @@ pub fn menus(
         // File
         vec![
             item(tr("Welcome"), Action::Welcome).icon(icon::HOUSE),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+            item(tr("Git project"), Action::GitProject).icon(icon::GIT_BRANCH),
             Entry::Separator,
             item(tr("New map"), Action::New)
                 .icon(icon::FILE_PLUS)

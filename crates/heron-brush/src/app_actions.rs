@@ -98,6 +98,8 @@ pub enum Action {
     Export,
     Build,
     Updates,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    GitProject,
     #[cfg(target_arch = "wasm32")]
     Playtest,
     Mcp,
@@ -686,6 +688,15 @@ impl App {
             }
             Action::Build => self.builds.open = true,
             Action::Updates => self.updates.open = true,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+            Action::GitProject => {
+                if self.startup || !editor_core::preferences::pref(|p| p.show_git_tab) { self.git_project.open = true; }
+                else {
+                    self.welcome.open = false;
+                    self.inspector.tab = crate::inspector::Tab::Git;
+                    self.window.borrow_mut().inspector_hidden = false;
+                }
+            }
             #[cfg(target_arch = "wasm32")]
             Action::Playtest => crate::web::open_playtest(),
             Action::Mcp => {

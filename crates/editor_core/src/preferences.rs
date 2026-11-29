@@ -524,6 +524,8 @@ macro_rules! preferences {
 }
 
 preferences! {
+    show_assets_tab: bool = true, "UI/Show Assets tab";
+    show_git_tab: bool = true, "UI/Show Git tab";
     /// Material browser viewport height in the Face inspector, in interface points.
     material_browser_face_height: f32 = 360.0, "Materials/Face browser height";
     /// Material browser viewport height in the detached UV editor, in interface points.

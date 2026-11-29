@@ -250,6 +250,27 @@ pub fn draw_over_base(
         draw_entity_links(state, document, filters, cr, viewport);
         draw_linked_group_links(state, document, cr, viewport);
     }
+    if let Some(comparison) = document.revision_comparison() {
+        cr.set_line_width(2.0);
+        for segment in comparison.lines.as_chunks::<2>().0 {
+            let color = segment[0].1;
+            cr.set_source_rgba(
+                color[0] as f64,
+                color[1] as f64,
+                color[2] as f64,
+                color[3] as f64,
+            );
+            let a = state
+                .camera
+                .plane_to_screen(state.camera.plane.project(segment[0].0), viewport);
+            let b = state
+                .camera
+                .plane_to_screen(state.camera.plane.project(segment[1].0), viewport);
+            cr.move_to(a.x(), a.y());
+            cr.line_to(b.x(), b.y());
+            cr.stroke();
+        }
+    }
     draw_leak_trace(state, document, cr, viewport);
     draw_portals(state, document, cr, viewport);
     draw_creation_box(state, cr, viewport);

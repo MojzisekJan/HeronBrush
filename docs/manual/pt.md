@@ -23,6 +23,11 @@ A recuperação protege mapas sem nome após uma pausa. Salvar ou descartar remo
 
 **Preferências** → **Visão geral** → **Edição** → **Manter cópias de recuperação contra falhas**; **Intervalo da cópia de recuperação (s)**: 30 s; `recovery/`.
 
+### Projeto Git
+Os projetos Git no desktop aceitam GitHub, GitLab, Codeberg, Bitbucket e outros servidores HTTPS ou SSH. Instale Git e use seu gerenciador de credenciais ou agente SSH. Abra **Projeto Git** na tela inicial ou no menu Arquivo. Escolha **Pasta local** e **Abrir**, ou informe **URL do repositório**, o **Name** de uma nova subpasta e **Clonar**. **Criar repositório** cria um repositório local; **Conectar repositório remoto** faz a conexão depois.
+
+Salve o mapa, marque os arquivos necessários, incluindo texturas e modelos, e informe **Mensagem do commit**. **Commit** salva localmente; **Publicar** faz commit e push. **Buscar** consulta o servidor. **Atualizar projeto** aceita apenas avanço rápido de um projeto limpo com mapa salvo e sessão ao vivo encerrada. Históricos divergentes são preservados: use **Comparar mapa recebido** antes de mesclar com Git. Em **Histórico**, **Comparar mapa** mostra adições verdes, remoções vermelhas e alterações amarelas em 2D e 3D; editar limpa a prévia. **Abrir cópia da revisão** abre a revisão e seus recursos versionados em uma pasta separada escolhida, sem trocar o branch original. Disponível apenas no desktop.
+
 # A interface
 A janela principal tem uma barra de título com os menus, uma barra de ferramentas logo abaixo, as vistas do mapa, o inspetor à direita e uma barra de status na parte inferior.
 

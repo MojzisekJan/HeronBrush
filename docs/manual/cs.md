@@ -21,6 +21,11 @@ Obnova po pádu (crash recovery): dokud má kterákoli mapa, i bez názvu, neulo
 
 Otevřete-li mapu, když už Heron Brush běží, předá se běžícímu oknu a to se přesune do popředí. Chcete-li samostatné okno, použijte na příkazové řádce `--new-instance` (viz Příkazová řádka).
 
+### Git projekt
+Git projekty na desktopu fungují s GitHubem, GitLabem, Codebergem, Bitbucketem i dalšími servery přes HTTPS nebo SSH. Nainstalujte Git a použijte jeho správce přihlašovacích údajů nebo SSH agenta. Otevřete **Git projekt** na úvodní obrazovce nebo v nabídce Soubor. Vyberte **Místní složka** a **Otevřít**, nebo zadejte **URL repozitáře**, **Název** nové podsložky a **Klonovat**. **Vytvořit repozitář** vytvoří místní repozitář; **Připojit vzdálený repozitář** jej připojí k serveru.
+
+Uložte mapu, zaškrtněte potřebné soubory včetně textur a modelů, zadejte **Zpráva commitu** a zvolte místní **Commit** nebo **Publikovat** pro commit a push. **Stáhnout informace** zjistí změny na serveru; **Aktualizovat projekt** dovolí jen posun vpřed v čistém projektu s uloženou mapou a ukončenou živou relací. Rozdílné historie zachová: před ručním sloučením v Gitu použijte **Porovnat příchozí mapu**. V **Historie** zobrazí **Porovnat mapu** přidané objekty zeleně, odebrané červeně a změněné žlutě v 2D i 3D; úprava náhled zruší. **Otevřít kopii revize** otevře revizi i její verzované assety v samostatné zvolené složce bez přepnutí původní větve. Git projekty jsou dostupné jen v desktopovém editoru.
+
 # Rozhraní
 Hlavní okno má titulkový pruh s nabídkami, pod ním lištu nástrojů, mapové pohledy, inspektor vpravo a stavový řádek dole.
 

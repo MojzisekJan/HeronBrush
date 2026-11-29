@@ -23,6 +23,11 @@ Oporavak štiti i neimenovane karte nakon stanke. Spremanje ili odbacivanje ukla
 
 **Postavke** → **Pregled** → **Uređivanje** → **Čuvaj kopije za oporavak nakon rušenja**; **Interval kopije za oporavak (s)**: 30 s; `recovery/`.
 
+### Git projekt
+Git projekti za računala podržavaju GitHub, GitLab, Codeberg, Bitbucket i druge HTTPS ili SSH poslužitelje. Instalirajte Git i koristite njegov upravitelj vjerodajnica ili SSH agent. Otvorite **Git projekt** s početnog zaslona ili iz izbornika Datoteka. Odaberite **Lokalna mapa** i **Otvori**, ili unesite **URL repozitorija**, **Name** nove podmape i **Kloniraj**. **Izradi repozitorij** izrađuje lokalni repozitorij; **Poveži udaljeni repozitorij** ga povezuje kasnije.
+
+Spremite mapu, označite potrebne datoteke s teksturama i modelima te unesite **Poruka commita**. **Commit** sprema lokalno; **Objavi** izvršava commit i push. **Dohvati** provjerava poslužitelj. **Ažuriraj projekt** dopušta samo fast-forward čistog projekta uz spremljenu mapu i zaustavljenu sesiju uživo. Različite povijesti ostaju: upotrijebite **Usporedi dolaznu mapu** prije spajanja u Gitu. U **Povijest**, **Usporedi mapu** prikazuje dodano zeleno, uklonjeno crveno i promijenjeno žuto u 2D i 3D; uređivanje briše pregled. **Otvori kopiju revizije** otvara reviziju i verzionirane resurse u zasebnoj odabranoj mapi bez promjene izvorne grane. Samo u izdanju za računala.
+
 # Sučelje
 Glavni prozor ima naslovnu traku s izbornicima, traku alata ispod nje, prikaze mape, inspektor s desne strane i statusnu traku pri dnu.
 

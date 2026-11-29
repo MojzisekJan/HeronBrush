@@ -23,6 +23,11 @@ Khôi phục bảo vệ cả bản đồ chưa đặt tên sau khi tạm nghỉ.
 
 **Tùy chọn** → **Tổng quan** → **Chỉnh sửa** → **Giữ bản sao khôi phục khi bị treo**; **Khoảng thời gian bản sao khôi phục (giây)**: 30 s; `recovery/`.
 
+### Dự án Git
+Dự án Git trên máy tính hỗ trợ GitHub, GitLab, Codeberg, Bitbucket và các máy chủ HTTPS hoặc SSH khác. Cài Git và dùng trình quản lý thông tin đăng nhập hoặc tác nhân SSH. Mở **Dự án Git** từ màn hình chào hoặc trình đơn Tệp. Chọn **Thư mục cục bộ** và **Mở**, hoặc nhập **URL kho mã**, **Name** thư mục con mới và **Sao chép**. **Tạo kho mã** tạo kho cục bộ; **Kết nối kho từ xa** kết nối sau.
+
+Lưu bản đồ, chọn các tệp cần thiết gồm kết cấu và mô hình, rồi nhập **Thông điệp commit**. **Commit** lưu cục bộ; **Xuất bản** thực hiện commit và push. **Lấy thay đổi** kiểm tra máy chủ. **Cập nhật dự án** chỉ cho phép fast-forward dự án sạch, bản đồ đã lưu và phiên trực tiếp đã dừng. Lịch sử phân kỳ được giữ nguyên: dùng **So sánh bản đồ đến** trước khi hợp nhất bằng Git. Trong **Lịch sử**, **So sánh bản đồ** hiển thị phần thêm xanh lá, xóa đỏ và thay đổi vàng ở 2D và 3D; chỉnh sửa xóa xem trước. **Mở bản sao phiên bản** mở phiên bản cùng tài nguyên được theo dõi vào thư mục riêng đã chọn mà không đổi nhánh gốc. Chỉ có trên trình biên tập máy tính.
+
 # Giao diện
 Cửa sổ chính có thanh tiêu đề chứa các menu, dải công cụ bên dưới, các khung nhìn bản đồ, bảng thuộc tính ở bên phải và thanh trạng thái dọc theo cạnh dưới.
 

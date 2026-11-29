@@ -23,6 +23,11 @@ La recuperación protege mapas sin nombre. Escribe copias tras una pausa y las e
 
 **Preferencias** → **Resumen** → **Edición** → **Guardar copias de recuperación ante fallos**; **Intervalo de la copia de recuperación (s)**: 30 s; `recovery/`.
 
+### Proyecto Git
+Los proyectos Git de escritorio admiten GitHub, GitLab, Codeberg, Bitbucket y otros servidores HTTPS o SSH. Instala Git y usa su gestor de credenciales o agente SSH. Abre **Proyecto Git** desde el inicio o el menú Archivo. Elige **Carpeta local** y **Abrir**, o introduce **URL del repositorio**, el **Name** de una subcarpeta nueva y **Clonar**. **Crear repositorio** crea un repositorio local; **Conectar repositorio remoto** lo conecta después.
+
+Guarda el mapa, marca los archivos necesarios, incluidas texturas y modelos, e introduce **Mensaje del commit**. **Commit** guarda localmente; **Publicar** hace commit y push. **Obtener** consulta el servidor. **Actualizar proyecto** solo permite avance rápido de un proyecto limpio con el mapa guardado y la sesión en vivo detenida. Los historiales divergentes se conservan: usa **Comparar mapa entrante** antes de fusionarlos con Git. En **Historial**, **Comparar mapa** muestra añadidos en verde, eliminados en rojo y cambios en amarillo en 2D y 3D; editar borra la vista previa. **Abrir copia de revisión** abre la revisión con sus recursos versionados en una carpeta elegida aparte sin cambiar la rama original. Solo disponible en escritorio.
+
 # La interfaz
 La ventana principal tiene una barra de título con los menús, una barra de herramientas debajo, las vistas del mapa, el inspector a la derecha y una barra de estado en la parte inferior.
 

@@ -23,6 +23,11 @@ Palautus suojaa myös nimettömiä karttoja tauon jälkeen. Tallentaminen tai hy
 
 **Asetukset** → **Yleiskatsaus** → **Muokkaus** → **Säilytä palautuskopiot kaatumisen varalta**; **Palautuskopion väli (s)**: 30 s; `recovery/`.
 
+### Git-projekti
+Työpöydän Git-projektit tukevat GitHubia, GitLabia, Codebergia, Bitbucketia ja muita HTTPS- tai SSH-palvelimia. Asenna Git ja käytä sen tunnustenhallintaa tai SSH-agenttia. Avaa **Git-projekti** aloitusnäytöstä tai Tiedosto-valikosta. Valitse **Paikallinen kansio** ja **Avaa**, tai anna **Tietovaraston URL**, uuden alikansion **Name** ja valitse **Kloonaa**. **Luo tietovarasto** luo paikallisen tietovaraston; **Yhdistä etätietovarasto** yhdistää sen myöhemmin.
+
+Tallenna kartta, valitse tarvittavat tiedostot tekstuureineen ja malleineen ja anna **Commit-viesti**. **Commit** tallentaa paikallisesti; **Julkaise** tekee commitin ja pushin. **Nouda** tarkistaa palvelimen. **Päivitä projekti** sallii vain puhtaan projektin fast-forward-päivityksen kartan ollessa tallennettu ja yhteismuokkauksen pysäytetty. Eriytyneet historiat säilyvät: käytä **Vertaa saapuvaa karttaa** ennen yhdistämistä Gitillä. **Historia** ja **Vertaa karttaa** näyttävät lisäykset vihreinä, poistot punaisina ja muutokset keltaisina 2D- ja 3D-näkymissä; muokkaus tyhjentää vertailun. **Avaa revision kopio** avaa revision ja sen versioidut resurssit erilliseen valittuun kansioon vaihtamatta alkuperäistä haaraa. Vain työpöytäeditorissa.
+
 # Käyttöliittymä
 Pääikkunassa on otsikkopalkki valikkoineen, sen alla työkalurivi, karttanäkymät, oikealla tarkastin ja alareunassa tilapalkki.
 

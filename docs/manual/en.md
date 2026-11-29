@@ -21,6 +21,11 @@ Crash recovery: while any map, untitled ones included, has unsaved changes, a re
 
 Opening a map while Heron Brush is already running hands it to the running window, which comes to the front. Use `--new-instance` on the command line when you want a separate window (see Command line).
 
+### Git project
+Desktop Git projects work with GitHub, GitLab, Codeberg, Bitbucket and other HTTPS or SSH servers. Install Git and use its credential manager or SSH agent. Open **Git project** on the welcome screen or from File. Choose **Local folder** and **Open**, or enter **Repository URL**, choose a new subfolder **Name** and **Clone**. **Create repository** starts a local repository; **Connect remote** connects it later.
+
+Save the map, check the files to include, including required textures and models, enter **Commit message** and choose **Commit** locally or **Publish** to commit and push. **Fetch** checks remote changes; **Update project** only fast-forwards a clean project, with the map saved and the live session stopped. Diverging histories stay intact: use **Compare incoming map** before resolving them with Git. In **History**, **Compare map** outlines additions in green, removals in red and changes in yellow in 2D and 3D; editing clears this preview. **Open revision copy** checks out the revision and its tracked assets into a separate chosen folder without switching the original branch. Git projects require the desktop editor.
+
 # The interface
 The main window has a title bar with the menus, a tool strip under it, the map views, the inspector on the right and a status bar along the bottom.
 

@@ -23,6 +23,11 @@ Om du öppnar en karta medan Heron Brush redan körs lämnas den över till det 
 
 **Inställningar** → **Översikt** → **Redigering** → **Behåll återställningskopior vid krasch**; **Intervall för återställningskopia (s)**: 30 s; `recovery/`.
 
+### Git-projekt
+Git-projekt på datorn stöder GitHub, GitLab, Codeberg, Bitbucket och andra HTTPS- eller SSH-servrar. Installera Git och använd dess inloggningshanterare eller SSH-agent. Öppna **Git-projekt** från välkomstskärmen eller Arkiv-menyn. Välj **Lokal mapp** och **Öppna**, eller ange **Repository-URL**, **Name** för en ny undermapp och **Klona**. **Skapa repository** skapar ett lokalt repository; **Anslut fjärrrepository** ansluter det senare.
+
+Spara kartan, markera nödvändiga filer inklusive texturer och modeller och ange **Commit-meddelande**. **Commit** sparar lokalt; **Publicera** gör commit och push. **Hämta** kontrollerar servern. **Uppdatera projekt** tillåter bara fast-forward av ett rent projekt med sparad karta och stoppad livesession. Avvikande historik bevaras: använd **Jämför inkommande karta** före sammanslagning i Git. I **Historik** visar **Jämför karta** tillägg grönt, borttagningar rött och ändringar gult i 2D och 3D; redigering rensar vyn. **Öppna revisionskopia** öppnar revisionen och dess versionshanterade resurser i en separat vald mapp utan att byta ursprunglig gren. Endast datorversionen.
+
 # Gränssnittet
 Huvudfönstret har en namnlist med menyerna, ett verktygsfält under den, kartvyerna, inspektören till höger och ett statusfält längst ned.
 

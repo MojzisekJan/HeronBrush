@@ -23,6 +23,11 @@ Pemulihan juga melindungi peta tanpa nama setelah jeda. Menyimpan atau membuang 
 
 **Preferensi** → **Ringkasan** → **Pengeditan** → **Simpan salinan pemulihan saat crash**; **Interval salinan pemulihan (dtk)**: 30 s; `recovery/`.
 
+### Proyek Git
+Proyek Git desktop mendukung GitHub, GitLab, Codeberg, Bitbucket dan server HTTPS atau SSH lainnya. Instal Git dan gunakan pengelola kredensial atau agen SSH. Buka **Proyek Git** dari layar awal atau menu Berkas. Pilih **Folder lokal** dan **Buka**, atau masukkan **URL repositori**, **Name** subfolder baru dan **Klon**. **Buat repositori** membuat repositori lokal; **Hubungkan repositori jarak jauh** menghubungkannya nanti.
+
+Simpan peta, centang berkas yang diperlukan beserta tekstur dan model, lalu masukkan **Pesan commit**. **Commit** menyimpan lokal; **Publikasikan** melakukan commit dan push. **Ambil** memeriksa server. **Perbarui proyek** hanya mengizinkan fast-forward proyek bersih dengan peta tersimpan dan sesi langsung dihentikan. Riwayat berbeda tetap utuh: gunakan **Bandingkan peta masuk** sebelum menggabungkannya dengan Git. Di **Riwayat**, **Bandingkan peta** menampilkan tambahan hijau, penghapusan merah dan perubahan kuning dalam 2D dan 3D; mengedit menghapus pratinjau. **Buka salinan revisi** membuka revisi dan aset terlacaknya dalam folder terpisah yang dipilih tanpa mengganti cabang asli. Hanya editor desktop.
+
 # Antarmuka
 Jendela utama memiliki bilah judul berisi menu, bilah alat di bawahnya, tampilan peta, inspektur di sebelah kanan, dan bilah status di bagian bawah.
 

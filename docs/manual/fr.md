@@ -23,6 +23,11 @@ La récupération protège aussi les cartes sans nom. Les copies sont écrites a
 
 **Préférences** → **Vue d’ensemble** → **Édition** → **Conserver des copies de récupération en cas de plantage**; **Intervalle des copies de récupération (s)**: 30 s; `recovery/`.
 
+### Projet Git
+Les projets Git du bureau prennent en charge GitHub, GitLab, Codeberg, Bitbucket et les autres serveurs HTTPS ou SSH. Installez Git et utilisez son gestionnaire d’identifiants ou un agent SSH. Ouvrez **Projet Git** depuis l’accueil ou le menu Fichier. Choisissez **Dossier local** et **Ouvrir**, ou saisissez **URL du dépôt**, le **Name** d’un nouveau sous-dossier et **Cloner**. **Créer un dépôt** crée un dépôt local ; **Connecter un dépôt distant** le connecte ensuite.
+
+Enregistrez la carte, cochez les fichiers nécessaires, textures et modèles compris, puis saisissez **Message de commit**. **Commit** enregistre localement ; **Publier** effectue le commit et le push. **Récupérer** consulte le serveur. **Mettre à jour le projet** accepte seulement une avance rapide d’un projet propre, carte enregistrée et session en direct arrêtée. Les historiques divergents restent intacts : utilisez **Comparer la carte entrante** avant de les fusionner avec Git. Dans **Historique**, **Comparer la carte** affiche les ajouts en vert, suppressions en rouge et modifications en jaune en 2D et 3D ; modifier efface l’aperçu. **Ouvrir une copie de révision** ouvre la révision et ses ressources versionnées dans un dossier séparé choisi, sans changer la branche originale. Disponible uniquement sur ordinateur.
+
 # L’interface
 La fenêtre principale comporte une barre de titre avec les menus, une barre d’outils en dessous, les vues de la carte, l’inspecteur à droite et une barre d’état en bas.
 

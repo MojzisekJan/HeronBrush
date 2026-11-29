@@ -23,6 +23,11 @@ Herstel beschermt ook naamloze kaarten na een bewerkingspauze. Opslaan of verwer
 
 **Voorkeuren** → **Overzicht** → **Bewerken** → **Herstelkopieën bij crashes bewaren**; **Interval van de herstelkopie (s)**: 30 s; `recovery/`.
 
+### Git-project
+Git-projecten op de desktop ondersteunen GitHub, GitLab, Codeberg, Bitbucket en andere HTTPS- of SSH-servers. Installeer Git en gebruik de inloggegevensbeheerder of SSH-agent. Open **Git-project** vanaf het welkomscherm of het menu Bestand. Kies **Lokale map** en **Openen**, of vul **Repository-URL**, de **Name** van een nieuwe submap en **Klonen** in. **Repository maken** maakt een lokale repository; **Remote verbinden** verbindt die later.
+
+Sla de kaart op, vink de benodigde bestanden aan, inclusief texturen en modellen, en vul **Commitbericht** in. **Commit** slaat lokaal op; **Publiceren** commit en pusht. **Ophalen** controleert de server. **Project bijwerken** staat alleen fast-forward van een schoon project toe met opgeslagen kaart en gestopte livesessie. Uiteenlopende geschiedenissen blijven behouden: gebruik **Binnenkomende kaart vergelijken** voordat u samenvoegt met Git. In **Geschiedenis** toont **Kaart vergelijken** toevoegingen groen, verwijderingen rood en wijzigingen geel in 2D en 3D; bewerken wist het voorbeeld. **Revisiekopie openen** opent revisie en bijgehouden assets in een afzonderlijke gekozen map zonder de oorspronkelijke branch te wisselen. Alleen op de desktop.
+
 # De interface
 Het hoofdvenster heeft een titelbalk met de menu's, daaronder een gereedschapsbalk, de mapweergaven, rechts de inspector en onderaan een statusbalk.
 

@@ -23,6 +23,11 @@ Obnova chráni aj nepomenované mapy po prestávke. Uloženie alebo zahodenie k�
 
 **Nastavenia** → **Prehľad** → **Úpravy** → **Uchovávať kópie na obnovu po páde**; **Interval kópie na obnovu (s)**: 30 s; `recovery/`.
 
+### Git projekt
+Git projekty na desktope fungujú s GitHubom, GitLabom, Codebergom, Bitbucketom a ďalšími HTTPS alebo SSH servermi. Nainštalujte Git a použite správcu prihlasovacích údajov alebo SSH agenta. Otvorte **Git projekt** na úvodnej obrazovke alebo v ponuke Súbor. Vyberte **Miestny priečinok** a **Otvoriť**, alebo zadajte **URL repozitára**, **Name** nového podpriečinka a **Klonovať**. **Vytvoriť repozitár** vytvorí miestny repozitár; **Pripojiť vzdialený repozitár** ho pripojí.
+
+Uložte mapu, označte potrebné súbory vrátane textúr a modelov a zadajte **Správa commitu**. **Commit** uloží miestne; **Publikovať** vykoná commit a push. **Stiahnuť informácie** zistí zmeny na serveri. **Aktualizovať projekt** umožňuje len posun vpred v čistom projekte s uloženou mapou a ukončenou živou reláciou. Rozdielne histórie zachová: pred zlúčením v Gite použite **Porovnať prichádzajúcu mapu**. V **História** zobrazí **Porovnať mapu** pridané zelenou, odstránené červenou a zmenené žltou v 2D aj 3D; úprava náhľad zruší. **Otvoriť kópiu revízie** otvorí revíziu aj verzované assety v samostatnom zvolenom priečinku bez prepnutia pôvodnej vetvy. Len desktopový editor.
+
 # Rozhranie
 Hlavné okno má titulkový pruh s ponukami, pod ním lištu nástrojov, pohľady na mapu, inšpektor vpravo a stavový riadok dole.
 

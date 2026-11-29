@@ -23,6 +23,11 @@ Recuperarea protejează și hărțile fără nume după pauze. Salvarea sau renu
 
 **Preferințe** → **Prezentare generală** → **Editare** → **Păstrează copii de recuperare după blocare**; **Intervalul copiei de recuperare (s)**: 30 s; `recovery/`.
 
+### Proiect Git
+Proiectele Git pe desktop acceptă GitHub, GitLab, Codeberg, Bitbucket și alte servere HTTPS sau SSH. Instalează Git și folosește managerul său de autentificare sau agentul SSH. Deschide **Proiect Git** din ecranul de pornire sau meniul Fișier. Alege **Dosar local** și **Deschide**, ori introdu **URL depozit**, **Name** pentru un subdosar nou și **Clonează**. **Creează depozit** creează un depozit local; **Conectează depozitul la distanță** îl conectează ulterior.
+
+Salvează harta, bifează fișierele necesare, inclusiv texturi și modele, apoi introdu **Mesaj commit**. **Commit** salvează local; **Publică** face commit și push. **Preia** verifică serverul. **Actualizează proiectul** permite doar avans rapid într-un proiect curat, cu harta salvată și sesiunea live oprită. Istoricele divergente rămân intacte: folosește **Compară harta primită** înainte de îmbinarea în Git. În **Istoric**, **Compară harta** arată adăugările verzi, eliminările roșii și modificările galbene în 2D și 3D; editarea șterge previzualizarea. **Deschide copia reviziei** deschide revizia și resursele versionate într-un dosar separat ales fără a schimba ramura originală. Doar în editorul desktop.
+
 # Interfața
 Fereastra principală are o bară de titlu cu meniurile, o bară de unelte sub ea, vizualizările hărții, inspectorul în dreapta și o bară de stare în partea de jos.
 
