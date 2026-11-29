@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Heron Brush 0.2 is out: Heron Brush blog</title>
+<meta name="description" content="Heron Brush 0.2 adds Git map history with visual comparisons, new UV tools, whole-room corner joins and more control over lighting and engine exports.">
+<link rel="icon" type="image/svg+xml" href="../../images/logo.svg">
+<link rel="icon" type="image/png" href="../../images/favicon.png" sizes="32x32">
+<link rel="canonical" href="https://mojzisekjan.github.io/HeronBrush/blog/heron-brush-0-2/">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Heron Brush">
+<meta property="og:title" content="Heron Brush 0.2 is out: Heron Brush blog">
+<meta property="og:description" content="Heron Brush 0.2 adds Git map history with visual comparisons, new UV tools, whole-room corner joins and more control over lighting and engine exports.">
+<meta property="og:url" content="https://mojzisekjan.github.io/HeronBrush/blog/heron-brush-0-2/">
+<meta property="og:image" content="https://mojzisekjan.github.io/HeronBrush/images/blog-0-2.webp">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="900">
+<meta property="og:image:alt" content="The Heron Brush logo and the version number 0.2 over a grainy colour gradient">
+<meta name="twitter:card" content="summary_large_image">
+<script>
+  // The theme before the first paint: a choice made with the toggle, else the system's.
+  (function () {
+    var stored = null;
+    try { stored = localStorage.getItem('heron-theme'); } catch (e) {}
+    var light = window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches;
+    document.documentElement.dataset.theme = stored === 'light' || stored === 'dark' ? stored : (light ? 'light' : 'dark');
+  })();
+</script>
+<meta name="color-scheme" content="dark light">
+<link rel="preload" href="../../fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../style.css?v=cta-edges-3px">
+</head>
+<body>
+<a class="blog-skip" href="#main-content">Skip to article</a>
+
+<header class="nav nav-blog">
+  <div class="wrap">
+    <div class="brand-context">
+      <a class="brand" href="../../"><img src="../../images/logo.svg" width="28" height="28" alt="">Heron Brush</a>
+      <a class="brand-section" href="../">Blog</a>
+    </div>
+    <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="site-menu" aria-label="Open menu">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path class="bar-top" d="M4 7h16"/><path class="bar-mid" d="M4 12h16"/><path class="bar-bot" d="M4 17h16"/></svg>
+    </button>
+    <nav class="menu" id="site-menu" aria-label="Main">
+      <div class="nav-links">
+        <a href="../../#modelling">Modelling</a>
+        <a href="../../#materials">Materials</a>
+        <a href="../../#animation">Animation</a>
+        <a href="../../#export">Export</a>
+        <a href="../../#download">Download</a>
+        <a href="../../manual/">Manual</a>
+        <a href="../../blog/" >Blog</a>
+      </div>
+      <div class="nav-actions">
+        <button class="theme-toggle" type="button" aria-label="Switch to light theme">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <mask id="moon-mask"><rect x="-4" y="-4" width="32" height="32" fill="#fff"/><circle class="moon-cut" cx="17" cy="7" r="6.5" fill="#000"/></mask>
+            <circle class="sun-core" cx="12" cy="12" r="8" fill="currentColor" mask="url(#moon-mask)"/>
+            <g class="rays" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M12 1.5v2.2M12 20.3v2.2M1.5 12h2.2M20.3 12h2.2M4.6 4.6l1.5 1.5M17.9 17.9l1.5 1.5M4.6 19.4l1.5-1.5M17.9 6.1l1.5-1.5"/>
+            </g>
+          </svg>
+          <span class="theme-label">Switch to light theme</span>
+        </button>
+        <a class="btn btn-ghost btn-icon" href="https://github.com/MojzisekJan/HeronBrush" aria-label="GitHub"><svg class="gh" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span class="icon-label">GitHub</span></a>
+        <a class="btn btn-primary btn-open-editor" href="../../editor/">Open in browser</a>
+      </div>
+    </nav>
+  </div>
+</header>
+<script>
+  // The menu folds behind the button on narrow windows; without this script the links stay in view.
+  (function () {
+    var root = document.documentElement, header = document.querySelector('.nav');
+    var toggle = header.querySelector('.menu-toggle'), menu = document.getElementById('site-menu');
+    root.classList.add('js');
+    function set(open) {
+      header.classList.toggle('open', open);
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      toggle.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+    }
+    toggle.addEventListener('click', function () { set(!header.classList.contains('open')); });
+    menu.addEventListener('click', function (e) { if (e.target.closest('a')) set(false); });
+    header.addEventListener('focusout', function (e) {
+      if (!header.contains(e.relatedTarget)) set(false);
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && header.classList.contains('open')) { set(false); toggle.focus(); }
+    });
+    document.addEventListener('click', function (e) { if (!header.contains(e.target)) set(false); });
+    matchMedia('(min-width: 961px)').addEventListener('change', function () { set(false); });
+
+    // The theme toggle: remembers the choice; without one the page follows the system.
+    var themeButton = header.querySelector('.theme-toggle'), label = themeButton.querySelector('.theme-label');
+    function show(theme) {
+      root.dataset.theme = theme;
+      var action = theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
+      themeButton.setAttribute('aria-label', action);
+      label.textContent = action;
+    }
+    show(root.dataset.theme);
+    themeButton.addEventListener('click', function () {
+      var next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+      show(next);
+      root.classList.add('theme-switched');
+      try { localStorage.setItem('heron-theme', next); } catch (e) {}
+    });
+    matchMedia('(prefers-color-scheme: light)').addEventListener('change', function (e) {
+      var stored = null;
+      try { stored = localStorage.getItem('heron-theme'); } catch (err) {}
+      if (!stored) show(e.matches ? 'light' : 'dark');
+    });
+  })();
+</script>
+
+<main class="blog" id="main-content" tabindex="-1">
+  <div class="wrap">
+    <article class="post">
+<header class="page-head"><p class="post-date"><a href="../">Blog</a></p><h1>Heron Brush 0.2 is out</h1><p>Hello! In 0.2 you can join the walls of a whole room in one edit, match the scale of brickwork across faces and compare two versions of a map in 3D. I built The Foundry to show how the new lighting and materials look in motion.</p></header>
+<details class="post-contents">
+  <summary id="contents-title">In this post</summary>
+  <nav aria-labelledby="contents-title">
+    <ul>
+      <li><a href="#git">Track your map’s history with Git</a></li>
+      <li><a href="#tool-search">Find tools with F3</a></li>
+      <li><a href="#uv">A reworked UV editor</a></li>
+      <li><a href="#join">Join corners across a whole selection</a></li>
+      <li><a href="#selection">Selecting related surfaces</a></li>
+      <li><a href="#render">Lighting and materials</a></li>
+      <li><a href="#render-output">Rendering a finished image</a></li>
+      <li><a href="#engines">Taking the map into an engine</a></li>
+      <li><a href="#workflow">Changes while you work</a></li>
+      <li><a href="#performance">Faster editing and navigation</a></li>
+      <li><a href="#ipad">An iPad prototype</a></li>
+      <li><a href="#recovery">Keeping your work</a></li>
+    </ul>
+  </nav>
+</details>
+<figure><img class="shot" src="../../images/blog-0-2.webp" width="1600" height="900" alt="The Heron Brush logo beside the version number 0.2 over a grainy blue, violet, pink and orange gradient"></figure>
+<figure><img class="shot" width="1280" height="800" src="../../images/blog-0-2/factory-interior.webp" alt="An editable factory interior with a conveyor, a twin-piston press and backlit open-spoke gears, rendered in Heron Brush." loading="eager"><figcaption>The Foundry, a new editable factory scene for 0.2.</figcaption></figure>
+<h2 id="git" tabindex="-1">Track your map’s history with Git</h2>
+<p>Before rebuilding a room, you can use Git in the desktop editor to save a version you can return to later. Select the map and any models or textures that belong with it, write a short note and click <strong>Commit</strong>. Each commit appears in <strong>History</strong> with your note, such as “Widen the loading bay”.</p>
+<figure class="native-size"><img class="shot" width="337" height="192" src="../../images/blog-0-2/git-changes.webp" alt="Workshop.map listed under Changes with its checkbox, commit message field and Commit and Publish buttons." loading="lazy"></figure>
+<p>Pick an earlier version and choose <strong>Compare map</strong> to see what changed in the 3D and orthographic views. You can also open that version with its assets in a separate folder.</p>
+<figure><img class="shot" width="1019" height="670" src="../../images/blog-0-2/git-map-comparison.webp" alt="Four views show a removed block in red on the left, a resized block in yellow in the middle and a new block in green on the right." loading="lazy"><figcaption>The left block was removed, the middle block grew taller, and the right block is new.</figcaption></figure>
+<p>Keep the history on your computer or share it through GitHub, GitLab, Codeberg or your own Git server. <strong>Publish</strong> sends your commits to the shared project. <strong>Fetch</strong> lets you see another mapper’s changes before applying them. If you’ve both made commits since the last shared version, Git keeps both histories.</p>
+
+<h2 id="tool-search" tabindex="-1">Find tools with F3</h2>
+<p>The command palette now finds toolbar tools as well as menu commands. Press F3, type a tool name and hit Enter to activate it.</p>
+<figure><img class="shot" width="600" height="740" src="../../images/blog-0-2/f3-tool-search.webp" alt="F3 search with just s entered, showing several matching tools and commands including Select, Scale, Shear, Sweep and Sculpt." loading="lazy"><figcaption>Typing <kbd>s</kbd> finds Scale, Shear, Sweep and Sculpt.</figcaption></figure>
+
+<h2 id="uv" tabindex="-1">A reworked UV editor</h2>
+<p id="demo-uv-density">If bricks look larger on one wall than on the next, select both faces and use <strong>Match active</strong> to give them the same texture scale. You can also set a specific texel density.</p>
+
+<figure><img class="shot" width="1600" height="978" src="../../images/blog-0-2/uv-overview.png" alt="The UV editor beside the textured 3D view, with its canvas, pivot, density controls and material browser." loading="lazy"></figure>
+<figure><img class="shot" width="600" height="454" src="../../images/blog-0-2/uv-density-before.png" alt="The selected walls have different texture scales before matching density." loading="lazy"><figcaption>Before matching, the bricks on the two walls are different sizes.</figcaption></figure>
+<figure><img class="shot" width="600" height="454" src="../../images/blog-0-2/uv-density-after.png" alt="The selected walls have matching brick sizes after Match active." loading="lazy"><figcaption>After Match active, the bricks are the same size on both walls.</figcaption></figure>
+<figure><video class="shot" aria-label="Matching brick scale across two walls" aria-describedby="demo-uv-density" controls preload="metadata" poster="../../images/blog-0-2/uv-overview.png" width="1600" height="978"><source src="../../images/blog-0-2/uv-density.webm" type="video/webm">Your browser cannot play this video.</video></figure>
+<p>With the pointer over the UV canvas, press G to move the texture, R to rotate it or S to scale it. You can constrain the change to one axis and type an exact value.</p>
+<figure><img class="shot" width="980" height="540" src="../../images/blog-0-2/uv-keyboard.webp" alt="The UV canvas previewing a rotation entered from the keyboard." loading="lazy"></figure>
+<p>Snapping can follow the UV grid, texture pixels or face vertices. The pivot can be the centre, origin, a custom cursor position or each face individually. Pick a geometric edge when you want the texture to run horizontally or vertically along it.</p>
+<figure><img class="shot" width="650" height="570" src="../../images/blog-0-2/uv-snapping.webp" alt="The UV snapping menu offers Grid, Vertex and Pixel targets." loading="lazy"></figure>
+<figure><img class="shot" width="650" height="570" src="../../images/blog-0-2/uv-pivots.webp" alt="The UV pivot menu offers Centre, Origin, Cursor and Individual, with numeric coordinates." loading="lazy"></figure>
+<figure><img class="shot" width="980" height="540" src="../../images/blog-0-2/uv-edge.webp" alt="A geometric edge selected in the UV canvas, with horizontal and vertical alignment actions enabled." loading="lazy"></figure>
+<p>You can now browse your texture folders directly in the UV editor.</p>
+<figure><img class="shot" width="1600" height="978" src="../../images/blog-0-2/material-browser.png" alt="The material browser with the architecture folder expanded into floors and walls beside a textured corner." loading="lazy"></figure>
+<p>Moving or copying a sloped brush now preserves its texture scale. Copying a mapping also preserves its free UV axes.</p>
+
+<h2 id="join" tabindex="-1">Join corners across a whole selection</h2>
+<p>In 0.1, Join corner worked mainly on pairs of beams. Now you can preview the joints for a whole room and apply them in one Undo step.</p>
+
+<figure><img class="shot" width="1600" height="978" src="../../images/blog-0-2/join-l-before.png" alt="Two overlapping walls before Join corner." loading="lazy"><figcaption>Overlapping ends.</figcaption></figure>
+<figure><img class="shot" width="1600" height="978" src="../../images/blog-0-2/join-l-after.png" alt="The same walls after Join corner, with a diagonal mitred joint visible in the top view." loading="lazy"><figcaption>The mitred joint.</figcaption></figure>
+<p>At a T-junction, the ending wall is cut flush with the wall it meets. At a crossing, one wall runs through and the other splits in two.</p>
+<figure><img class="shot" width="1259" height="524" src="../../images/blog-0-2/join-t-after.png" alt="At a T-junction, the ending wall stops at the side of the wall it meets." loading="lazy"><figcaption>T-junction.</figcaption></figure>
+<figure><img class="shot" width="1259" height="524" src="../../images/blog-0-2/join-cross-after.png" alt="At a crossing, one wall stays whole and the other becomes two pieces." loading="lazy"><figcaption>Crossing.</figcaption></figure>
+
+<figure><img class="shot" width="1600" height="978" src="../../images/blog-0-2/join-room-preview.png" alt="Join corner previews four mitred corners together." loading="lazy"><figcaption>All four corners in the preview, including the one that closes the loop.</figcaption></figure>
+<figure><img class="shot" width="1259" height="524" src="../../images/blog-0-2/join-room-after.png" alt="All four corners of this room join in one operation." loading="lazy"></figure>
+<p id="demo-select-loop">Click one joined wall and use <strong>Select loop</strong> to select the walls around the room. The floor stays out of the selection.</p>
+<figure><img class="shot" width="1600" height="978" src="../../images/blog-0-2/select-loop-before.png" alt="One wall of a five-brush room is selected." loading="lazy"><figcaption>One wall selected.</figcaption></figure>
+<figure><img class="shot" width="1600" height="978" src="../../images/blog-0-2/select-loop-after.png" alt="Select loop selects the four connected walls and leaves the floor unselected." loading="lazy"><figcaption>The four walls selected.</figcaption></figure>
+<figure><video class="shot" aria-label="Selecting a room’s wall loop" aria-describedby="demo-select-loop" controls preload="metadata" poster="../../images/blog-0-2/select-loop-before.png" width="1600" height="978"><source src="../../images/blog-0-2/select-loop.webm" type="video/webm">Your browser cannot play this video.</video></figure>
+<figure><img class="shot" width="1259" height="978" src="../../images/blog-0-2/join-heights.png" alt="Walls of different heights join over their shared height. The taller part keeps its full end above the shorter wall." loading="lazy"><figcaption>Walls of different heights join over their shared height. The taller part keeps its full end above the shorter wall.</figcaption></figure>
+<figure><img class="shot" width="1259" height="524" src="../../images/blog-0-2/join-angles.png" alt="Two walls joined at a 60-degree corner, shown in perspective and from above." loading="lazy"><figcaption>A mitre at 60 degrees, with both projecting ends trimmed back to the corner.</figcaption></figure>
+<p>Hidden joint faces get the skip material, so they stay out of engine exports. Continue textures around corners carries the mapping across the join, including rounded corners. A closed room still has one seam where the texture meets itself.</p>
+<figure><img class="shot" width="880" height="556" src="../../images/blog-0-2/join-round-preview.png" alt="The Join corner preview with concentric inner and outer rounding and texture continuation enabled." loading="lazy"></figure>
+<figure><img class="shot" width="620" height="615" src="../../images/blog-0-2/join-mitre-close.png" alt="A close view of the textured walls with a straight mitre." loading="lazy"><figcaption>A straight mitre.</figcaption></figure>
+<figure><img class="shot" width="620" height="615" src="../../images/blog-0-2/join-round-close.png" alt="The same walls with concentric rounding and brick textures continuing around the corner." loading="lazy"><figcaption id="demo-join-round">The preview rounds the inside and outside edges. Applying the join leaves a corner made of convex brushes.</figcaption></figure>
+<figure><video class="shot" aria-label="Previewing and applying a rounded corner" aria-describedby="demo-join-round" controls preload="metadata" poster="../../images/blog-0-2/join-round-result.png" width="1600" height="978"><source src="../../images/blog-0-2/join-round.webm" type="video/webm">Your browser cannot play this video.</video></figure>
+
+<h2 id="selection" tabindex="-1">Selecting related surfaces</h2>
+<p>Select similar faces expands a surface selection by material, by a common plane, or across connected edges. You can follow a material around connected faces, or follow changes in surface direction up to 30 degrees between neighbours. Hidden and locked geometry stays outside the selection.</p>
+<figure><img class="shot" width="628" height="454" src="../../images/blog-0-2/similar-before.webp" alt="One top face of three separate columns is selected." loading="lazy"><figcaption>One face selected.</figcaption></figure>
+<figure><img class="shot" width="540" height="265" src="../../images/blog-0-2/similar-options.webp" alt="Command search lists the four Select similar faces modes." loading="lazy"></figure>
+<figure><img class="shot" width="628" height="454" src="../../images/blog-0-2/similar-after.webp" alt="The coplanar top faces of all three columns are selected together." loading="lazy"><figcaption>Same plane finds the matching faces on separate brushes.</figcaption></figure>
+
+<h2 id="render" tabindex="-1">Lighting and materials</h2>
+<p id="demo-factory-motion">The Foundry is built from editable brushes. A conveyor carries workpieces past a twin-piston press, and a warm backlight shines through the turning gears.</p>
+<figure><video class="shot" aria-label="The Foundry machinery in motion" aria-describedby="demo-factory-motion" controls preload="metadata" poster="../../images/blog-0-2/factory-interior.webp" width="1258" height="908"><source src="../../images/blog-0-2/factory-motion.webm" type="video/webm">Your browser cannot play this video.</video><figcaption>The machinery running in the editor animation preview.</figcaption></figure>
+
+<p>The working grid follows floors and walls in 3D at the current grid size. Fine lines fade with distance so you can still see the larger divisions. The grid stays out of finished renders.</p>
+<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/surface-grid-off.webp" alt="A small scene with coloured columns and an imported motor, with the surface grid hidden." loading="lazy"><figcaption>The surface grid switched off.</figcaption></figure>
+<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/surface-grid-on.webp" alt="The same scene with the 3D working grid visible on its floor, wall, columns and imported model." loading="lazy"><figcaption>Surface grid on.</figcaption></figure>
+<p>Cavity shading brightens projecting edges and darkens inside corners. You can adjust the two strengths separately.</p>
+<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/cavity-off.webp" alt="The factory in the editor with cavity shading switched off." loading="lazy"><figcaption>Cavity off.</figcaption></figure>
+<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/cavity-on.webp" alt="The same factory view with brighter outer edges and darker inner corners from cavity shading." loading="lazy"><figcaption>Cavity on.</figcaption></figure>
+<p>MatCap shows the shape under fixed lighting. Clay brings out surface relief, Chrome reveals curvature in the reflections, and Normals colours each face by its direction relative to the camera. All three work with cavity shading.</p>
+<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/matcap-clay.webp" alt="The factory geometry in the Clay MatCap preset, with cavity shading." loading="lazy"><figcaption>Clay, with cavity shading.</figcaption></figure>
+<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/matcap-chrome.webp" alt="The same factory view in the reflective Chrome MatCap preset." loading="lazy"><figcaption>Chrome</figcaption></figure>
+<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/matcap-normals.webp" alt="The same factory view coloured by camera-space surface normals." loading="lazy"><figcaption>Normals</figcaption></figure>
+<p>Slide a temporary section plane through a room to pick surfaces behind a wall or ceiling. The cutaway applies only to the 3D view. The brushes stay whole.</p>
+<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/section-off.webp" alt="The factory viewed from outside, with its roof in place." loading="lazy"><figcaption>The complete map.</figcaption></figure>
+<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/section-on.webp" alt="The same view with the upper half hidden by a temporary horizontal section." loading="lazy"><figcaption>A horizontal section through the factory.</figcaption></figure>
+<figure><img class="shot" width="1600" height="978" src="../../images/blog-0-2/section-controls.webp" alt="The Section view inspector with the Z axis, plane position and Flip section controls beside the cutaway factory." loading="lazy"></figure>
+<p>An HDR or EXR environment can light a room even when the background is hidden. You can rotate the light and adjust its intensity. Local probes let different parts of the room pick up different lighting and reflections.</p>
+<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/render-hdri-zero.webp" alt="The material test scene lit by an HDR studio environment with a blue light panel behind it." loading="lazy"><figcaption>A simple HDR studio environment at its initial rotation.</figcaption></figure>
+<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/render-hdri-rotated.webp" alt="The same scene after rotating the HDR environment by 120 degrees, with a warm light panel and changed metallic reflections." loading="lazy"><figcaption>Rotating the environment by 120 degrees shifts the reflections without moving the camera.</figcaption></figure>
+<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/render-probes.webp" alt="Two local probe volumes cover different parts of the material test room, with the metal sphere reflecting its surroundings." loading="lazy"><figcaption>Local probe volumes cover the room. The metal sphere picks up the room around it.</figcaption></figure>
+<p>Clear coat adds a lacquer reflection above the base material, with its own roughness. Anisotropy stretches metallic reflections along a chosen direction, useful for brushed metal. You can export clear coat and anisotropy to engines that support the corresponding glTF extensions.</p>
+<div class="material-comparison" id="material-comparison">
+  <figure><img class="shot" width="660" height="630" src="../../images/blog-0-2/clearcoat-before.webp" alt="A rough red surface without a clear coat layer." loading="lazy"><figcaption>Clear coat off.</figcaption></figure>
+  <figure><img class="shot" width="660" height="630" src="../../images/blog-0-2/clearcoat-after.webp" alt="The same red surface with a smooth clear coat reflection above the rough base." loading="lazy"><figcaption>Clear coat on.</figcaption></figure>
+  <figure><img class="shot" width="660" height="630" src="../../images/blog-0-2/anisotropy-before.webp" alt="A metallic surface with an isotropic reflection." loading="lazy"><figcaption>Anisotropy off.</figcaption></figure>
+  <figure><img class="shot" width="660" height="630" src="../../images/blog-0-2/anisotropy-after.webp" alt="The same metal with directional, stretched reflections." loading="lazy"><figcaption>With anisotropy, the reflection stretches along the metal.</figcaption></figure>
+</div>
+<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/material-fabric.webp" alt="A purple brush sphere with a soft sheen response around its edges." loading="lazy"><figcaption>A rough purple material with sheen.</figcaption></figure>
+<p>Sun shadows soften with distance from the caster. Small highlights shimmer less as you move, and tinted glass colours the sunlight that passes through it.</p>
+<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/material-glass.webp" alt="A transparent tinted panel in front of the purple sphere and an orange block." loading="lazy"></figure>
+
+<h2 id="render-output" tabindex="-1">Rendering a finished image</h2>
+<p>Each render camera saves its own exposure, white balance, tint, contrast, saturation and tone mapping. You see those settings in its camera frame while editing.</p>
+<figure><img class="shot" width="1040" height="698" src="../../images/blog-0-2/camera-colour.webp" alt="The render camera Colour management section with white balance, tint, contrast, saturation and AgX." loading="lazy"></figure>
+<p>The wgpu renderer can accumulate up to 4,096 samples. A PNG uses the camera’s colour settings. For compositing, EXR preserves scene-linear HDR colour and alpha.</p>
+<figure><img class="shot" width="1040" height="698" src="../../images/blog-0-2/camera-output.webp" alt="The Render image window with 4096 samples, the Maximum preset and the Render EXR button." loading="lazy"></figure>
+
+<figure><img class="shot" width="1200" height="800" src="../../images/blog-0-2/render-lens-off.png" alt="The saved render camera with lens effects switched off." loading="lazy"><figcaption>Lens effects off.</figcaption></figure>
+<figure><img class="shot" width="1200" height="800" src="../../images/blog-0-2/render-lens-on.png" alt="The same rendered frame with vignette, light film grain and chromatic aberration enabled." loading="lazy"><figcaption>The same camera with a vignette, a little film grain and chromatic aberration.</figcaption></figure>
+
+<h2 id="engines" tabindex="-1">Taking the map into an engine</h2>
+<p>Godot’s live link now includes imported models.</p>
+
+<figure><img class="shot" width="1920" height="619" src="../../images/blog-0-2/export-godot-before.webp" alt="The same map in Heron Brush and the Godot editor, with three columns and an imported motor model." loading="lazy"><figcaption>Heron Brush on the left, Godot on the right. The motor is an imported GLB model.</figcaption></figure>
+<figure><img class="shot" width="1920" height="619" src="../../images/blog-0-2/export-godot-after.webp" alt="The orange column is twice as tall in both editors after an unsaved edit in Heron Brush." loading="lazy"><figcaption id="demo-engine-live-link">Raising the column in Heron Brush doubles its height in Godot. Undo returns it to its original height. The imported motor stays in place.</figcaption></figure>
+<figure><video class="shot" aria-label="Changing a column in Godot through live link" aria-describedby="demo-engine-live-link" controls preload="metadata" poster="../../images/blog-0-2/export-godot-before.webp" width="1920" height="619"><source src="../../images/blog-0-2/engine-live-link.webm" type="video/webm">Your browser cannot play this video.</video></figure>
+<p>The optional Defold addon lets you open the source map, re-export it, check its bindings and reload the level from the Project menu. The renderer now uses normal and PBR maps and supports point, spot and directional lights. During a live update, the game keeps the previous map available until the replacement is ready.</p>
+<figure><img class="shot" width="452" height="585" src="../../images/blog-0-2/export-defold-addon.webp" alt="Heron Brush commands in Defold's Project menu, including settings, re-export, validation and level reload." loading="lazy"></figure>
+<figure><img class="shot" width="540" height="420" src="../../images/blog-0-2/export-defold-settings.webp" alt="Defold addon settings with the Heron Brush executable and a relative source map path." loading="lazy"><figcaption>The addon points to the Heron Brush executable and the source map.</figcaption></figure>
+<figure><img class="shot" width="1280" height="720" src="../../images/blog-0-2/export-defold-runtime.webp" alt="The exported Feature Lab texture examples running in the native Defold engine." loading="lazy"><figcaption>The exported texture examples running in Defold.</figcaption></figure>
+<p>The Flax importer restores material values that its native glTF import can miss, including occlusion, emissive strength and normal scale. When you replace a map, its root keeps its transform and active state. A failed import leaves the previous map in place.</p>
+<figure><img class="shot" width="1089" height="537" src="../../images/blog-0-2/export-flax-materials.webp" alt="Feature Lab geometry with the exported per-face textures rendered in Flax." loading="lazy"><figcaption>Exported textures on native Flax models.</figcaption></figure>
+<figure><img class="shot" width="1089" height="537" src="../../images/blog-0-2/export-flax-models.webp" alt="Two imported model instances in the Flax viewport, with their separate materials and shadows." loading="lazy"><figcaption>The imported model test in Flax. Both instances retain their materials.</figcaption></figure>
+<p>Babylon.js now imports shadows, HDR environments, local reflection and diffuse probes, and camera display settings. The Babylon.js and PlayCanvas loaders also handle assets shared by multiple copies of a map when unloading a copy.</p>
+<figure><img class="shot" width="1600" height="1000" src="../../images/blog-0-2/export-babylon.webp" alt="The exported material test scene running in Babylon.js." loading="lazy"><figcaption>Babylon.js</figcaption></figure>
+<figure><img class="shot" width="1600" height="1000" src="../../images/blog-0-2/export-playcanvas.webp" alt="The same scene running in PlayCanvas, from the same camera position." loading="lazy"><figcaption>PlayCanvas, from the same camera position.</figcaption></figure>
+
+<h2 id="workflow" tabindex="-1">Changes while you work</h2>
+<p id="demo-text-preview">Before inserting 3D text, you can change its wording, height, depth or position and see the result in both the 3D and orthographic views.</p>
+
+<figure><img class="shot" width="1259" height="978" src="../../images/blog-0-2/text-preview.png" alt="Edit the text, height, depth and position while the result is visible in the 3D and orthographic views. Insert commits the preview." loading="lazy"></figure>
+<figure><video class="shot" aria-label="Editing 3D lettering before insertion" aria-describedby="demo-text-preview" controls preload="metadata" poster="../../images/blog-0-2/text-preview.png" width="1600" height="978"><source src="../../images/blog-0-2/text-preview.webm" type="video/webm">Your browser cannot play this video.</video></figure>
+<figure><img class="shot" width="1258" height="978" src="../../images/blog-0-2/multi-face-before.webp" alt="Three selected brushes, each 64units tall, before resizing their matching top faces." loading="lazy"><figcaption>Three brushes, each 64 units tall.</figcaption></figure>
+<figure><img class="shot" width="1258" height="978" src="../../images/blog-0-2/multi-face-after.webp" alt="One Shift-drag has raised the matching top faces of all three brushes to 96units." loading="lazy"><figcaption>One Shift-drag raises all three top faces to 96 units.</figcaption></figure>
+<p>Bend strokes in Sculpt can snap to their own grid size. Short movements add up until the next grid step, even when you drag slowly.</p>
+<figure><img class="shot" width="620" height="340" src="../../images/blog-0-2/sculpt-snap.webp" alt="The Sculpt window with Bend mode and its Snap to grid and Grid controls." loading="lazy"></figure>
+<p>Leaving isolation restores the objects that were visible before. After framing a selection, <strong>Previous view</strong> takes you back to your earlier camera position.</p>
+<figure><img class="shot" width="628" height="454" src="../../images/blog-0-2/isolation-before.webp" alt="One brush selected while the other two remain visible." loading="lazy"><figcaption>The selection before isolation.</figcaption></figure>
+<figure><img class="shot" width="628" height="454" src="../../images/blog-0-2/isolation-after.webp" alt="Only the selected brush remains visible while isolation is active." loading="lazy"><figcaption>Only the selected brush is visible.</figcaption></figure>
+<figure><img class="shot" width="350" height="187" src="../../images/blog-0-2/view-commands.webp" alt="The View menu includes Focus on selection, Previous view, Toggle isolation and Show all objects." loading="lazy"></figure>
+<figure><img class="shot" width="1100" height="756" src="../../images/blog-0-2/manual-search.png" alt="A search for copy textre still finds Materials and UVs." loading="lazy"><figcaption>Type “copy textre” in the manual search and it still finds Materials and UVs.</figcaption></figure>
+<figure><img class="shot" width="940" height="656" src="../../images/blog-0-2/shortcuts.png" alt="Custom shortcuts have their own section. Here, Export is assigned to Ctrl+Shift+E." loading="lazy"><figcaption>A custom shortcut for Export in Keyboard settings.</figcaption></figure>
+<figure><img class="shot" width="1600" height="978" src="../../images/blog-0-2/collaboration-host.webp" alt="The host editor sees Editor B's camera marker and orange brush selection during a live session." loading="lazy"><figcaption>The orange camera and selection belong to the other mapper.</figcaption></figure>
+<figure><img class="shot" width="1600" height="978" src="../../images/blog-0-2/collaboration-guest.webp" alt="A connected guest sees Editor A's selection in blue in the 3D and orthographic views." loading="lazy"><figcaption>The same session from the guest’s screen. Each mapper chooses their own colour.</figcaption></figure>
+<figure><img class="shot" width="640" height="290" src="../../images/blog-0-2/collaboration-session.webp" alt="The Live session dialog lists one connected guest, Editor B." loading="lazy"><figcaption>The host can see who is connected.</figcaption></figure>
+
+<h2 id="performance" tabindex="-1">Faster editing and navigation</h2>
+<p>UV and colour edits now reuse the brush geometry. Dragging a material setting keeps only the initial and final states in Undo.</p>
+<p>I measured median times for these operations in release builds on the same machine.</p>
+<ul>
+<li>A UV edit on a 512-sided cylinder went from 18.84 ms to 0.27 ms.</li>
+<li>Duplicating 10,000 boxes went from 238.63 ms to 75.12 ms.</li>
+<li>Selecting 10,000 explicit brush IDs through MCP went from 2,734.30 ms to 4.85 ms.</li>
+</ul>
+<p>The <a href="https://github.com/MojzisekJan/HeronBrush/blob/main/docs/performance.md">performance notes</a> describe the benchmarks. Timings exclude scene setup.</p>
+<p>Dynamic resolution lowers the 3D view’s resolution when navigation gets slow. Full resolution returns when the camera stops. Image and animation exports keep their requested dimensions.</p>
+<figure><img class="shot" width="940" height="158" src="../../images/blog-0-2/dynamic-resolution.webp" alt="Renderer preferences with Dynamic resolution while navigating enabled." loading="lazy"></figure>
+
+<h2 id="ipad" tabindex="-1">An iPad prototype</h2>
+<p>I built the first native iPad prototype of Heron Brush, with touch controls for switching between map views.</p>
+
+<h2 id="recovery" tabindex="-1">Keeping your work</h2>
+<p>After a crash, Heron can recover even a map you never named. Undo and Redo also remember the last saved state, so undoing back to that point clears the unsaved-change marker.</p>
+
+<figure class="native-size"><img class="shot" width="520" height="248" src="../../images/blog-0-2/recovery-offer.png" alt="Heron Brush offers to recover unsaved work from an Untitled map." loading="lazy"><figcaption>Recovery after a crash with an untitled map.</figcaption></figure>
+<figure><img class="shot" width="1360" height="738" src="../../images/blog-0-2/recovery-restored.png" alt="The restored Untitled map, with the removed wall still removed and the unsaved-change marker visible." loading="lazy"><figcaption>The recovered room still has the wall removed.</figcaption></figure>
+<figure><img class="shot" width="1259" height="524" src="../../images/blog-0-2/history-before.png" alt="A joined corner with the unsaved-change dot beside history.map in the title bar." loading="lazy"><figcaption>The dot marks an unsaved edit.</figcaption></figure>
+<figure><img class="shot" width="1259" height="524" src="../../images/blog-0-2/history-after.png" alt="Undo restores the saved corner geometry and removes the unsaved-change dot." loading="lazy"><figcaption>The dot clears after Undo returns to the saved version.</figcaption></figure>
+
+<p>Heron now finishes writing a map before replacing the old file. If a multi-file export fails, it restores the previous export.</p>
+<p>Happy editing!</p>
+</article>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>
+      <a class="brand" href="../../"><img src="../../images/logo.svg" width="28" height="28" alt="">Heron Brush</a>
+      <p>Free software under GPL-3.0-or-later. See <a href="https://github.com/MojzisekJan/HeronBrush/blob/main/CREDITS.md">CREDITS.md</a> for credits and third-party licences.</p>
+      <p>Engine and editor logos are the marks of their projects and are used only to name them. Platform icons: <a href="https://fontawesome.com" rel="noopener">Font Awesome Free</a>, <a href="https://creativecommons.org/licenses/by/4.0/" rel="noopener">CC BY 4.0</a>.</p>
+    </div>
+    <div>
+      <h2>Project</h2>
+      <ul>
+        <li><a href="https://github.com/MojzisekJan/HeronBrush">Source code</a></li>
+        <li><a href="https://github.com/MojzisekJan/HeronBrush/issues">Issues</a></li>
+        <li><a href="../../editor/">Web version</a></li>
+        <li><a href="../../blog/">Blog</a></li>
+      </ul>
+    </div>
+    <div>
+      <h2>Documentation</h2>
+      <ul>
+        <li><a href="../../manual/">Manual</a></li>
+        <li><a href="https://github.com/MojzisekJan/HeronBrush/blob/main/docs/map-format.md">Map format</a></li>
+        <li><a href="https://github.com/MojzisekJan/HeronBrush/blob/main/docs/engine-export-contract.md">Export contract</a></li>
+        <li><a href="https://github.com/MojzisekJan/HeronBrush/blob/main/docs/plugins.md">Plugins</a></li>
+      </ul>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>
