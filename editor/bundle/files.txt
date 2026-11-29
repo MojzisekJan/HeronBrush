@@ -15,6 +15,11 @@ assets/bookshelf.map
 assets/bridge.map
 assets/bush_flowering.map
 assets/cactus.map
+assets/camp_lantern.map
+assets/camp_picnic_table.map
+assets/camp_props.validation.json
+assets/camp_supply_case.map
+assets/camp_trail_sign.map
 assets/car.map
 assets/car_retro_compact.map
 assets/car_retro_sedan.map
@@ -56,6 +61,10 @@ assets/locomotive_diesel.map
 assets/monkey.map
 assets/monkey.obj
 assets/motorcycle.map
+assets/outpost_ceiling_strip.map
+assets/outpost_lights.validation.json
+assets/outpost_pendant_light.map
+assets/outpost_wall_light.map
 assets/pallet_wood.map
 assets/pillar.map
 assets/pipe_broken.map
