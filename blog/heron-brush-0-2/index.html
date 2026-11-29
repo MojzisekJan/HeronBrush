@@ -9,6 +9,7 @@
 <link rel="icon" type="image/png" href="../../images/favicon.png" sizes="32x32">
 <link rel="canonical" href="https://mojzisekjan.github.io/HeronBrush/blog/heron-brush-0-2/">
 <meta property="og:type" content="article">
+<meta property="article:published_time" content="2026-11-29">
 <meta property="og:site_name" content="Heron Brush">
 <meta property="og:title" content="Heron Brush 0.2 is out: Heron Brush blog">
 <meta property="og:description" content="Heron Brush 0.2 adds Git map history with visual comparisons, new UV tools, whole-room corner joins and more control over lighting and engine exports.">
@@ -29,7 +30,7 @@
 </script>
 <meta name="color-scheme" content="dark light">
 <link rel="preload" href="../../fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="../../style.css?v=cta-edges-3px">
+<link rel="stylesheet" href="../../style.css?v=release-0-2-final">
 </head>
 <body>
 <a class="blog-skip" href="#main-content">Skip to article</a>
@@ -118,7 +119,7 @@
 <main class="blog" id="main-content" tabindex="-1">
   <div class="wrap">
     <article class="post">
-<header class="page-head"><p class="post-date"><a href="../">Blog</a></p><h1>Heron Brush 0.2 is out</h1><p>Hello! In 0.2 you can join the walls of a whole room in one edit, match the scale of brickwork across faces and compare two versions of a map in 3D.</p></header>
+<header class="page-head"><p class="post-date"><a href="../">Blog</a> · <time datetime="2026-11-29">29 November 2026</time></p><h1>Heron Brush 0.2 is out</h1><p>Hello! In 0.2 you can join the walls of a whole room in one edit, match the scale of brickwork across faces and compare two versions of a map in 3D.</p></header>
 <details class="post-contents">
   <summary id="contents-title">In this post</summary>
   <nav aria-labelledby="contents-title">
@@ -133,7 +134,7 @@
       <li><a href="#engines">Taking the map into an engine</a></li>
       <li><a href="#workflow">Changes while you work</a></li>
       <li><a href="#performance">Faster editing and navigation</a></li>
-      <li><a href="#ipad">An iPad prototype</a></li>
+      <li><a href="#ipad">Heron Brush on iPad</a></li>
       <li><a href="#recovery">Keeping your work</a></li>
     </ul>
   </nav>
@@ -290,9 +291,9 @@
 <p>Dynamic resolution lowers the 3D view’s resolution when navigation gets slow. Full resolution returns when the camera stops. Image and animation exports keep their requested dimensions.</p>
 <figure><img class="shot" width="940" height="158" src="../../images/blog-0-2/dynamic-resolution.webp" alt="Renderer preferences with Dynamic resolution while navigating enabled." loading="lazy"></figure>
 
-<h2 id="ipad" tabindex="-1">An iPad prototype</h2>
-<p>I built the first native iPad prototype of Heron Brush, with touch controls for switching between map views.</p>
-<figure><img class="shot" width="1600" height="1103" src="../../images/blog-0-2/ipad-dragon.webp" alt="The Dragon example open in the native iPad prototype of Heron Brush, with touch controls and a full-screen 3D view." loading="lazy"><figcaption>Dragon in the native iPad prototype, captured in the iPad simulator.</figcaption></figure>
+<h2 id="ipad" tabindex="-1">Heron Brush on iPad</h2>
+<p>Heron Brush now has a native iPadOS build, with touch controls for switching between map views. The <a href="https://github.com/MojzisekJan/HeronBrush/releases/download/v0.2.0/heron-brush-ipados-arm64-unsigned.ipa">experimental unsigned IPA</a> targets arm64 iPads running iPadOS 16 or newer and requires your own signing identity and provisioning profile. This device build has not yet been tested on physical hardware.</p>
+<figure><img class="shot" width="1600" height="1103" src="../../images/blog-0-2/ipad-dragon.webp" alt="The Dragon example open in the native iPad version of Heron Brush, with touch controls and a full-screen 3D view." loading="lazy"><figcaption>Dragon in the native iPad version, captured in the iPad simulator.</figcaption></figure>
 
 <h2 id="recovery" tabindex="-1">Keeping your work</h2>
 <p>After a crash, Heron can recover even a map you never named. Undo and Redo also remember the last saved state, so undoing back to that point clears the unsaved-change marker.</p>
@@ -303,6 +304,7 @@
 <figure><img class="shot" width="1259" height="524" src="../../images/blog-0-2/history-after.png" alt="Undo restores the saved corner geometry and removes the unsaved-change dot." loading="lazy"><figcaption>The dot clears after Undo returns to the saved version.</figcaption></figure>
 
 <p>Heron now finishes writing a map before replacing the old file. If a multi-file export fails, it restores the previous export.</p>
+<p><a href="../../#download">Download Heron Brush 0.2</a> or <a href="../../editor/">open it in your browser</a>. The <a href="https://github.com/MojzisekJan/HeronBrush/releases/tag/v0.2.0">GitHub release</a> includes all packages and installation notes.</p>
 <p>Happy editing!</p>
 </article>
   </div>
