@@ -910,3 +910,5 @@ footer .wrap > :not(:first-child) { grid-column: span 3; }
 :root[data-theme="light"] .post-thumb .shot-dark { display: none; }
 :root[data-theme="light"] .post-thumb .shot-light { display: block; }
 @media (max-width: 640px) { .post-card { grid-template-columns: 1fr; } }
+
+.downloads .download-ipad { grid-column: 1 / -1; }
