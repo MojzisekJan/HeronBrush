@@ -118,7 +118,7 @@
 <main class="blog" id="main-content" tabindex="-1">
   <div class="wrap">
     <article class="post">
-<header class="page-head"><p class="post-date"><a href="../">Blog</a></p><h1>Heron Brush 0.2 is out</h1><p>Hello! In 0.2 you can join the walls of a whole room in one edit, match the scale of brickwork across faces and compare two versions of a map in 3D. I built The Foundry to show how the new lighting and materials look in motion.</p></header>
+<header class="page-head"><p class="post-date"><a href="../">Blog</a></p><h1>Heron Brush 0.2 is out</h1><p>Hello! In 0.2 you can join the walls of a whole room in one edit, match the scale of brickwork across faces and compare two versions of a map in 3D.</p></header>
 <details class="post-contents">
   <summary id="contents-title">In this post</summary>
   <nav aria-labelledby="contents-title">
@@ -139,7 +139,6 @@
   </nav>
 </details>
 <figure><img class="shot" src="../../images/blog-0-2.webp" width="1600" height="900" alt="The Heron Brush logo beside the version number 0.2 over a grainy blue, violet, pink and orange gradient"></figure>
-<figure><img class="shot" width="1280" height="800" src="../../images/blog-0-2/factory-interior.webp" alt="An editable factory interior with a conveyor, a twin-piston press and backlit open-spoke gears, rendered in Heron Brush." loading="eager"><figcaption>The Foundry, a new editable factory scene for 0.2.</figcaption></figure>
 <h2 id="git" tabindex="-1">Track your map’s history with Git</h2>
 <p>Before rebuilding a room, you can use Git in the desktop editor to save a version you can return to later. Select the map and any models or textures that belong with it, write a short note and click <strong>Commit</strong>. Each commit appears in <strong>History</strong> with your note, such as “Widen the loading bay”.</p>
 <figure class="native-size"><img class="shot" width="337" height="192" src="../../images/blog-0-2/git-changes.webp" alt="Workshop.map listed under Changes with its checkbox, commit message field and Commit and Publish buttons." loading="lazy"></figure>
@@ -198,15 +197,19 @@
 <figure><img class="shot" width="628" height="454" src="../../images/blog-0-2/similar-after.webp" alt="The coplanar top faces of all three columns are selected together." loading="lazy"><figcaption>Same plane finds the matching faces on separate brushes.</figcaption></figure>
 
 <h2 id="render" tabindex="-1">Lighting and materials</h2>
-<p id="demo-factory-motion">The Foundry is built from editable brushes. A conveyor carries workpieces past a twin-piston press, and a warm backlight shines through the turning gears.</p>
+<p id="demo-factory-motion">Version 0.2 adds HDR environment lighting, local lighting probes and material controls for clear coat, anisotropy and sheen. Lighting, shadows and materials remain visible while animations play in the editor.</p>
 <figure><video class="shot" aria-label="The Foundry machinery in motion" aria-describedby="demo-factory-motion" controls preload="metadata" poster="../../images/blog-0-2/factory-interior.webp" width="1258" height="908"><source src="../../images/blog-0-2/factory-motion.webm" type="video/webm">Your browser cannot play this video.</video><figcaption>The machinery running in the editor animation preview.</figcaption></figure>
 
 <p>The working grid follows floors and walls in 3D at the current grid size. Fine lines fade with distance so you can still see the larger divisions. The grid stays out of finished renders.</p>
-<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/surface-grid-off.webp" alt="A small scene with coloured columns and an imported motor, with the surface grid hidden." loading="lazy"><figcaption>The surface grid switched off.</figcaption></figure>
-<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/surface-grid-on.webp" alt="The same scene with the 3D working grid visible on its floor, wall, columns and imported model." loading="lazy"><figcaption>Surface grid on.</figcaption></figure>
+<div class="material-comparison" id="surface-grid-comparison">
+  <figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/surface-grid-off.webp" alt="A small scene with coloured columns and an imported motor, with the surface grid hidden." loading="lazy"><figcaption>The surface grid switched off.</figcaption></figure>
+  <figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/surface-grid-on.webp" alt="The same scene with the 3D working grid visible on its floor, wall, columns and imported model." loading="lazy"><figcaption>Surface grid on.</figcaption></figure>
+</div>
 <p>Cavity shading brightens projecting edges and darkens inside corners. You can adjust the two strengths separately.</p>
-<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/cavity-off.webp" alt="The factory in the editor with cavity shading switched off." loading="lazy"><figcaption>Cavity off.</figcaption></figure>
-<figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/cavity-on.webp" alt="The same factory view with brighter outer edges and darker inner corners from cavity shading." loading="lazy"><figcaption>Cavity on.</figcaption></figure>
+<div class="material-comparison" id="cavity-comparison">
+  <figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/cavity-off.webp" alt="The factory in the editor with cavity shading switched off." loading="lazy"><figcaption>Cavity off.</figcaption></figure>
+  <figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/cavity-on.webp" alt="The same factory view with brighter outer edges and darker inner corners from cavity shading." loading="lazy"><figcaption>Cavity on.</figcaption></figure>
+</div>
 <p>MatCap shows the shape under fixed lighting. Clay brings out surface relief, Chrome reveals curvature in the reflections, and Normals colours each face by its direction relative to the camera. All three work with cavity shading.</p>
 <figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/matcap-clay.webp" alt="The factory geometry in the Clay MatCap preset, with cavity shading." loading="lazy"><figcaption>Clay, with cavity shading.</figcaption></figure>
 <figure><img class="shot" width="1259" height="908" src="../../images/blog-0-2/matcap-chrome.webp" alt="The same factory view in the reflective Chrome MatCap preset." loading="lazy"><figcaption>Chrome</figcaption></figure>
