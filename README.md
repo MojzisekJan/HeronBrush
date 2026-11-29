@@ -9,7 +9,7 @@ exports levels and props to game engines.
 
 ## Status
 
-Version 0.1.0. Features, the interface, Heron's additions to the `.map`
+Version 0.2.0. Features, the interface, Heron's additions to the `.map`
 format and the export output may change between versions.
 
 ## Platforms
