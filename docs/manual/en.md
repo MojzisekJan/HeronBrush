@@ -26,8 +26,25 @@ Desktop Git projects work with GitHub, GitLab, Codeberg, Bitbucket and other HTT
 
 Save the map, check the files to include, including required textures and models, enter **Commit message** and choose **Commit** locally or **Publish** to commit and push. **Fetch** checks remote changes; **Update project** only fast-forwards a clean project, with the map saved and the live session stopped. Diverging histories stay intact: use **Compare incoming map** before resolving them with Git. In **History**, **Compare map** outlines additions in green, removals in red and changes in yellow in 2D and 3D; editing clears this preview. **Open revision copy** checks out the revision and its tracked assets into a separate chosen folder without switching the original branch. Git projects require the desktop editor.
 
+**Branches** lists local and fetched remote branches. Select a local branch and choose **Switch branch**, or enter **New branch name** and choose **Create and switch** to start from the selected branch. A remote source creates a local branch with its upstream configured; use **Fetch** to refresh remote branches. Switching requires a saved map, no live session and a clean project. Heron validates the open map in the target revision before switching and reloads it afterwards. Missing or invalid maps, existing branch names and collisions with ignored files are rejected without forcing a checkout.
+
+Git operations require explicitly trusting the selected project. Git configuration can run filters, credential helpers and hooks; trust only projects you control. Trust and the publish-hook policy are stored per project in Heron's preferences, not in the repository. Disabling publish hooks also disables LFS pre-push hooks.
+
+**Preferences › Git** controls the executable, local/network timeouts, history length, preview size, fetch interval (0 disables it), comparison colours/opacity, revision-copy folder and free-space reserve. **Check Git installation** in the Git panel reports the configured Git version. Optional periodic fetching runs while the Git panel is open and never commits, merges or pushes.
+
+**Project settings** shows the actual push addresses separately from the fetch address and allows configuring the push URL, upstream, commit signing and the local map merge driver. The merge driver is installed in local Git config and `info/attributes`, preserving existing rules; it does not modify tracked project configuration. Author settings are local to this repository. Credentials remain with Git's credential manager or SSH agent.
+
+Updates refuse collisions with ignored local files. A rename whose old filename was recreated must have that file explicitly reviewed and selected too. Comparison runs in the background; editing before completion discards the stale result. Colours include changes of a brush or patch's parent entity. Large change lists and previews show only visible rows; a truncated preview is marked explicitly.
+
+Revision copies include all tracked assets. Heron estimates their size and requires the configured free-space reserve; filters such as LFS may expand checkout sizes further. **Remove clean revision copy…** only removes a detached copy created by Heron, and refuses modified, untracked or ignored files and local commits. Keep copies you are still editing.
+
+
+
+In **Preferences › View › Window**, disable **Use system accent colour** to choose a **Custom accent colour**. Changes apply without restarting and are saved. Button shades may be adjusted slightly for readable text; action-specific icon colours are unchanged.
+
 # The interface
 The main window has a title bar with the menus, a tool strip under it, the map views, the inspector on the right and a status bar along the bottom.
+
 
 ## Title bar and menus
 The title bar shows the logo, the menus, the map name in the middle and the window buttons. On macOS the usual red, yellow and green buttons sit at the left. Drag the title bar to move the window and double-click it to maximise. While something runs in the background, an indicator appears near the end of the bar: an engine live link, a live session or **MCP active**. Click an indicator to stop the live link or to open its window.
@@ -79,6 +96,9 @@ Dialogs such as Preferences, Export and Render image open as windows of their ow
 
 ## Moving in the 3D view
 Hold the right mouse button and drag to look around. Drag with the middle button to pan. The wheel moves forward and back. `W`, `A`, `S` and `D` fly forward, left, back and right, `Q` rises and `X` descends; hold `Shift` for larger steps. With **Alt + middle-drag moves the camera** switched on in Preferences → Mouse, Alt with the middle button moves along the view direction. Speeds, inversions and the field of view are in Preferences → Mouse.
+
+## Remembering the 3D view
+The editor remembers the 3D camera position and direction separately for each map when switching maps or closing the editor. Reopening the map restores that view, including when the 3D view is in a separate window. A map without a saved view is framed as a whole. View positions are stored in the local user profile and do not change the map or its Git status.
 
 ## Moving in 2D views
 Drag with the middle button to pan and use the wheel to zoom around the pointer. Panning and zooming one flat view keeps the others aligned; **Link 2D views** in Preferences → Mouse controls this. `Ctrl+Alt+Z` resets the zoom and `Ctrl+Shift+U` resets the flat views to the origin.
@@ -181,6 +201,11 @@ If the window manager uses `Alt` to move windows (Cinnamon, Xfce and MATE do by 
 - **Paint** (`K`): see Materials and UVs.
 
 Open **Shape settings** from the toolbar to configure any drawn shape. Selecting another shape there opens the window automatically. Its vertical rows include numeric −/+ buttons. The window stays open while you work in the map. Changes update a provisional shape immediately; **Confirm** accepts it, **Cancel** removes the insertion. **Close** only hides the window and keeps the shape editable until the selection changes.
+
+For **Arch**, **Segments** is the number of pieces across the arch itself (2–96). Circle alignment modes apply to the other round shapes. Optional spandrels add extra brushes outside the arch.
+
+**Snap to grid** rounds the generated vertices to the chosen **Grid**, independently of the map's drawing grid. The 2D preview shows the actual result on a grid; choose Auto, XY, XZ or YZ, scroll to zoom, drag to pan and use **Reset view** or double-click to fit it again. Wide windows show controls beside the preview; narrow windows put the preview above them. Before drawing, it shows a labelled example. Geometry is cached between repaints. Invalid, collapsed or overlapping results keep the last valid shape. Snapped hollow spheres split each configured cell into three brushes so their shared faces stay closed; internal faces use `skip`. Changes to a provisional shape still undo as one insertion.
+
 
 ## Combining brushes
 - `Ctrl+J`: merge the selected brushes into their convex hull.
@@ -354,7 +379,11 @@ Select a face and switch on **Omit face from export** in the UV section. Orange 
 **Omit covered faces** marks faces fully covered by static brushes, including identical touching faces and enclosed brushes. It works on the selected brushes, or on all visible unlocked world geometry when nothing is selected. Brush entities, transparent materials and brushes that already have omitted faces are skipped. Partly covered faces are not split. One undo restores everything. View → Show omitted faces hides or shows such faces in the editor views; picking still uses the whole brush.
 
 # Colour and gradients
+The Face tab shows the selected face’s colour swatch and HEX value above the UV editor. **Edit** reveals the full colour controls. **Used colours** collects distinct colours and gradient stops from the current map, including opacity; clicking a swatch paints the selected faces as one undoable edit. It updates after painting, removal and Undo, and does not replace the texture browser.
+
 The Face tab's **Colour** section paints faces with flat colours or gradients on top of their materials. It is useful for blocking out a level and for stylised art. Painted faces keep their real colours in the views; the selection is shown by its outline.
+
+Applying a solid colour or gradient to a `skip` face replaces its skip material with the default material, making the paint visible. This also applies to radial gradients, multiple colour stops and opacity. Undo restores both the previous paint and skip material in one step.
 
 ## Palette and mix colour
 Click one of the twelve palette swatches to paint the selected faces, or whole selected brushes, with it. **Opacity** sets how opaque the next paint is, in percent. **Mix** has a colour button that opens the colour picker; drag in the picker and the selection follows live, or press **Paint** to apply the mix colour as one step. **Back to material** removes the paint so the face shows its material again. The line at the top of the section says what is selected and what it wears.

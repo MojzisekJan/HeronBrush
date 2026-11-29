@@ -26,8 +26,25 @@ Git projekty na desktopu fungují s GitHubem, GitLabem, Codebergem, Bitbucketem 
 
 Uložte mapu, zaškrtněte potřebné soubory včetně textur a modelů, zadejte **Zpráva commitu** a zvolte místní **Commit** nebo **Publikovat** pro commit a push. **Stáhnout informace** zjistí změny na serveru; **Aktualizovat projekt** dovolí jen posun vpřed v čistém projektu s uloženou mapou a ukončenou živou relací. Rozdílné historie zachová: před ručním sloučením v Gitu použijte **Porovnat příchozí mapu**. V **Historie** zobrazí **Porovnat mapu** přidané objekty zeleně, odebrané červeně a změněné žlutě v 2D i 3D; úprava náhled zruší. **Otevřít kopii revize** otevře revizi i její verzované assety v samostatné zvolené složce bez přepnutí původní větve. Git projekty jsou dostupné jen v desktopovém editoru.
 
+Sekce **Větve** obsahuje místní i stažené vzdálené větve. Vyberte místní větev a zvolte **Přepnout větev**, nebo zadejte **Název nové větve** a zvolte **Vytvořit a přepnout**. Nová větev vychází z vybrané větve; u vzdálené větve se nastaví její sledování. Seznam vzdálených větví obnovíte přes **Stáhnout informace**. Přepnutí vyžaduje uloženou mapu, ukončenou živou relaci a čistý projekt. Heron předem ověří mapu v cílové revizi a po přepnutí ji znovu načte. Chybějící či neplatná mapa, existující název větve nebo kolize s ignorovanými soubory přepnutí zastaví bez vynuceného přepsání.
+
+Git operace vyžadují výslovnou důvěru vybranému projektu. Konfigurace Gitu může spouštět filtry, pomocné programy pro přihlašování a hooky. Důvěra a povolení publikačních hooků se ukládají pro konkrétní projekt do nastavení Heronu, ne do repozitáře. Vypnutí hooků vypne i pre-push hook Git LFS.
+
+**Preferences › Git** obsahuje cestu ke Gitu, časové limity, délku historie, velikost náhledu, interval fetch (0 jej vypíná), barvy a průhlednost porovnání, složku historických kopií a rezervu volného místa. Kontrola instalace v Git panelu zobrazí verzi nastaveného Gitu. Volitelný pravidelný fetch běží při otevřeném Git panelu; nikdy automaticky necommituje, neslučuje ani nepushuje.
+
+Nastavení projektu ukazuje zvlášť adresy fetch a push a umožňuje změnit push URL, upstream, podepisování commitů a nastavit lokální merge driver pro mapy. Merge driver se zapisuje do lokální konfigurace a `info/attributes`, zachovává dosavadní pravidla a nemění verzované soubory. Autor se nastavuje jen pro daný repozitář; přihlašovací údaje zůstávají u Gitu.
+
+Aktualizace odmítne přepsat ignorované lokální soubory. Pokud po přejmenování vznikne nový soubor s původním názvem, musí být také výslovně zkontrolovaný a vybraný. Porovnání map běží na pozadí a po další úpravě mapy se zastaralý výsledek nepoužije. Rozpoznává i přesuny brushů a patchů mezi entitami. Zkrácené náhledy jsou označené.
+
+Historická kopie obsahuje všechny verzované assety. Heron předem odhadne velikost a vyžaduje nastavenou rezervu místa; filtry jako LFS mohou velikost dále zvětšit. Odstranit lze jen oddělenou kopii vytvořenou Heronem bez změn, ignorovaných či neverzovaných souborů a nových lokálních commitů.
+
+
+
+V **Nastavení › Zobrazení › Okno** vypněte **Používat systémovou akcentovou barvu** a vyberte **Vlastní akcentovou barvu**. Změna se projeví bez restartu a uloží se. Odstín tlačítek se může mírně upravit kvůli čitelnosti textu; významové barvy ikon zůstávají stejné.
+
 # Rozhraní
 Hlavní okno má titulkový pruh s nabídkami, pod ním lištu nástrojů, mapové pohledy, inspektor vpravo a stavový řádek dole.
+
 
 ## Titulkový pruh a nabídky
 Titulkový pruh obsahuje logo, nabídky, uprostřed název mapy a tlačítka okna. Na macOS jsou obvyklá červená, žlutá a zelená tlačítka vlevo. Tažením za pruh okno přesunete, dvojklikem ho maximalizujete. Když něco běží na pozadí, objeví se u konce pruhu indikátor: živé propojení s enginem, živá relace nebo **MCP aktivní**. Kliknutím na indikátor živé propojení zastavíte nebo otevřete příslušné okno.
@@ -78,6 +95,9 @@ Dialogy jako Nastavení, Export a Vykreslit obrázek se otevírají ve vlastníc
 
 ## Pohyb ve 3D pohledu
 Držte pravé tlačítko myši a tažením se rozhlížejte. Tažením prostředním tlačítkem posouváte pohled. Kolečko pohybuje dopředu a dozadu. `W`, `A`, `S` a `D` letí dopředu, doleva, dozadu a doprava, `Q` stoupá a `X` klesá; se `Shift` jsou kroky větší. Je-li v Nastavení → Myš zapnuto **Alt + tažení prostředním tlačítkem hýbe kamerou**, Alt s prostředním tlačítkem posouvá kameru ve směru pohledu. Rychlosti, převrácení os a zorný úhel najdete v Nastavení → Myš.
+
+## Zapamatování 3D pohledu
+Editor si při přepnutí mapy nebo zavření pamatuje polohu a směr 3D kamery pro každou mapu zvlášť. Při opětovném otevření pohled obnoví, i když je 3D pohled v samostatném okně. Mapu bez uloženého pohledu zobrazí jako celek. Pohledy se ukládají do místního uživatelského profilu a nemění mapu ani její stav v Gitu.
 
 ## Pohyb ve 2D pohledech
 Tažením prostředním tlačítkem posouváte pohled, kolečko přibližuje kolem ukazatele. Posun a přiblížení jednoho plochého pohledu udrží ostatní zarovnané; to řídí **Provázat 2D pohledy** v Nastavení → Myš. `Ctrl+Alt+Z` obnoví přiblížení a `Ctrl+Shift+U` vrátí ploché pohledy na počátek.
@@ -180,6 +200,11 @@ Pokud správce oken používá `Alt` pro přesouvání oken (Cinnamon, Xfce a MA
 - **Plechovka** (`K`): viz Materiály a UV.
 
 Nastavení všech kreslených tvarů otevřete tlačítkem **Nastavení tvaru** v liště. Výběr jiného tvaru tam okno otevře automaticky. Okno má svislé řádky a číselné volby s −/+, lze je přesunout a přitom pracovat v mapě. U rozpracovaného tvaru změny ihned upravují náhled; **Potvrdit** jej přijme, **Zrušit** odstraní vložení. **Zavřít** pouze skryje okno a ponechá tvar upravitelný, dokud nezměníte výběr.
+
+U **Oblouku** udává **Segmenty** přímo počet dílů samotného oblouku (2–96). Režimy zarovnání kružnice patří ostatním kulatým tvarům. Volitelná výplň rohů přidává další brushe mimo oblouk.
+
+**Přichytávat k mřížce** zarovná skutečné vrcholy na zvolenou **Mřížku**, nezávisle na mřížce pro kreslení v mapě. 2D náhled ukazuje výsledek na mřížce: vyberte Auto, XY, XZ nebo YZ, kolečkem přibližujte, tažením posouvejte a tlačítkem **Obnovit pohled** nebo dvojklikem náhled znovu vycentrujte. V širokém okně jsou ovládací prvky vedle náhledu, v úzkém pod ním. Před nakreslením tvaru se zobrazuje označený příklad. Geometrie náhledu se mezi překresleními nepřepočítává. Neplatná, zhroucená nebo překrývající se geometrie zachová poslední platný tvar. Přichytávání duté koule rozdělí každý nastavený díl na tři brushe se společnými stěnami; vnitřní stěny mají `skip`. Celé vkládání včetně změn nastavení stále vrátíte jedním krokem Zpět.
+
 
 ## Kombinace brushů
 - `Ctrl+J`: sloučit vybrané brushe do jejich konvexního obalu.
@@ -344,7 +369,11 @@ Vyberte stěnu a v sekci UV zapněte **Vynechat stěnu při exportu**. Oranžov�
 **Vynechat zakryté stěny** označí stěny zcela zakryté statickými brushi, včetně shodných dotýkajících se stěn a uzavřených brushů. Pracuje s vybranými brushi, nebo se vší viditelnou a nezamčenou geometrií světa, když není nic vybráno. Brushové entity, průhledné materiály a brushe, které už vynechané stěny mají, se přeskočí. Částečně zakryté stěny se nedělí. Jedno vrácení obnoví vše. Zobrazení → Zobrazit vynechané stěny takové stěny v pohledech editoru skryje nebo ukáže; výběr stále pracuje s celým brushem.
 
 # Barvy a přechody
+Nahoře v kartě Face je vzorek a HEX hodnota barvy vybrané stěny. **Upravit** otevře podrobné ovládání barvy. Paleta **Použité barvy** automaticky sbírá jedinečné barvy a body přechodů z aktuální mapy včetně průhlednosti. Kliknutí obarví vybrané stěny jako jeden vratný krok. Paleta se aktualizuje i po odstranění barvy a Undo; prohlížeč textur zůstává samostatný.
+
 Sekce **Barva** na kartě Stěna barví stěny jednolitými barvami nebo přechody přes jejich materiály. Hodí se pro hrubý návrh úrovně i pro stylizovanou grafiku. Obarvené stěny si v pohledech ponechají skutečné barvy; výběr je vyznačen obrysem.
+
+Nanesení jednolité barvy nebo přechodu na stěnu s materiálem `skip` nahradí tento materiál výchozím materiálem, aby bylo obarvení vidět. Platí to i pro radiální přechody, více barevných bodů a krytí. Zpět obnoví původní barvu i materiál skip jedním krokem.
 
 ## Paleta a míchaná barva
 Kliknutím na jeden z dvanácti vzorků palety obarvíte vybrané stěny nebo celé vybrané brushe. **Krytí** nastavuje v procentech, jak krycí bude další barva. **Míchat** má barevné tlačítko, které otevře výběr barvy; při tažení ve výběru se výběr mění živě, nebo tlačítkem **Plechovka** míchanou barvu použijete jako jeden krok. **Zpět na materiál** barvu odstraní a stěna znovu ukáže materiál. Řádek nahoře v sekci říká, co je vybráno a čím je to obarveno.
