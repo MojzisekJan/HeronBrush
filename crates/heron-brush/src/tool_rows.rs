@@ -111,6 +111,19 @@ pub fn shape_controls(ui: &mut egui::Ui, settings: &mut ShapeParameters) {
             settings.kind = ShapeKind::ALL[index];
         }
     });
+    widgets::row(ui, tr("Snap to grid"), None, |ui| {
+        widgets::switch(ui, &mut settings.snap_to_grid)
+    });
+    ui.add_enabled_ui(settings.snap_to_grid, |ui| {
+        widgets::row(ui, tr("Grid"), None, |ui| {
+            rounding_grid(
+                ui,
+                "shape-grid",
+                &mut settings.grid_size,
+                ui.available_width(),
+            );
+        });
+    });
     let kind = settings.kind;
     if kind.has_axis() && kind != ShapeKind::Stairs {
         widgets::row(ui, tr("Axis:"), None, |ui| {
@@ -126,7 +139,12 @@ pub fn shape_controls(ui: &mut egui::Ui, settings: &mut ShapeParameters) {
             }
         });
     }
-    if kind.is_circular() {
+    if kind == ShapeKind::Arch {
+        widgets::row(ui, tr("Segments"), None, |ui| {
+            widgets::number_buttons(ui, &mut settings.arch_segments, 2.0..=96.0);
+        });
+    }
+    if kind.is_circular() && kind != ShapeKind::Arch {
         let modes: Vec<_> = CircleMode::ALL
             .iter()
             .map(|mode| match mode {
@@ -196,12 +214,20 @@ pub fn shape_controls(ui: &mut egui::Ui, settings: &mut ShapeParameters) {
         });
     }
     if kind == ShapeKind::HollowSphere {
-        widgets::row(ui, tr("Brushes"), None, |ui| {
+        let label = if settings.snap_to_grid {
+            tr("Cells")
+        } else {
+            tr("Brushes")
+        };
+        widgets::row(ui, label, None, |ui| {
             if widgets::number_buttons_step(ui, &mut settings.sphere_brushes, 20.0..=320.0, 4.0) {
                 settings.sphere_brushes =
                     ((settings.sphere_brushes.saturating_add(2) / 4) * 4).clamp(20, 320);
             }
         });
+    }
+    if kind == ShapeKind::HollowSphere && settings.snap_to_grid {
+        ui.small(tr("Grid snapping uses three brushes per shell cell."));
     }
     if kind == ShapeKind::Stairs {
         use map_model::shapes::StairLayout;

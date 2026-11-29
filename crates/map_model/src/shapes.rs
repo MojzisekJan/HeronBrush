@@ -920,6 +920,87 @@ pub fn create_hollow_cylinder(
         .collect()
 }
 
+/// Builds an arch with exactly `segments` angular divisions across its upper half.
+/// Odd counts have a flat crown, even counts a crown vertex; both fill the drawn bounds.
+/// Optional spandrels add separate brushes outside the arch itself.
+pub fn create_arch_segments(
+    world_bounds: &Bbox3d,
+    bounds: &Bbox3d,
+    thickness: f64,
+    segments: usize,
+    axis: Axis,
+    spandrel: bool,
+    material: &str,
+) -> Result<Vec<Brush>, ShapeError> {
+    if !(2..=96).contains(&segments) {
+        return Err(ShapeError::InvalidParameter(
+            "An arch needs between 2 and 96 segments.",
+        ));
+    }
+    let axes = arch_axes(axis);
+    let span = bounds.size()[axes.span];
+    let height = bounds.size()[axes.vertical];
+    if !span.is_finite() || !height.is_finite() || span <= 0.0 || height <= 0.0 {
+        return Err(ShapeError::FlatBounds);
+    }
+    let floor = bounds.min[axes.vertical];
+    let center = bounds.min[axes.span] + span * 0.5;
+    let peak = if segments.is_multiple_of(2) {
+        1.0
+    } else {
+        (std::f64::consts::PI / (2.0 * segments as f64)).cos()
+    };
+    let mut circle: Vec<_> = (0..=segments)
+        .map(|i| {
+            let angle = i as f64 * std::f64::consts::PI / segments as f64;
+            let y = if i == 0 || i == segments {
+                floor
+            } else {
+                floor + height * angle.sin() / peak
+            };
+            Vec2d::new(center + span * 0.5 * angle.cos(), y)
+        })
+        .collect();
+    for i in (1..segments).rev() {
+        circle.push(Vec2d::new(circle[i].x(), 2.0 * floor - circle[i].y()));
+    }
+    let upper: Vec<_> = (0..=segments).collect();
+    let section = ArchCrossSection {
+        axes,
+        circle_bounds: Bbox2d::new(
+            Vec2d::new(bounds.min[axes.span], floor - height),
+            Vec2d::new(bounds.max[axes.span], floor + height),
+        ),
+        outer_boundary: arch_boundary(&circle, &upper, floor),
+        circle,
+        upper,
+    };
+    let mut brushes = arch_from_section(
+        world_bounds,
+        bounds,
+        thickness,
+        CircleShape::VertexAligned {
+            num_sides: segments * 2,
+        },
+        material,
+        &section,
+    )?;
+    if brushes.len() != segments {
+        return Err(ShapeError::InvalidParameter(
+            "The arch segments are too small. Reduce their count or increase the shape size.",
+        ));
+    }
+    if spandrel {
+        brushes.extend(spandrel_from_section(
+            world_bounds,
+            bounds,
+            material,
+            &section,
+        )?);
+    }
+    Ok(brushes)
+}
+
 /// Builds an arch, as one brush per voussoir.
 pub fn create_arch(
     world_bounds: &Bbox3d,
@@ -934,6 +1015,24 @@ pub fn create_arch(
         return Ok(Vec::new());
     };
 
+    arch_from_section(
+        world_bounds,
+        bounds,
+        thickness,
+        circle_shape,
+        material,
+        &section,
+    )
+}
+
+fn arch_from_section(
+    world_bounds: &Bbox3d,
+    bounds: &Bbox3d,
+    thickness: f64,
+    circle_shape: CircleShape,
+    material: &str,
+    section: &ArchCrossSection,
+) -> Result<Vec<Brush>, ShapeError> {
     let axes = section.axes;
     let v_min = bounds.min[axes.vertical];
     let w_min = bounds.min[axes.tunnel];
@@ -986,6 +1085,15 @@ pub fn create_spandrel_for_arch(
         return Ok(Vec::new());
     };
 
+    spandrel_from_section(world_bounds, bounds, material, &section)
+}
+
+fn spandrel_from_section(
+    world_bounds: &Bbox3d,
+    bounds: &Bbox3d,
+    material: &str,
+    section: &ArchCrossSection,
+) -> Result<Vec<Brush>, ShapeError> {
     let axes = section.axes;
     let s_min = bounds.min[axes.span];
     let s_max = bounds.max[axes.span];
@@ -1185,6 +1293,42 @@ pub fn create_hollow_sphere(
     brush_count: usize,
     material: &str,
 ) -> Result<Vec<Brush>, ShapeError> {
+    create_hollow_sphere_impl(world_bounds, bounds, thickness, brush_count, material, None)
+}
+
+/// A lattice shell with three tetrahedra per cell. All cells share the same snapped
+/// vertices and diagonal rule, so rounding cannot split their common faces apart.
+pub fn create_hollow_sphere_on_grid(
+    world_bounds: &Bbox3d,
+    bounds: &Bbox3d,
+    thickness: f64,
+    cell_count: usize,
+    material: &str,
+    grid: f64,
+) -> Result<Vec<Brush>, ShapeError> {
+    if !grid.is_finite() || grid <= 0.0 {
+        return Err(ShapeError::InvalidParameter(
+            "Choose a finite positive grid size.",
+        ));
+    }
+    create_hollow_sphere_impl(
+        world_bounds,
+        bounds,
+        thickness,
+        cell_count,
+        material,
+        Some(grid),
+    )
+}
+
+fn create_hollow_sphere_impl(
+    world_bounds: &Bbox3d,
+    bounds: &Bbox3d,
+    thickness: f64,
+    brush_count: usize,
+    material: &str,
+    grid: Option<f64>,
+) -> Result<Vec<Brush>, ShapeError> {
     if !(20..=320).contains(&brush_count) || !brush_count.is_multiple_of(4) {
         return Err(ShapeError::InvalidParameter(
             "hollow sphere brush count must be a multiple of four from 20 to 320",
@@ -1228,6 +1372,52 @@ pub fn create_hollow_sphere(
         .iter()
         .map(|p| center + (*p - center) * ratio)
         .collect();
+    if let Some(grid) = grid {
+        let snap = |points: &[Vec3d]| {
+            points
+                .iter()
+                .map(|p| vec::round(*p / grid) * grid)
+                .collect::<Vec<_>>()
+        };
+        let outer = snap(&outer);
+        let inner = snap(&inner);
+        let mut result = Vec::with_capacity(triangles.len() * 3);
+        for mut indices in triangles {
+            indices.sort_unstable();
+            let [a, b, c] = indices;
+            // The lower-index outer vertex connects to the higher-index inner one
+            // on every shared quadrilateral, independent of triangle winding.
+            for (points, exposed) in [
+                (
+                    [outer[a], outer[b], outer[c], inner[c]],
+                    Some([outer[a], outer[b], outer[c]]),
+                ),
+                ([outer[a], outer[b], inner[b], inner[c]], None),
+                (
+                    [outer[a], inner[a], inner[b], inner[c]],
+                    Some([inner[a], inner[b], inner[c]]),
+                ),
+            ] {
+                let brush = create_brush(world_bounds, &points, "skip").map_err(|_| {
+                    ShapeError::InvalidParameter(
+                        "The grid would collapse a shell cell. Use a smaller grid.",
+                    )
+                })?;
+                let mut faces = brush.faces().to_vec();
+                if let Some(surface) = exposed {
+                    for face in &mut faces {
+                        if surface.iter().all(|point| {
+                            (vec::dot(face.normal(), *point) - face.plane.distance).abs() < 1e-6
+                        }) {
+                            face.material_name = material.into();
+                        }
+                    }
+                }
+                result.push(brush.with_face_attributes_from(&faces));
+            }
+        }
+        return Ok(result);
+    }
     let mut result = Vec::with_capacity(triangles.len());
     for indices in triangles {
         let points: Vec<_> = indices.iter().flat_map(|&i| [outer[i], inner[i]]).collect();
@@ -1344,7 +1534,7 @@ fn create_brush(
 
 #[path = "advanced_stairs.rs"]
 mod advanced_stairs;
-pub use advanced_stairs::{create_stairs_options, StairLayout, StairOptions};
+pub use advanced_stairs::{StairLayout, StairOptions, create_stairs_options};
 
 #[cfg(test)]
 mod shell_mesh_tests {

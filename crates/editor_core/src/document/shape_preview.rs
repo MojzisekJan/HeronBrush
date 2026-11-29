@@ -62,6 +62,23 @@ impl Document {
     pub fn shape_preview_parameters(&self) -> Option<ShapeParameters> {
         self.shape_preview.as_ref().map(|s| s.parameters)
     }
+    /// The generator bounds and current brush geometry for an auxiliary 2D preview.
+    pub fn shape_preview_bounds(&self) -> Option<Bbox3d> {
+        self.shape_preview
+            .as_ref()
+            .filter(|s| s.revision == self.revision())
+            .map(|s| s.bounds)
+    }
+    pub fn shape_preview_brushes(&self) -> impl Iterator<Item = &Brush> {
+        self.shape_preview
+            .iter()
+            .filter(|s| s.revision == self.revision())
+            .flat_map(|s| &s.nodes)
+            .filter_map(|node| match &node.kind {
+                NodeKind::Brush(brush) => Some(brush),
+                _ => None,
+            })
+    }
     /// Accept the current result. It remains selected as ordinary brushes.
     pub fn finish_shape_preview(&mut self) -> bool {
         if self.shape_preview.take().is_none() {
@@ -153,6 +170,47 @@ mod tests {
     use crate::shape_tool::ShapeKind;
     fn bounds() -> Bbox3d {
         Bbox3d::new(Vec3d::new(-64.0, -64.0, 0.0), Vec3d::new(64.0, 64.0, 128.0))
+    }
+    #[test]
+    fn snapping_a_shape_preview_is_atomic_and_invalid_grid_keeps_last_geometry() {
+        let mut d = Document::new(Default::default());
+        let mut p = ShapeParameters {
+            kind: ShapeKind::Arch,
+            ..Default::default()
+        };
+        let empty = d.to_map_text();
+        d.begin_shape_preview(bounds(), p).unwrap();
+        let smooth = d.to_map_text();
+        p.snap_to_grid = true;
+        p.grid_size = 2.0;
+        assert!(d.update_shape_preview(p).unwrap());
+        assert!(
+            d.shape_preview_brushes()
+                .all(|b| b.vertices_are_on_grid(2.0))
+        );
+        let snapped = d.to_map_text();
+        assert_ne!(smooth, snapped);
+        let parsed = map_model::io::map_reader::read_map(&snapped, None).unwrap();
+        let reopened = Document::from_map(&parsed, Default::default(), None);
+        let brushes = reopened.selectable_brushes();
+        assert_eq!(brushes.len(), d.selection_count());
+        assert!(
+            brushes
+                .iter()
+                .all(|(_, brush)| brush.vertices_are_on_grid(2.0))
+        );
+        let valid = p;
+        p.grid_size = 4096.0;
+        assert!(d.update_shape_preview(p).is_err());
+        assert_eq!(d.to_map_text(), snapped);
+        assert_eq!(d.shape_preview_parameters(), Some(valid));
+        assert!(d.has_shape_preview());
+        assert_eq!(d.history.undo_len(), 1);
+        d.finish_shape_preview();
+        d.undo();
+        assert_eq!(d.to_map_text(), empty);
+        d.redo();
+        assert_eq!(d.to_map_text(), snapped);
     }
     #[test]
     fn shape_preview_all_generators_remain_editable_and_undo_as_one_insertion() {

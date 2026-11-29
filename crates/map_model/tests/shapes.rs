@@ -581,3 +581,91 @@ fn hollow_sphere_validates_inputs_and_can_be_stretched() {
     )
     .is_err());
 }
+
+#[test]
+fn snapped_shell_cells_share_complete_faces_and_keep_the_cavity_open() {
+    for count in [20, 80, 320] {
+        let bounds = Bbox3d::new(
+            Vec3d::new(100.0, 200.0, 300.0),
+            Vec3d::new(228.0, 328.0, 492.0),
+        );
+        let center = (bounds.min + bounds.max) * 0.5;
+        let shell = shapes::create_hollow_sphere_on_grid(
+            &world_bounds(),
+            &bounds,
+            8.0,
+            count,
+            "stone",
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(shell.len(), count * 3);
+        let mut contacts = std::collections::HashMap::new();
+        let mut visible = 0;
+        for brush in &shell {
+            assert!(brush.vertices_are_on_grid(1.0));
+            assert!(!brush.contains_point(center));
+            assert!(brush.volume() > 0.0);
+            assert_eq!(brush.faces().len(), 4);
+            for (face, polygon) in brush.geometry_faces() {
+                if face.material_name.as_str() == "skip" {
+                    let mut key: Vec<_> = polygon
+                        .iter()
+                        .map(|p| {
+                            [
+                                p[0].round() as i64,
+                                p[1].round() as i64,
+                                p[2].round() as i64,
+                            ]
+                        })
+                        .collect();
+                    key.sort();
+                    contacts
+                        .entry(key)
+                        .or_insert_with(Vec::new)
+                        .push(face.normal());
+                } else {
+                    visible += 1;
+                }
+            }
+        }
+        assert_eq!(visible, count * 2);
+        assert!(
+            contacts.values().all(|normals| normals.len() == 2
+                && geometry_math::vec::length(normals[0] + normals[1]) < 1e-6),
+            "unpaired or reversed internal face"
+        );
+        for (i, brush) in shell.iter().enumerate() {
+            for other in &shell[..i] {
+                if brush.bounds().intersects(&other.bounds()) {
+                    assert!(
+                        map_model::csg::intersect(brush, other).is_none_or(|b| b.volume() < 1e-6)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn arch_segments_match_piece_count_for_odd_and_even_counts_on_every_axis() {
+    for axis in [Axis::X, Axis::Y, Axis::Z] {
+        for segments in 2..=16 {
+            let bounds = Bbox3d::from_scalars(-64.0, 64.0);
+            let brushes = shapes::create_arch_segments(&world_bounds(), &bounds, 8.0, segments, axis, false, "stone").unwrap();
+            assert_eq!(brushes.len(), segments);
+            assert_bounds_eq(&merged_bounds(&brushes), &bounds);
+            for (i, brush) in brushes.iter().enumerate() {
+                for other in &brushes[..i] {
+                    assert!(map_model::csg::intersect(brush, other).is_none_or(|b| b.volume() < 1e-6));
+                }
+            }
+            let filled = shapes::create_arch_segments(&world_bounds(), &bounds, 8.0, segments, axis, true, "stone").unwrap();
+            assert!(filled.len() > segments);
+            assert_bounds_eq(&merged_bounds(&filled), &bounds);
+        }
+    }
+    for segments in [0, 1, 97, usize::MAX] {
+        assert!(shapes::create_arch_segments(&world_bounds(), &bounds(), 8.0, segments, Axis::Z, false, "stone").is_err());
+    }
+}

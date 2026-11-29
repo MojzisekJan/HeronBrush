@@ -166,12 +166,17 @@ impl CircleMode {
 pub struct ShapeParameters {
     /// Which shape to make.
     pub kind: ShapeKind,
+    /// Snap generated vertices to a separate grid, not just the drawn bounding box.
+    pub snap_to_grid: bool,
+    pub grid_size: f64,
     /// For axis aligned shapes.
     pub axis: Axis,
     /// For circular shapes.
     pub circle_mode: CircleMode,
     /// How many sides an edge- or vertex-aligned circle has.
     pub num_sides: usize,
+    /// Number of pieces across the arch itself, independent of circle settings.
+    pub arch_segments: usize,
     /// How many times a scalable circle is refined.
     pub precision: usize,
     /// For hollow shapes.
@@ -200,9 +205,12 @@ impl Default for ShapeParameters {
     fn default() -> Self {
         Self {
             kind: ShapeKind::default(),
+            snap_to_grid: false,
+            grid_size: 1.0,
             axis: Axis::Z,
             circle_mode: CircleMode::EdgeAligned,
             num_sides: 8,
+            arch_segments: 8,
             precision: 0,
             hollow: false,
             thickness: 16.0,
@@ -248,7 +256,7 @@ pub fn create_brushes(
     let circle_shape = parameters.circle_shape();
     let axis = parameters.axis;
 
-    match parameters.kind {
+    let brushes = match parameters.kind {
         ShapeKind::Cuboid => {
             shapes::create_cuboid(world_bounds, bounds, material).map(|brush| vec![brush])
         }
@@ -263,26 +271,15 @@ pub fn create_brushes(
             material,
         ),
 
-        ShapeKind::Arch => {
-            let mut brushes = shapes::create_arch(
-                world_bounds,
-                bounds,
-                parameters.thickness,
-                circle_shape,
-                axis,
-                material,
-            )?;
-            if parameters.create_spandrel {
-                brushes.extend(shapes::create_spandrel_for_arch(
-                    world_bounds,
-                    bounds,
-                    circle_shape,
-                    axis,
-                    material,
-                )?);
-            }
-            Ok(brushes)
-        }
+        ShapeKind::Arch => shapes::create_arch_segments(
+            world_bounds,
+            bounds,
+            parameters.thickness,
+            parameters.arch_segments,
+            axis,
+            parameters.create_spandrel,
+            material,
+        ),
 
         ShapeKind::Cylinder => {
             if parameters.hollow {
@@ -313,18 +310,77 @@ pub fn create_brushes(
         )
         .map(|brush| vec![brush]),
 
-        ShapeKind::HollowSphere => shapes::create_hollow_sphere(
-            world_bounds,
-            bounds,
-            parameters.sphere_thickness,
-            parameters.sphere_brushes,
-            material,
-        ),
+        ShapeKind::HollowSphere => {
+            if parameters.snap_to_grid {
+                shapes::create_hollow_sphere_on_grid(
+                    world_bounds,
+                    bounds,
+                    parameters.sphere_thickness,
+                    parameters.sphere_brushes,
+                    material,
+                    parameters.grid_size,
+                )
+            } else {
+                shapes::create_hollow_sphere(
+                    world_bounds,
+                    bounds,
+                    parameters.sphere_thickness,
+                    parameters.sphere_brushes,
+                    material,
+                )
+            }
+        }
         ShapeKind::IcoSphere => {
             shapes::create_ico_sphere(world_bounds, bounds, parameters.accuracy, material)
                 .map(|brush| vec![brush])
         }
+    }?;
+    if !parameters.snap_to_grid {
+        return Ok(brushes);
     }
+    let grid = parameters.grid_size;
+    if !grid.is_finite() || grid <= 0.0 {
+        return Err(ShapeError::InvalidParameter(
+            "Choose a finite positive grid size.",
+        ));
+    }
+    let brushes: Vec<_> = brushes
+        .iter()
+        .map(|brush| {
+            if brush.vertices_are_on_grid(grid) {
+                return Ok(brush.clone());
+            }
+            brush.snap_vertices(grid).map_err(|_| {
+                ShapeError::InvalidParameter(
+                    "The grid would collapse part of this shape. Use a smaller grid.",
+                )
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    // Shared curved faces need not remain planar after rounding. Reject overlapping
+    // hulls as a whole rather than inserting intersecting cells or silently losing pieces.
+    let boxes: Vec<_> = brushes.iter().map(Brush::bounds).collect();
+    for (i, brush) in brushes.iter().enumerate() {
+        if !world_bounds.contains(&boxes[i]) {
+            return Err(ShapeError::InvalidParameter(
+                "The snapped shape exceeds the map bounds.",
+            ));
+        }
+        for j in 0..i {
+            if (0..3).all(|axis| {
+                boxes[i].max[axis].min(boxes[j].max[axis])
+                    - boxes[i].min[axis].max(boxes[j].min[axis])
+                    > 1e-6
+            }) && map_model::csg::intersect(brush, &brushes[j])
+                .is_some_and(|b| b.volume() > 1e-6)
+            {
+                return Err(ShapeError::InvalidParameter(
+                    "The grid would overlap parts of this shape. Use a smaller grid.",
+                ));
+            }
+        }
+    }
+    Ok(brushes)
 }
 
 #[cfg(test)]
@@ -437,7 +493,8 @@ mod tests {
         let spandrel_count = create_brushes(&world(), &bounds(), &with_spandrel, "stone")
             .expect("an arch")
             .len();
-        assert_eq!(spandrel_count, plain_count + 2);
+        assert_eq!(plain_count, plain.arch_segments);
+        assert_eq!(spandrel_count, plain_count * 2);
     }
 
     #[test]
@@ -475,5 +532,93 @@ mod tests {
 
         assert!(ShapeKind::Cylinder.has_axis());
         assert!(!ShapeKind::Cuboid.has_axis());
+    }
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::*;
+    use geometry_math::vec::Vec3d;
+    fn bounds() -> Bbox3d {
+        Bbox3d::new(Vec3d::new(-64.0, -64.0, 0.0), Vec3d::new(64.0, 64.0, 128.0))
+    }
+    #[test]
+    fn generated_shapes_snap_real_vertices_and_preserve_materials() {
+        let world = Bbox3d::from_scalars(-16384.0, 16384.0);
+        for kind in ShapeKind::ALL {
+            let parameters = ShapeParameters {
+                kind,
+                snap_to_grid: true,
+                grid_size: 1.0,
+                sphere_brushes: 20,
+                ..Default::default()
+            };
+            let brushes = create_brushes(&world, &bounds(), &parameters, "stone")
+                .unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+            assert!(!brushes.is_empty());
+            for brush in &brushes {
+                assert!(brush.vertices_are_on_grid(1.0), "{kind:?}");
+                assert!(world.contains(&brush.bounds()));
+                assert!(brush.volume() > 0.0);
+                assert!(
+                    brush
+                        .faces()
+                        .iter()
+                        .all(|face| face.material_name == "stone" || face.material_name == "skip")
+                );
+            }
+        }
+    }
+    #[test]
+    fn snapped_arch_and_hollow_cylinder_have_no_overlapping_cells() {
+        let world = Bbox3d::from_scalars(-16384.0, 16384.0);
+        for kind in [ShapeKind::Arch, ShapeKind::Cylinder] {
+            for axis in [Axis::X, Axis::Y, Axis::Z] {
+                for grid_size in [1.0, 2.0, 4.0] {
+                    let parameters = ShapeParameters {
+                        kind,
+                        axis,
+                        hollow: true,
+                        snap_to_grid: true,
+                        grid_size,
+                        ..Default::default()
+                    };
+                    let brushes = create_brushes(&world, &bounds(), &parameters, "stone").unwrap();
+                    for (i, a) in brushes.iter().enumerate() {
+                        assert!(a.vertices_are_on_grid(grid_size));
+                        for b in &brushes[..i] {
+                            assert!(
+                                map_model::csg::intersect(a, b)
+                                    .is_none_or(|overlap| overlap.volume() < 1e-6)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn coarse_or_nonfinite_shape_grids_are_rejected() {
+        let world = Bbox3d::from_scalars(-16384.0, 16384.0);
+        for grid_size in [0.0, -1.0, f64::NAN, f64::INFINITY, 4096.0] {
+            let parameters = ShapeParameters {
+                kind: ShapeKind::Arch,
+                snap_to_grid: true,
+                grid_size,
+                ..Default::default()
+            };
+            assert!(create_brushes(&world, &bounds(), &parameters, "stone").is_err());
+        }
+    }
+    #[test]
+    fn snapping_cannot_move_generated_vertices_outside_map_bounds() {
+        let world = Bbox3d::from_scalars(-78.0, 78.0);
+        let parameters = ShapeParameters {
+            snap_to_grid: true,
+            grid_size: 16.0,
+            ..Default::default()
+        };
+        let bounds = Bbox3d::from_scalars(10.0, 78.0);
+        assert!(create_brushes(&world, &bounds, &parameters, "stone").is_err());
     }
 }

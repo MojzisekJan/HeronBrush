@@ -12,6 +12,16 @@ const TEXT_HINT: &str = translation_key("A letter is cut into as few brushes as 
 pub struct ShapeDialogs {
     pub settings_open: bool,
     settings_status: String,
+    settings_geometry_key: Option<(
+        editor_core::shape_tool::ShapeParameters,
+        geometry_math::bbox::Bbox3d,
+        bool,
+    )>,
+    settings_brushes: Vec<map_model::brush::Brush>,
+    settings_preview_error: String,
+    settings_zoom: f32,
+    settings_pan: egui::Vec2,
+    settings_plane: usize,
     pub text_open: bool,
     pub corner_open: bool,
     /// Whether the text dialog was open last frame, so an opening can be told apart.
@@ -56,6 +66,12 @@ impl Default for ShapeDialogs {
         Self {
             settings_open: false,
             settings_status: String::new(),
+            settings_geometry_key: None,
+            settings_brushes: Vec::new(),
+            settings_preview_error: String::new(),
+            settings_zoom: 1.0,
+            settings_pan: egui::Vec2::ZERO,
+            settings_plane: 0,
             text_open: false,
             corner_open: false,
             text_was_open: false,
@@ -482,7 +498,129 @@ impl ShapeDialogs {
 
     pub fn open_settings(&mut self) {
         self.settings_status.clear();
+        self.settings_zoom = 1.0;
+        self.settings_pan = egui::Vec2::ZERO;
         self.settings_open = true;
+    }
+
+    fn shape_controls(&mut self, ui: &mut egui::Ui, editor: &Editor) {
+        egui::ScrollArea::vertical()
+            .id_salt("shape-settings-controls")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                crate::tool_rows::shape_controls(ui, &mut editor.shape_parameters.borrow_mut());
+                if !self.settings_status.is_empty() {
+                    ui.label(egui::RichText::new(&self.settings_status).color(theme::error()));
+                }
+            });
+    }
+
+    fn shape_preview(&mut self, ui: &mut egui::Ui, editor: &Editor) {
+        use editor_core::shape_tool;
+        use geometry_math::bbox::Bbox3d;
+        let document = editor.document.borrow();
+        let pending = document.has_shape_preview();
+        let parameters = if pending {
+            document.shape_preview_parameters().unwrap_or_default()
+        } else {
+            *editor.shape_parameters.borrow()
+        };
+        let bounds = document.shape_preview_bounds().unwrap_or_else(|| {
+            Bbox3d::new(Vec3d::new(-64.0, -64.0, 0.0), Vec3d::new(64.0, 64.0, 128.0))
+        });
+        let key = (parameters, bounds, pending);
+        if self.settings_geometry_key != Some(key) {
+            self.settings_geometry_key = Some(key);
+            self.settings_preview_error.clear();
+            if pending {
+                self.settings_brushes = document.shape_preview_brushes().cloned().collect();
+            } else {
+                match shape_tool::create_brushes(
+                    &document.world_bounds(),
+                    &bounds,
+                    &parameters,
+                    map_model::shapes::DEFAULT_MATERIAL,
+                ) {
+                    Ok(brushes) => self.settings_brushes = brushes,
+                    Err(error) => {
+                        self.settings_brushes.clear();
+                        self.settings_preview_error = error.to_string();
+                    }
+                }
+            }
+        }
+        drop(document);
+        ui.horizontal_wrapped(|ui| {
+            widgets::segmented_choice(
+                ui,
+                "shape-preview-plane",
+                &[(tr("Auto"), ""), ("XY", ""), ("XZ", ""), ("YZ", "")],
+                &mut self.settings_plane,
+                180.0,
+            );
+            if ui.button("−").clicked() {
+                self.settings_zoom = (self.settings_zoom / 1.25).max(0.25);
+            }
+            if ui.button("+").clicked() {
+                self.settings_zoom = (self.settings_zoom * 1.25).min(32.0);
+            }
+            if ui.button(tr("Reset view")).clicked() {
+                self.settings_zoom = 1.0;
+                self.settings_pan = egui::Vec2::ZERO;
+            }
+        });
+        if !pending {
+            ui.small(tr("Example preview. Draw the shape to set its size."));
+        }
+        if !self.settings_preview_error.is_empty() {
+            ui.label(egui::RichText::new(&self.settings_preview_error).color(theme::error()));
+        }
+        let grid = if parameters.snap_to_grid {
+            parameters.grid_size
+        } else {
+            editor.grid.borrow().actual_size()
+        };
+        ui.small(format!(
+            "{}: {} · {}: {}",
+            tr("Grid"),
+            crate::chrome::grid_label(grid),
+            tr("Brushes"),
+            self.settings_brushes.len()
+        ));
+        let size = egui::vec2(ui.available_width(), ui.available_height().max(60.0));
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::drag());
+        if response.hovered() {
+            let scroll = ui.input_mut(|i| {
+                let delta = i.smooth_scroll_delta.y;
+                i.smooth_scroll_delta = egui::Vec2::ZERO;
+                delta
+            });
+            if scroll != 0.0 {
+                let old = self.settings_zoom;
+                self.settings_zoom = (old * (scroll * 0.005).exp()).clamp(0.25, 32.0);
+                let cursor = response.hover_pos().unwrap_or(rect.center()) - rect.center();
+                self.settings_pan =
+                    cursor - (cursor - self.settings_pan) * (self.settings_zoom / old);
+            }
+        }
+        if response.dragged() {
+            self.settings_pan += ui.input(|i| i.pointer.delta());
+        }
+        if response.double_clicked() {
+            self.settings_zoom = 1.0;
+            self.settings_pan = egui::Vec2::ZERO;
+        }
+        draw_selection_zoomed(
+            ui,
+            rect,
+            &[],
+            &self.settings_brushes,
+            shape_preview_axes(&parameters, self.settings_plane),
+            grid,
+            None,
+            self.settings_zoom,
+            self.settings_pan,
+        );
     }
 
     fn shape_settings(&mut self, ctx: &egui::Context, editor: &Editor) {
@@ -498,7 +636,7 @@ impl ShapeDialogs {
             ctx,
             "shape-settings",
             tr("Shape settings"),
-            [480.0, 500.0],
+            [820.0, 560.0],
             |ui, part| {
                 if part == dialog::Part::Actions {
                     let count = if pending { 3.0 } else { 1.0 };
@@ -515,26 +653,27 @@ impl ShapeDialogs {
                     }
                     close |= theme::button(ui, tr("Close"), width, true).clicked();
                 } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt("shape-settings-controls")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            crate::tool_rows::shape_controls(
-                                ui,
-                                &mut editor.shape_parameters.borrow_mut(),
+                    if ui.available_width() >= 680.0 {
+                        let height = ui.available_height();
+                        ui.horizontal_top(|ui| {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(300.0, height),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| self.shape_controls(ui, editor),
                             );
-                            if pending {
-                                ui.label(
-                                    egui::RichText::new(tr("Shape preview")).color(theme::dim()),
-                                );
-                            }
-                            if !self.settings_status.is_empty() {
-                                ui.label(
-                                    egui::RichText::new(&self.settings_status)
-                                        .color(theme::error()),
-                                );
-                            }
+                            ui.add_space(8.0);
+                            ui.vertical(|ui| self.shape_preview(ui, editor));
                         });
+                    } else {
+                        let height = (ui.available_height() * 0.45).clamp(150.0, 280.0);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), height),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| self.shape_preview(ui, editor),
+                        );
+                        ui.add_space(8.0);
+                        self.shape_controls(ui, editor);
+                    }
                 }
             },
         ) && !close;
@@ -836,6 +975,27 @@ impl ShapeDialogs {
 }
 
 /// The text's silhouette, filled even-odd so letters keep their holes, centred in `rect`.
+fn shape_preview_axes(
+    parameters: &editor_core::shape_tool::ShapeParameters,
+    plane: usize,
+) -> [usize; 2] {
+    use editor_core::shape_tool::{ShapeKind, StairDirection};
+    match plane {
+        1 => [0, 1],
+        2 => [0, 2],
+        3 => [1, 2],
+        _ if parameters.kind == ShapeKind::Stairs => match parameters.stair_direction {
+            StairDirection::PosX | StairDirection::NegX => [0, 2],
+            StairDirection::PosY | StairDirection::NegY => [1, 2],
+        },
+        _ => match parameters.axis.index() {
+            0 => [1, 2],
+            1 => [0, 2],
+            _ => [0, 1],
+        },
+    }
+}
+
 fn text_preview(ui: &egui::Ui, rect: egui::Rect, text: &str) {
     let outlines = map_model::stylized_text::outlines(text);
     if outlines.is_empty() {
@@ -1261,6 +1421,204 @@ mod tests {
             .unwrap_or_else(|| panic!("settings did not show {label}"))
     }
 
+    fn settings_increment(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
+        let anchor = settings_text(output, label);
+        plus_buttons(output)
+            .into_iter()
+            .filter(|p| (p.y - anchor.y).abs() < 12.0 && p.x > anchor.x && p.x < anchor.x + 300.0)
+            .min_by(|a, b| (a.y - anchor.y).abs().total_cmp(&(b.y - anchor.y).abs()))
+            .expect("increment in the labelled control row")
+    }
+
+    #[test]
+    fn shape_preview_shows_current_geometry_and_reuses_it_without_editing() {
+        use editor_core::shape_tool::{ShapeKind, ShapeParameters};
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let editor = Editor::open(&ctx, None);
+        for kind in ShapeKind::ALL {
+            let p = ShapeParameters {
+                kind,
+                snap_to_grid: true,
+                ..Default::default()
+            };
+            *editor.shape_parameters.borrow_mut() = p;
+            editor
+                .document
+                .borrow_mut()
+                .begin_shape_preview(geometry_math::bbox::Bbox3d::from_scalars(-64.0, 64.0), p)
+                .unwrap();
+            let before = editor.document.borrow().to_map_text();
+            let mut dialogs = ShapeDialogs::default();
+            for dark in [false, true] {
+                ctx.set_visuals(if dark {
+                    egui::Visuals::dark()
+                } else {
+                    egui::Visuals::light()
+                });
+                for _ in 0..2 {
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(320.0, 400.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| dialogs.shape_preview(ui, &editor),
+                    );
+                    output.textures_delta.clear();
+                    assert!(output.shapes.len() > 10, "grid and shape were not drawn");
+                    assert_eq!(
+                        dialogs.settings_brushes.len(),
+                        editor.document.borrow().selection_count()
+                    );
+                    assert!(
+                        dialogs
+                            .settings_brushes
+                            .iter()
+                            .all(|b| b.vertices_are_on_grid(1.0))
+                    );
+                }
+            }
+            assert_eq!(editor.document.borrow().to_map_text(), before);
+            editor.document.borrow_mut().cancel_shape_preview();
+        }
+    }
+
+    #[test]
+    fn shape_settings_places_preview_beside_or_above_controls_to_fit_window() {
+        for width in [400.0, 1000.0] {
+            let ctx = egui::Context::default();
+            ctx.set_embed_viewports(true);
+            crate::theme::install(&ctx);
+            let editor = Editor::open(&ctx, None);
+            let mut dialogs = ShapeDialogs::default();
+            dialogs.open_settings();
+            for frame in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 700.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| dialogs.show(ui.ctx(), &editor),
+                );
+                output.textures_delta.clear();
+                if frame == 0 {
+                    continue;
+                }
+                let controls = settings_text(&output, tr("Shape"));
+                let preview = settings_text(&output, "XY");
+                let close = settings_text(&output, tr("Close"));
+                assert!(close.x > 0.0 && close.x < width && close.y < 700.0);
+                if width < 680.0 {
+                    assert!(preview.y < controls.y);
+                } else {
+                    assert!(preview.x > controls.x + 200.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn arch_segment_control_changes_the_actual_number_of_pieces() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(true);
+        crate::theme::install(&ctx);
+        let editor = Editor::open(&ctx, None);
+        let parameters = editor_core::shape_tool::ShapeParameters {
+            kind: editor_core::shape_tool::ShapeKind::Arch,
+            arch_segments: 8,
+            ..Default::default()
+        };
+        *editor.shape_parameters.borrow_mut() = parameters;
+        editor
+            .document
+            .borrow_mut()
+            .begin_shape_preview(
+                geometry_math::bbox::Bbox3d::from_scalars(-64.0, 64.0),
+                parameters,
+            )
+            .unwrap();
+        let mut dialogs = ShapeDialogs::default();
+        dialogs.open_settings();
+        settings_frame(&ctx, &mut dialogs, &editor, vec![]);
+        let output = settings_frame(&ctx, &mut dialogs, &editor, vec![]);
+        settings_click(
+            &ctx,
+            &mut dialogs,
+            &editor,
+            settings_increment(&output, tr("Segments")),
+        );
+        assert_eq!(editor.shape_parameters.borrow().arch_segments, 9);
+        assert_eq!(editor.shape_parameters.borrow().num_sides, 8);
+        assert_eq!(editor.document.borrow().selection_count(), 9);
+        assert!(dialogs.settings_status.is_empty());
+    }
+
+    #[test]
+    fn shape_settings_snap_toggle_updates_selected_arch() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(true);
+        crate::theme::install(&ctx);
+        let editor = Editor::open(&ctx, None);
+        let parameters = editor_core::shape_tool::ShapeParameters {
+            kind: editor_core::shape_tool::ShapeKind::Arch,
+            grid_size: 2.0,
+            ..Default::default()
+        };
+        *editor.shape_parameters.borrow_mut() = parameters;
+        editor
+            .document
+            .borrow_mut()
+            .begin_shape_preview(
+                geometry_math::bbox::Bbox3d::from_scalars(-64.0, 64.0),
+                parameters,
+            )
+            .unwrap();
+        let mut dialogs = ShapeDialogs::default();
+        dialogs.open_settings();
+        settings_frame(&ctx, &mut dialogs, &editor, vec![]);
+        let output = settings_frame(&ctx, &mut dialogs, &editor, vec![]);
+        let label = settings_text(&output, tr("Snap to grid"));
+        let at = output
+            .shapes
+            .iter()
+            .find_map(|shape| {
+                if let egui::epaint::Shape::Rect(rect) = &shape.shape {
+                    let centre = rect.rect.center();
+                    ((centre.y - label.y).abs() < 5.0
+                        && centre.x > label.x
+                        && (22.0..60.0).contains(&rect.rect.width())
+                        && rect.rect.height() < 36.0)
+                        .then_some(centre)
+                } else {
+                    None
+                }
+            })
+            .expect("snap switch");
+        settings_click(&ctx, &mut dialogs, &editor, at);
+        assert!(editor.shape_parameters.borrow().snap_to_grid);
+        settings_frame(&ctx, &mut dialogs, &editor, vec![]);
+        assert!(
+            editor
+                .document
+                .borrow()
+                .shape_preview_brushes()
+                .all(|b| b.vertices_are_on_grid(2.0))
+        );
+        assert!(
+            dialogs
+                .settings_brushes
+                .iter()
+                .all(|b| b.vertices_are_on_grid(2.0))
+        );
+        assert!(dialogs.settings_status.is_empty());
+    }
+
     #[test]
     fn shape_settings_edit_preview_and_close_without_committing_then_cancel() {
         let ctx = egui::Context::default();
@@ -1287,11 +1645,7 @@ mod tests {
         settings_frame(&ctx, &mut dialogs, &editor, vec![]);
         let output = settings_frame(&ctx, &mut dialogs, &editor, vec![]);
         assert_eq!(editor.document.borrow().to_map_text(), inserted);
-        // The second numeric row is the arch's thickness.
-        let plus = plus_buttons(&output)
-            .into_iter()
-            .max_by(|a, b| a.y.total_cmp(&b.y))
-            .expect("thickness step button");
+        let plus = settings_increment(&output, tr("Thickness:"));
         settings_click(&ctx, &mut dialogs, &editor, plus);
         assert_eq!(editor.shape_parameters.borrow().thickness, 17.0);
         assert_ne!(editor.document.borrow().to_map_text(), inserted);
@@ -1344,10 +1698,7 @@ mod tests {
         settings_frame(&ctx, &mut dialogs, &editor, vec![]);
         for count in [24, 28] {
             let output = settings_frame(&ctx, &mut dialogs, &editor, vec![]);
-            let plus = plus_buttons(&output)
-                .into_iter()
-                .max_by(|a, b| a.y.total_cmp(&b.y))
-                .unwrap();
+            let plus = settings_increment(&output, tr("Brushes"));
             settings_click(&ctx, &mut dialogs, &editor, plus);
             assert_eq!(editor.shape_parameters.borrow().sphere_brushes, count);
             assert_eq!(editor.document.borrow().selection_count(), count);
@@ -1383,16 +1734,7 @@ mod tests {
         dialogs.open_settings();
         settings_frame(&ctx, &mut dialogs, &editor, vec![]);
         let output = settings_frame(&ctx, &mut dialogs, &editor, vec![]);
-        let thickness_y = settings_text(&output, tr("Thickness:")).y;
-        let plus = plus_buttons(&output)
-            .into_iter()
-            .filter(|point| (point.y - thickness_y).abs() < 12.0)
-            .min_by(|a, b| {
-                (a.y - thickness_y)
-                    .abs()
-                    .total_cmp(&(b.y - thickness_y).abs())
-            })
-            .expect("thickness increment in its labelled row");
+        let plus = settings_increment(&output, tr("Thickness:"));
         settings_click(&ctx, &mut dialogs, &editor, plus);
         assert_eq!(editor.shape_parameters.borrow().sphere_thickness, 63.0);
         assert!(!dialogs.settings_status.is_empty());
@@ -1496,12 +1838,14 @@ mod tests {
                     Vec3d::new(96.0, 0.0, 144.0),
                 ),
             ] {
-                d.add_brushes(vec![map_model::shapes::create_cuboid(
-                    &world,
-                    &geometry_math::bbox::Bbox3d { min, max },
-                    "stone",
-                )
-                .unwrap()]);
+                d.add_brushes(vec![
+                    map_model::shapes::create_cuboid(
+                        &world,
+                        &geometry_math::bbox::Bbox3d { min, max },
+                        "stone",
+                    )
+                    .unwrap(),
+                ]);
             }
             d.select_all();
         }
@@ -1605,12 +1949,14 @@ mod tests {
                 ),
                 (Vec3d::new(80.0, -16.0, 0.0), Vec3d::new(96.0, 0.0, 144.0)),
             ] {
-                d.add_brushes(vec![map_model::shapes::create_cuboid(
-                    &world,
-                    &geometry_math::bbox::Bbox3d { min, max },
-                    "stone",
-                )
-                .unwrap()]);
+                d.add_brushes(vec![
+                    map_model::shapes::create_cuboid(
+                        &world,
+                        &geometry_math::bbox::Bbox3d { min, max },
+                        "stone",
+                    )
+                    .unwrap(),
+                ]);
             }
             d.select_all();
         }
@@ -1631,7 +1977,11 @@ mod tests {
             "and in the picture"
         );
         let edges: usize = draft_edges(&dialogs);
-        assert_eq!(thick_segments(&ctx, &mut dialogs), edges, "every edge drawn");
+        assert_eq!(
+            thick_segments(&ctx, &mut dialogs),
+            edges,
+            "every edge drawn"
+        );
         // Joined, the three only touch: the window says nothing overlaps and still
         // draws all three.
         let revision = editor.document.borrow().revision();
@@ -1639,13 +1989,20 @@ mod tests {
         editor.document.borrow_mut().select_all();
         dialogs.refresh_corner_preview(&editor);
         assert!(dialogs.corner.is_none());
-        let refusal = dialogs.corner_refusal.as_ref().expect("why nothing is joined");
+        let refusal = dialogs
+            .corner_refusal
+            .as_ref()
+            .expect("why nothing is joined");
         assert_eq!(
             refusal.message,
             "None of the selected brushes overlap another."
         );
         assert_eq!(refusal.brushes.len(), 3);
-        let outlines: usize = refusal.brushes.iter().map(|b| b.edge_positions().len()).sum();
+        let outlines: usize = refusal
+            .brushes
+            .iter()
+            .map(|b| b.edge_positions().len())
+            .sum();
         let mut output = ctx.run_ui(Default::default(), |ui| {
             ui.set_min_size(egui::vec2(400.0, 300.0));
             dialogs.corner_preview(ui);
@@ -1720,8 +2077,16 @@ mod tests {
     #[test]
     fn the_owners_rooms_join_every_corner_through_the_window() {
         for (name, text, walls) in [
-            ("four_walls.map", include_str!("../tests/data/four_walls.map"), 4),
-            ("ten_brushes.map", include_str!("../tests/data/ten_brushes.map"), 10),
+            (
+                "four_walls.map",
+                include_str!("../tests/data/four_walls.map"),
+                4,
+            ),
+            (
+                "ten_brushes.map",
+                include_str!("../tests/data/ten_brushes.map"),
+                10,
+            ),
         ] {
             for (rounded, inner) in [(false, false), (false, true), (true, false), (true, true)] {
                 let ctx = egui::Context::default();
@@ -1750,7 +2115,11 @@ mod tests {
                 let revision = draft.revision;
                 let pieces = draft.after_all.len();
                 let edges = draft_edges(&dialogs);
-                assert_eq!(thick_segments(&ctx, &mut dialogs), edges, "every wall drawn");
+                assert_eq!(
+                    thick_segments(&ctx, &mut dialogs),
+                    edges,
+                    "every wall drawn"
+                );
                 assert_eq!(piece_colours(&ctx, &mut dialogs).len(), 6.min(pieces));
                 let label = format!("{} {walls}", tr("Corners:"));
                 assert!(preview_texts(&ctx, &mut dialogs).contains(&label));
@@ -1765,9 +2134,17 @@ mod tests {
                         .into_iter()
                         .cloned()
                         .collect();
-                assert_eq!(previewed, shapes(&made), "{name}: the preview is what Apply makes");
+                assert_eq!(
+                    previewed,
+                    shapes(&made),
+                    "{name}: the preview is what Apply makes"
+                );
                 editor.document.borrow_mut().undo();
-                assert_eq!(editor.document.borrow().to_map_text(), before, "one undo step");
+                assert_eq!(
+                    editor.document.borrow().to_map_text(),
+                    before,
+                    "one undo step"
+                );
             }
         }
     }
@@ -1786,20 +2163,29 @@ mod tests {
                 (Vec3d::new(0.0, 0.0, 0.0), Vec3d::new(128.0, 16.0, 128.0)),
                 (Vec3d::new(0.0, 0.0, 0.0), Vec3d::new(16.0, 128.0, 96.0)),
             ] {
-                d.add_brushes(vec![map_model::shapes::create_cuboid(
-                    &world,
-                    &geometry_math::bbox::Bbox3d { min, max },
-                    "stone",
-                )
-                .unwrap()]);
+                d.add_brushes(vec![
+                    map_model::shapes::create_cuboid(
+                        &world,
+                        &geometry_math::bbox::Bbox3d { min, max },
+                        "stone",
+                    )
+                    .unwrap(),
+                ]);
             }
             d.select_all();
         }
         let before = editor.document.borrow().to_map_text();
         let mut dialogs = ShapeDialogs::default();
         dialogs.corner(&editor);
-        let draft = dialogs.corner.as_ref().unwrap_or_else(|| panic!("{}", dialogs.status));
-        assert_eq!(draft.after_all.len(), 3, "the higher wall's top stays apart");
+        let draft = dialogs
+            .corner
+            .as_ref()
+            .unwrap_or_else(|| panic!("{}", dialogs.status));
+        assert_eq!(
+            draft.after_all.len(),
+            3,
+            "the higher wall's top stays apart"
+        );
         let previewed = shapes(&draft.after_all);
         let revision = draft.revision;
         editor
@@ -1847,7 +2233,10 @@ mod tests {
         assert!(refusal.message.contains("would overlap along the brush at"));
         assert!(refusal.place.is_some(), "the short wall marked");
         let texts = preview_texts(&ctx, &mut dialogs);
-        assert!(texts.iter().any(|t| t.contains("snapped to the grid")), "{texts:?}");
+        assert!(
+            texts.iter().any(|t| t.contains("snapped to the grid")),
+            "{texts:?}"
+        );
         assert_eq!(editor.document.borrow().to_map_text(), before);
     }
 
@@ -1868,7 +2257,9 @@ mod tests {
         assert_eq!(draft.left.len(), 1);
         let texts = preview_texts(&ctx, &mut dialogs);
         assert!(
-            texts.iter().any(|t| t.starts_with("At (-128 136 64)") && t.contains("only touch")),
+            texts
+                .iter()
+                .any(|t| t.starts_with("At (-128 136 64)") && t.contains("only touch")),
             "{texts:?}"
         );
     }
@@ -1897,15 +2288,17 @@ mod tests {
         {
             let mut d = editor.document.borrow_mut();
             let world = d.world_bounds();
-            d.add_brushes(vec![map_model::shapes::create_cuboid(
-                &world,
-                &geometry_math::bbox::Bbox3d {
-                    min: Vec3d::new(-128.0, -96.0, 128.0),
-                    max: Vec3d::new(-112.0, 0.0, 144.0),
-                },
-                "stone",
-            )
-            .unwrap()]);
+            d.add_brushes(vec![
+                map_model::shapes::create_cuboid(
+                    &world,
+                    &geometry_math::bbox::Bbox3d {
+                        min: Vec3d::new(-128.0, -96.0, 128.0),
+                        max: Vec3d::new(-112.0, 0.0, 144.0),
+                    },
+                    "stone",
+                )
+                .unwrap(),
+            ]);
             d.select_all();
         }
         dialogs.refresh_corner_preview(&editor);
@@ -1934,15 +2327,17 @@ mod tests {
             d.delete_selection();
             let world = d.world_bounds();
             for max in [Vec3d::new(128.0, 16.0, 8.0), Vec3d::new(16.0, 96.0, 8.0)] {
-                d.add_brushes(vec![map_model::shapes::create_cuboid(
-                    &world,
-                    &geometry_math::bbox::Bbox3d {
-                        min: Vec3d::zero(),
-                        max,
-                    },
-                    "stone",
-                )
-                .unwrap()]);
+                d.add_brushes(vec![
+                    map_model::shapes::create_cuboid(
+                        &world,
+                        &geometry_math::bbox::Bbox3d {
+                            min: Vec3d::zero(),
+                            max,
+                        },
+                        "stone",
+                    )
+                    .unwrap(),
+                ]);
             }
             d.select_all();
         }
