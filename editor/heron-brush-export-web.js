@@ -1,4 +1,4 @@
-import { report_export_panic } from './snippets/heron-brush-export-web-f58b65cd9099c750/inline0.js';
+import { report_export_panic } from './snippets/heron-brush-export-web-e63c313e052e8673/inline0.js';
 
 
 /**
@@ -122,7 +122,7 @@ function __wbg_get_imports() {
             const ret = getObject(arg0).push(getObject(arg1));
             return ret;
         },
-        __wbg_report_export_panic_45347455fa3723a4: function(arg0, arg1) {
+        __wbg_report_export_panic_435cabd6902b483c: function(arg0, arg1) {
             report_export_panic(getStringFromWasm0(arg0, arg1));
         },
         __wbg_set_8155bb79a948541b: function() { return handleError(function (arg0, arg1, arg2) {

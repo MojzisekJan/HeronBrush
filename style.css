@@ -322,6 +322,11 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent-2); outl
   color: var(--text); font-size: var(--fs-small); line-height: 1.3;
 }
 .platform svg { width: auto; height: 20px; color: var(--accent-2); flex: none; }
+.platform-label { display: flex; flex-direction: column; gap: 2px; }
+.platform-label small { color: var(--dim); font-size: 0.7rem; }
+a.platform { text-decoration: none; }
+a.platform:hover { border-color: var(--accent-2); }
+a.platform:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 3px; }
 /* Even out the marks by eye: the Windows panes and the globe read larger than the rest. */
 .pf-windows svg { height: 17px; } .pf-globe svg { height: 18px; } .pf-android svg { height: 19px; } .pf-linux svg { height: 23px; }
 /* Each mark in its own brand colour: Apple's monochrome, Tux yellow, Android green; the
@@ -771,7 +776,7 @@ body::before {
 
 .platform-row { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: var(--gutter); }
 .platform { grid-column: span 2; justify-content: center; }
-.platform:first-child { grid-column: 2 / span 2; }
+.platform:first-child { grid-column: span 2; }
 
 .dl-panel { grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); column-gap: var(--gutter); padding-left: 0; padding-right: 0; }
 .dl-intro { grid-column: 2 / span 4; }
