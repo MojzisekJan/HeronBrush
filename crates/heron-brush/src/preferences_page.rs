@@ -21,7 +21,21 @@ type Row = (&'static str, &'static str);
 type Section = (&'static str, &'static [Row]);
 
 /// The categories after Overview, in sidebar order, with their headings and labels.
-const PAGES: [(&str, &[Section]); 7] = [
+const PAGES: [(&str, &[Section]); 8] = [
+    (translation_key("Git"), &[(translation_key("Git"), &[
+        ("git_executable", translation_key("Executable")),
+        ("git_local_timeout", translation_key("Local timeout (seconds)")),
+        ("git_network_timeout", translation_key("Network timeout (seconds)")),
+        ("git_history_limit", translation_key("History limit")),
+        ("git_preview_kib", translation_key("Preview limit (KiB)")),
+        ("git_fetch_minutes", translation_key("Fetch interval (minutes, 0 disables)")),
+        ("git_copy_directory", translation_key("Revision copies folder")),
+        ("git_reserve_mib", translation_key("Free space reserve (MiB)")),
+        ("git_comparison_opacity", translation_key("Comparison opacity")),
+        ("git_added_color", translation_key("Added colour")),
+        ("git_removed_color", translation_key("Removed colour")),
+        ("git_changed_color", translation_key("Changed colour")),
+    ])]),
     (
         translation_key("Games"),
         &[(
@@ -47,6 +61,8 @@ const PAGES: [(&str, &[Section]); 7] = [
                     ("interface_scale", translation_key("Interface scale (%)")),
                     ("map_view_layout", translation_key("Layout")),
                     ("color_scheme", translation_key("Colour scheme")),
+                    ("use_system_accent", translation_key("Use system accent colour")),
+                    ("custom_accent", translation_key("Custom accent colour")),
                     ("language", translation_key("Language")),
                     (
                         "show_simulation_preview_button",
@@ -538,10 +554,25 @@ fn field(settings: &mut Preferences, name: &str, action: Action) -> bool {
         manual_show_contents,
         show_assets_tab,
         show_git_tab,
+        git_executable,
+        git_local_timeout,
+        git_network_timeout,
+        git_history_limit,
+        git_preview_kib,
+        git_fetch_minutes,
+        git_copy_directory,
+        git_reserve_mib,
+        git_comparison_opacity,
+        git_added_color,
+        git_removed_color,
+        git_changed_color,
+
         show_simulation_preview_button,
         panel_opacity,
         interface_scale,
         color_scheme,
+        use_system_accent,
+        custom_accent,
         game,
         game_path,
         game_mods,
@@ -995,7 +1026,8 @@ impl PreferencesPage {
         widgets::card(ui, title, None, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (name, label) in rows.iter().filter(|(name, _)| offered(name)) {
-                setting_row(ui, settings, defaults, name, label);
+                let enabled = *name != "custom_accent" || !settings.use_system_accent;
+                ui.add_enabled_ui(enabled, |ui| { setting_row(ui, settings, defaults, name, label); });
                 self.drawn.push(name);
                 notes(ui, name);
             }
@@ -1375,7 +1407,7 @@ impl Control for String {
                     }
                 });
             }
-            "game_path" | "asset_library" => {
+            "game_path" | "asset_library" | "git_copy_directory" => {
                 let browse = tr("Browse");
                 let button = ui.fonts_mut(|f| {
                     f.layout_no_wrap(browse.to_string(), theme::body(), theme::fg())
@@ -1495,6 +1527,12 @@ impl Control for f32 {
 }
 impl Control for u32 {
     fn control(&mut self, ui: &mut egui::Ui, field: &str) {
+        if field.starts_with("git_") {
+            let (min, max, step) = number_range(field, false);
+            let mut value = f64::from(*self);
+            if widgets::spin_width(ui, &mut value, min..=max, step, 0, control_width(ui).min(SPIN_MAX)).changed() { *self = value as u32; }
+            return;
+        }
         // One of a fixed set; a size the list does not have shows
         // as the nearest one above it.
         let sizes: &[u32] = if field == "shadow_map_size" {
@@ -1528,10 +1566,12 @@ fn bytes(colour: &Color) -> ([u8; 3], u8) {
     )
 }
 impl Control for Color {
-    fn control(&mut self, ui: &mut egui::Ui, _field: &str) {
+    fn control(&mut self, ui: &mut egui::Ui, field: &str) {
         let (mut rgb, _) = bytes(self);
         let mut alpha = self.a;
-        if colour_picker::button(ui, ui.scope_id().with("colour"), &mut rgb, Some(&mut alpha))
+        if field == "custom_accent" { alpha = 1.0; }
+        let editable_alpha = if field == "custom_accent" { None } else { Some(&mut alpha) };
+        if colour_picker::button(ui, ui.scope_id().with("colour"), &mut rgb, editable_alpha)
             .changed()
         {
             *self = Color::rgba(
@@ -1642,6 +1682,13 @@ fn number_range(field: &str, overview: bool) -> (f64, f64, f64) {
         "default_metalness" => (0.0, 1.0, 0.05),
         "material_browser_face_height" | "material_browser_window_height" => (120.0, 1200.0, 10.0),
         "entity_browser_height" => (80.0, 1200.0, 10.0),
+        "git_local_timeout" => (1.0, 600.0, 1.0),
+        "git_network_timeout" => (10.0, 3600.0, 10.0),
+        "git_history_limit" => (1.0, 1000.0, 10.0),
+        "git_preview_kib" => (1.0, 16384.0, 64.0),
+        "git_fetch_minutes" => (0.0, 1440.0, 1.0),
+        "git_reserve_mib" => (128.0, 65536.0, 128.0),
+        "git_comparison_opacity" => (0.0, 1.0, 0.05),
         "manual_font_size" => (10.0, 28.0, 1.0),
         "panel_opacity" => (80.0, 100.0, 1.0),
         "interface_scale" => (
@@ -1679,6 +1726,8 @@ mod tests {
         // The store also preserves desktop-only settings on mobile and web.
         #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
         names.push("show_git_tab");
+        // Project trust and hook policy are edited in the Git panel, not as raw JSON.
+        names.extend(["git_trusted_projects", "git_no_hooks_projects"]);
         names.sort_unstable();
         names.dedup();
         let store =
@@ -1690,7 +1739,7 @@ mod tests {
         let titles: Vec<&str> = (0..CATEGORIES).map(category_title).collect();
         assert_eq!(
             titles,
-            ["Overview", "Games", "View", "Colours", "Mouse", "Keyboard", "Renderer", "Updates"]
+            ["Overview", "Git", "Games", "View", "Colours", "Mouse", "Keyboard", "Renderer", "Updates"]
         );
     }
 
@@ -1726,7 +1775,7 @@ mod tests {
             axes.iter()
                 .find(|hit| hit.row.0 == "show_axes")
                 .map(|hit| hit.page),
-            Some(2)
+            (0..CATEGORIES).find(|page| category_title(*page) == "View")
         );
         assert!(names("asset").contains(&"asset_library"));
         assert!(names("no such setting").is_empty());
@@ -1761,7 +1810,7 @@ mod tests {
         let found: Vec<&str> = search("shadow").into_iter().map(|hit| hit.row.0).collect();
         assert_eq!(page.drawn, found);
         page.query.clear();
-        page.page = 3;
+        page.page = (0..CATEGORIES).find(|page| category_title(*page) == "Colours").unwrap();
         for _ in 0..2 {
             ctx.run_ui(input(), |ui| {
                 page.show(ui.ctx());

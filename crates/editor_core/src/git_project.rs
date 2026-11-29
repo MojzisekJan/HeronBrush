@@ -9,8 +9,9 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::{
+        Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc, Arc,
+        mpsc,
     },
     time::{Duration, Instant},
 };
@@ -43,13 +44,33 @@ pub struct Revision {
     pub date: String,
     pub subject: String,
 }
+/// A branch tip captured during refresh. Full references avoid local/remote ambiguity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Branch {
+    pub reference: String,
+    pub id: String,
+}
+impl Branch {
+    pub fn is_remote(&self) -> bool {
+        self.reference.starts_with("refs/remotes/")
+    }
+    pub fn name(&self) -> &str {
+        self.reference
+            .strip_prefix("refs/heads/")
+            .or_else(|| self.reference.strip_prefix("refs/remotes/"))
+            .unwrap_or(&self.reference)
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub root: PathBuf,
     pub branch: Option<String>,
+    pub branches: Vec<Branch>,
     pub head: Option<String>,
     pub remote: Option<String>,
     pub remote_url: Option<String>,
+    pub push_urls: Vec<String>,
+    pub signing: bool,
     pub upstream: Option<String>,
     pub incoming_revision: Option<String>,
     pub ahead: usize,
@@ -62,12 +83,62 @@ pub struct Snapshot {
     pub operation_in_progress: bool,
 }
 
+/// Limits and explicit execution policy for one Git worker.
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub executable: PathBuf,
+    pub local_timeout: Duration,
+    pub network_timeout: Duration,
+    pub history_limit: usize,
+    pub preview_limit: usize,
+    pub reserve_bytes: u64,
+    pub trusted: bool,
+    pub allow_hooks: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            executable: "git".into(),
+            local_timeout: LOCAL_TIMEOUT,
+            network_timeout: NETWORK_TIMEOUT,
+            history_limit: 40,
+            preview_limit: 256 * 1024,
+            reserve_bytes: 1024 * 1024 * 1024,
+            trusted: false,
+            allow_hooks: true,
+        }
+    }
+}
 /// An interruptible client, shared by one window's background job.
 #[derive(Clone, Default)]
 pub struct Client {
+    pub options: Options,
     cancelled: Arc<AtomicBool>,
 }
 impl Client {
+    pub fn new(options: Options) -> Self {
+        Self {
+            options,
+            ..Default::default()
+        }
+    }
+    pub fn check_cancelled(&self) -> Result<()> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            Err("Git operation cancelled".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn require_trust(&self) -> Result<()> {
+        if self.options.trusted {
+            Ok(())
+        } else {
+            Err("Trust this project before running Git commands. Repository configuration can execute programs.".into())
+        }
+    }
+    pub fn version(&self) -> Result<String> {
+        self.text(&std::env::temp_dir(), &["--version"])
+    }
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
@@ -80,12 +151,19 @@ impl Client {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err("Git operation cancelled".into());
         }
-        let mut command = Command::new("git");
+        // Even status and diff can invoke repository-defined filters. Discovery and
+        // version are the only operations permitted before explicit project trust.
+        if args != strings(&["rev-parse", "--show-toplevel"]) && args != strings(&["--version"]) {
+            self.require_trust()?;
+        }
+        let mut command = Command::new(&self.options.executable);
         command.current_dir(directory).args([
             "--no-pager",
             "--literal-pathspecs",
             "-c",
             "color.ui=false",
+            "-c",
+            "core.fsmonitor=false",
             "-c",
             "core.quotePath=false",
             "-c",
@@ -94,9 +172,10 @@ impl Client {
             "log.showSignature=false",
         ]);
         // Explicit publish actions use the user's commit and pre-push hooks, including LFS.
-        if !args
-            .first()
-            .is_some_and(|arg| arg == "commit" || arg == "push")
+        if !self.options.allow_hooks
+            || !args
+                .first()
+                .is_some_and(|arg| arg == "commit" || arg == "push")
         {
             command.args(["-c", "core.hooksPath=/dev/null"]);
         }
@@ -147,7 +226,7 @@ impl Client {
                                 Err(std::io::Error::other("Git output is too large to display"))
                             } else {
                                 Ok(captured)
-                            }
+                            };
                         }
                         Ok(n) => {
                             if captured.len() + n <= OUTPUT_LIMIT {
@@ -168,12 +247,17 @@ impl Client {
         let start = Instant::now();
         let writing = args.first().is_some_and(|arg| {
             [
-                "merge", "commit", "add", "worktree", "init", "config", "remote",
+                "merge", "commit", "add", "worktree", "init", "config", "remote", "branch",
+                "switch",
             ]
             .iter()
             .any(|name| arg == name)
         });
-        let timeout = if writing { NETWORK_TIMEOUT } else { timeout };
+        let timeout = if writing {
+            self.options.network_timeout
+        } else {
+            timeout
+        };
         let status = loop {
             if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                 break status;
@@ -204,7 +288,7 @@ impl Client {
                 }
                 .into());
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(2));
         };
         let out = stdout
             .recv_timeout(Duration::from_secs(2))
@@ -225,9 +309,9 @@ impl Client {
             directory,
             args,
             if network {
-                NETWORK_TIMEOUT
+                self.options.network_timeout
             } else {
-                LOCAL_TIMEOUT
+                self.options.local_timeout
             },
         )?;
         if ok {
@@ -260,6 +344,13 @@ impl Client {
     }
     pub fn clone_project(&self, url: &str, destination: &Path) -> Result<Project> {
         validate_remote(url)?;
+        let destination = if destination.is_absolute() {
+            destination.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|e| e.to_string())?
+                .join(destination)
+        };
         if destination.exists() {
             return Err("Choose a new project folder; the destination already exists".into());
         }
@@ -276,9 +367,10 @@ impl Client {
             destination.as_os_str().to_owned(),
         ];
         self.run(parent, &args, true)?;
-        self.discover(destination)
+        self.discover(&destination)
     }
     pub fn initialize(&self, directory: &Path, url: &str) -> Result<Project> {
+        self.require_trust()?;
         if !directory.is_dir() {
             return Err("Choose an existing project folder".into());
         }
@@ -406,7 +498,9 @@ impl Project {
     }
     pub fn snapshot(&self, client: &Client, map: Option<&Path>) -> Result<Snapshot> {
         let root = &self.root;
-        let branch = client.optional(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+        let branch = client
+            .optional(root, &["symbolic-ref", "--quiet", "HEAD"])
+            .and_then(|reference| reference.strip_prefix("refs/heads/").map(str::to_owned));
         let head = client.optional(root, &["rev-parse", "--verify", "HEAD"]);
         let remote = branch
             .as_ref()
@@ -485,6 +579,7 @@ impl Project {
         } else {
             Vec::new()
         };
+        let git_dir = PathBuf::from(client.text(root, &["rev-parse", "--absolute-git-dir"])?);
         let operation_in_progress = [
             "MERGE_HEAD",
             "CHERRY_PICK_HEAD",
@@ -493,24 +588,27 @@ impl Project {
             "rebase-apply",
         ]
         .iter()
-        .any(|name| {
-            client
-                .optional(root, &["rev-parse", "--git-path", name])
-                .is_some_and(|path| {
-                    let path = PathBuf::from(path);
-                    if path.is_absolute() {
-                        path.exists()
-                    } else {
-                        root.join(path).exists()
-                    }
-                })
-        });
+        .any(|name| git_dir.join(name).exists());
+        let push_urls = remote
+            .as_ref()
+            .and_then(|remote| {
+                client.optional(root, &["remote", "get-url", "--push", "--all", remote])
+            })
+            .map(|urls| urls.lines().map(safe_url).collect())
+            .unwrap_or_default();
+        let signing = client
+            .optional(root, &["config", "--bool", "commit.gpgSign"])
+            .as_deref()
+            == Some("true");
         Ok(Snapshot {
             root: root.clone(),
             branch,
+            branches: self.branches(client)?,
             head,
             remote,
             remote_url,
+            push_urls,
+            signing,
             upstream,
             incoming_revision,
             ahead,
@@ -528,10 +626,14 @@ impl Project {
         })
     }
     pub fn history(&self, client: &Client, map: Option<&Path>) -> Result<Vec<Revision>> {
+        let limit = format!(
+            "--max-count={}",
+            client.options.history_limit.clamp(1, 1000)
+        );
         let mut args = strings(&[
             "log",
             "--all",
-            "--max-count=40",
+            &limit,
             "--format=%H%x00%an%x00%ai%x00%s%x00",
         ]);
         if let Some(map) = map {
@@ -554,6 +656,101 @@ impl Project {
             });
         }
         Ok(result)
+    }
+    /// Read both namespaces in one command, excluding symbolic remote HEAD aliases.
+    pub fn branches(&self, client: &Client) -> Result<Vec<Branch>> {
+        let text = client.text(
+            &self.root,
+            &[
+                "for-each-ref",
+                "--sort=refname",
+                "--format=%(refname)%00%(objectname)%00%(symref)",
+                "refs/heads/",
+                "refs/remotes/",
+            ],
+        )?;
+        let mut branches = Vec::new();
+        for line in text.lines() {
+            let fields: Vec<_> = line.split('\0').collect();
+            if let [reference, id, symbolic] = fields.as_slice() {
+                if !symbolic.is_empty() {
+                    continue;
+                }
+                revision(id)?;
+                branches.push(Branch {
+                    reference: (*reference).into(),
+                    id: (*id).into(),
+                });
+            } else {
+                return Err("Git returned an invalid branch list".into());
+            }
+        }
+        Ok(branches)
+    }
+    /// Switch a clean checkout, optionally creating a new local branch at the selected tip.
+    /// Remote sources always require a new local tracking branch. Never reset existing refs.
+    pub fn switch_branch(
+        &self,
+        client: &Client,
+        target: &Branch,
+        new_name: Option<&str>,
+        map: Option<&Path>,
+    ) -> Result<()> {
+        let state = self.clean(client)?;
+        if !state.branches.contains(target) {
+            return Err("The selected branch changed or disappeared; refresh and try again".into());
+        }
+        if let Some(name) = new_name {
+            // Full ref validation avoids expansion of @{-1} and revision expressions.
+            if name.is_empty() || name.starts_with('-') || name == "HEAD" {
+                return Err("Enter a valid new branch name".into());
+            }
+            let reference = format!("refs/heads/{name}");
+            client
+                .text(&self.root, &["check-ref-format", &reference])
+                .map_err(|error| {
+                    if error.is_empty() {
+                        "Enter a valid new branch name".to_owned()
+                    } else {
+                        error
+                    }
+                })?;
+            if state.branches.iter().any(|b| b.reference == reference) {
+                return Err("A local branch with this name already exists".into());
+            }
+        } else if target.is_remote() {
+            return Err("Enter a new local branch name to track this remote branch".into());
+        }
+        if let Some(map) = map {
+            let source = self.file_at(client, &target.id, map).map_err(|error| {
+                format!("The open map is unavailable in this branch. Open another map before switching. {error}")
+            })?;
+            map_model::io::map_reader::read_map(&source, None)
+                .map_err(|error| format!("The map in the selected branch is invalid: {error}"))?;
+        }
+        // A refresh can become stale while a large map is being parsed.
+        let tip = client.text(&self.root, &["rev-parse", "--verify", &target.reference])?;
+        if tip != target.id {
+            return Err("The selected branch changed; refresh and try again".into());
+        }
+        let mut args = strings(&[
+            "switch",
+            "--no-guess",
+            "--no-overwrite-ignore",
+            "--no-recurse-submodules",
+        ]);
+        if let Some(name) = new_name {
+            args.extend(strings(&["--create", name]));
+            if target.is_remote() {
+                args.extend(strings(&["--track=direct", "--", &target.reference]));
+            } else {
+                args.extend(strings(&["--no-track", "--", &target.id]));
+            }
+        } else {
+            args.extend(strings(&["--", target.name()]));
+        }
+        client.run(&self.root, &args, false)?;
+        Ok(())
     }
     pub fn configure_identity(&self, client: &Client, name: &str, email: &str) -> Result<()> {
         if name.trim().is_empty()
@@ -578,10 +775,13 @@ impl Project {
     fn clean(&self, client: &Client) -> Result<Snapshot> {
         let state = self.snapshot(client, None)?;
         if state.operation_in_progress || state.changes.iter().any(Change::conflicted) {
-            return Err("Finish the existing merge or rebase before synchronizing".into());
+            return Err(
+                "Finish the existing merge or rebase before changing branches or synchronizing"
+                    .into(),
+            );
         }
         if !state.changes.is_empty() {
-            return Err("Commit or set aside the project's local changes before updating".into());
+            return Err("Commit or set aside the project's local changes before changing branches or updating".into());
         }
         if state.branch.is_none() {
             return Err(
@@ -641,7 +841,7 @@ impl Project {
                 "The local branch changed during synchronization; refresh and try again".into(),
             );
         }
-        let upstream = state.upstream.ok_or(
+        let _upstream = state.upstream.as_ref().ok_or(
             "This branch has no upstream. Publish it first or configure its tracking branch.",
         )?;
         if state.behind == 0 {
@@ -665,7 +865,16 @@ impl Project {
         }
         client.run(
             &self.root,
-            &strings(&["merge", "--ff-only", "--no-edit", &upstream]),
+            &strings(&[
+                "merge",
+                "--ff-only",
+                "--no-overwrite-ignore",
+                "--no-edit",
+                state
+                    .incoming_revision
+                    .as_deref()
+                    .ok_or("Missing incoming revision")?,
+            ]),
             false,
         )?;
         Ok(true)
@@ -704,6 +913,12 @@ impl Project {
                 stage.insert(path.clone());
             }
             if let Some(old) = &change.previous_path {
+                if self.root.join(old).symlink_metadata().is_ok() && !paths.contains(old) {
+                    return Err(format!(
+                        "The original path {} exists again. Review and select it too before committing this rename.",
+                        old.display()
+                    ));
+                }
                 selected.insert(old.clone());
             }
         }
@@ -715,7 +930,11 @@ impl Project {
         let mut commit = strings(&["commit", "--only", "-m", message, "--"]);
         commit.extend(selected.iter().map(|path| path.as_os_str().to_owned()));
         client.run(&self.root, &commit, false)?;
-        Client::default().text(&self.root, &["rev-parse", "HEAD"])
+        {
+            let mut completed = client.clone();
+            completed.cancelled = Arc::default();
+            completed.text(&self.root, &["rev-parse", "HEAD"])
+        }
     }
     pub fn push(&self, client: &Client) -> Result<()> {
         let state = self.snapshot(client, None)?;
@@ -727,6 +946,15 @@ impl Project {
             .as_deref()
             .ok_or("Choose a branch before publishing")?;
         let remote = self.remote(client, &state)?;
+        for url in client
+            .text(
+                &self.root,
+                &["remote", "get-url", "--push", "--all", &remote],
+            )?
+            .lines()
+        {
+            validate_remote(url)?;
+        }
         // An explicit refspec avoids a user's push.default=matching sending other branches.
         let merge = client
             .optional(
@@ -782,6 +1010,12 @@ impl Project {
         if destination.exists() {
             return Err("The revision copy folder already exists".into());
         }
+        let needed = self.revision_size(client, id)?;
+        check_space(
+            available_space(parent)?,
+            needed,
+            client.options.reserve_bytes,
+        )?;
         client.run(
             &self.root,
             &[
@@ -794,26 +1028,194 @@ impl Project {
             ],
             false,
         )?;
+        let copy = client.discover(&destination)?;
+        let git_dir = client.text(&copy.root, &["rev-parse", "--absolute-git-dir"])?;
+        fs::write(Path::new(&git_dir).join("heron-revision-copy"), id)
+            .map_err(|e| e.to_string())?;
         Ok(destination.join(path))
+    }
+    pub fn revision_size(&self, client: &Client, id: &str) -> Result<u64> {
+        revision(id)?;
+        let out = client.run(&self.root, &strings(&["ls-tree", "-rlz", id]), false)?;
+        out.split(|b| *b == 0)
+            .filter(|b| !b.is_empty())
+            .try_fold(0u64, |sum, entry| {
+                let header = entry.split(|b| *b == b'\t').next().unwrap_or_default();
+                let size = String::from_utf8_lossy(header)
+                    .split_whitespace()
+                    .nth(3)
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0);
+                // Allow checkout/filter expansion and filesystem allocation overhead.
+                sum.checked_add(size.saturating_mul(2).max(4096))
+                    .ok_or("Revision is too large".into())
+            })
+    }
+    pub fn remove_revision_copy(&self, client: &Client, path: &Path) -> Result<()> {
+        let copy = client.discover(path)?;
+        if copy.root == self.root {
+            return Err("Cannot remove the current project".into());
+        }
+        let common = |p: &Project| -> Result<PathBuf> {
+            let dir = client.text(&p.root, &["rev-parse", "--git-common-dir"])?;
+            fs::canonicalize(p.root.join(dir)).map_err(|e| e.to_string())
+        };
+        if common(self)? != common(&copy)?
+            || client
+                .optional(&copy.root, &["symbolic-ref", "--quiet", "HEAD"])
+                .is_some()
+        {
+            return Err("Choose a detached revision copy of this project".into());
+        }
+        let git_dir = client.text(&copy.root, &["rev-parse", "--absolute-git-dir"])?;
+        let initial = fs::read_to_string(Path::new(&git_dir).join("heron-revision-copy"))
+            .map_err(|_| "Only revision copies created by Heron can be removed here")?;
+        if client.text(&copy.root, &["rev-parse", "HEAD"])? != initial {
+            return Err("The revision copy contains local commits; it will not be removed".into());
+        }
+        let status = client.run(
+            &copy.root,
+            &strings(&[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--ignored",
+            ]),
+            false,
+        )?;
+        if !status.is_empty() {
+            return Err(
+                "The revision copy has local or ignored files; it will not be removed".into(),
+            );
+        }
+        client.run(
+            &self.root,
+            &[
+                "worktree".into(),
+                "remove".into(),
+                "--".into(),
+                copy.root.into_os_string(),
+            ],
+            false,
+        )?;
+        Ok(())
+    }
+    pub fn configure_push_url(&self, client: &Client, url: &str) -> Result<()> {
+        validate_remote(url)?;
+        let state = self.snapshot(client, None)?;
+        let remote = self.remote(client, &state)?;
+        client.run(
+            &self.root,
+            &strings(&["remote", "set-url", "--push", &remote, url]),
+            false,
+        )?;
+        Ok(())
+    }
+    pub fn configure_map_merge(&self, client: &Client, executable: &Path) -> Result<()> {
+        client.require_trust()?;
+        let exe = executable
+            .to_str()
+            .ok_or("The executable path must be UTF-8")?;
+        if !executable.is_absolute() || exe.chars().any(char::is_control) || exe.contains('%') {
+            return Err("Invalid merge driver executable".into());
+        }
+        let info = client.text(&self.root, &["rev-parse", "--git-path", "info/attributes"])?;
+        let path = self.root.join(info);
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err("Git attributes must be a regular file".into());
+        }
+        let mut attributes = match fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e.to_string()),
+        };
+        let driver = format!(
+            "'{}' --merge-map \"%O\" \"%A\" \"%B\"",
+            exe.replace('\'', "'\\''")
+        );
+        client.run(
+            &self.root,
+            &strings(&[
+                "config",
+                "--local",
+                "merge.heron-map.name",
+                "Heron map merge",
+            ]),
+            false,
+        )?;
+        client.run(
+            &self.root,
+            &strings(&["config", "--local", "merge.heron-map.driver", &driver]),
+            false,
+        )?;
+        if !attributes
+            .lines()
+            .any(|line| line == "*.map merge=heron-map")
+        {
+            attributes.push_str("\n*.map merge=heron-map\n");
+            fs::create_dir_all(path.parent().ok_or("Invalid Git attributes path")?)
+                .map_err(|e| e.to_string())?;
+            file_store::write_atomic(&path, attributes).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    pub fn configure_upstream(&self, client: &Client, upstream: &str) -> Result<()> {
+        if upstream.is_empty()
+            || upstream.starts_with('-')
+            || upstream.chars().any(char::is_control)
+        {
+            return Err("Invalid upstream branch".into());
+        }
+        client.run(
+            &self.root,
+            &strings(&["branch", "--set-upstream-to", upstream]),
+            false,
+        )?;
+        Ok(())
+    }
+    pub fn configure_signing(&self, client: &Client, enabled: bool) -> Result<()> {
+        client.run(
+            &self.root,
+            &strings(&[
+                "config",
+                "--local",
+                "commit.gpgSign",
+                if enabled { "true" } else { "false" },
+            ]),
+            false,
+        )?;
+        Ok(())
     }
     pub fn diff(&self, client: &Client, path: &Path) -> Result<String> {
         relative(path)?;
-        let state = self.snapshot(client, None)?;
-        let untracked = state
-            .changes
+        let head = client.optional(&self.root, &["rev-parse", "--verify", "HEAD"]);
+        let status = client.run(
+            &self.root,
+            &[
+                "status".into(),
+                "--porcelain=v1".into(),
+                "-z".into(),
+                "--".into(),
+                path.as_os_str().to_owned(),
+            ],
+            false,
+        )?;
+        let untracked = parse_status(&status)?
             .iter()
-            .any(|change| change.path == path && change.status == "??");
+            .any(|c| c.path == path && c.status == "??");
         let mut args = strings(&["diff", "--no-ext-diff", "--no-textconv"]);
-        if untracked {
+        if untracked || (head.is_none() && self.root.join(path).is_file()) {
             args.extend(strings(&["--no-index", "--", "/dev/null"]));
             args.push(path.as_os_str().to_owned());
-            let (ok, out, error) = client.output(&self.root, &args, LOCAL_TIMEOUT)?;
+            let (ok, out, error) =
+                client.output(&self.root, &args, client.options.local_timeout)?;
             if !ok && !error.is_empty() {
                 return Err(error);
             }
-            return Ok(String::from_utf8_lossy(&out).into_owned());
+            return Ok(preview_text(&out, client.options.preview_limit));
         }
-        args.push(if state.head.is_some() {
+        args.push(if head.is_some() {
             "HEAD".into()
         } else {
             "--cached".into()
@@ -821,7 +1223,7 @@ impl Project {
         args.push("--".into());
         args.push(path.as_os_str().to_owned());
         let bytes = client.run(&self.root, &args, false)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(preview_text(&bytes, client.options.preview_limit))
     }
 }
 
@@ -862,3 +1264,63 @@ fn parse_status(bytes: &[u8]) -> Result<Vec<Change>> {
 #[cfg(test)]
 #[path = "git_project_tests.rs"]
 mod tests;
+
+fn preview_text(bytes: &[u8], limit: usize) -> String {
+    let limit = limit.clamp(1024, OUTPUT_LIMIT);
+    let mut text = String::from_utf8_lossy(&bytes[..bytes.len().min(limit)]).into_owned();
+    if bytes.len() > limit {
+        text.push_str("\n… Preview truncated; the complete file will be committed.\n");
+    }
+    text
+}
+fn check_space(available: u64, needed: u64, reserve: u64) -> Result<()> {
+    if available < needed.saturating_add(reserve) {
+        Err(format!(
+            "Not enough disk space for the full revision copy and reserve ({} MiB required)",
+            needed.saturating_add(reserve) / 1024 / 1024
+        ))
+    } else {
+        Ok(())
+    }
+}
+#[cfg(unix)]
+fn available_space(path: &Path) -> Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: path is NUL-terminated and info points to writable storage.
+    if unsafe { libc::statvfs(path.as_ptr(), info.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    // SAFETY: successful statvfs initialized info.
+    let info = unsafe { info.assume_init() };
+    Ok((info.f_bavail as u64).saturating_mul(info.f_frsize as u64))
+}
+#[cfg(windows)]
+fn available_space(path: &Path) -> Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(
+            path: *const u16,
+            available: *mut u64,
+            total: *mut u64,
+            free: *mut u64,
+        ) -> i32;
+    }
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut available = 0;
+    // SAFETY: path is terminated; available is writable; optional outputs may be null.
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(available)
+}

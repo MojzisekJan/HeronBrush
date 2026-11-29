@@ -1,12 +1,14 @@
 //! Provider-independent Git projects. All subprocess work happens off the UI thread.
-use crate::{dialog, file_dialog::FileDialog, App};
+use crate::{App, dialog, file_dialog::FileDialog};
 use editor_core::{
-    git_project::{Client, Project, Snapshot},
+    git_project::{Branch, Client, Options, Project, Snapshot},
     i18n::tr,
+    preferences,
+    revision_compare::Comparison,
 };
 use eframe::egui;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
     sync::mpsc,
 };
@@ -27,6 +29,13 @@ pub struct GitProjectPage {
     selected: BTreeSet<PathBuf>,
     revision: String,
     diff: String,
+    diff_lines: Vec<String>,
+    upstream: String,
+    push_url: String,
+    branch_source: String,
+    new_branch: String,
+    version_result: Option<mpsc::Receiver<Result<String, String>>>,
+    last_fetch: Option<std::time::Instant>,
     pending: Option<Pending>,
     request: Option<Request>,
 }
@@ -45,7 +54,7 @@ struct Finished {
 pub enum Request {
     Open(PathBuf),
     Reload(PathBuf),
-    Compare(String, String),
+    Compare(Comparison),
     ClearComparison,
 }
 #[derive(Clone)]
@@ -58,10 +67,22 @@ enum Job {
     Commit(Vec<PathBuf>, String),
     Fetch,
     Update,
+    SwitchBranch(Branch, Option<String>),
     Publish(Vec<PathBuf>, String),
     Identity(String, String),
     Diff(PathBuf),
-    Compare(String, PathBuf),
+    Compare(
+        String,
+        PathBuf,
+        map_model::io::map_reader::MapFile,
+        geometry_math::bbox::Bbox3d,
+        u64,
+    ),
+    Upstream(String),
+    PushUrl(String),
+    MapMerge(PathBuf),
+    Signing(bool),
+    RemoveCopy(PathBuf),
     Copy(String, PathBuf, PathBuf),
 }
 impl Drop for GitProjectPage {
@@ -74,7 +95,9 @@ impl Drop for GitProjectPage {
 impl GitProjectPage {
     pub fn cancel_button(&self, ui: &mut egui::Ui) {
         if let Some(job) = &self.pending {
-            if ui.button(tr("Cancel")).clicked() {
+            if job.client.check_cancelled().is_err() {
+                ui.label(tr("Cancelling; an active write must finish first."));
+            } else if ui.button(tr("Cancel")).clicked() {
                 job.client.cancel();
             }
         }
@@ -88,51 +111,103 @@ impl GitProjectPage {
         }
         self.status.clear();
         let project = self.project.clone();
-        let client = Client::default();
+        let trusted_projects = preferences::pref(|p| project_set(&p.git_trusted_projects));
+        let no_hooks_projects = preferences::pref(|p| project_set(&p.git_no_hooks_projects));
+        let mut options = preferences::pref(|p| Options {
+            executable: if p.git_executable.trim().is_empty() {
+                "git".into()
+            } else {
+                p.git_executable.clone().into()
+            },
+            local_timeout: std::time::Duration::from_secs(p.git_local_timeout.clamp(1, 600).into()),
+            network_timeout: std::time::Duration::from_secs(
+                p.git_network_timeout.clamp(10, 3600).into(),
+            ),
+            history_limit: p.git_history_limit.clamp(1, 1000) as usize,
+            preview_limit: p.git_preview_kib.clamp(1, 16384) as usize * 1024,
+            reserve_bytes: u64::from(p.git_reserve_mib.clamp(128, 65536)) * 1024 * 1024,
+            allow_hooks: project.as_ref().is_none_or(|project| {
+                !project_set(&p.git_no_hooks_projects).contains(&project.root)
+            }),
+            ..Default::default()
+        });
+        options.trusted = matches!(job, Job::Clone(..) | Job::Init(..))
+            || project
+                .as_ref()
+                .is_some_and(|p| trusted_projects.contains(&p.root));
+        let client = Client::new(options);
         let worker = client.clone();
         let (send, receiver) = mpsc::channel();
-        let lock = matches!(job, Job::Update | Job::Publish(..) | Job::Commit(..));
+        let lock = matches!(
+            job,
+            Job::Update | Job::Publish(..) | Job::Commit(..) | Job::SwitchBranch(..)
+        );
+        if matches!(job, Job::Fetch) {
+            self.last_fetch = Some(std::time::Instant::now());
+        }
         let repaint = ctx.clone();
         std::thread::spawn(move || {
             let fallback = project.clone();
             let fallback_map = map.clone();
             let run = || -> Result<Finished, String> {
-                let client = &worker;
+                let mut client = worker.clone();
                 let project = match &job {
                     Job::Open(path) => client.discover(path)?,
                     Job::Clone(url, path) => client.clone_project(url, path)?,
                     Job::Init(path, url) => client.initialize(path, url)?,
                     _ => project.ok_or("Open a Git project first")?,
                 };
+                client.options.trusted = trusted_projects.contains(&project.root);
+                client.options.allow_hooks = !no_hooks_projects.contains(&project.root);
+                if !client.options.trusted {
+                    return Ok(Finished {
+                        project,
+                        snapshot: None,
+                        status: tr("Trust this project to enable Git operations.").into(),
+                        diff: None,
+                        request: None,
+                    });
+                }
+                let read_only = matches!(job, Job::Diff(..) | Job::Compare(..));
                 let relative = map.as_ref().and_then(|p| project.relative_file(p).ok());
                 let mut request = None;
                 let mut diff = None;
                 let mut status = match job {
                     Job::Remote(url) => {
-                        project.configure_remote(client, &url)?;
+                        project.configure_remote(&client, &url)?;
                         tr("Ready").into()
                     }
                     Job::Commit(paths, message) => {
-                        project.commit(client, &paths, &message)?;
+                        project.commit(&client, &paths, &message)?;
                         tr("Ready").into()
                     }
                     Job::Fetch => {
-                        project.fetch(client)?;
+                        project.fetch(&client)?;
                         tr("Ready").into()
                     }
                     Job::Update => {
-                        if project.update_map(client, relative.as_deref())? {
+                        if project.update_map(&client, relative.as_deref())? {
                             request = relative
                                 .as_ref()
                                 .map(|path| Request::Reload(project.root.join(path)));
                         }
                         tr("Ready").into()
                     }
+                    Job::SwitchBranch(branch, name) => {
+                        project.switch_branch(
+                            &client,
+                            &branch,
+                            name.as_deref(),
+                            relative.as_deref(),
+                        )?;
+                        request = Some(branch_reload(&project, relative.as_deref()));
+                        tr("Ready").into()
+                    }
                     Job::Publish(paths, message) => {
                         if !paths.is_empty() {
-                            project.commit(client, &paths, &message)?;
+                            project.commit(&client, &paths, &message)?;
                         }
-                        if let Err(error) = project.push(client) {
+                        if let Err(error) = project.push(&client) {
                             // A successful local commit stays available for the next push.
                             format!(
                                 "{}\n{error}",
@@ -143,33 +218,67 @@ impl GitProjectPage {
                         }
                     }
                     Job::Identity(name, email) => {
-                        project.configure_identity(client, &name, &email)?;
+                        project.configure_identity(&client, &name, &email)?;
                         tr("Ready").into()
                     }
                     Job::Diff(path) => {
-                        diff = Some(project.diff(client, &path)?);
+                        diff = Some(project.diff(&client, &path)?);
                         tr("Ready").into()
                     }
-                    Job::Compare(id, path) => {
-                        let source = project.file_at(client, &id, &path)?;
-                        request = Some(Request::Compare(id, source));
+                    Job::Compare(id, path, current, bounds, revision) => {
+                        let source = project.file_at(&client, &id, &path)?;
+                        client.check_cancelled()?;
+                        let previous = map_model::io::map_reader::read_map(&source, None)
+                            .map_err(|e| e.to_string())?;
+                        let comparison = Comparison::build_maps(
+                            &id,
+                            previous,
+                            current,
+                            &bounds,
+                            revision,
+                            &|| client.check_cancelled(),
+                        )?;
+                        request = Some(Request::Compare(comparison));
                         tr("Ready").into()
                     }
                     Job::Copy(id, path, parent) => {
                         request = Some(Request::Open(
-                            project.revision_copy(client, &id, &path, &parent)?,
+                            project.revision_copy(&client, &id, &path, &parent)?,
                         ));
+                        tr("Ready").into()
+                    }
+                    Job::PushUrl(url) => {
+                        project.configure_push_url(&client, &url)?;
+                        tr("Ready").into()
+                    }
+                    Job::MapMerge(executable) => {
+                        project.configure_map_merge(&client, &executable)?;
+                        tr("Ready").into()
+                    }
+                    Job::Upstream(upstream) => {
+                        project.configure_upstream(&client, &upstream)?;
+                        tr("Ready").into()
+                    }
+                    Job::Signing(enabled) => {
+                        project.configure_signing(&client, enabled)?;
+                        tr("Ready").into()
+                    }
+                    Job::RemoveCopy(path) => {
+                        project.remove_revision_copy(&client, &path)?;
                         tr("Ready").into()
                     }
                     _ => tr("Ready").into(),
                 };
-                let snapshot = match project.snapshot(&Client::default(), relative.as_deref()) {
-                    Ok(snapshot) => Some(snapshot),
-                    Err(error) if request.is_some() => {
-                        status = error;
-                        None
+                let snapshot = if read_only {
+                    None
+                } else {
+                    match project.snapshot(&client, relative.as_deref()) {
+                        Ok(snapshot) => Some(snapshot),
+                        Err(error) => {
+                            status = format!("{status}\n{error}");
+                            None
+                        }
                     }
-                    Err(error) => return Err(error),
                 };
                 Ok(Finished {
                     project,
@@ -186,7 +295,8 @@ impl GitProjectPage {
                 let relative = fallback_map
                     .as_ref()
                     .and_then(|path| project.relative_file(path).ok());
-                match project.snapshot(&Client::default(), relative.as_deref()) {
+                worker.check_cancelled()?;
+                match project.snapshot(&worker, relative.as_deref()) {
                     Ok(snapshot) => Ok(Finished {
                         project,
                         snapshot: Some(snapshot),
@@ -230,18 +340,30 @@ impl GitProjectPage {
                         self.selected.clear();
                         self.snapshot = None;
                         self.revision.clear();
+                        self.branch_source.clear();
+                        self.new_branch.clear();
                         self.diff.clear();
+                        self.diff_lines.clear();
                     }
                     if let Some(diff) = finished.diff {
+                        self.diff_lines = preview_lines(&diff);
                         self.diff = diff;
                     }
                     self.folder = finished.project.root.display().to_string();
+                    if !preferences::pref(|p| {
+                        project_set(&p.git_trusted_projects).contains(&finished.project.root)
+                    }) {
+                        self.snapshot = None;
+                    }
                     self.project = Some(finished.project);
                     if let Some(snapshot) = finished.snapshot {
                         self.name = snapshot.user_name.clone();
                         self.email = snapshot.user_email.clone();
-                        self.selected
-                            .retain(|p| snapshot.changes.iter().any(|c| &c.path == p));
+                        let changed: HashSet<_> =
+                            snapshot.changes.iter().map(|c| &c.path).collect();
+                        self.selected.retain(|p| changed.contains(p));
+                        self.upstream = snapshot.upstream.clone().unwrap_or_default();
+                        self.push_url = snapshot.push_urls.first().cloned().unwrap_or_default();
                         if self.revision.is_empty() {
                             self.revision = snapshot
                                 .history
@@ -260,7 +382,94 @@ impl GitProjectPage {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
-    fn content(&mut self, ui: &mut egui::Ui, map: Option<PathBuf>, dirty: bool, session: bool) {
+    fn branch_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &Snapshot,
+        dirty: bool,
+        session: bool,
+    ) -> Option<Job> {
+        if !snapshot
+            .branches
+            .iter()
+            .any(|b| b.reference == self.branch_source)
+        {
+            self.branch_source = snapshot
+                .branch
+                .as_ref()
+                .map(|name| format!("refs/heads/{name}"))
+                .unwrap_or_default();
+        }
+        let blocker = branch_change_blocker(snapshot, dirty, session);
+        let mut job = None;
+        let label = |branch: &Branch| {
+            if branch.is_remote() {
+                format!("{} ({})", branch.name(), tr("Remote"))
+            } else {
+                format!("{} ({})", branch.name(), tr("Local"))
+            }
+        };
+        let selected = snapshot
+            .branches
+            .iter()
+            .find(|b| b.reference == self.branch_source);
+        egui::ComboBox::from_id_salt("git-branch-source")
+            .selected_text(
+                selected
+                    .map(&label)
+                    .unwrap_or_else(|| tr("Select branch").into()),
+            )
+            .width(ui.available_width())
+            .truncate()
+            .show_ui(ui, |ui| {
+                for branch in &snapshot.branches {
+                    ui.selectable_value(
+                        &mut self.branch_source,
+                        branch.reference.clone(),
+                        label(branch),
+                    );
+                }
+            });
+        let selected = snapshot
+            .branches
+            .iter()
+            .find(|b| b.reference == self.branch_source);
+        let can_switch = selected
+            .is_some_and(|b| !b.is_remote() && snapshot.branch.as_deref() != Some(b.name()));
+        if ui
+            .add_enabled(
+                blocker.is_none() && can_switch,
+                egui::Button::new(tr("Switch branch")),
+            )
+            .clicked()
+        {
+            job = selected.cloned().map(|b| Job::SwitchBranch(b, None));
+        }
+        ui.add(
+            egui::TextEdit::singleline(&mut self.new_branch)
+                .desired_width(ui.available_width())
+                .hint_text(tr("New branch name")),
+        );
+        if ui
+            .add_enabled(
+                blocker.is_none() && selected.is_some() && !self.new_branch.trim().is_empty(),
+                egui::Button::new(tr("Create and switch")),
+            )
+            .clicked()
+        {
+            job = selected
+                .cloned()
+                .map(|b| Job::SwitchBranch(b, Some(self.new_branch.trim().into())));
+        }
+        ui.small(tr("New branches start from the selected branch. Remote branches get a local tracking branch."));
+        if let Some(reason) = blocker {
+            ui.label(tr(reason));
+        }
+        job
+    }
+    fn content(&mut self, ui: &mut egui::Ui, doc: &editor_core::document::Document, session: bool) {
+        let map = doc.path.clone();
+        let dirty = doc.is_modified() || doc.in_transaction();
         let ctx = ui.ctx().clone();
         // Discover once on opening the window, without probing Git every frame.
         if !self.initialized {
@@ -279,6 +488,7 @@ impl GitProjectPage {
         let mut job = None;
         let mut browse = false;
         let mut copy = false;
+        let mut remove_copy = false;
         let mut diff_path = None;
         let mut clear = false;
         let snapshot = self.snapshot.take();
@@ -321,12 +531,38 @@ impl GitProjectPage {
                 });
 
                 ui.label(tr("Uses your Git credentials and SSH agent."));
+                if ui.button(tr("Check Git installation")).clicked() && self.version_result.is_none() {
+                    let executable = preferences::pref(|p| p.git_executable.clone());
+                    let (tx, rx) = mpsc::channel(); let repaint = ctx.clone();
+                    std::thread::spawn(move || { let result = Client::new(Options { executable: executable.into(), ..Default::default() }).version(); let _ = tx.send(result); repaint.request_repaint(); });
+                    self.version_result = Some(rx);
+                }
+                if let Some(rx) = &self.version_result {
+                    if let Ok(result) = rx.try_recv() { self.status = result.unwrap_or_else(|e| e); self.version_result = None; }
+                }
+                if let Some(project) = &self.project {
+                    let mut trusted = preferences::pref(|p| project_set(&p.git_trusted_projects).contains(&project.root));
+                    if ui.checkbox(&mut trusted, tr("Trust this project")).changed() {
+                        preferences::edit(|p| set_project(&mut p.git_trusted_projects, &project.root, trusted));
+                        save_project_policy();
+                        job = Some(Job::Open(project.root.clone()));
+                    }
+                    ui.small(tr("Trusted Git projects may run filters, authentication helpers and publish hooks."));
+                    let mut hooks = preferences::pref(|p| !project_set(&p.git_no_hooks_projects).contains(&project.root));
+                    if ui.add_enabled(trusted, egui::Checkbox::new(&mut hooks, tr("Use publish hooks (including LFS)"))).changed() {
+                        preferences::edit(|p| set_project(&mut p.git_no_hooks_projects, &project.root, !hooks));
+                        save_project_policy();
+                    }
+
+                }
+
                 if let Some(snapshot) = &snapshot {
                     ui.separator();
                     ui.label(snapshot.root.display().to_string());
                     ui.horizontal_wrapped(|ui| {
                         ui.label(format!("{}: {}", tr("Branch"), snapshot.branch.as_deref().unwrap_or("HEAD")));
-                        if let Some(url) = &snapshot.remote_url { ui.label(url); }
+                        if let Some(url) = &snapshot.remote_url { ui.label(format!("Fetch: {url}")); }
+                        for url in &snapshot.push_urls { ui.label(format!("Push: {url}")); }
                         ui.label(format!("↑ {}   ↓ {}", snapshot.ahead, snapshot.behind));
                     });
                     ui.horizontal_wrapped(|ui| {
@@ -337,14 +573,32 @@ impl GitProjectPage {
                         if dirty { ui.label(tr("Save the map before updating or publishing.")); }
                         if session { ui.label(tr("Stop the live session before updating.")); }
                     });
+                    ui.collapsing(tr("Branches"), |ui| {
+                        if let Some(branch_job) = self.branch_controls(ui, snapshot, dirty, session) {
+                            job = Some(branch_job);
+                        }
+                    });
+                    ui.collapsing(tr("Project settings"), |ui| {
+                        ui.label(tr("Push URL")); ui.text_edit_singleline(&mut self.push_url);
+                        if ui.button(tr("Set push URL")).clicked() { job = Some(Job::PushUrl(self.push_url.trim().into())); }
+                        if ui.button(tr("Set up map merge driver")).clicked() {
+                            match std::env::current_exe() { Ok(exe) => job = Some(Job::MapMerge(exe)), Err(e) => self.status = e.to_string() }
+                        }
+                        ui.label(tr("Upstream branch"));
+                        ui.text_edit_singleline(&mut self.upstream);
+                        if ui.button(tr("Set upstream")).clicked() { job = Some(Job::Upstream(self.upstream.trim().into())); }
+                        let mut signing = snapshot.signing;
+                        if ui.checkbox(&mut signing, tr("Sign commits")).changed() { job = Some(Job::Signing(signing)); }
+                        ui.label(tr("These settings apply to this repository. Credentials stay in Git's credential manager."));
+                    });
                     ui.collapsing(tr("Git author"), |ui| {
                         ui.horizontal_wrapped(|ui| { ui.label(tr("Name")); ui.text_edit_singleline(&mut self.name); });
                         ui.horizontal_wrapped(|ui| { ui.label(tr("Email")); ui.text_edit_singleline(&mut self.email); });
                         if ui.button(tr("Save")).clicked() { job = Some(Job::Identity(self.name.clone(), self.email.clone())); }
                     });
                     ui.collapsing(tr("Maps"), |ui| {
-                        egui::ScrollArea::vertical().id_salt("git-maps").max_height(110.0).show(ui, |ui| {
-                            for path in &snapshot.maps {
+                        egui::ScrollArea::vertical().id_salt("git-maps").max_height(110.0).show_rows(ui, ui.spacing().interact_size.y, snapshot.maps.len(), |ui, rows| {
+                            for index in rows { let path = &snapshot.maps[index];
                                 if ui.selectable_label(project_map.as_ref() == Some(path), path.display().to_string()).clicked() {
                                     self.request = Some(Request::Open(snapshot.root.join(path)));
                                 }
@@ -357,14 +611,16 @@ impl GitProjectPage {
                         if ui.small_button(tr("Select all")).clicked() { self.selected = snapshot.changes.iter().map(|c| c.path.clone()).collect(); }
                         if ui.small_button(tr("Clear")).clicked() { self.selected.clear(); }
                     });
-                    egui::ScrollArea::vertical().id_salt("git-changes").max_height(140.0).show(ui, |ui| {
-                        for change in &snapshot.changes {
-                            ui.horizontal_wrapped(|ui| {
+                    egui::ScrollArea::vertical().id_salt("git-changes").max_height(180.0).show_rows(ui, ui.spacing().interact_size.y, snapshot.changes.len(), |ui, rows| {
+                        for index in rows {
+                            let change = &snapshot.changes[index];
+                            ui.horizontal(|ui| {
                                 let mut checked = self.selected.contains(&change.path);
-                                if crate::widgets::checkbox(ui, &mut checked, format!("{}  {}", change.status, change.path.display())).changed() {
+                                if ui.checkbox(&mut checked, "").changed() {
                                     if checked { self.selected.insert(change.path.clone()); } else { self.selected.remove(&change.path); }
                                 }
                                 if ui.small_button(tr("Preview")).clicked() { diff_path = Some(change.path.clone()); }
+                                ui.add(egui::Label::new(format!("{}  {}", change.status, change.path.display())).truncate()).on_hover_text(change.path.display().to_string());
                             });
                         }
                     });
@@ -381,28 +637,30 @@ impl GitProjectPage {
                     ui.label(tr("Only checked files are committed. Local commits are kept if publishing fails."));
                     ui.separator();
                     ui.label(tr("History"));
-                    egui::ScrollArea::vertical().id_salt("git-history").max_height(140.0).show(ui, |ui| {
-                        for revision in &snapshot.history {
+                    egui::ScrollArea::vertical().id_salt("git-history").max_height(140.0).show_rows(ui, ui.spacing().interact_size.y, snapshot.history.len(), |ui, rows| {
+                        for index in rows { let revision = &snapshot.history[index];
                             if ui.selectable_label(self.revision == revision.id, format!("{}  {}", &revision.id[..8], revision.subject)).on_hover_text(format!("{} · {}", revision.author, revision.date)).clicked() { self.revision = revision.id.clone(); }
                         }
                     });
                     ui.horizontal_wrapped(|ui| {
                         if ui.add_enabled(project_map.is_some() && !self.revision.is_empty(), egui::Button::new(tr("Compare map"))).clicked() {
-                            job = Some(Job::Compare(self.revision.clone(), project_map.clone().unwrap()));
+                            job = Some(Job::Compare(self.revision.clone(), project_map.clone().unwrap(), doc.comparison_snapshot(), doc.world_bounds(), doc.content_revision()));
                         }
                         if ui.add_enabled(project_map.is_some() && snapshot.incoming_revision.is_some(), egui::Button::new(tr("Compare incoming map"))).clicked() {
-                            job = Some(Job::Compare(snapshot.incoming_revision.clone().unwrap(), project_map.clone().unwrap()));
+                            job = Some(Job::Compare(snapshot.incoming_revision.clone().unwrap(), project_map.clone().unwrap(), doc.comparison_snapshot(), doc.world_bounds(), doc.content_revision()));
                         }
                         copy = ui.add_enabled(project_map.is_some() && !self.revision.is_empty(), egui::Button::new(tr("Open revision copy"))).clicked();
                         clear = ui.button(tr("Clear comparison")).clicked();
+                        remove_copy = ui.button(tr("Remove clean revision copy…")).clicked();
                     });
-                    ui.label(tr("Comparison: green added, red removed, yellow changed. Editing clears the comparison."));
+                    ui.label(tr("Revision copies include all tracked assets and require free disk space plus the configured reserve."));
+                    ui.label(tr("Comparison colours are configured in Preferences. Editing clears the comparison."));
                 }
             });
                 if !self.diff.is_empty() {
                     ui.collapsing(tr("Preview"), |ui| {
-                        egui::ScrollArea::both().max_height(180.0).show(ui, |ui| {
-                            ui.monospace(&self.diff);
+                        egui::ScrollArea::both().max_height(180.0).show_rows(ui, ui.text_style_height(&egui::TextStyle::Monospace), self.diff_lines.len(), |ui, rows| {
+                            for row in rows { ui.add(egui::Label::new(egui::RichText::new(&self.diff_lines[row]).monospace()).wrap_mode(egui::TextWrapMode::Extend)); }
                         });
                     });
                 }
@@ -413,9 +671,38 @@ impl GitProjectPage {
         if let Some(folder) = FileDialog::new().id("git-folder").pick_folder(browse) {
             self.folder = folder.display().to_string();
         }
-        if let Some(parent) = FileDialog::new().id("git-copy").pick_folder(copy) {
+        let configured_copy = preferences::pref(|p| p.git_copy_directory.clone());
+        let copy_parent = if copy && !configured_copy.is_empty() {
+            Some(PathBuf::from(configured_copy))
+        } else {
+            FileDialog::new().id("git-copy").pick_folder(copy)
+        };
+        if let Some(parent) = copy_parent {
             if let Some(path) = &project_map {
                 job = Some(Job::Copy(self.revision.clone(), path.clone(), parent));
+            }
+        }
+        if let Some(path) = FileDialog::new()
+            .id("git-remove-copy")
+            .pick_folder(remove_copy)
+        {
+            job = Some(Job::RemoveCopy(path));
+        }
+        let interval = preferences::pref(|p| p.git_fetch_minutes);
+        if !busy
+            && job.is_none()
+            && interval > 0
+            && snapshot.as_ref().is_some_and(|s| s.remote.is_some())
+        {
+            let elapsed = self
+                .last_fetch
+                .get_or_insert_with(std::time::Instant::now)
+                .elapsed();
+            let duration = std::time::Duration::from_secs(u64::from(interval.clamp(1, 1440)) * 60);
+            if elapsed >= duration {
+                job = Some(Job::Fetch);
+            } else {
+                ctx.request_repaint_after(duration - elapsed);
             }
         }
         if clear {
@@ -427,10 +714,36 @@ impl GitProjectPage {
         if let Some(job) = job {
             if matches!(job, Job::Diff(_)) {
                 self.diff.clear();
+                self.diff_lines.clear();
             }
             self.start(&ctx, job, map);
         }
         self.snapshot = snapshot;
+    }
+}
+fn branch_reload(project: &Project, relative: Option<&Path>) -> Request {
+    relative.map_or(Request::ClearComparison, |path| {
+        Request::Reload(project.root.join(path))
+    })
+}
+fn branch_change_blocker(snapshot: &Snapshot, dirty: bool, session: bool) -> Option<&'static str> {
+    use editor_core::i18n::translation_key;
+    if dirty {
+        Some(translation_key("Save the map before switching branches."))
+    } else if session {
+        Some(translation_key(
+            "Stop the live session before switching branches.",
+        ))
+    } else if snapshot.operation_in_progress || !snapshot.changes.is_empty() {
+        Some(translation_key(
+            "Commit or set aside local changes and finish any merge before switching branches.",
+        ))
+    } else if snapshot.head.is_none() || snapshot.branch.is_none() {
+        Some(translation_key(
+            "Open a committed project branch before switching branches.",
+        ))
+    } else {
+        None
     }
 }
 fn valid_folder_name(name: &str) -> bool {
@@ -448,21 +761,30 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     ui.monospace(diff.label.chars().take(8).collect::<String>())
                         .on_hover_text(&diff.label);
-                    ui.colored_label(egui::Color32::LIGHT_GREEN, format!("+ {}", diff.added));
-                    ui.colored_label(egui::Color32::LIGHT_RED, format!("− {}", diff.removed));
-                    ui.colored_label(egui::Color32::YELLOW, format!("~ {}", diff.changed));
+                    let colors = preferences::pref(|p| {
+                        [p.git_added_color, p.git_removed_color, p.git_changed_color]
+                    });
+                    for (color, text) in colors.into_iter().zip([
+                        format!("+ {}", diff.added),
+                        format!("− {}", diff.removed),
+                        format!("~ {}", diff.changed),
+                    ]) {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(
+                                (color.r * 255.0) as u8,
+                                (color.g * 255.0) as u8,
+                                (color.b * 255.0) as u8,
+                            ),
+                            text,
+                        );
+                    }
                     if ui.small_button(tr("Clear")).clicked() {
                         self.git_project.request = Some(Request::ClearComparison);
                     }
                 });
             });
         }
-        self.git_project.content(
-            ui,
-            doc.path.clone(),
-            doc.is_modified() || doc.in_transaction(),
-            self.session.busy(),
-        );
+        self.git_project.content(ui, &doc, self.session.busy());
     }
 
     pub(crate) fn show_git_project(&mut self, ctx: &egui::Context) {
@@ -495,17 +817,25 @@ impl App {
                 self.pending_map = Some(Some(path));
                 ctx.request_repaint();
             }
-            Some(Request::Compare(label, text)) => {
-                match self
+            Some(Request::Compare(mut comparison)) => {
+                preferences::pref(|p| {
+                    comparison.recolor(
+                        p.git_added_color.rgba_f32(),
+                        p.git_removed_color.rgba_f32(),
+                        p.git_changed_color.rgba_f32(),
+                        p.git_comparison_opacity,
+                    )
+                });
+                if self
                     .editor
                     .document
                     .borrow_mut()
-                    .compare_revision(&label, &text)
+                    .apply_revision_comparison(comparison)
                 {
-                    Ok(_) => {
-                        self.git_project.open = false;
-                    }
-                    Err(error) => self.git_project.status = error,
+                    self.git_project.open = false;
+                } else {
+                    self.git_project.status =
+                        tr("The map changed during comparison. Compare again.").into();
                 }
                 ctx.request_repaint();
             }
@@ -519,5 +849,270 @@ impl App {
             }
             None => {}
         }
+    }
+}
+
+fn project_set(text: &str) -> BTreeSet<PathBuf> {
+    serde_json::from_str(text).unwrap_or_default()
+}
+fn set_project(text: &mut String, path: &Path, present: bool) {
+    let mut projects = project_set(text);
+    if present {
+        projects.insert(path.to_path_buf());
+    } else {
+        projects.remove(path);
+    }
+    *text = serde_json::to_string(&projects).unwrap_or_default();
+}
+
+fn preview_lines(text: &str) -> Vec<String> {
+    let mut result = Vec::new();
+    for line in text.lines() {
+        let mut chars = line.chars().peekable();
+        loop {
+            let row: String = chars.by_ref().take(1024).collect();
+            result.push(row);
+            if chars.peek().is_none() {
+                break;
+            }
+        }
+    }
+    result
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn branch_snapshot() -> Snapshot {
+        Snapshot {
+            root: PathBuf::from("/project"),
+            branch: Some("main".into()),
+            head: Some("a".repeat(40)),
+            branches: vec![
+                Branch {
+                    reference: "refs/heads/main".into(),
+                    id: "a".repeat(40),
+                },
+                Branch {
+                    reference: "refs/heads/feature".into(),
+                    id: "b".repeat(40),
+                },
+                Branch {
+                    reference: "refs/remotes/origin/feature".into(),
+                    id: "b".repeat(40),
+                },
+            ],
+            remote: None,
+            remote_url: None,
+            push_urls: Vec::new(),
+            signing: false,
+            upstream: None,
+            incoming_revision: None,
+            ahead: 0,
+            behind: 0,
+            changes: Vec::new(),
+            maps: Vec::new(),
+            history: Vec::new(),
+            user_name: String::new(),
+            user_email: String::new(),
+            operation_in_progress: false,
+        }
+    }
+    #[test]
+    fn branch_checkout_requires_saved_map_clean_project_and_no_session() {
+        let mut snapshot = branch_snapshot();
+        assert!(branch_change_blocker(&snapshot, false, false).is_none());
+        assert!(branch_change_blocker(&snapshot, true, false).is_some());
+        assert!(branch_change_blocker(&snapshot, false, true).is_some());
+        snapshot.operation_in_progress = true;
+        assert!(branch_change_blocker(&snapshot, false, false).is_some());
+        snapshot.operation_in_progress = false;
+        snapshot.changes.push(editor_core::git_project::Change {
+            status: "??".into(),
+            path: "notes.txt".into(),
+            previous_path: None,
+        });
+        assert!(branch_change_blocker(&snapshot, false, false).is_some());
+        snapshot.changes.clear();
+        snapshot.head = None;
+        assert!(branch_change_blocker(&snapshot, false, false).is_some());
+        snapshot.head = Some("a".repeat(40));
+        snapshot.branch = None;
+        assert!(branch_change_blocker(&snapshot, false, false).is_some());
+    }
+    #[test]
+    fn branch_worker_locks_editing_refreshes_state_and_requests_map_reload() {
+        let directory =
+            std::env::temp_dir().join(format!("heron-branch-ui-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(directory.clone());
+        let client = Client::new(Options {
+            trusted: true,
+            allow_hooks: false,
+            ..Default::default()
+        });
+        let project = client.initialize(&directory, "").unwrap();
+        project
+            .configure_identity(&client, "Test Author", "test@example.invalid")
+            .unwrap();
+        project.configure_signing(&client, false).unwrap();
+        let map = project.root.join("room.map");
+        std::fs::write(&map, "{\n\"classname\" \"worldspawn\"\n}\n").unwrap();
+        project
+            .commit(
+                &client,
+                &[".gitignore".into(), "room.map".into()],
+                "Initial map",
+            )
+            .unwrap();
+        let target = project
+            .branches(&client)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let mut prefs = preferences::Preferences::default();
+        set_project(&mut prefs.git_trusted_projects, &project.root, true);
+        set_project(&mut prefs.git_no_hooks_projects, &project.root, true);
+        preferences::set_current(prefs);
+        let ctx = egui::Context::default();
+        let mut page = GitProjectPage::default();
+        page.project = Some(project.clone());
+        page.start(
+            &ctx,
+            Job::SwitchBranch(target, Some("new-level".into())),
+            Some(map.clone()),
+        );
+        assert!(page.blocks_edits());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while page.pending.is_some() && std::time::Instant::now() < deadline {
+            page.poll(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!page.blocks_edits(), "branch worker did not finish");
+        assert!(
+            matches!(page.request.take(), Some(Request::Reload(path)) if path == map),
+            "{}",
+            page.status
+        );
+        assert_eq!(
+            page.snapshot.as_ref().unwrap().branch.as_deref(),
+            Some("new-level")
+        );
+        assert!(project.snapshot(&client, None).unwrap().changes.is_empty());
+        preferences::set_current(Default::default());
+    }
+    #[test]
+    fn branch_controls_dispatch_local_switch_and_remote_creation_in_both_themes() {
+        for dark in [false, true] {
+            for (remote, create, dirty) in [
+                (false, false, false),
+                (false, true, false),
+                (true, true, false),
+                (false, false, true),
+            ] {
+                let ctx = egui::Context::default();
+                ctx.set_visuals(if dark {
+                    egui::Visuals::dark()
+                } else {
+                    egui::Visuals::light()
+                });
+                let snapshot = branch_snapshot();
+                let reference = if remote {
+                    "refs/remotes/origin/feature"
+                } else {
+                    "refs/heads/feature"
+                };
+                let mut page = GitProjectPage::default();
+                page.branch_source = reference.into();
+                page.new_branch = "new-level".into();
+                let mut result = None;
+                let raw = |events| egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(260.0, 700.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut draw = |events| {
+                    let mut output = ctx.run_ui(raw(events), |ui| {
+                        let width = ui.available_width();
+                        if let Some(job) = page.branch_controls(ui, &snapshot, dirty, false) {
+                            result = Some(job);
+                        }
+                        assert!(
+                            ui.min_rect().width() <= width + 1.0,
+                            "branch controls overflow a narrow panel"
+                        );
+                    });
+                    output.textures_delta.clear();
+                    output
+                };
+                let output = draw(Vec::new());
+                let label = tr(if create {
+                    "Create and switch"
+                } else {
+                    "Switch branch"
+                });
+                let pos = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| {
+                        if let egui::epaint::Shape::Text(text) = &shape.shape {
+                            (text.galley.text() == label)
+                                .then_some(text.visual_bounding_rect().center())
+                        } else {
+                            None
+                        }
+                    })
+                    .expect("button text");
+                for pressed in [true, false] {
+                    draw(vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]);
+                }
+                if dirty {
+                    assert!(result.is_none());
+                } else {
+                    assert!(matches!(result, Some(Job::SwitchBranch(branch, name))
+                        if branch.reference == reference && name == create.then(|| "new-level".to_string())));
+                }
+                assert!(page.pending.is_none());
+            }
+        }
+    }
+    #[test]
+    fn trust_is_scoped_to_the_exact_project() {
+        let mut store = String::new();
+        set_project(&mut store, Path::new("/one"), true);
+        assert!(project_set(&store).contains(Path::new("/one")));
+        assert!(!project_set(&store).contains(Path::new("/one/other")));
+        set_project(&mut store, Path::new("/one"), false);
+        assert!(project_set(&store).is_empty());
+    }
+    #[test]
+    fn long_unicode_diff_lines_are_bounded_and_lossless() {
+        let text = "ž".repeat(4097);
+        let lines = preview_lines(&text);
+        assert!(lines.iter().all(|line| line.chars().count() <= 1024));
+        assert_eq!(lines.concat(), text);
+    }
+}
+
+fn save_project_policy() {
+    if let Err(error) = preferences::current().save(&preferences::Preferences::default_path()) {
+        editor_core::complain!("Could not save Git project settings: {error}");
     }
 }

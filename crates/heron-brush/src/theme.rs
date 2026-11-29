@@ -73,6 +73,7 @@ pub use egui_native_look::Look;
 thread_local! {
     /// The theme [`install`] gave the controls, and its colours in the scheme in force.
     static THEME: std::cell::RefCell<Option<look::Theme>> = const { std::cell::RefCell::new(None) };
+    static ACCENT_PREF: std::cell::Cell<Option<(bool, u32)>> = const { std::cell::Cell::new(None) };
     static COLORS: std::cell::Cell<Option<look::Colors>> = const { std::cell::Cell::new(None) };
 }
 
@@ -85,6 +86,46 @@ pub fn look() -> Look {
         .unwrap_or_else(chosen_look)
 }
 
+fn luminance(color: Color32) -> f32 {
+    let linear = |b: u8| {
+        let v = f32::from(b) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+}
+fn accent_preference() -> (bool, u32) {
+    editor_core::preferences::pref(|p| {
+        if p.use_system_accent {
+            return (true, 0);
+        }
+        let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let mut color = Color32::from_rgb(
+            channel(p.custom_accent.r),
+            channel(p.custom_accent.g),
+            channel(p.custom_accent.b),
+        );
+        // Native controls use white text below luminance 0.28. Close the small
+        // contrast gap for user colours so white text retains at least 4.5:1.
+        if luminance(color) < 0.28 {
+            while luminance(color) > 0.183 {
+                color = Color32::from_rgb(
+                    (f32::from(color.r()) * 0.98) as u8,
+                    (f32::from(color.g()) * 0.98) as u8,
+                    (f32::from(color.b()) * 0.98) as u8,
+                );
+            }
+        }
+        (
+            p.use_system_accent,
+            (u32::from(color.r()) << 16) | (u32::from(color.g()) << 8) | u32::from(color.b()),
+        )
+    })
+}
+
 /// The editor's theme for the controls: the chosen look, the editor's palette, its
 /// 28-point controls and its text faces.
 fn controls_theme() -> look::Theme {
@@ -95,11 +136,26 @@ fn controls_theme() -> look::Theme {
         body: body(),
         bold: body_bold(),
     };
-    look::Theme::new(chosen).schemes(schemes()).metrics(metrics)
+    let mut palette = schemes();
+    let (system, rgb) = accent_preference();
+    if !system {
+        let color = Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+        for p in [&mut palette.dark, &mut palette.light] {
+            p.accent = color;
+            p.accent_hover = color;
+        }
+    }
+    let theme = look::Theme::new(chosen).schemes(palette).metrics(metrics);
+    if system {
+        theme
+    } else {
+        theme.accent(Some([rgb, rgb]))
+    }
 }
 
 /// Hands the controls' theme to `ctx` and keeps its colours for the scheme in force.
 fn keep_theme(ctx: &egui::Context) {
+    ACCENT_PREF.set(Some(accent_preference()));
     let theme = look::set_theme(ctx, controls_theme());
     COLORS.set(Some(look::Colors::resolve(&theme, DARK.get())));
     THEME.with(|t| *t.borrow_mut() = Some(theme));
@@ -891,6 +947,11 @@ pub fn sync(ctx: &egui::Context) {
     };
     static FOLLOWED: std::sync::Once = std::sync::Once::new();
     let changed = DARK.replace(dark) != dark;
+    let configured = accent_preference();
+    let custom_changed = ACCENT_PREF.get() != Some(configured);
+    if custom_changed {
+        keep_theme(ctx);
+    }
     // The accent chosen in the system's settings while the editor runs.
     look::follow_system(ctx);
     let followed = look::theme(ctx);
@@ -905,7 +966,7 @@ pub fn sync(ctx: &egui::Context) {
         moved
     });
     refresh_colors();
-    if accent_changed && !changed {
+    if (accent_changed || custom_changed) && !changed {
         ctx.all_styles_mut(apply_visuals);
         ctx.request_repaint();
     }
@@ -986,5 +1047,52 @@ mod fallback_tests {
         // Everyone else keeps Simplified Chinese first, as before.
         assert_eq!(first(Language::English), group(Language::Chinese));
         assert_eq!(fallback_order(Language::Czech).len(), FALLBACK_FONTS.len());
+    }
+}
+
+#[cfg(test)]
+mod accent_tests {
+    use super::*;
+    use editor_core::preferences::{self, Color, Preferences};
+    #[test]
+    fn custom_accent_is_fixed_and_button_text_has_contrast_in_both_schemes() {
+        let previous = preferences::current();
+        for color in [
+            Color::rgb(1., 1., 0.),
+            Color::rgb(0.5, 0.5, 0.5),
+            Color::rgb(0.6, 0.2, 0.8),
+            Color::rgb(0., 0., 0.),
+            Color::rgb(1., 1., 1.),
+        ] {
+            preferences::set_current(Preferences {
+                use_system_accent: false,
+                custom_accent: color,
+                ..Default::default()
+            });
+            let theme = controls_theme();
+            assert_eq!(theme.accent_source, look::AccentSource::Fixed);
+            for dark in [false, true] {
+                let c = look::Colors::resolve(&theme, dark);
+                let a = luminance(c.accent);
+                let b = luminance(c.on_accent);
+                assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
+            }
+        }
+        preferences::set_current(previous);
+    }
+    #[test]
+    fn switching_back_to_system_restores_following_without_restart() {
+        let previous = preferences::current();
+        let ctx = egui::Context::default();
+        preferences::set_current(Preferences {
+            use_system_accent: false,
+            ..Default::default()
+        });
+        keep_theme(&ctx);
+        assert_eq!(look::theme(&ctx).accent_source, look::AccentSource::Fixed);
+        preferences::edit(|p| p.use_system_accent = true);
+        sync(&ctx);
+        assert_eq!(look::theme(&ctx).accent_source, look::AccentSource::System);
+        preferences::set_current(previous);
     }
 }

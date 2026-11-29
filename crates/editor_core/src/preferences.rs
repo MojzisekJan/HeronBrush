@@ -526,6 +526,20 @@ macro_rules! preferences {
 preferences! {
     show_assets_tab: bool = true, "UI/Show Assets tab";
     show_git_tab: bool = true, "UI/Show Git tab";
+    git_executable: String = "git".into(), "Git/Executable";
+    git_local_timeout: u32 = 45, "Git/Local timeout (seconds)";
+    git_network_timeout: u32 = 300, "Git/Network timeout (seconds)";
+    git_history_limit: u32 = 40, "Git/History limit";
+    git_preview_kib: u32 = 256, "Git/Preview limit (KiB)";
+    git_fetch_minutes: u32 = 0, "Git/Fetch interval (minutes, 0 disables)";
+    git_copy_directory: String = String::new(), "Git/Revision copies folder";
+    git_reserve_mib: u32 = 1024, "Git/Free space reserve (MiB)";
+    git_comparison_opacity: f32 = 1.0, "Git/Comparison opacity";
+    git_added_color: Color = Color::rgba(0.2, 1.0, 0.35, 1.0), "Git/Added colour";
+    git_removed_color: Color = Color::rgba(1.0, 0.2, 0.2, 1.0), "Git/Removed colour";
+    git_changed_color: Color = Color::rgba(1.0, 0.8, 0.1, 1.0), "Git/Changed colour";
+    git_trusted_projects: String = String::new(), "Git/Trusted projects";
+    git_no_hooks_projects: String = String::new(), "Git/Projects without hooks";
     /// Material browser viewport height in the Face inspector, in interface points.
     material_browser_face_height: f32 = 360.0, "Materials/Face browser height";
     /// Material browser viewport height in the detached UV editor, in interface points.
@@ -552,6 +566,8 @@ preferences! {
     /// How large the whole interface is drawn, in percent of the display's own scale.
     interface_scale: f32 = 100.0, "Appearance/Interface scale";
     color_scheme: ColorScheme = ColorScheme::System, "ui/Color scheme";
+    use_system_accent: bool = true, "Appearance/Use system accent";
+    custom_accent: Color = Color::rgb(0.23921569, 0.54509807, 0.99215686), "Appearance/Custom accent";
     /// The game a new map is for, by the name its configuration gives it.
     ///
     /// Empty until one is chosen; see [`crate::games`].
@@ -1224,6 +1240,22 @@ mod tests {
         // Changed away from the defaults so that a preference the store forgets shows up
         // as a difference rather than passing by accident.
         let written = Preferences {
+            use_system_accent: false,
+            custom_accent: Color::rgb(0.6,0.2,0.8),
+            git_executable: "/tools/git".into(),
+            git_local_timeout: 60,
+            git_network_timeout: 600,
+            git_history_limit: 100,
+            git_preview_kib: 128,
+            git_fetch_minutes: 5,
+            git_reserve_mib: 2048,
+            git_copy_directory: "/copies".into(),
+            git_comparison_opacity: 0.5,
+            git_added_color: Color::rgb(0.1,0.2,0.3),
+            git_removed_color: Color::rgb(0.3,0.4,0.5),
+            git_changed_color: Color::rgb(0.6,0.7,0.8),
+            git_trusted_projects: "[\"/project\"]".into(),
+            git_no_hooks_projects: "[\"/project\"]".into(),
             drag_occluded_vertices_2d: false,
             show_axes: false,
             background_color: Color::rgba(0.1, 0.2, 0.3, 0.4),

@@ -25,7 +25,7 @@
 //!   between layers on both sides is a property conflict, not a structural one.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use geometry_math::plane::Plane3d;
 use geometry_math::vec;
@@ -267,22 +267,32 @@ pub fn merge(base: &MapFile, ours: &MapFile, theirs: &MapFile) -> MergeOutput {
     // The key order: base's entities in base order, then keys new in ours, then new in
     // theirs.
     let mut order: Vec<EntityKey> = base_keys.iter().map(|(k, _)| k.clone()).collect();
+    let mut seen: HashSet<_> = order.iter().cloned().collect();
     for (k, _) in &ours_keys {
-        if !order.contains(k) {
+        if seen.insert(k.clone()) {
             order.push(k.clone());
         }
     }
     for (k, _) in &theirs_keys {
-        if !order.contains(k) {
+        if seen.insert(k.clone()) {
             order.push(k.clone());
         }
     }
 
+    // Preserve first-match behavior for malformed duplicate identities.
+    let index = |keys: &[(EntityKey, usize)]| {
+        let mut map = HashMap::new();
+        for (key, i) in keys {
+            map.entry(key.clone()).or_insert(*i);
+        }
+        map
+    };
+    let (bi, oi, ti) = (index(&base_keys), index(&ours_keys), index(&theirs_keys));
     let mut entities = Vec::new();
     for key in &order {
-        let in_base = lookup(&base_keys, key).map(|i| &base.entities[i]);
-        let in_ours = lookup(&ours_keys, key).map(|i| &ours.entities[i]);
-        let in_theirs = lookup(&theirs_keys, key).map(|i| &theirs.entities[i]);
+        let in_base = bi.get(key).copied().map(|i| &base.entities[i]);
+        let in_ours = oi.get(key).copied().map(|i| &ours.entities[i]);
+        let in_theirs = ti.get(key).copied().map(|i| &theirs.entities[i]);
 
         match (in_base, in_ours, in_theirs) {
             (Some(b), Some(o), Some(t)) => {

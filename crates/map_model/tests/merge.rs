@@ -621,3 +621,29 @@ fn concurrent_reparenting_reports_conflict_and_keeps_unique_brush_id() {
     assert_eq!(out.conflicts.len(), 1, "{:?}", out.conflicts);
     assert_eq!(brushes_with_id(&out.map, 42).len(), 1);
 }
+
+#[test]
+fn many_entities_keep_stable_order_and_independent_changes() {
+    let mut source = world("", "");
+    for i in 1..=2000 {
+        source.push_str(&format!("// heron_brush id {i:x}\n{{\n\"classname\" \"light\"\n\"targetname\" \"light{i}\"\n}}\n"));
+    }
+    let base = m(&source);
+    let mut ours = base.clone();
+    let mut theirs = base.clone();
+    ours.entities[100]
+        .properties
+        .push(("message".into(), "ours".into()));
+    theirs.entities[1900]
+        .properties
+        .push(("message".into(), "theirs".into()));
+    let out = merge(&base, &ours, &theirs);
+    assert!(out.conflicts.is_empty());
+    assert_eq!(out.map.entities.len(), base.entities.len());
+    assert_eq!(
+        out.map.entities.iter().map(|e| e.id).collect::<Vec<_>>(),
+        base.entities.iter().map(|e| e.id).collect::<Vec<_>>()
+    );
+    assert_eq!(out.map.entities[100].property("message"), Some("ours"));
+    assert_eq!(out.map.entities[1900].property("message"), Some("theirs"));
+}
