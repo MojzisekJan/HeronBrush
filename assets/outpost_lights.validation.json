@@ -1,0 +1,83 @@
+[
+  {
+    "asset": "outpost_wall_light",
+    "brushes": 9,
+    "vertex_grid": 2,
+    "placement_grid": 16,
+    "bounds": [
+      [
+        -16,
+        0,
+        -32
+      ],
+      [
+        16,
+        16,
+        32
+      ]
+    ],
+    "mount": "Y=0, light faces +Y",
+    "light_origin": [
+      0,
+      24,
+      0
+    ],
+    "light_entities": 1,
+    "overlapping_pairs": 0,
+    "hidden_faces": 12
+  },
+  {
+    "asset": "outpost_ceiling_strip",
+    "brushes": 12,
+    "vertex_grid": 2,
+    "placement_grid": 16,
+    "bounds": [
+      [
+        -48,
+        -16,
+        -16
+      ],
+      [
+        48,
+        16,
+        0
+      ]
+    ],
+    "mount": "Z=0, light faces -Z",
+    "light_origin": [
+      0,
+      0,
+      -24
+    ],
+    "light_entities": 1,
+    "overlapping_pairs": 0,
+    "hidden_faces": 15
+  },
+  {
+    "asset": "outpost_pendant_light",
+    "brushes": 16,
+    "vertex_grid": 2,
+    "placement_grid": 16,
+    "bounds": [
+      [
+        -32,
+        -32,
+        -64
+      ],
+      [
+        32,
+        32,
+        0
+      ]
+    ],
+    "mount": "Z=0, light faces -Z",
+    "light_origin": [
+      0,
+      0,
+      -72
+    ],
+    "light_entities": 1,
+    "overlapping_pairs": 0,
+    "hidden_faces": 32
+  }
+]
