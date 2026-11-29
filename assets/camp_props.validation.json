@@ -1,0 +1,58 @@
+[
+  {
+    "asset": "camp_picnic_table",
+    "brushes": 23,
+    "dimensions": [
+      96,
+      64,
+      48
+    ],
+    "vertex_grid": 2,
+    "placement_grid": 16,
+    "origin": "XY center, Z ground",
+    "overlapping_pairs": 0,
+    "hidden_faces": 28
+  },
+  {
+    "asset": "camp_supply_case",
+    "brushes": 12,
+    "dimensions": [
+      64,
+      32,
+      48
+    ],
+    "vertex_grid": 2,
+    "placement_grid": 16,
+    "origin": "XY center, Z ground",
+    "overlapping_pairs": 0,
+    "hidden_faces": 20
+  },
+  {
+    "asset": "camp_trail_sign",
+    "brushes": 8,
+    "dimensions": [
+      64,
+      32,
+      96
+    ],
+    "vertex_grid": 2,
+    "placement_grid": 16,
+    "origin": "XY center, Z ground",
+    "overlapping_pairs": 0,
+    "hidden_faces": 5
+  },
+  {
+    "asset": "camp_lantern",
+    "brushes": 12,
+    "dimensions": [
+      32,
+      32,
+      64
+    ],
+    "vertex_grid": 2,
+    "placement_grid": 16,
+    "origin": "XY center, Z ground",
+    "overlapping_pairs": 0,
+    "hidden_faces": 24
+  }
+]

@@ -1,0 +1,101 @@
+// Format: Standard
+// heron_brush format 1
+{
+"classname" "worldspawn"
+// heron_brush id ca00000000000201
+// heron_brush color 133 132 119
+{
+( -16 8 0 ) ( 8 16 0 ) ( -8 16 0 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -16 8 0 ) ( -8 16 0 ) ( -16 8 4 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -16 8 0 ) ( -16 8 4 ) ( -16 -8 0 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -8 16 0 ) ( 8 16 0 ) ( -8 16 4 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( 8 16 0 ) ( 16 8 0 ) ( 8 16 4 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( 16 8 0 ) ( 16 -8 0 ) ( 16 8 4 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( 16 -8 0 ) ( 8 -16 0 ) ( 16 -8 4 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( 8 -16 0 ) ( -8 -16 0 ) ( 8 -16 4 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -8 -16 0 ) ( -16 -8 0 ) ( -8 -16 4 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -16 8 4 ) ( -8 16 4 ) ( -12 6 8 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -16 8 4 ) ( -12 6 8 ) ( -16 -8 4 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -8 16 4 ) ( 8 16 4 ) ( -6 12 8 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( 8 16 4 ) ( 16 8 4 ) ( 6 12 8 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( 16 8 4 ) ( 16 -8 4 ) ( 12 6 8 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( 16 -8 4 ) ( 8 -16 4 ) ( 12 -6 8 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( 8 -16 4 ) ( -8 -16 4 ) ( 6 -12 8 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -8 -16 4 ) ( -16 -8 4 ) ( -6 -12 8 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -12 6 8 ) ( -6 12 8 ) ( 6 12 8 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+}
+// heron_brush id ca00000000000202
+// heron_brush color 74 82 86
+{
+( -4 -4 8 ) ( -4 -4 96 ) ( -4 -8 8 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -4 -4 8 ) ( 4 -4 8 ) ( -4 -4 96 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -4 -4 8 ) ( -4 -8 8 ) ( 4 -4 8 ) skip 0 0 0 1 1
+( -4 -4 96 ) ( 4 -4 96 ) ( -4 -8 96 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -4 -8 8 ) ( -4 -8 96 ) ( 4 -8 8 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( 4 -4 8 ) ( 4 -8 8 ) ( 4 -4 96 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+}
+// heron_brush id ca00000000000203
+// heron_brush color 151 82 57
+{
+( -32 4 68 ) ( -32 -4 68 ) ( -28 4 64 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -32 4 68 ) ( -32 4 92 ) ( -32 -4 68 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -32 4 68 ) ( -28 4 64 ) ( 28 4 64 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -32 -4 68 ) ( 28 -4 64 ) ( -28 -4 64 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -28 4 64 ) ( -28 -4 64 ) ( 28 4 64 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( 28 4 64 ) ( 28 -4 64 ) ( 32 4 68 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( 32 4 68 ) ( 32 -4 68 ) ( 32 4 92 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( 32 4 92 ) ( 32 -4 92 ) ( 28 4 96 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( 28 4 96 ) ( 28 -4 96 ) ( -28 4 96 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -28 4 96 ) ( -28 -4 96 ) ( -32 4 92 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+}
+// heron_brush id ca00000000000204
+// heron_brush color 106 113 78
+{
+( -32 4 48 ) ( -32 -4 48 ) ( -24 4 40 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -32 4 48 ) ( -24 4 56 ) ( -32 -4 48 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -32 4 48 ) ( -24 4 40 ) ( 32 4 40 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -32 -4 48 ) ( 32 -4 40 ) ( -24 -4 40 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -24 4 40 ) ( -24 -4 40 ) ( 32 4 40 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( 32 4 40 ) ( 32 -4 40 ) ( 32 4 56 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( 32 4 56 ) ( 32 -4 56 ) ( -24 4 56 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+}
+// heron_brush id ca00000000000205
+// heron_brush color 205 165 76
+{
+( -14 6 68 ) ( -14 4 68 ) ( 14 6 68 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -14 6 68 ) ( 0 6 92 ) ( -14 4 68 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -14 6 68 ) ( 14 6 68 ) ( 0 6 92 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -14 4 68 ) ( 0 4 92 ) ( 14 4 68 ) skip 0 0 0 1 1
+( 14 6 68 ) ( 14 4 68 ) ( 0 6 92 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+}
+// heron_brush id ca00000000000206
+// heron_brush color 44 49 53
+{
+( -2 8 78 ) ( -2 8 86 ) ( -2 6 78 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -2 8 78 ) ( 2 8 78 ) ( -2 8 86 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -2 8 78 ) ( -2 6 78 ) ( 2 8 78 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -2 8 86 ) ( 2 8 86 ) ( -2 6 86 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -2 6 78 ) ( -2 6 86 ) ( 2 6 78 ) skip 0 0 0 1 1
+( 2 8 78 ) ( 2 6 78 ) ( 2 8 86 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+}
+// heron_brush id ca00000000000207
+// heron_brush color 44 49 53
+{
+( -2 8 72 ) ( -2 8 74 ) ( -2 6 72 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -2 8 72 ) ( 2 8 72 ) ( -2 8 74 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -2 8 72 ) ( -2 6 72 ) ( 2 8 72 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -2 8 74 ) ( 2 8 74 ) ( -2 6 74 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -2 6 72 ) ( -2 6 74 ) ( 2 6 72 ) skip 0 0 0 1 1
+( 2 8 72 ) ( 2 6 72 ) ( 2 8 74 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+}
+// heron_brush id ca00000000000208
+// heron_brush color 205 165 76
+{
+( -8 6 46 ) ( -8 6 50 ) ( -8 4 46 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -8 6 46 ) ( 20 6 46 ) ( -8 6 50 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -8 6 46 ) ( -8 4 46 ) ( 20 6 46 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -8 6 50 ) ( 20 6 50 ) ( -8 4 50 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+( -8 4 46 ) ( -8 4 50 ) ( 20 4 46 ) skip 0 0 0 1 1
+( 20 6 46 ) ( 20 4 46 ) ( 20 6 50 ) __TB_empty 0 0 0 1 1 // heron_brush pbr 80 0 0
+}
+}
