@@ -990,6 +990,7 @@ impl App {
     /// Builds the editor for `startup` and puts it in place of this one, keeping the
     /// window's own state. Returns whether it did.
     fn swap_in(&mut self, ctx: &egui::Context, startup: crate::Startup) -> bool {
+        self.editor.remember_camera();
         self.editor.document.borrow().save_material_info();
         // The map going was saved or its changes let go: its recovery copy goes too.
         self.recovery.discard();

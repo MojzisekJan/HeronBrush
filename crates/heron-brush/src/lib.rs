@@ -13,6 +13,7 @@ mod app_actions;
 mod array_dialog;
 mod assets_page;
 mod build_page;
+mod camera_memory;
 mod chrome;
 mod command_palette;
 mod console;
@@ -1228,6 +1229,7 @@ impl eframe::App for App {
 
 impl App {
     fn finish_session(&mut self) {
+        self.editor.remember_camera();
         self.live.stop("Window closed");
         // A clean exit: the map was saved or its changes let go, so its recovery copy
         // goes, and this editor is no longer marked running.

@@ -1,7 +1,7 @@
 //! The editor state every part of the window shares: the document and the tools, set up
 //! before the views are built.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use editor_core::camera2d::ViewPlane;
@@ -61,6 +61,7 @@ pub struct Editor {
     pub active_plane: Rc<RefCell<Option<ViewPlane>>>,
     /// The main 3D view's camera, which the window's shortcuts also move.
     pub camera: Rc<RefCell<editor_core::camera3d::Camera3d>>,
+    pub camera_initialized: Rc<Cell<Option<u64>>>,
     pub frame_history: Rc<RefCell<editor_core::commands::FrameHistory>>,
     /// Every flat view's state, so their cameras move together.
     pub cameras: Rc<RefCell<Vec<Rc<RefCell<ViewportState>>>>>,
@@ -112,7 +113,14 @@ impl Editor {
             let ctx = ctx.clone();
             move || ctx.request_repaint()
         });
+        let restored = loaded
+            .document
+            .path
+            .as_deref()
+            .and_then(crate::camera_memory::load);
+        let initialized = restored.map(|_| loaded.document.generation());
         Self {
+            camera_initialized: Rc::new(Cell::new(initialized)),
             frame_history: Rc::default(),
             target_pick: Default::default(),
             document: Rc::new(RefCell::new(loaded.document)),
@@ -131,7 +139,7 @@ impl Editor {
             sweep: Rc::new(RefCell::new(sweep_tool::SweepInputs::default())),
             paste_target: Rc::new(RefCell::new(None)),
             active_plane: Rc::new(RefCell::new(None)),
-            camera: Rc::new(RefCell::new(editor_core::camera3d::Camera3d::default())),
+            camera: Rc::new(RefCell::new(restored.unwrap_or_default())),
             cameras: Rc::new(RefCell::new(Vec::new())),
             refresh_panels: Rc::clone(&redraw),
             animation_link: Default::default(),
@@ -141,6 +149,15 @@ impl Editor {
 }
 
 impl Editor {
+    pub fn remember_camera(&self) {
+        let document = self.document.borrow();
+        if self.camera_initialized.get() == Some(document.generation()) {
+            if let Some(path) = document.path.as_deref() {
+                crate::camera_memory::save(path, &self.camera.borrow());
+            }
+        }
+    }
+
     /// The face tool's handles narrow property/UV editing without changing its geometry selection.
     pub fn sync_face_edit_targets(&self) {
         let targets = if *self.tool.borrow() == Tool::Face {

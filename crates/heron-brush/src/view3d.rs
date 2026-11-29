@@ -124,7 +124,7 @@ pub struct View3d {
     hovered: bool,
     modifiers: editor_core::input::Modifiers,
     /// The document generation the camera was last framed for.
-    framed: Option<u64>,
+    framed: Rc<std::cell::Cell<Option<u64>>>,
     /// A right-click that stayed put: where, and what it was over. A right-drag turns
     /// the camera, so only a click opens the menu.
     pub context_click: Option<(egui::Pos2, editor_core::view2d::Probe)>,
@@ -252,7 +252,7 @@ impl View3d {
             presses: Presses::default(),
             hovered: false,
             modifiers: Default::default(),
-            framed: None,
+            framed: Rc::clone(&editor.camera_initialized),
             context_click: None,
             material_paste: None,
             touch_pivot: None,
@@ -261,18 +261,13 @@ impl View3d {
 
     /// Lays the view out in `rect`: input, then a frame, then the HUD.
     pub fn show(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
-        // Point the camera at a newly opened map.
-        let generation = self.scene.document.borrow().generation();
-        if self.framed != Some(generation) {
-            if let Some(bounds) = self.scene.document.borrow().bounds() {
-                self.scene.camera.borrow_mut().frame_in_viewport(
-                    &bounds,
-                    f64::from(rect.width()),
-                    f64::from(rect.height()),
-                );
-            }
-            self.framed = Some(generation);
-        }
+        crate::camera_memory::initialize(
+            &mut self.scene.camera.borrow_mut(),
+            &self.scene.document.borrow(),
+            &self.framed,
+            f64::from(rect.width()),
+            f64::from(rect.height()),
+        );
 
         let response = ui.interact(
             rect,
