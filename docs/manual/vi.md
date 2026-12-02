@@ -80,6 +80,9 @@ Các hộp thoại như Tùy chọn, Xuất và Kết xuất ảnh mở thành c
 ## Di chuyển trong khung nhìn 3D
 Giữ nút chuột phải và kéo để nhìn quanh. Kéo bằng nút giữa để lia. Con lăn di chuyển tới và lui. `W`, `A`, `S` và `D` bay tới, sang trái, lùi và sang phải, `Q` bay lên và `X` hạ xuống; giữ `Shift` để bước dài hơn. Khi bật **Alt + kéo chuột giữa để di chuyển camera** trong Tùy chọn → Chuột, Alt cùng nút giữa di chuyển theo hướng nhìn. Tốc độ, đảo chiều và góc nhìn nằm trong Tùy chọn → Chuột.
 
+## Ghi nhớ góc nhìn 3D
+Khi chuyển bản đồ hoặc đóng trình biên tập, vị trí và hướng camera 3D được lưu riêng cho từng bản đồ. Góc nhìn được khôi phục khi mở lại, kể cả trong cửa sổ 3D riêng. Nếu chưa có góc nhìn đã lưu, toàn bộ bản đồ sẽ được hiển thị. Dữ liệu nằm trong hồ sơ người dùng cục bộ và không thay đổi bản đồ hay trạng thái Git của nó.
+
 ## Di chuyển trong khung nhìn 2D
 Kéo bằng nút giữa để lia và dùng con lăn để thu phóng quanh con trỏ. Lia và thu phóng một khung nhìn phẳng sẽ giữ các khung nhìn khác thẳng hàng; **Liên kết các khung nhìn 2D** trong Tùy chọn → Chuột điều khiển việc này. `Ctrl+Alt+Z` đặt lại mức thu phóng và `Ctrl+Shift+U` đưa các khung nhìn phẳng về gốc tọa độ.
 

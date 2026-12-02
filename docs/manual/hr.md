@@ -80,6 +80,9 @@ Dijalozi poput Postavke, Izvoz i Renderiraj sliku otvaraju se kao zasebni prozor
 ## Kretanje u 3D prikazu
 Držite desnu tipku miša i povlačite da se ogledate. Povlačenjem srednjom tipkom pomičete pogled. Kotačić pomiče naprijed i natrag. `W`, `A`, `S` i `D` lete naprijed, lijevo, natrag i desno, `Q` diže, a `X` spušta; držite `Shift` za veće korake. Kad je u Postavke → Miš uključeno **Alt + povlačenje srednjom tipkom pomiče kameru**, Alt sa srednjom tipkom pomiče duž smjera pogleda. Brzine, obrtanja i vidno polje nalaze se u Postavke → Miš.
 
+## Pamćenje 3D prikaza
+Pri promjeni mape ili zatvaranju uređivača položaj i smjer 3D kamere spremaju se za svaku mapu zasebno. Prikaz se vraća pri ponovnom otvaranju, uključujući zaseban 3D prozor. Bez spremljenog prikaza prikazuje se cijela mapa. Podaci ostaju u lokalnom profilu i ne mijenjaju mapu ni njezin Git status.
+
 ## Kretanje u 2D prikazima
 Povlačenjem srednjom tipkom pomičete pogled, a kotačićem zumirate oko pokazivača. Pomicanje i zumiranje jednog ravnog prikaza drži ostale poravnatima; to određuje **Poveži 2D prikaze** u Postavke → Miš. `Ctrl+Alt+Z` vraća zum, a `Ctrl+Shift+U` vraća ravne prikaze na ishodište.
 

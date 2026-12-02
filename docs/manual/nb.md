@@ -80,6 +80,9 @@ Dialoger som Innstillinger, Eksporter og Render bilde åpnes i egne vinduer. Inn
 ## Bevege seg i 3D-visningen
 Hold inne høyre museknapp og dra for å se deg rundt. Dra med midtknappen for å panorere. Hjulet flytter fram og tilbake. `W`, `A`, `S` og `D` flyr framover, til venstre, bakover og til høyre, `Q` stiger og `X` synker; hold `Shift` for større steg. Når **Alt + dra med midtknappen flytter kameraet** er slått på i Innstillinger → Mus, beveger Alt med midtknappen seg langs visningsretningen. Hastigheter, inverteringer og synsfeltet finner du i Innstillinger → Mus.
 
+## Husk 3D-visningen
+Når du bytter kart eller lukker redigeringsprogrammet, lagres 3D-kameraets posisjon og retning for hvert kart. Visningen gjenopprettes når kartet åpnes igjen, også i et eget 3D-vindu. Uten en lagret visning vises hele kartet. Data lagres i den lokale brukerprofilen og endrer ikke kartet eller Git-statusen.
+
 ## Bevege seg i 2D-visninger
 Dra med midtknappen for å panorere, og bruk hjulet for å zoome rundt pekeren. Panorering og zooming i én flat visning holder de andre på linje; **Koble 2D-visninger** i Innstillinger → Mus styrer dette. `Ctrl+Alt+Z` tilbakestiller zoomen, og `Ctrl+Shift+U` tilbakestiller de flate visningene til origo.
 

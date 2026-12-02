@@ -80,6 +80,9 @@ Diálogos como Preferências, Exportar e Renderizar imagem abrem como janelas pr
 ## Movendo-se na vista 3D
 Segure o botão direito do mouse e arraste para olhar ao redor. Arraste com o botão do meio para deslocar a vista. A roda avança e recua. `W`, `A`, `S` e `D` voam para a frente, para a esquerda, para trás e para a direita, `Q` sobe e `X` desce; segure `Shift` para passos maiores. Com **Alt + arrastar com o botão do meio move a câmera** ativado em Preferências → Mouse, Alt com o botão do meio move a câmera ao longo da direção da vista. Velocidades, inversões e campo de visão ficam em Preferências → Mouse.
 
+## Memorizar a vista 3D
+Ao mudar de mapa ou fechar o editor, a posição e a direção da câmara 3D são guardadas para cada mapa. A vista é restaurada ao reabrir, incluindo na janela 3D separada. Sem uma vista guardada, o mapa inteiro é enquadrado. Os dados ficam no perfil local e não alteram o mapa nem o seu estado no Git.
+
 ## Movendo-se nas vistas 2D
 Arraste com o botão do meio para deslocar a vista e use a roda para aplicar zoom em torno do ponteiro. Deslocar e aplicar zoom em uma vista plana mantém as outras alinhadas; **Vincular vistas 2D** em Preferências → Mouse controla isso. `Ctrl+Alt+Z` redefine o zoom e `Ctrl+Shift+U` leva as vistas planas de volta à origem.
 

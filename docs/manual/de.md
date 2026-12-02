@@ -80,6 +80,9 @@ Dialoge wie Einstellungen, Exportieren und Bild rendern öffnen sich als eigene 
 ## Bewegen in der 3D-Ansicht
 Halten Sie die rechte Maustaste gedrückt und ziehen Sie, um sich umzusehen. Ziehen mit der mittleren Taste verschiebt die Ansicht. Das Mausrad bewegt vor und zurück. `W`, `A`, `S` und `D` fliegen nach vorn, links, hinten und rechts, `Q` steigt und `X` sinkt; halten Sie `Shift` für größere Schritte. Ist **Alt + Ziehen mit der mittleren Taste bewegt die Kamera** unter Einstellungen → Maus eingeschaltet, bewegt Alt mit der mittleren Taste entlang der Blickrichtung. Geschwindigkeiten, Invertierungen und das Sichtfeld finden Sie unter Einstellungen → Maus.
 
+## Die 3D-Ansicht speichern
+Beim Wechseln der Map oder Schließen des Editors werden Position und Richtung der 3D-Kamera für jede Map separat gespeichert. Beim erneuten Öffnen wird die Ansicht wiederhergestellt, auch im separaten 3D-Fenster. Ohne gespeicherte Ansicht wird die ganze Map eingerahmt. Die Daten bleiben im lokalen Benutzerprofil und ändern weder die Map noch ihren Git-Status.
+
 ## Bewegen in 2D-Ansichten
 Ziehen Sie mit der mittleren Taste, um die Ansicht zu verschieben, und zoomen Sie mit dem Mausrad um den Mauszeiger herum. Verschieben und Zoomen einer flachen Ansicht hält die anderen ausgerichtet; das steuert **Die 2D-Ansichten koppeln** unter Einstellungen → Maus. `Ctrl+Alt+Z` setzt den Zoom zurück und `Ctrl+Shift+U` setzt die flachen Ansichten auf den Ursprung zurück.
 

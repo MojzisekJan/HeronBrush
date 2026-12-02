@@ -80,6 +80,9 @@ Pogovorna okna, kot so Nastavitve, Izvoz in Upodobi sliko, se odprejo kot samost
 ## Premikanje v 3D-pogledu
 Za razgledovanje držite desni gumb miške in vlecite. Z vlečenjem s srednjim gumbom pomikate pogled. Kolesce premika naprej in nazaj. `W`, `A`, `S` in `D` letijo naprej, levo, nazaj in desno, `Q` dviga in `X` spušča; za večje korake držite `Shift`. Če je v Nastavitve → Miška vklopljeno **Alt + vlečenje s srednjim gumbom premika kamero**, Alt s srednjim gumbom premika v smeri pogleda. Hitrosti, obračanje smeri in vidno polje so v Nastavitve → Miška.
 
+## Pomnjenje 3D pogleda
+Ob menjavi zemljevida ali zapiranju urejevalnika se položaj in smer 3D kamere shranita za vsak zemljevid posebej. Pogled se obnovi ob ponovnem odpiranju, tudi v ločenem 3D oknu. Brez shranjenega pogleda se prikaže celoten zemljevid. Podatki ostanejo v lokalnem profilu in ne spreminjajo zemljevida ali njegovega stanja v Gitu.
+
 ## Premikanje v 2D-pogledih
 Z vlečenjem s srednjim gumbom pomikate pogled, s kolescem pa povečujete okoli kazalca. Pomikanje in povečava enega ravninskega pogleda ohranita poravnanost ostalih; to nadzira **Poveži 2D-poglede** v Nastavitve → Miška. `Ctrl+Alt+Z` ponastavi povečavo, `Ctrl+Shift+U` pa ravninske poglede vrne v izhodišče.
 

@@ -80,6 +80,9 @@ Okna dialogowe, takie jak Preferencje, Eksport i Renderuj obraz, otwierają się
 ## Poruszanie się w widoku 3D
 Przytrzymaj prawy przycisk myszy i przeciągaj, aby się rozglądać. Przeciąganie środkowym przyciskiem przesuwa widok. Kółko przesuwa kamerę do przodu i do tyłu. `W`, `A`, `S` i `D` lecą do przodu, w lewo, do tyłu i w prawo, `Q` wznosi, a `X` opuszcza kamerę; przytrzymaj `Shift`, aby robić większe kroki. Gdy w Preferencje → Mysz włączona jest opcja **Alt + przeciąganie środkowym przyciskiem porusza kamerą**, Alt ze środkowym przyciskiem przesuwa kamerę wzdłuż kierunku patrzenia. Prędkości, odwrócenia osi i pole widzenia znajdziesz w Preferencje → Mysz.
 
+## Zapamiętywanie widoku 3D
+Przy zmianie mapy lub zamknięciu edytora pozycja i kierunek kamery 3D są zapisywane osobno dla każdej mapy. Widok jest przywracany przy ponownym otwarciu, także w osobnym oknie 3D. Bez zapisanego widoku pokazywana jest cała mapa. Dane pozostają w lokalnym profilu użytkownika i nie zmieniają mapy ani jej stanu w Git.
+
 ## Poruszanie się w widokach 2D
 Przeciągaj środkowym przyciskiem, aby przesuwać widok, a kółkiem przybliżaj wokół kursora. Przesuwanie i przybliżanie jednego płaskiego widoku utrzymuje pozostałe w zgodzie; steruje tym opcja **Powiąż widoki 2D** w Preferencje → Mysz. `Ctrl+Alt+Z` resetuje przybliżenie, a `Ctrl+Shift+U` ustawia płaskie widoki z powrotem na początku układu współrzędnych.
 

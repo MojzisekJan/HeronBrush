@@ -80,6 +80,9 @@ Tercihler, Dışa aktar ve Görüntü işle gibi iletişim kutuları kendi pence
 ## 3B görünümde hareket
 Etrafa bakmak için sağ fare tuşunu basılı tutup sürükleyin. Kaydırmak için orta tuşla sürükleyin. Tekerlek ileri ve geri hareket ettirir. `W`, `A`, `S` ve `D` ileri, sola, geri ve sağa uçurur; `Q` yükseltir, `X` alçaltır; daha büyük adımlar için `Shift` tuşunu basılı tutun. Tercihler → Fare'de **Alt + orta tuşla sürükleme kamerayı hareket ettirir** açıkken Alt ile orta tuş görüş yönü boyunca hareket ettirir. Hızlar, ters çevirmeler ve görüş alanı Tercihler → Fare altındadır.
 
+## 3D görünümünü hatırlama
+Harita değiştirildiğinde veya düzenleyici kapatıldığında, 3D kameranın konumu ve yönü her harita için ayrı kaydedilir. Harita yeniden açıldığında görünüm, ayrı 3D penceresinde de geri yüklenir. Kayıtlı görünüm yoksa haritanın tamamı gösterilir. Veriler yerel kullanıcı profilinde saklanır; haritayı veya Git durumunu değiştirmez.
+
 ## 2B görünümlerde hareket
 Kaydırmak için orta tuşla sürükleyin, imlecin çevresinde yakınlaştırmak için tekerleği kullanın. Bir düz görünümü kaydırmak ve yakınlaştırmak diğerlerini de hizalı tutar; bunu Tercihler → Fare'deki **2B görünümleri bağla** denetler. `Ctrl+Alt+Z` yakınlaştırmayı sıfırlar, `Ctrl+Shift+U` düz görünümleri başlangıç noktasına döndürür.
 

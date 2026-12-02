@@ -80,6 +80,9 @@ A párbeszédablakok, például a Beállítások, az Exportálás és a Kép ren
 ## Mozgás a 3D nézetben
 Tartsa lenyomva a jobb egérgombot, és húzással nézzen körül. A középső gombbal húzva pásztázhat. A görgő előre és hátra mozgat. A `W`, `A`, `S` és `D` előre, balra, hátra és jobbra repít, a `Q` emelkedik, az `X` süllyed; nagyobb lépésekhez tartsa lenyomva a `Shift` billentyűt. Ha a Beállítások → Egér oldalon be van kapcsolva az **Alt + középső húzás mozgatja a kamerát**, az Alt a középső gombbal a nézés irányában mozgat. A sebességek, az invertálások és a látószög a Beállítások → Egér oldalon találhatók.
 
+## A 3D nézet megjegyzése
+Pályaváltáskor vagy a szerkesztő bezárásakor a 3D kamera helyzete és iránya pályánként külön mentődik. Újranyitáskor a nézet visszaáll, a külön 3D ablakban is. Mentett nézet nélkül a teljes pálya látható. Az adatok a helyi felhasználói profilban maradnak, és nem módosítják a pályát vagy annak Git-állapotát.
+
 ## Mozgás a 2D nézetekben
 A középső gombbal húzva pásztázhat, a görgővel pedig a mutató körül nagyíthat. Ha egy sík nézetet pásztáz vagy nagyít, a többi igazodik hozzá; ezt a Beállítások → Egér oldalon a **2D nézetek összekapcsolása** szabályozza. A `Ctrl+Alt+Z` visszaállítja a nagyítást, a `Ctrl+Shift+U` pedig a sík nézeteket az origóra állítja.
 

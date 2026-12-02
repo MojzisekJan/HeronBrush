@@ -80,6 +80,9 @@ Le finestre di dialogo come Preferenze, Esporta e Renderizza immagine si aprono 
 ## Muoversi nella vista 3D
 Tieni premuto il tasto destro del mouse e trascina per guardarti intorno. Trascina con il tasto centrale per fare il pan. La rotellina sposta avanti e indietro. `W`, `A`, `S` e `D` volano in avanti, a sinistra, indietro e a destra, `Q` sale e `X` scende; tieni premuto `Shift` per passi più lunghi. Con **Alt + trascinamento col tasto centrale muove la camera** attivato in Preferenze → Mouse, Alt con il tasto centrale sposta la camera lungo la direzione di vista. Velocità, inversioni e campo visivo si trovano in Preferenze → Mouse.
 
+## Memorizzare la vista 3D
+Cambiando mappa o chiudendo l’editor, posizione e direzione della telecamera 3D vengono salvate separatamente per ogni mappa. La vista viene ripristinata alla riapertura, anche nella finestra 3D separata. Senza una vista salvata viene inquadrata tutta la mappa. I dati restano nel profilo locale e non modificano la mappa né il suo stato Git.
+
 ## Muoversi nelle viste 2D
 Trascina con il tasto centrale per fare il pan e usa la rotellina per zoomare attorno al puntatore. Il pan e lo zoom di una vista piana mantengono allineate le altre; lo controlla **Collega le viste 2D** in Preferenze → Mouse. `Ctrl+Alt+Z` reimposta lo zoom e `Ctrl+Shift+U` riporta le viste piane all'origine.
 

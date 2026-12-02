@@ -80,6 +80,9 @@ Dialogurile precum Preferințe, Exportă și Randează imaginea se deschid în f
 ## Deplasarea în vizualizarea 3D
 Ține apăsat butonul drept al mouse-ului și trage pentru a te uita în jur. Trage cu butonul din mijloc pentru a deplasa vederea. Rotița te mută înainte și înapoi. `W`, `A`, `S` și `D` zboară înainte, la stânga, înapoi și la dreapta, `Q` urcă, iar `X` coboară; ține `Shift` pentru pași mai mari. Cu **Alt + tragere cu butonul din mijloc mișcă camera** activat în Preferințe → Mouse, Alt împreună cu butonul din mijloc mișcă de-a lungul direcției de privire. Vitezele, inversările și câmpul vizual sunt în Preferințe → Mouse.
 
+## Memorarea vederii 3D
+La schimbarea hărții sau închiderea editorului, poziția și direcția camerei 3D sunt salvate separat pentru fiecare hartă. Vederea este restaurată la redeschidere, inclusiv în fereastra 3D separată. Fără o vedere salvată, este încadrată întreaga hartă. Datele rămân în profilul local și nu modifică harta sau starea ei în Git.
+
 ## Deplasarea în vizualizările 2D
 Trage cu butonul din mijloc pentru a deplasa vederea și folosește rotița pentru a mări sau micșora în jurul cursorului. Deplasarea și mărirea unei vizualizări plane le păstrează aliniate pe celelalte; **Leagă vizualizările 2D** din Preferințe → Mouse controlează acest lucru. `Ctrl+Alt+Z` resetează mărirea, iar `Ctrl+Shift+U` readuce vizualizările plane la origine.
 

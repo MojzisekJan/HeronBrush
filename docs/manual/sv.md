@@ -80,6 +80,9 @@ Dialogrutor som Inställningar, Exportera och Rendera bild öppnas i egna fönst
 ## Förflyttning i 3D-vyn
 Håll ned höger musknapp och dra för att se dig omkring. Dra med mittknappen för att panorera. Hjulet flyttar framåt och bakåt. `W`, `A`, `S` och `D` flyger framåt, åt vänster, bakåt och åt höger, `Q` stiger och `X` sjunker; håll ned `Shift` för större steg. När **Alt + dra med mittknappen flyttar kameran** är påslaget i Inställningar → Mus flyttar Alt med mittknappen längs blickriktningen. Hastigheter, inverteringar och synfältet finns i Inställningar → Mus.
 
+## Komma ihåg 3D-vyn
+När du byter karta eller stänger redigeraren sparas 3D-kamerans position och riktning för varje karta. Vyn återställs när kartan öppnas igen, även i ett separat 3D-fönster. Utan en sparad vy visas hela kartan. Uppgifterna lagras i den lokala användarprofilen och ändrar inte kartan eller dess Git-status.
+
 ## Förflyttning i 2D-vyer
 Dra med mittknappen för att panorera och använd hjulet för att zooma runt pekaren. När du panorerar och zoomar en platt vy hålls de andra i linje; **Länka 2D-vyer** i Inställningar → Mus styr detta. `Ctrl+Alt+Z` återställer zoomen och `Ctrl+Shift+U` återställer de platta vyerna till origo.
 

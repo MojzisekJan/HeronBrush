@@ -80,6 +80,9 @@ Dialógy ako Nastavenia, Export a Vykresliť obrázok sa otvárajú vo vlastnýc
 ## Pohyb v 3D pohľade
 Držte pravé tlačidlo myši a ťahaním sa rozhliadajte. Ťahaním stredným tlačidlom posúvate pohľad. Koliesko pohybuje dopredu a dozadu. `W`, `A`, `S` a `D` letia dopredu, doľava, dozadu a doprava, `Q` stúpa a `X` klesá; so `Shift` sú kroky väčšie. Ak je v Nastavenia → Myš zapnuté **Alt + ťahanie stredným tlačidlom posúva kameru**, Alt so stredným tlačidlom posúva kameru v smere pohľadu. Rýchlosti, prevrátenie osí a zorný uhol nájdete v Nastavenia → Myš.
 
+## Zapamätanie 3D pohľadu
+Pri prepnutí mapy alebo zatvorení editora sa poloha a smer 3D kamery ukladajú pre každú mapu zvlášť. Pri opätovnom otvorení sa pohľad obnoví, aj v samostatnom 3D okne. Mapa bez uloženého pohľadu sa zobrazí ako celok. Údaje sú v miestnom používateľskom profile a nemenia mapu ani jej stav v Gite.
+
 ## Pohyb v 2D pohľadoch
 Ťahaním stredným tlačidlom posúvate pohľad a koliesko približuje okolo ukazovateľa. Posun a priblíženie jedného plochého pohľadu udrží ostatné zarovnané; riadi to **Prepojiť 2D pohľady** v Nastavenia → Myš. `Ctrl+Alt+Z` obnoví priblíženie a `Ctrl+Shift+U` vráti ploché pohľady na počiatok.
 

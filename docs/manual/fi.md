@@ -80,6 +80,9 @@ Ikkunat kuten Asetukset, Vie ja Renderöi kuva avautuvat omina ikkunoinaan. Aset
 ## Liikkuminen 3D-näkymässä
 Pidä hiiren oikeaa painiketta pohjassa ja vedä katsellaksesi ympärillesi. Panoroi vetämällä keskipainikkeella. Rulla liikuttaa eteen ja taakse. `W`, `A`, `S` ja `D` lentävät eteen, vasemmalle, taakse ja oikealle, `Q` nousee ja `X` laskee; pidä `Shift` pohjassa ottaaksesi suurempia askeleita. Kun **Alt + keskipainikkeella vetäminen liikuttaa kameraa** on päällä kohdassa Asetukset → Hiiri, Alt ja keskipainike liikuttavat katselusuunnassa. Nopeudet, käänteiset suunnat ja näkökenttä ovat kohdassa Asetukset → Hiiri.
 
+## 3D-näkymän muistaminen
+Kun vaihdat karttaa tai suljet editorin, 3D-kameran sijainti ja suunta tallennetaan karttakohtaisesti. Näkymä palautetaan avattaessa kartta uudelleen, myös erillisessä 3D-ikkunassa. Ilman tallennettua näkymää koko kartta sovitetaan näkyviin. Tiedot ovat paikallisessa käyttäjäprofiilissa eivätkä muuta karttaa tai sen Git-tilaa.
+
 ## Liikkuminen 2D-näkymissä
 Panoroi vetämällä keskipainikkeella ja zoomaa osoittimen ympäriltä rullalla. Kun panoroit tai zoomaat yhtä tasonäkymää, muut pysyvät linjassa; tätä ohjaa **Linkitä 2D-näkymät** kohdassa Asetukset → Hiiri. `Ctrl+Alt+Z` palauttaa zoomauksen ja `Ctrl+Shift+U` palauttaa tasonäkymät origoon.
 

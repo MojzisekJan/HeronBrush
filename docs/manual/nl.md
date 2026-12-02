@@ -80,6 +80,9 @@ Dialoogvensters zoals Voorkeuren, Exporteren en Afbeelding renderen openen als e
 ## Bewegen in de 3D-weergave
 Houd de rechtermuisknop ingedrukt en sleep om rond te kijken. Sleep met de middelste knop om te pannen. Het muiswiel beweegt naar voren en naar achteren. `W`, `A`, `S` en `D` vliegen naar voren, links, achteruit en rechts, `Q` stijgt en `X` daalt; houd `Shift` ingedrukt voor grotere stappen. Staat **Alt + slepen met middelste knop verplaatst de camera** aan in Voorkeuren → Muis, dan beweeg je met Alt en de middelste knop langs de kijkrichting. Snelheden, omkeringen en het gezichtsveld vind je in Voorkeuren → Muis.
 
+## De 3D-weergave onthouden
+Bij het wisselen van kaart of sluiten van de editor worden positie en richting van de 3D-camera per kaart opgeslagen. Bij opnieuw openen wordt de weergave hersteld, ook in een apart 3D-venster. Zonder opgeslagen weergave komt de hele kaart in beeld. De gegevens staan in het lokale gebruikersprofiel en wijzigen de kaart of Git-status niet.
+
 ## Bewegen in 2D-weergaven
 Sleep met de middelste knop om te pannen en gebruik het muiswiel om rond de aanwijzer te zoomen. Pannen en zoomen in één platte weergave houdt de andere uitgelijnd; **2D-weergaven koppelen** in Voorkeuren → Muis regelt dit. `Ctrl+Alt+Z` zet de zoom terug en `Ctrl+Shift+U` zet de platte weergaven terug naar de oorsprong.
 

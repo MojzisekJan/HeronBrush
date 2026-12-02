@@ -80,6 +80,9 @@ Dialogai, tokie kaip Nuostatos, Eksportuoti ir Atvaizduoti vaizdą, atsiveria at
 ## Judėjimas 3D vaizde
 Laikykite dešinįjį pelės mygtuką ir vilkite, kad apsidairytumėte. Vilkite viduriniu mygtuku, kad paslinktumėte vaizdą. Ratukas juda pirmyn ir atgal. `W`, `A`, `S` ir `D` skrenda pirmyn, kairėn, atgal ir dešinėn, `Q` kyla, o `X` leidžiasi; laikykite `Shift` didesniems žingsniams. Įjungus **Alt + tempimas viduriniu mygtuku judina kamerą** puslapyje Nuostatos → Pelė, Alt su viduriniu mygtuku juda žiūrėjimo kryptimi. Greičiai, apvertimai ir matymo laukas nustatomi puslapyje Nuostatos → Pelė.
 
+## 3D vaizdo įsiminimas
+Keičiant žemėlapį arba uždarant redaktorių, 3D kameros padėtis ir kryptis išsaugomos atskirai kiekvienam žemėlapiui. Atidarius iš naujo, vaizdas atkuriamas ir atskirame 3D lange. Jei išsaugoto vaizdo nėra, rodomas visas žemėlapis. Duomenys saugomi vietiniame naudotojo profilyje ir nekeičia žemėlapio ar jo Git būsenos.
+
 ## Judėjimas 2D vaizduose
 Vilkite viduriniu mygtuku, kad paslinktumėte, ir ratuku keiskite mastelį aplink žymeklį. Slenkant ar keičiant vieno plokščio vaizdo mastelį, kiti lieka sulygiuoti; tai valdo **Susieti 2D vaizdus** puslapyje Nuostatos → Pelė. `Ctrl+Alt+Z` atstato mastelį, o `Ctrl+Shift+U` grąžina plokščius vaizdus į koordinačių pradžią.
 

@@ -80,6 +80,9 @@ Les boîtes de dialogue comme Préférences, Exporter et Rendre une image s’ou
 ## Se déplacer dans la vue 3D
 Maintenez le bouton droit de la souris et faites glisser pour regarder autour de vous. Faites glisser avec le bouton central pour vous déplacer latéralement. La molette avance et recule. `W`, `A`, `S` et `D` volent vers l’avant, la gauche, l’arrière et la droite, `Q` monte et `X` descend ; maintenez `Shift` pour des pas plus grands. Lorsque **Alt + glisser avec le bouton central déplace la caméra** est activé dans Préférences → Souris, Alt avec le bouton central se déplace dans l’axe de la vue. Les vitesses, les inversions et le champ de vision se règlent dans Préférences → Souris.
 
+## Mémoriser la vue 3D
+Lors du changement de carte ou de la fermeture de l’éditeur, la position et la direction de la caméra 3D sont mémorisées pour chaque carte. La vue est restaurée à la réouverture, y compris dans une fenêtre 3D séparée. Sans vue enregistrée, toute la carte est cadrée. Ces données restent dans le profil local et ne modifient ni la carte ni son état Git.
+
 ## Se déplacer dans les vues 2D
 Faites glisser avec le bouton central pour vous déplacer et utilisez la molette pour zoomer autour du pointeur. Déplacer ou zoomer une vue plane garde les autres alignées ; **Lier les vues 2D** dans Préférences → Souris contrôle ce comportement. `Ctrl+Alt+Z` réinitialise le zoom et `Ctrl+Shift+U` ramène les vues planes à l’origine.
 

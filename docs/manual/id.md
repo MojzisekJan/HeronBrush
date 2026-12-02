@@ -80,6 +80,9 @@ Dialog seperti Preferensi, Ekspor, dan Render gambar terbuka di jendelanya sendi
 ## Bergerak di tampilan 3D
 Tahan tombol kanan mouse dan seret untuk melihat sekeliling. Seret dengan tombol tengah untuk menggeser pandangan. Roda mouse bergerak maju dan mundur. `W`, `A`, `S`, dan `D` terbang maju, ke kiri, mundur, dan ke kanan, `Q` naik dan `X` turun; tahan `Shift` untuk langkah yang lebih besar. Jika **Alt + seret tombol tengah menggerakkan kamera** diaktifkan di Preferensi → Mouse, Alt dengan tombol tengah bergerak searah pandangan. Kecepatan, pembalikan arah, dan bidang pandang ada di Preferensi → Mouse.
 
+## Mengingat tampilan 3D
+Saat berganti peta atau menutup editor, posisi dan arah kamera 3D disimpan untuk setiap peta. Tampilan dipulihkan saat peta dibuka kembali, termasuk di jendela 3D terpisah. Tanpa tampilan tersimpan, seluruh peta ditampilkan. Data disimpan dalam profil pengguna lokal dan tidak mengubah peta atau status Git-nya.
+
 ## Bergerak di tampilan 2D
 Seret dengan tombol tengah untuk menggeser pandangan dan gunakan roda mouse untuk memperbesar atau memperkecil di sekitar penunjuk. Menggeser dan memperbesar satu tampilan datar menjaga tampilan lainnya tetap sejajar; **Tautkan tampilan 2D** di Preferensi → Mouse mengatur hal ini. `Ctrl+Alt+Z` mengatur ulang zoom dan `Ctrl+Shift+U` mengembalikan tampilan datar ke titik asal.
 

@@ -80,6 +80,9 @@ Los diálogos como Preferencias, Exportar y Renderizar imagen se abren en ventan
 ## Moverse en la vista 3D
 Mantén pulsado el botón derecho del ratón y arrastra para mirar alrededor. Arrastra con el botón central para desplazar la vista. La rueda avanza y retrocede. `W`, `A`, `S` y `D` vuelan hacia delante, a la izquierda, hacia atrás y a la derecha, `Q` sube y `X` baja; mantén `Shift` para dar pasos más largos. Con **Alt + arrastrar con el botón central mueve la cámara** activado en Preferencias → Ratón, Alt con el botón central se mueve en la dirección de la vista. Las velocidades, las inversiones y el campo de visión están en Preferencias → Ratón.
 
+## Recordar la vista 3D
+Al cambiar de mapa o cerrar el editor, se guardan la posición y la dirección de la cámara 3D para cada mapa. La vista se restaura al abrirlo de nuevo, también en una ventana 3D independiente. Si no hay una vista guardada, se encuadra el mapa completo. Los datos se guardan en el perfil local y no modifican el mapa ni su estado en Git.
+
 ## Moverse en las vistas 2D
 Arrastra con el botón central para desplazar la vista y usa la rueda para hacer zoom alrededor del puntero. Al desplazar o hacer zoom en una vista plana, las demás se mantienen alineadas; **Enlazar las vistas 2D** en Preferencias → Ratón controla este comportamiento. `Ctrl+Alt+Z` restablece el zoom y `Ctrl+Shift+U` devuelve las vistas planas al origen.
 
