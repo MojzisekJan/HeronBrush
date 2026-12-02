@@ -2,7 +2,7 @@
 //!
 //! Reads Quake `.mdl` entity models referenced by FGD model specifications.
 //!
-//! Loads only the first frame for static editor previews.
+//! Loads the requested skin and frame for static editor previews.
 //!
 //! The layout is the one `qfiles.h` describes: a header, the skins as palette indices, a
 //! texture coordinate per vertex, the triangles as indices, and then the frames, whose
@@ -14,9 +14,9 @@ use geometry_math::vec::{Vec2f, Vec3d};
 /// A model, ready to be drawn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntityModel {
-    /// The triangles, in the model's own space, with the first frame's vertices.
+    /// The triangles, in the model's own space, with the selected frame's vertices.
     pub triangles: Vec<ModelTriangle>,
-    /// The first skin, as RGBA.
+    /// The primary material skin, as RGBA.
     pub skin: Skin,
     /// Additional material skins; triangle material zero uses `skin`.
     pub extra_skins: Vec<Skin>,
@@ -97,6 +97,16 @@ impl std::error::Error for ModelError {}
 /// The palette is 256 colours of three bytes, as `palette.lmp` holds them; without one the
 /// skin comes out grey, since a model with no colours is still worth its shape.
 pub fn read(bytes: &[u8], palette: Option<&[u8]>) -> Result<EntityModel, ModelError> {
+    read_variant(bytes, palette, 0, 0)
+}
+
+/// Reads a selected skin and frame, falling back to zero for out-of-range indices.
+pub fn read_variant(
+    bytes: &[u8],
+    palette: Option<&[u8]>,
+    skin: usize,
+    frame: usize,
+) -> Result<EntityModel, ModelError> {
     let mut at = Reader::new(bytes);
     if at.take(4)? != b"IDPO" {
         return Err(ModelError::NotAModel);
@@ -120,8 +130,7 @@ pub fn read(bytes: &[u8], palette: Option<&[u8]>) -> Result<EntityModel, ModelEr
     let _flags = at.int()?;
     let _size = at.float()?;
 
-    // The skins. Only the first is kept -- a model in an editor wears one -- but every one
-    // has to be stepped over to reach the texture coordinates.
+    // Keep the requested skin and skip the others to reach the texture coordinates.
     // A skin larger than the file, or counts the rest of the file cannot hold, are a
     // broken header; refused before anything is allocated by them.
     let texels = skin_width
@@ -132,18 +141,21 @@ pub fn read(bytes: &[u8], palette: Option<&[u8]>) -> Result<EntityModel, ModelEr
         return Err(ModelError::Truncated);
     }
     let mut first_skin: Option<&[u8]> = None;
-    for _ in 0..skins {
+    let skin = if skin < skins { skin } else { 0 };
+    for skin_index in 0..skins {
         let group = at.int()?;
         if group == 0 {
             let pixels = at.take(texels)?;
-            first_skin.get_or_insert(pixels);
+            if skin_index == skin {
+                first_skin = Some(pixels);
+            }
         } else {
             // A group of skins is an animation; its first is as good as any.
             let count = at.int()?.max(0) as usize;
-            at.take(count * 4)?;
+            at.take(count.checked_mul(4).ok_or(ModelError::Truncated)?)?;
             for index in 0..count {
                 let pixels = at.take(texels)?;
-                if index == 0 {
+                if index == 0 && skin_index == skin {
                     first_skin.get_or_insert(pixels);
                 }
             }
@@ -167,20 +179,35 @@ pub fn read(bytes: &[u8], palette: Option<&[u8]>) -> Result<EntityModel, ModelEr
         faces.push((faces_front, corners));
     }
 
-    // The first frame, and only it.
     if frames == 0 {
         return Err(ModelError::Truncated);
     }
-    let kind = at.int()?;
-    if kind != 0 {
-        // A group of frames: a count, its own bounds, the times, then the frames.
-        let count = at.int()?.max(0) as usize;
-        at.take(8)?;
-        at.take(count * 4)?;
+    let frame = if frame < frames { frame } else { 0 };
+    let frame_size = vertices
+        .checked_mul(4)
+        .and_then(|n| n.checked_add(24))
+        .ok_or(ModelError::Truncated)?;
+    let mut selected_frame = None;
+    for index in 0..=frame {
+        let kind = at.int()?;
+        let count = if kind == 0 {
+            1
+        } else {
+            let count = usize::try_from(at.int()?).map_err(|_| ModelError::Truncated)?;
+            if count == 0 {
+                return Err(ModelError::Truncated);
+            }
+            at.take(8)?;
+            at.take(count.checked_mul(4).ok_or(ModelError::Truncated)?)?;
+            count
+        };
+        let data = at.take(count.checked_mul(frame_size).ok_or(ModelError::Truncated)?)?;
+        if index == frame {
+            selected_frame = Some(&data[..frame_size]);
+        }
     }
-    // Each frame begins with its own bounds and name.
-    at.take(8)?;
-    at.take(16)?;
+    let mut at = Reader::new(selected_frame.ok_or(ModelError::Truncated)?);
+    at.take(24)?;
     let mut positions = Vec::with_capacity(vertices);
     for _ in 0..vertices {
         let packed = at.take(4)?;

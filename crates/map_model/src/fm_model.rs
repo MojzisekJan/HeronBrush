@@ -1,4 +1,4 @@
-//! Static Heretic II flex model (`.fm`) previews: the first frame and the first skin.
+//! Static Heretic II flex model (`.fm`) previews with selectable frame and skin.
 //!
 //! A flex model is a run of chunks, each a 32-byte name, a version and a byte size, then
 //! the data. The ones a preview needs carry Quake 2's MD2 layout: `header` (skin size,
@@ -66,6 +66,19 @@ pub fn read(
     if bytes.get(..6) != Some(b"header") {
         return Err("not a Heretic II flex model".into());
     }
+    read_variant(bytes, resource, 0, 0)
+}
+
+/// Reads the requested skin and frame for a static preview.
+pub fn read_variant(
+    bytes: &[u8],
+    resource: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    skin_index: usize,
+    frame_index: usize,
+) -> Result<EntityModel, String> {
+    if bytes.get(..6) != Some(b"header") {
+        return Err("not a Heretic II flex model".into());
+    }
     let bad = || "invalid or truncated flex model".to_string();
     let chunks = chunks(bytes)?;
     let chunk = |name: &str| {
@@ -102,8 +115,12 @@ pub fn read(
     let faces = chunk("tris")
         .filter(|data| data.len() >= tri_count * 12)
         .ok_or_else(bad)?;
+    let frame_index = if frame_index < frames { frame_index } else { 0 };
+    let skin_index = if skin_index < skins { skin_index } else { 0 };
+    let frame_start = frame_index.checked_mul(frame_size).ok_or_else(bad)?;
+    let frame_end = frame_start.checked_add(frame_size).ok_or_else(bad)?;
     let frame = chunk("frames")
-        .and_then(|data| data.get(..frame_size))
+        .and_then(|data| data.get(frame_start..frame_end))
         .ok_or_else(bad)?;
     let float = |at: usize| f32::from_le_bytes(frame[at..at + 4].try_into().expect("four")) as f64;
     let scale = [float(0), float(4), float(8)];
@@ -111,9 +128,11 @@ pub fn read(
     if scale.iter().chain(&shift).any(|n| !n.is_finite()) {
         return Err("non-finite flex model frame transform".into());
     }
+    let skin_start = skin_index.checked_mul(64).ok_or_else(bad)?;
+    let skin_end = skin_start.checked_add(64).ok_or_else(bad)?;
     let skin = chunk("skin")
         .filter(|_| skins > 0)
-        .and_then(|names| names.get(..64))
+        .and_then(|names| names.get(skin_start..skin_end))
         .and_then(|name| {
             let name = std::str::from_utf8(name.split(|b| *b == 0).next()?).ok()?;
             let name = name.replace('\\', "/");
@@ -212,6 +231,46 @@ mod tests {
         bytes.extend(chunk("frames", 1, &frame));
         bytes.extend(chunk("mesh nodes", 3, &[0; 12]));
         bytes
+    }
+
+    #[test]
+    fn requested_frame_and_skin_are_used_and_invalid_indices_fall_back() {
+        let bytes = fixture();
+        let mut rebuilt = Vec::new();
+        for (name, data) in chunks(&bytes).unwrap() {
+            let mut data = data.to_vec();
+            if name == "header" {
+                data[12..16].copy_from_slice(&2i32.to_le_bytes());
+                data[32..36].copy_from_slice(&2i32.to_le_bytes());
+            } else if name == "skin" {
+                let mut other = [0; 64];
+                other[..8].copy_from_slice(b"other.m8");
+                data.extend(other);
+            } else if name == "frames" {
+                let mut next = data.clone();
+                next[12..16].copy_from_slice(&100f32.to_le_bytes());
+                data.extend(next);
+            }
+            rebuilt.extend(chunk(name, 1, &data));
+        }
+        let base = read(&rebuilt, &mut |_| None).unwrap();
+        let mut requested = Vec::new();
+        let next = read_variant(
+            &rebuilt,
+            &mut |s| {
+                requested.push(s.to_string());
+                None
+            },
+            1,
+            1,
+        )
+        .unwrap();
+        assert_eq!(requested, ["other.m8"]);
+        assert_eq!(next.bounds.min.x(), base.bounds.min.x() + 100.);
+        assert_eq!(
+            base,
+            read_variant(&rebuilt, &mut |_| None, usize::MAX, usize::MAX).unwrap()
+        );
     }
 
     #[test]

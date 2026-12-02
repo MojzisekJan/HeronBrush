@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use editor_core::document::{DefaultProperties, Document};
 use editor_core::entity_panel::{
-    choice_menu, merge_entities, parse_colour, ChoiceMenu, MULTIPLE_VALUES,
+    choice_menu, merge_entities, parse_declared_colour, ChoiceMenu, MULTIPLE_VALUES,
 };
 use editor_core::entity_placement::FALLBACK_CLASS;
 use editor_core::grid::Grid;
@@ -311,7 +311,7 @@ impl EntityPage {
                             });
                         }
                         // `SmartColorEditor`: three numbers, which a picker says better.
-                        Some(PropertyType::Color) => {
+                        Some(kind @ (PropertyType::Color | PropertyType::Color1)) => {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = columns.gap;
                                 if let Some(text) = field(
@@ -327,9 +327,12 @@ impl EntityPage {
                                             .set_entity_property_on(ids, key, &text);
                                     }
                                 }
-                                let mut rgb = parse_colour(value)
-                                    .map(|c| c.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8))
-                                    .unwrap_or([255, 255, 255]);
+                                let mut rgb =
+                                    parse_declared_colour(value, *kind == PropertyType::Color1)
+                                        .map(|c| {
+                                            c.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
+                                        })
+                                        .unwrap_or([255, 255, 255]);
                                 if colour_picker::button(
                                     ui,
                                     ui.scope_id().with("colour"),
@@ -338,11 +341,7 @@ impl EntityPage {
                                 )
                                 .changed()
                                 {
-                                    // Three numbers from 0 to 255, which is what the games read.
-                                    let text = format!("{} {} {}", rgb[0], rgb[1], rgb[2]);
-                                    document
-                                        .borrow_mut()
-                                        .set_entity_property_on(ids, key, &text);
+                                    document.borrow_mut().set_entity_colour_on(ids, key, rgb);
                                 }
                             });
                         }

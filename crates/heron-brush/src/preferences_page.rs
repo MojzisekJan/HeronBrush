@@ -1855,6 +1855,7 @@ mod tests {
             content_flag_names: vec!["solid".into()],
             merge_groups_on_export: false,
             default_uv_scale: None,
+            entity_scale: None,
             builtin_entities: false,
             set_default_properties: false,
         };

@@ -627,9 +627,8 @@ impl Document {
         if entity.classname() == Some(RENDER_CAMERA_CLASS) {
             return false;
         }
-        let game_sprite = entity
-            .classname()
-            .and_then(|classname| self.sprites.get(classname))
+        let game_sprite = self
+            .sprite_of_entity(entity)
             .is_some_and(|(material, _, _)| !material.starts_with(BUILTIN_SPRITE_PREFIX));
         !(filters.show_point_entity_models && game_sprite)
     }

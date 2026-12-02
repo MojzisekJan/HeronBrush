@@ -64,6 +64,8 @@ pub struct Game {
     pub merge_groups_on_export: bool,
     /// `faceattribs.defaults.scale`, the UV scale new faces get.
     pub default_uv_scale: Option<(f32, f32)>,
+    /// Default expression controlling entity preview model scale.
+    pub entity_scale: Option<map_model::model_definition::ModelDefinition>,
     /// Whether the entity browser offers Heron's built-in classes beside the profile's
     /// own: `heron.builtinEntities`, or by default only for Heron's own profile and
     /// Generic.
@@ -455,6 +457,10 @@ pub fn read(config: &Path) -> Result<Game, scene_export::gameconfig::GameConfigE
         surface_flag_names: read.surface_flags.clone(),
         content_flag_names: read.content_flags.clone(),
         merge_groups_on_export: read.merge_groups_on_export,
+        entity_scale: read
+            .entity_scale_expression
+            .as_deref()
+            .and_then(|s| map_model::model_definition::parse_model_definition(s).ok()),
         default_uv_scale: read.default_uv_scale.map(|(u, v)| (u as f32, v as f32)),
         builtin_entities: read
             .builtin_entities

@@ -1,4 +1,4 @@
-//! Static Quake III MD3 version 15 previews, with all surfaces from frame zero.
+//! Static Quake III MD3 version 15 previews with all surfaces from the selected frame.
 //! Layout: https://github.com/ioquake/ioq3/blob/main/code/qcommon/qfiles.h
 //! Normal encoding: id Software's Quake-III-Arena/q3map/misc_model.c.
 use crate::entity_model::{EntityModel, ModelTriangle, Skin};
@@ -90,6 +90,25 @@ pub fn read(
     if bytes.len() < 108 {
         return Err("truncated MD3 header".into());
     }
+    read_variant(bytes, resource, 0, 0)
+}
+
+/// Reads the requested skin and frame for a static preview.
+pub fn read_variant(
+    bytes: &[u8],
+    resource: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    skin_index: usize,
+    frame_index: usize,
+) -> Result<EntityModel, String> {
+    if bytes.get(..4) != Some(b"IDP3") {
+        return Err("not a Quake III MD3".into());
+    }
+    if integer(bytes, 4)? != 15 {
+        return Err("unsupported MD3 version".into());
+    }
+    if bytes.len() < 108 {
+        return Err("truncated MD3 header".into());
+    }
     let frames = integer(bytes, 76)?;
     let tags = integer(bytes, 80)?;
     let surfaces = integer(bytes, 84)?;
@@ -103,6 +122,7 @@ pub fn read(
         return Err("invalid MD3 header limits".into());
     }
     let bytes = &bytes[..end];
+    let frame_index = if frame_index < frames { frame_index } else { 0 };
     let frame_range = section(bytes, integer(bytes, 92)?, frames, 56, 108)?;
     let tag_range = section(bytes, integer(bytes, 96)?, frames * tags, 112, 108)?;
     let mut at = integer(bytes, 100)?;
@@ -149,7 +169,9 @@ pub fn read(
         let shader_name = if shaders == 0 {
             ""
         } else {
-            let name = &surface[shader_range.start..shader_range.start + 64];
+            let skin_index = if skin_index < shaders { skin_index } else { 0 };
+            let start = shader_range.start + skin_index * 68;
+            let name = &surface[start..start + 64];
             std::str::from_utf8(name.split(|b| *b == 0).next().unwrap())
                 .map_err(|_| "invalid MD3 shader name")?
         };
@@ -179,7 +201,8 @@ pub fn read(
             if !uv.x().is_finite() || !uv.y().is_finite() {
                 return Err("non-finite MD3 texture coordinates".into());
             }
-            let vertex = &packed[index * 8..index * 8 + 8];
+            let at = (frame_index * vertices + index) * 8;
+            let vertex = &packed[at..at + 8];
             let xyz = |i| i16::from_le_bytes(vertex[i..i + 2].try_into().unwrap()) as f64 / 64.;
             let position = Vec3d::new(xyz(0), xyz(2), xyz(4));
             let lat = vertex[7] as f64 * std::f64::consts::PI / 128.;
@@ -236,6 +259,21 @@ mod tests {
             _ => None,
         })
     }
+    #[test]
+    fn selected_frame_changes_all_surfaces_and_invalid_indices_fall_back() {
+        let base = read(MODEL, &mut |_| None).unwrap();
+        let next = read_variant(MODEL, &mut |_| None, 0, 1).unwrap();
+        assert_eq!(base.triangles.len(), next.triangles.len());
+        assert_ne!(base.triangles[0].positions, next.triangles[0].positions);
+        assert_eq!(
+            base,
+            read_variant(MODEL, &mut |_| None, usize::MAX, usize::MAX).unwrap()
+        );
+        for size in 0..MODEL.len() {
+            assert!(read_variant(&MODEL[..size], &mut |_| None, 0, 1).is_err());
+        }
+    }
+
     #[test]
     fn all_surfaces_keep_frame_zero_textures_uvs_signed_vertices_and_normals() {
         let model = fixture(MODEL).unwrap();

@@ -3,9 +3,9 @@
 //!
 //! Layout reference: Valve's `studio.h` in the Half-Life SDK (`engine/studio.h` in
 //! FWGS's hlsdk-portable). Unlike a Quake model, the vertices are stored in the space of
-//! the bone each one hangs on, so the first frame of the first sequence is played to
-//! place the bones before a vertex can be put anywhere. Only the first model of each
-//! body part and the first skin family are read: the editor draws one still pose.
+//! the bone each one hangs on. The requested frame of the first sequence places the
+//! bones, and the requested skin family chooses textures. The first model of each
+//! body part is read: the editor draws one still pose.
 //!
 //! The textures are 8-bit with a palette after each one. A model whose textures would
 //! be too big for one file keeps them in a second, `<name>t.mdl`; the caller hands that
@@ -37,6 +37,16 @@ pub fn read(
     bytes: &[u8],
     texture_file: &mut dyn FnMut() -> Option<Vec<u8>>,
 ) -> Result<EntityModel, String> {
+    read_variant(bytes, texture_file, 0, 0)
+}
+
+/// Reads the requested skin and frame for a static preview.
+pub fn read_variant(
+    bytes: &[u8],
+    texture_file: &mut dyn FnMut() -> Option<Vec<u8>>,
+    skin_index: usize,
+    frame_index: usize,
+) -> Result<EntityModel, String> {
     let file = File { bytes };
     if !is_studio_model(bytes) {
         return Err("not a Half-Life studio model".into());
@@ -49,7 +59,7 @@ pub fn read(
         return Err(truncated());
     }
 
-    let bones = place_bones(&file)?;
+    let bones = place_bones(&file, frame_index)?;
 
     // The textures: in this file, or in the companion one.
     let companion;
@@ -66,12 +76,21 @@ pub fn read(
         Some(textures) => read_textures(textures)?,
         None => Vec::new(),
     };
-    // Which texture a mesh's skin reference names, in the first skin family. The table
+    // Which texture a mesh's skin reference names in the selected skin family. The table
     // lives with the textures.
     let skin_table: Vec<usize> = match &textures_from {
         Some(textures) => {
             let references = textures.count(192)?;
-            let at = textures.offset(200)?;
+            let families = textures.count(196)?;
+            let skin_index = if skin_index < families { skin_index } else { 0 };
+            let offset = skin_index
+                .checked_mul(references)
+                .and_then(|n| n.checked_mul(2))
+                .ok_or_else(truncated)?;
+            let at = textures
+                .offset(200)?
+                .checked_add(offset)
+                .ok_or_else(truncated)?;
             (0..references)
                 .map(|i| textures.short(at + i * 2).map(|v| v.max(0) as usize))
                 .collect::<Result<_, _>>()?
@@ -127,14 +146,19 @@ pub fn read(
 /// A 3x4 matrix: rotation in the first three columns, translation in the last.
 type Transform = [[f64; 4]; 3];
 
-/// Plays frame 0 of sequence 0 and returns every bone's transform into model space.
-fn place_bones(file: &File) -> Result<Vec<Transform>, String> {
+/// Plays the requested frame of sequence 0 and places bones in model space.
+fn place_bones(file: &File, frame_index: usize) -> Result<Vec<Transform>, String> {
     let count = file.count(140)?;
     let bone_at = file.offset(144)?;
     // Sequence 0's animation, when it is in this file. A sequence in another group is
     // in a `<name>01.mdl`, which is not read; the bones then keep their rest values.
+    let mut frame_index = frame_index;
     let animation = if file.count(164)? > 0 {
         let sequence = file.offset(168)?;
+        let frames = file.count(sequence + 56)?;
+        if frame_index >= frames {
+            frame_index = 0;
+        }
         if file.int(sequence + 156)? == 0 {
             Some(file.offset(sequence + 124)?)
         } else {
@@ -152,7 +176,7 @@ fn place_bones(file: &File) -> Result<Vec<Transform>, String> {
             let rest = f64::from(file.float(at + 64 + channel * 4)?);
             let scale = f64::from(file.float(at + 88 + channel * 4)?);
             let stored = match animation {
-                Some(animation) => frame_zero_value(file, animation + bone * 12, channel)?,
+                Some(animation) => frame_value(file, animation + bone * 12, channel, frame_index)?,
                 None => 0.0,
             };
             *value = rest + stored * scale;
@@ -172,23 +196,35 @@ fn place_bones(file: &File) -> Result<Vec<Transform>, String> {
     Ok(placed)
 }
 
-/// The value one channel of a bone has in frame 0, before the bone's scale: what
-/// `StudioCalcBoneAngles` and `StudioCalcBonePosition` read for frame 0.
-fn frame_zero_value(file: &File, animation: usize, channel: usize) -> Result<f64, String> {
+/// Reads a channel from the run-length encoded animation, before bone scaling.
+fn frame_value(
+    file: &File,
+    animation: usize,
+    channel: usize,
+    mut frame: usize,
+) -> Result<f64, String> {
     let offset = file.ushort(animation + channel * 2)? as usize;
     if offset == 0 {
-        return Ok(0.0);
+        return Ok(0.);
     }
-    let values = animation + offset;
-    // The first entry is a header: how many values are stored, and how many frames
-    // they cover. Frame 0 is the first stored value.
-    let valid = file.byte(values)?;
-    let total = file.byte(values + 1)?;
-    if total == 0 {
-        return Err("a studio model animation covers no frames".into());
+    let mut values = animation + offset;
+    loop {
+        let valid = usize::from(file.byte(values)?);
+        let total = usize::from(file.byte(values + 1)?);
+        if total == 0 || valid > total {
+            return Err("invalid studio animation run".into());
+        }
+        if frame < total {
+            if valid == 0 {
+                return Ok(0.);
+            }
+            return Ok(f64::from(
+                file.short(values + (frame.min(valid - 1) + 1) * 2)?,
+            ));
+        }
+        frame -= total;
+        values += (valid + 1) * 2;
     }
-    let index = if valid > 0 { 1 } else { 0 };
-    Ok(f64::from(file.short(values + index * 2)?))
 }
 
 /// A bone's local transform from its position and its angles: roll, pitch and yaw in
@@ -555,6 +591,56 @@ mod tests {
 
     fn close(a: Vec3d, b: Vec3d) -> bool {
         geometry_math::vec::length(a - b) < 1e-3
+    }
+
+    #[test]
+    fn animation_runs_select_the_requested_frame_and_reject_invalid_runs() {
+        let mut bytes = vec![0u8; 12];
+        bytes[..2].copy_from_slice(&12u16.to_le_bytes());
+        bytes.extend([2, 4]);
+        bytes.extend(10i16.to_le_bytes());
+        bytes.extend(20i16.to_le_bytes());
+        bytes.extend([1, 2]);
+        bytes.extend(30i16.to_le_bytes());
+        for (frame, expected) in [10., 20., 20., 20., 30., 30.].into_iter().enumerate() {
+            assert_eq!(
+                frame_value(&File { bytes: &bytes }, 0, 0, frame).unwrap(),
+                expected
+            );
+        }
+        assert!(frame_value(&File { bytes: &bytes }, 0, 0, 6).is_err());
+        bytes[13] = 0;
+        assert!(frame_value(&File { bytes: &bytes }, 0, 0, 0).is_err());
+    }
+
+    #[test]
+    fn selected_studio_frame_reaches_geometry_and_skin_family_changes_material() {
+        let mut b = model(true);
+        let sequence = File { bytes: &b }.offset(168).unwrap();
+        put_int(&mut b, sequence + 56, 2);
+        let animation = b.len();
+        b.resize(animation + 24, 0);
+        put_int(&mut b, sequence + 124, animation as i32);
+        b[animation + 22..animation + 24].copy_from_slice(&12u16.to_le_bytes());
+        b.extend([2, 2]);
+        b.extend(0i16.to_le_bytes());
+        b.extend(157i16.to_le_bytes());
+        let base = read_variant(&b, &mut || None, 0, 0).unwrap();
+        let next = read_variant(&b, &mut || None, 0, 1).unwrap();
+        assert_ne!(base.triangles[0].positions, next.triangles[0].positions);
+        let old_texture = File { bytes: &b }.offset(184).unwrap();
+        let texture = b[old_texture..old_texture + TEXTURE_SIZE].to_vec();
+        let textures = b.len();
+        b.extend(&texture);
+        b.extend(&texture);
+        put_int(&mut b, 180, 2);
+        put_int(&mut b, 184, textures as i32);
+        let table = b.len();
+        b.extend([0, 0, 1, 0]);
+        put_int(&mut b, 196, 2);
+        put_int(&mut b, 200, table as i32);
+        let other = read_variant(&b, &mut || None, 1, 0).unwrap();
+        assert_ne!(base.triangles[0].material, other.triangles[0].material);
     }
 
     #[test]

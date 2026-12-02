@@ -51,8 +51,10 @@ pub enum PropertyType {
     TargetSource,
     /// The name of an entity this one targets.
     TargetDestination,
-    /// A colour, as three numbers.
+    /// A colour in the range 0..255.
     Color,
+    /// A colour in the range 0..1.
+    Color1,
     /// A type this reader does not know. Kept so the property still appears in the
     /// editor, as free text.
     Other(String),
@@ -649,7 +651,8 @@ impl<'a> Parser<'a> {
             "string" => PropertyType::String,
             "target_source" => PropertyType::TargetSource,
             "target_destination" => PropertyType::TargetDestination,
-            "color255" | "color1" => PropertyType::Color,
+            "color255" => PropertyType::Color,
+            "color1" => PropertyType::Color1,
             "choices" => PropertyType::Choices(self.parse_choices()?),
             "flags" => PropertyType::Flags(self.parse_flags()?),
             other => PropertyType::Other(other.to_string()),

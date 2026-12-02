@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use map_model::asset_fs::AssetFileSystem;
 use map_model::entity_model::EntityModel;
+use map_model::model_definition::ModelSpecification;
 use map_model::sprite::Sprite;
 use std::sync::Arc;
 
@@ -22,7 +23,7 @@ pub struct ModelStore {
     game_path: PathBuf,
     /// What has been loaded, by the path the definition names. `None` is a model that was
     /// looked for and not found.
-    loaded: HashMap<String, Option<Rc<EntityModel>>>,
+    loaded: HashMap<ModelSpecification, Option<Rc<EntityModel>>>,
     /// The same for `.spr` sprites an `iconsprite(...)` names.
     sprites: HashMap<String, Option<Rc<Sprite>>>,
     /// Shared loose-file and archive index, mounted once.
@@ -49,14 +50,23 @@ impl ModelStore {
 
     /// Returns an already loaded source model without performing file IO.
     pub fn cached_model(&self, named: &str) -> Option<Rc<EntityModel>> {
-        self.loaded.get(named).cloned().flatten()
+        self.loaded
+            .get(&ModelSpecification::from_path(named))
+            .cloned()
+            .flatten()
     }
 
     /// The model a definition names, loading it the first time it is asked for.
     ///
     /// The name is the one the definition gives, such as `progs/armor.mdl`.
     pub fn model(&mut self, named: &str) -> Option<Rc<EntityModel>> {
-        if let Some(known) = self.loaded.get(named) {
+        self.model_variant(&ModelSpecification::from_path(named))
+    }
+
+    /// Loads and caches geometry and skins for the complete evaluated specification.
+    pub fn model_variant(&mut self, spec: &ModelSpecification) -> Option<Rc<EntityModel>> {
+        let named = spec.path.to_str()?;
+        if let Some(known) = self.loaded.get(spec) {
             return known.clone();
         }
 
@@ -69,7 +79,7 @@ impl ModelStore {
         let is_md3 = lowercase.ends_with(".md3");
         let is_fm = lowercase.ends_with(".fm");
         if !is_mdl && !is_obj && !is_glb && !is_md2 && !is_md3 && !is_fm {
-            self.loaded.insert(named.to_string(), None);
+            self.loaded.insert(spec.clone(), None);
             return None;
         }
 
@@ -86,25 +96,30 @@ impl ModelStore {
             } else if is_md2 || is_md3 || is_fm {
                 let directory = Path::new(named).parent().unwrap_or(Path::new(""));
                 let read = if is_md3 {
-                    map_model::md3_model::read
+                    map_model::md3_model::read_variant
                 } else if is_fm {
-                    map_model::fm_model::read
+                    map_model::fm_model::read_variant
                 } else {
-                    map_model::md2_model::read
+                    map_model::md2_model::read_variant
                 };
-                read(&bytes, &mut |skin| {
-                    if explicit {
-                        let path = Path::new(skin);
-                        let relative = directory.join(path);
-                        crate::files::read(&relative).ok().or_else(|| {
-                            let basename = path.file_name()?;
-                            crate::files::read(&directory.join(basename)).ok()
-                        })
-                    } else {
-                        self.read(skin)
-                            .or_else(|| self.read(&directory.join(skin).to_string_lossy()))
-                    }
-                })
+                read(
+                    &bytes,
+                    &mut |skin| {
+                        if explicit {
+                            let path = Path::new(skin);
+                            let relative = directory.join(path);
+                            crate::files::read(&relative).ok().or_else(|| {
+                                let basename = path.file_name()?;
+                                crate::files::read(&directory.join(basename)).ok()
+                            })
+                        } else {
+                            self.read(skin)
+                                .or_else(|| self.read(&directory.join(skin).to_string_lossy()))
+                        }
+                    },
+                    spec.skin_index,
+                    spec.frame_index,
+                )
             } else if is_obj {
                 // An `.obj` names its material file and that names its texture, both
                 // beside it, so the reader is handed the way this store finds a file.
@@ -132,17 +147,27 @@ impl ModelStore {
                 // A Half-Life model may keep its textures in `<name>t.mdl` beside it.
                 let stem = &named[..named.len() - ".mdl".len()];
                 let companion = format!("{stem}t.mdl");
-                map_model::studio_model::read(&bytes, &mut || {
-                    if explicit {
-                        crate::files::read(Path::new(&companion)).ok()
-                    } else {
-                        self.read(&companion)
-                    }
-                })
+                map_model::studio_model::read_variant(
+                    &bytes,
+                    &mut || {
+                        if explicit {
+                            crate::files::read(Path::new(&companion)).ok()
+                        } else {
+                            self.read(&companion)
+                        }
+                    },
+                    spec.skin_index,
+                    spec.frame_index,
+                )
             } else {
                 let palette = self.palette.clone();
-                map_model::entity_model::read(&bytes, palette.as_deref())
-                    .map_err(|why| why.to_string())
+                map_model::entity_model::read_variant(
+                    &bytes,
+                    palette.as_deref(),
+                    spec.skin_index,
+                    spec.frame_index,
+                )
+                .map_err(|why| why.to_string())
             };
             match result {
                 Ok(model) => Some(Rc::new(model)),
@@ -152,7 +177,7 @@ impl ModelStore {
                 }
             }
         });
-        self.loaded.insert(named.to_string(), model.clone());
+        self.loaded.insert(spec.clone(), model.clone());
         model
     }
 

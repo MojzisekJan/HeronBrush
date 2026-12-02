@@ -40,6 +40,8 @@ mod tags;
 mod transforms;
 
 #[cfg(test)]
+mod property_audit_tests;
+#[cfg(test)]
 mod tests;
 
 use std::cell::{Cell, Ref, RefCell};
@@ -292,6 +294,7 @@ pub struct Document {
     ///
     /// `EntityModelManager`. See [`crate::entity_models`].
     model_store: crate::entity_models::ModelStore,
+    model_scale: Option<map_model::model_definition::ModelDefinition>,
     game_asset_key: Option<(String, String, String)>,
     game_materials: Vec<map_model::material::Material>,
     game_asset_warnings: Vec<String>,
@@ -684,6 +687,10 @@ fn model_triangles(
     locked: bool,
 ) -> Vec<Triangle> {
     let (origin, rotation) = placement;
+    if scale.v.iter().any(|v| !v.is_finite() || v.abs() < 1e-9) {
+        return Vec::new();
+    }
+    let mirrored = scale.x() * scale.y() * scale.z() < 0.;
     // The model matrix is translation * rotation * scale: scale in model space, rotate, then place
     // at the entity origin.
     let place = |point: Vec3d| {
@@ -699,6 +706,14 @@ fn model_triangles(
         .triangles
         .iter()
         .filter_map(|triangle| {
+            let mut triangle = *triangle;
+            if mirrored {
+                triangle.positions.swap(1, 2);
+                triangle.uv.swap(1, 2);
+                if let Some(normals) = &mut triangle.normals {
+                    normals.swap(1, 2);
+                }
+            }
             let positions = [
                 place(triangle.positions[0]),
                 place(triangle.positions[1]),
@@ -707,7 +722,10 @@ fn model_triangles(
             let normal =
                 geometry_math::vec::cross(positions[1] - positions[0], positions[2] - positions[0]);
             // A triangle with no area has no normal and nothing to draw.
-            if geometry_math::vec::length(normal) < 1e-9 {
+            if positions.iter().any(|p| p.v.iter().any(|v| !v.is_finite()))
+                || normal.v.iter().any(|v| !v.is_finite())
+                || geometry_math::vec::length(normal) < 1e-9
+            {
                 return None;
             }
             Some(Triangle {
@@ -820,7 +838,11 @@ fn collect_for_paste(nodes: &[Node], out: &mut Vec<Node>) {
 
 /// The box a set of nodes about to be pasted fills, so they can be placed by their middle.
 fn paste_bounds(nodes: &[Node]) -> Option<Bbox3d> {
-    fn visit(nodes: &[Node], points: &mut Vec<Vec3d>) {
+    paste_bounds_with_points(nodes, true)
+}
+
+fn paste_bounds_with_points(nodes: &[Node], include_points: bool) -> Option<Bbox3d> {
+    fn visit(nodes: &[Node], points: &mut Vec<Vec3d>, include_points: bool) {
         for node in nodes {
             match &node.kind {
                 NodeKind::Brush(brush) => {
@@ -832,18 +854,21 @@ fn paste_bounds(nodes: &[Node]) -> Option<Bbox3d> {
                     points.extend(patch.control_points.iter().map(|p| p.position));
                 }
                 NodeKind::Entity(entity) => {
-                    if let Some(origin) = entity.origin().filter(|_| !entity.is_brush_entity()) {
+                    if let Some(origin) = entity
+                        .origin()
+                        .filter(|_| include_points && !entity.is_brush_entity())
+                    {
                         points.push(origin);
                     }
-                    visit(&entity.children, points);
+                    visit(&entity.children, points, include_points);
                 }
-                NodeKind::Group(group) => visit(&group.children, points),
-                NodeKind::Layer(layer) => visit(&layer.children, points),
+                NodeKind::Group(group) => visit(&group.children, points, include_points),
+                NodeKind::Layer(layer) => visit(&layer.children, points, include_points),
             }
         }
     }
     let mut points = Vec::new();
-    visit(nodes, &mut points);
+    visit(nodes, &mut points, include_points);
     Bbox3d::merge_all(points)
 }
 
@@ -1457,6 +1482,7 @@ impl Document {
             default_uv_scale: None,
             writes_default_properties: true,
             model_store: crate::entity_models::ModelStore::default(),
+            model_scale: None,
             game_asset_key: None,
             game_materials: Vec::new(),
             game_asset_warnings: Vec::new(),
@@ -1978,23 +2004,22 @@ impl Document {
             return Some((model, material, Vec3d::new(1.0, 1.0, 1.0)));
         }
         let classname = entity.classname()?;
-        let model = self.models.get(classname)?.clone();
         let definition = self.definitions.as_ref()?.find(classname)?.model.as_ref()?;
-        // Evaluate the model expression against this entity's own properties, so a class
-        // that picks its model from a `spawnflags` bit draws the right one.
-        let named = definition
-            .resolve(&entity.properties)
-            .ok()
-            .map(|spec| spec.path.to_string_lossy().into_owned())
-            .filter(|path| !path.is_empty())?;
+        let spec = definition.resolve(&entity.properties).ok()?;
+        let named = Self::definition_model_key(&spec);
+        let model = self.models.get(&named)?.clone();
         let material = model
             .skins()
             .enumerate()
             .map(|(i, _)| self.materials.index_of(&Self::model_skin_name(&named, i)))
             .collect();
-        // A `model({ …, scale: … })` or a class that scales its model by a property; the
-        // game configuration's own default scale expression is not plumbed here yet.
-        let scale = definition.resolve_scale(&entity.properties, None);
+        let scale = definition.resolve_scale(
+            &entity.properties,
+            self.model_scale.as_ref().map(|m| m.expression()),
+        );
+        if scale.v.iter().any(|v| !v.is_finite() || v.abs() < 1e-9) {
+            return None;
+        }
         Some((model, material, scale))
     }
 
@@ -2103,33 +2128,29 @@ impl Document {
             return;
         }
 
-        let Some(definitions) = &self.definitions else {
-            self.load_imported_models();
-            return;
-        };
-        let wanted: Vec<(String, String)> = definitions
-            .all()
-            .iter()
-            .filter_map(|definition| {
-                let path = definition
-                    .model
-                    .as_ref()?
-                    .default_model_specification()
-                    .ok()?
-                    .path
-                    .to_string_lossy()
-                    .into_owned();
-                (!path.is_empty()).then(|| (definition.name.clone(), path))
-            })
-            .collect();
-
         // Built-in symbols are fallbacks; project models and sprites take precedence.
         self.sprites.clear();
         self.models.retain(|key, _| key.starts_with("#import/"));
-        let has_points = !node::point_entities_by_layer(&self.tree.world).is_empty();
+        self.load_builtin_sprites();
+        self.model_scale = crate::games::current().and_then(|g| g.entity_scale);
+        self.load_definition_models(true);
+        self.load_imported_models();
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Keep the built-in icon library ready once a map contains point entities.
+    fn load_builtin_sprites(&mut self) {
+        let Some(definitions) = &self.definitions else {
+            return;
+        };
+        if node::point_entities_by_layer(&self.tree.world).is_empty() {
+            return;
+        }
         for definition in definitions.all() {
-            if !has_points
-                || definition.name == "light"
+            if self.sprites.contains_key(&definition.name) {
+                continue;
+            }
+            if definition.name == "light"
                 || definition.kind != map_model::fgd::DefinitionKind::Point
                 || definition.model.is_some()
                 || crate::entity_icons::kind(&definition.name).is_none()
@@ -2151,36 +2172,80 @@ impl Document {
             self.sprites
                 .insert(definition.name.clone(), (material, 48, 48));
         }
+    }
 
-        for (classname, named) in wanted {
-            if named.to_lowercase().ends_with(".spr") {
-                let Some(sprite) = self.model_store.sprite(&named) else {
-                    continue;
-                };
-                let material = Self::model_material_name(&named);
-                if self.materials.get(&material).is_none() {
-                    self.materials.insert(map_model::material::Material::rgba(
-                        material.clone(),
-                        std::path::PathBuf::from(&named),
-                        sprite.width,
-                        sprite.height,
-                        sprite.pixels.clone(),
-                    ));
-                    self.materials_revision = self.materials_revision.wrapping_add(1);
-                }
-                self.sprites
-                    .insert(classname, (material, sprite.width, sprite.height));
+    fn definition_model_key(spec: &map_model::model_definition::ModelSpecification) -> String {
+        format!(
+            "#definition/{}/{}/{}",
+            spec.skin_index,
+            spec.frame_index,
+            spec.path.to_string_lossy()
+        )
+    }
+
+    /// Resolve instances after edits and Undo, loading each variant only once.
+    fn load_definition_models(&mut self, include_defaults: bool) {
+        let Some(definitions) = &self.definitions else {
+            return;
+        };
+        let wanted: HashSet<_> = definitions
+            .all()
+            .iter()
+            .filter(|_| include_defaults)
+            .filter_map(|d| d.model.as_ref()?.default_model_specification().ok())
+            .chain(
+                node::point_entities_by_layer(&self.tree.world)
+                    .into_iter()
+                    .filter_map(|(_, e, _)| {
+                        definitions
+                            .find(e.classname()?)?
+                            .model
+                            .as_ref()?
+                            .resolve(&e.properties)
+                            .ok()
+                    }),
+            )
+            .filter(|s| !s.path.as_os_str().is_empty())
+            .collect();
+        for spec in wanted {
+            let key = Self::definition_model_key(&spec);
+            if self.models.contains_key(&key) || self.sprites.contains_key(&key) {
                 continue;
             }
-
-            let Some(model) = self.model_store.model(&named) else {
-                continue;
-            };
-            self.register_model_skins(&named, &model);
-            self.models.insert(classname, model);
+            let named = spec.path.to_string_lossy();
+            if named.to_ascii_lowercase().ends_with(".spr") {
+                if let Some(sprite) = self.model_store.sprite(&named) {
+                    let material = Self::model_material_name(&key);
+                    if self.materials.get(&material).is_none() {
+                        self.materials.insert(map_model::material::Material::rgba(
+                            material.clone(),
+                            spec.path.clone(),
+                            sprite.width,
+                            sprite.height,
+                            sprite.pixels.clone(),
+                        ));
+                        self.materials_revision = self.materials_revision.wrapping_add(1);
+                    }
+                    self.sprites
+                        .insert(key, (material, sprite.width, sprite.height));
+                }
+            } else if let Some(model) = self.model_store.model_variant(&spec) {
+                self.register_model_skins(&key, &model);
+                self.models.insert(key, model);
+            }
         }
-        self.load_imported_models();
-        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn sprite_of_entity(&self, entity: &EntityNode) -> Option<&(String, u32, u32)> {
+        let classname = entity.classname()?;
+        let key = self
+            .definitions
+            .as_ref()
+            .and_then(|d| d.find(classname))
+            .and_then(|d| d.model.as_ref())
+            .and_then(|m| m.resolve(&entity.properties).ok())
+            .map(|s| Self::definition_model_key(&s));
+        self.sprites.get(key.as_deref().unwrap_or(classname))
     }
 
     /// Where each drawn point entity's sprite sits and how big it is, for the renderer's
@@ -2195,10 +2260,7 @@ impl Document {
             if !self.node_is_drawn(id, layer) {
                 continue;
             }
-            let Some(classname) = entity.classname() else {
-                continue;
-            };
-            let Some((material, width, height)) = self.sprites.get(classname) else {
+            let Some((material, width, height)) = self.sprite_of_entity(entity) else {
                 continue;
             };
             let Some(origin) = entity.origin() else {
@@ -2886,9 +2948,8 @@ impl Document {
         // Selection changes and other edits finish a provisional shape. Its own
         // regeneration temporarily takes this state out before applying geometry.
         self.shape_preview = None;
-        if self.sprites.is_empty() && !node::point_entities_by_layer(&self.tree.world).is_empty() {
-            self.load_entity_models();
-        }
+        self.load_builtin_sprites();
+        self.load_definition_models(false);
         self.load_imported_models();
         self.remember_selection_bounds();
         self.revision = self.revision.wrapping_add(1);

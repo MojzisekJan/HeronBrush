@@ -867,7 +867,7 @@ mod tests {
     }
 
     #[test]
-    fn translucent_paint_blends_over_texture_and_skip_is_not_replaced() {
+    fn translucent_paint_blends_over_texture_and_painting_skip_exports_colour() {
         let mut face = map_model::shapes::create_cuboid(
             &Bbox3d::new(Vec3d::fill(-1024.0), Vec3d::fill(1024.0)),
             &Bbox3d::new(Vec3d::zero(), Vec3d::fill(64.0)),
@@ -906,9 +906,9 @@ mod tests {
             &mut settings,
         )
         .unwrap();
-        assert!(images.is_empty());
-        assert_eq!(text, document.to_map_text());
-        assert!(settings.generated_materials.is_empty());
+        assert!(!images.is_empty());
+        assert_ne!(text, document.to_map_text());
+        assert!(!settings.generated_materials.is_empty());
     }
 
     #[test]

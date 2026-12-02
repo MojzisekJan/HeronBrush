@@ -42,9 +42,26 @@ fn triple(entity: &EntityNode, key: &str) -> Option<[f32; 3]> {
     }
 }
 
+/// GoldSrc stores RGB and brightness together; all four components must be valid.
+fn half_life_light(entity: &EntityNode) -> Option<[f32; 4]> {
+    let values = entity
+        .property("_light")?
+        .split_whitespace()
+        .map(str::parse::<f32>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let values: [f32; 4] = values.try_into().ok()?;
+    values.iter().all(|v| v.is_finite()).then_some(values)
+}
+
 /// The display colour, 0..1: `light_color` is 0..255; `_color` is 0..1 in Quake tools and
-/// 0..255 in Half-Life ones (and in Half-Life the fourth number is the brightness).
+/// 0..255 in some tools. Half-Life `_light` stores RGB plus brightness and takes
+/// precedence over editor defaults from another game profile.
 fn color(entity: &EntityNode) -> [f32; 3] {
+    if let Some([r, g, b, _]) = half_life_light(entity) {
+        return [r, g, b].map(|v| (v / 255.).clamp(0., 1.));
+    }
+
     if let Some(c) = triple(entity, "light_color") {
         return c.map(|v| (v / 255.0).clamp(0.0, 1.0));
     }
@@ -105,11 +122,14 @@ pub(super) fn light(id: u64, entity: &EntityNode) -> Option<SceneLight> {
     let units = MAP_UNITS_PER_METRE as f32;
     // Quake's `light` is a brightness that also says how far the light reaches, in map
     // units (300 is a bright lamp lighting a few metres round it).
-    let quake = number(entity, "light")
-        .or_else(|| triple(entity, "_light").map(|c| c[0]))
-        .filter(|v| *v > 0.0);
+    let quake = half_life_light(entity)
+        .map(|c| c[3].max(0.))
+        .or_else(|| number(entity, "light"))
+        .or_else(|| number(entity, "_light"))
+        .filter(|v| *v >= 0.0);
     let range_key = if spot { "spot_range" } else { "omni_range" };
-    let godot = entity.property("light_energy").is_some() || entity.property(range_key).is_some();
+    let godot = half_life_light(entity).is_none()
+        && (entity.property("light_energy").is_some() || entity.property(range_key).is_some());
     let (energy, range) = match (godot, quake) {
         (false, Some(value)) => (value / 100.0, value),
         _ => (
@@ -163,10 +183,35 @@ impl super::Document {
     /// The point and spot lights of the drawn light entities, for a renderer with dynamic
     /// lights. Hidden entities and those on hidden layers give none.
     pub fn scene_lights(&self) -> Vec<SceneLight> {
-        node::point_entities_by_layer(&self.tree.world)
+        let entities = node::point_entities_by_layer(&self.tree.world);
+        let mut targets = std::collections::HashMap::new();
+        for (_, entity, _) in &entities {
+            if let (Some(name), Some(origin)) = (entity.property("targetname"), entity.origin()) {
+                if !name.is_empty() {
+                    targets.entry(name).or_insert(origin);
+                }
+            }
+        }
+        entities
             .into_iter()
             .filter(|(id, _, layer)| self.node_is_drawn(*id, *layer))
-            .filter_map(|(id, entity, _)| light(id.0, entity))
+            .filter_map(|(id, entity, _)| {
+                let mut light = light(id.0, entity)?;
+                if let Some(target) = entity.property("target").and_then(|name| targets.get(name)) {
+                    let delta = *target - light.position;
+                    let length = geometry_math::vec::length(delta);
+                    if length.is_finite() && length > 1e-9 {
+                        let d = delta / length;
+                        // A targeted Quake light is also a spotlight.
+                        let spot =
+                            light
+                                .spot
+                                .get_or_insert(([0.; 3], 45f32.to_radians().cos(), 1.));
+                        spot.0 = [d.x() as f32, d.y() as f32, d.z() as f32];
+                    }
+                }
+                Some(light)
+            })
             .filter(|l| l.color.iter().any(|c| *c > 0.0))
             .collect()
     }

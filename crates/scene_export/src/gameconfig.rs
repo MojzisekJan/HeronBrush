@@ -55,6 +55,8 @@ pub struct GameConfig {
     /// `entities.scale`. The format allows an expression; a plain number is
     /// the only form that carries over to the build.
     pub entity_scale: Option<f64>,
+    /// Original scale expression for editor model previews.
+    pub entity_scale_expression: Option<String>,
     /// `entities.setDefaultProperties`: whether a new entity is given every property its
     /// class has a default for, as Half-Life's editors do. Without it a new entity has
     /// its classname and origin only.
@@ -172,6 +174,21 @@ pub fn parse(text: &str, path: &str) -> Result<GameConfig, GameConfigError> {
             .get("setDefaultProperties")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        config.entity_scale_expression = entities.get("scale").map(|value| match value {
+            Value::String(s) => s.clone(),
+            Value::Array(values) => format!(
+                "[{}]",
+                values
+                    .iter()
+                    .map(|v| v
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| v.to_string()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            value => value.to_string(),
+        });
         config.entity_scale = match entities.get("scale") {
             Some(Value::Number(n)) => n.as_f64(),
             Some(Value::String(s)) => s.trim().parse().ok(),

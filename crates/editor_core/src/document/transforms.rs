@@ -22,6 +22,84 @@ use super::{
     HashSet, Mat4x4d, Node, NodeId, NodeKind, Repeatable, Vec3d,
 };
 
+/// Imported models store Euler angles with negative pitch and a local scale. Reject
+/// shear/singular transforms atomically: those cannot be represented by these properties.
+fn transform_imported_entity(
+    entity: &map_model::node::EntityNode,
+    transform: &Mat4x4d,
+) -> Option<map_model::node::EntityNode> {
+    use map_model::entity_rotation::{rotation, RotationInfo, RotationType, RotationUsage};
+    let mut moved = entity.clone();
+    let origin = entity.origin().unwrap_or_else(Vec3d::zero);
+    moved.set_origin(*transform * origin);
+    let linear = mat_ext::strip_translation(transform);
+    if linear == Mat4x4d::identity() {
+        return Some(moved);
+    }
+    let values = entity
+        .property("modelscale")
+        .unwrap_or("1")
+        .split_whitespace()
+        .map(str::parse::<f64>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let scale = match values.as_slice() {
+        [s] => Vec3d::fill(*s),
+        [x, y, z] => Vec3d::new(*x, *y, *z),
+        _ => return None,
+    };
+    let info = RotationInfo {
+        kind: RotationType::Euler,
+        property_key: "angles".into(),
+        usage: RotationUsage::Allowed,
+    };
+    let current = rotation(&entity.properties, &info);
+    let mut axes = [
+        Vec3d::new(1., 0., 0.),
+        Vec3d::new(0., 1., 0.),
+        Vec3d::new(0., 0., 1.),
+    ];
+    let mut lengths = Vec3d::zero();
+    for i in 0..3 {
+        axes[i] = linear * (current * (axes[i] * scale[i]));
+        lengths[i] = geometry_math::vec::length(axes[i]);
+        if !lengths[i].is_finite() || lengths[i] < 1e-9 {
+            return None;
+        }
+        axes[i] = axes[i] / lengths[i];
+    }
+    for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+        if geometry_math::vec::dot(axes[a], axes[b]).abs() > 1e-7 {
+            return None;
+        }
+    }
+    if geometry_math::vec::dot(geometry_math::vec::cross(axes[0], axes[1]), axes[2]) < 0. {
+        axes[0] = -axes[0];
+        lengths[0] = -lengths[0];
+    }
+    let mut rotation = Mat4x4d::identity();
+    for c in 0..3 {
+        for r in 0..3 {
+            rotation[c][r] = axes[c][r];
+        }
+    }
+    let angles = mat_ext::rotation_matrix_to_euler_angles(&rotation);
+    moved.set_property(
+        "angles",
+        &format!(
+            "{} {} {}",
+            -angles[1].to_degrees(),
+            angles[2].to_degrees(),
+            angles[0].to_degrees()
+        ),
+    );
+    moved.set_property(
+        "modelscale",
+        &format!("{} {} {}", lengths[0], lengths[1], lengths[2]),
+    );
+    Some(moved)
+}
+
 impl Document {
     /// Moves everything selected by the given delta.
     ///
@@ -44,7 +122,10 @@ impl Document {
             .transformed_group_placements(&translation)
             .into_iter()
             .unzip();
-        for (was, now) in self.transformed_entities(&translation) {
+        let Some(entities) = self.transformed_entities(&translation) else {
+            return false;
+        };
+        for (was, now) in entities {
             before.push(was);
             after.push(now);
         }
@@ -212,7 +293,7 @@ impl Document {
     /// being moved. The facing follows in whichever property the class writes it in --
     /// see [`map_model::entity_rotation`] -- and only when there is a rotation to apply, since
     /// writing one has side effects even when it changes nothing.
-    fn transformed_entities(&self, transform: &Mat4x4d) -> Vec<(Node, Node)> {
+    fn transformed_entities(&self, transform: &Mat4x4d) -> Option<Vec<(Node, Node)>> {
         let rotation = mat_ext::strip_translation(transform);
         let turning = rotation != Mat4x4d::identity();
 
@@ -226,7 +307,14 @@ impl Document {
                             .iter()
                             .all(|n| self.selection.contains(&n.id)))
             })
-            .filter_map(|(id, entity)| {
+            .map(|(id, entity)| {
+                if entity.property("_heron_model").is_some() {
+                    let moved = transform_imported_entity(entity, transform)?;
+                    return Some(
+                        (moved.properties != entity.properties)
+                            .then(|| (entity_node(id, entity.clone()), entity_node(id, moved))),
+                    );
+                }
                 let definition = entity
                     .classname()
                     .and_then(|name| self.definitions.as_ref()?.find(name));
@@ -269,9 +357,10 @@ impl Document {
                     }
                 }
 
-                changed.then(|| (entity_node(id, entity.clone()), entity_node(id, moved)))
+                Some(changed.then(|| (entity_node(id, entity.clone()), entity_node(id, moved))))
             })
-            .collect()
+            .collect::<Option<Vec<_>>>()
+            .map(|changes| changes.into_iter().flatten().collect())
     }
 
     /// Whether the entity points at another one.
@@ -312,7 +401,10 @@ impl Document {
             .transformed_group_placements(transform)
             .into_iter()
             .unzip();
-        for (was, now) in self.transformed_entities(transform) {
+        let Some(entities) = self.transformed_entities(transform) else {
+            return false;
+        };
+        for (was, now) in entities {
             before.push(was);
             after.push(now);
         }

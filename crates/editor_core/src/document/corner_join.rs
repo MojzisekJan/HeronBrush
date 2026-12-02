@@ -2630,22 +2630,22 @@ mod overlap_tests {
     }
 
     #[test]
-    fn coarse_grid_rounding_is_refused_without_changing_the_map() {
+    fn coarse_grid_rounding_keeps_geometry_disjoint_and_undoable() {
         let mut d = owners_ten_walls();
         let before = d.to_map_text();
         let history = d.history.undo_len();
         let rounding = owners_settings();
-        let error = d
-            .preview_corner_join_options(rounding)
-            .err()
-            .expect("coarse snapping overlaps");
-        assert!(
-            error.contains("once their new corners are snapped to the grid"),
-            "{error}"
-        );
-        assert!(d.join_corner_options(d.revision(), rounding).is_err());
-        assert_eq!(d.to_map_text(), before);
+        let draft = d.preview_corner_join_options(rounding).unwrap();
+        for (i, a) in draft.after_all.iter().enumerate() {
+            for b in &draft.after_all[i + 1..] {
+                assert!(crate::corner_join::shared_volume(a, b) < 1e-4);
+            }
+        }
+        assert_eq!(d.to_map_text(), before, "preview must not edit the map");
         assert_eq!(d.history.undo_len(), history);
+        d.join_corner_options(draft.revision, rounding).unwrap();
+        d.undo().unwrap();
+        assert_eq!(d.to_map_text(), before);
     }
 
     #[test]

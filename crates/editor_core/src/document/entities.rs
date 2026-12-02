@@ -381,6 +381,9 @@ impl Document {
             };
             let mut changed = entity.clone();
             edit(&mut changed);
+            if changed.properties == entity.properties {
+                continue;
+            }
             before.push(node.clone());
             after.push(Node {
                 id,
@@ -466,6 +469,35 @@ impl Document {
                 Some((_, existing)) => *existing = value.to_string(),
                 None => entity.properties.push((key.to_string(), value.to_string())),
             }
+        })
+    }
+
+    /// Changes RGB in one undo step, preserving each entity's units and brightness.
+    pub fn set_entity_colour_on(&mut self, ids: &[NodeId], key: &str, rgb: [u8; 3]) -> bool {
+        let definitions: std::collections::HashMap<_, _> = self
+            .definitions
+            .iter()
+            .flat_map(|d| d.all())
+            .filter_map(|d| {
+                let p = d.properties.iter().find(|p| p.key == key)?;
+                Some((
+                    d.name.clone(),
+                    (
+                        p.kind == map_model::fgd::PropertyType::Color1,
+                        p.default.clone(),
+                    ),
+                ))
+            })
+            .collect();
+        self.change_entities(ids, |entity| {
+            let property = entity.classname().and_then(|name| definitions.get(name));
+            let normalized = property.is_some_and(|p| p.0);
+            let value = entity
+                .property(key)
+                .or_else(|| property.and_then(|p| p.1.as_deref()))
+                .unwrap_or("");
+            let value = crate::entity_panel::write_colour(value, rgb, normalized);
+            entity.set_property(key, &value);
         })
     }
 

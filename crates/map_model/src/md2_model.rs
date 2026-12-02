@@ -1,4 +1,4 @@
-//! Static Quake II MD2 previews, using the first frame and first external skin.
+//! Static Quake II MD2 previews with selectable frame and external skin.
 //!
 //! Layout reference: id Software's Quake-2/qcommon/qfiles.h, dmdl_t.
 //! https://github.com/id-Software/Quake-2/blob/master/qcommon/qfiles.h
@@ -13,6 +13,16 @@ use geometry_math::{
 pub fn read(
     bytes: &[u8],
     resource: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+) -> Result<EntityModel, String> {
+    read_variant(bytes, resource, 0, 0)
+}
+
+/// Reads the requested skin and frame for a static preview.
+pub fn read_variant(
+    bytes: &[u8],
+    resource: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    skin_index: usize,
+    frame_index: usize,
 ) -> Result<EntityModel, String> {
     let bad = || "invalid or truncated MD2".to_string();
     if bytes.get(..4) != Some(b"IDP2") {
@@ -82,6 +92,9 @@ pub fn read(
     let coordinates = section(st_at, st_count, 4)?;
     let faces = section(tri_at, tri_count, 12)?;
     let frame_data = section(frame_at, frames, frame_size)?;
+    let frame_index = if frame_index < frames { frame_index } else { 0 };
+    let frame_data = &frame_data[frame_index * frame_size..(frame_index + 1) * frame_size];
+    let skin_index = if skin_index < skins { skin_index } else { 0 };
     section(command_at, commands, 4)?; // Commands are unused; validate their declared bounds.
     let float = |at| f32::from_le_bytes(frame_data[at..at + 4].try_into().unwrap()) as f64;
     let scale = [float(0), float(4), float(8)];
@@ -90,7 +103,7 @@ pub fn read(
         return Err("non-finite MD2 frame transform".into());
     }
     let skin = names
-        .get(..64)
+        .get(skin_index * 64..(skin_index + 1) * 64)
         .and_then(|name| {
             let name = std::str::from_utf8(name.split(|b| *b == 0).next()?).ok()?;
             let bytes = resource(name)?;
@@ -178,6 +191,43 @@ mod tests {
             Some(SKIN.to_vec())
         })
     }
+    #[test]
+    fn selected_frame_and_out_of_range_variants_are_bounded() {
+        let base = read(MODEL, &mut |_| None).unwrap();
+        let next = read_variant(MODEL, &mut |_| None, 0, 1).unwrap();
+        assert_ne!(base.triangles[0].positions, next.triangles[0].positions);
+        assert_eq!(
+            base,
+            read_variant(MODEL, &mut |_| None, usize::MAX, usize::MAX).unwrap()
+        );
+        for size in 0..MODEL.len() {
+            assert!(read_variant(&MODEL[..size], &mut |_| None, 0, 1).is_err());
+        }
+        let mut bytes = MODEL.to_vec();
+        let skin_at = i32::from_le_bytes(bytes[44..48].try_into().unwrap()) as usize;
+        let start = bytes.len();
+        bytes.extend_from_within(skin_at..skin_at + 64);
+        let mut name = [0; 64];
+        name[..9].copy_from_slice(b"other.pcx");
+        bytes.extend(name);
+        bytes[20..24].copy_from_slice(&2i32.to_le_bytes());
+        bytes[44..48].copy_from_slice(&(start as i32).to_le_bytes());
+        let end = bytes.len() as i32;
+        bytes[64..68].copy_from_slice(&end.to_le_bytes());
+        let mut requested = Vec::new();
+        read_variant(
+            &bytes,
+            &mut |s| {
+                requested.push(s.to_string());
+                None
+            },
+            1,
+            0,
+        )
+        .unwrap();
+        assert_eq!(requested, ["other.pcx"]);
+    }
+
     #[test]
     fn first_frame_scale_translation_winding_bounds_and_texels() {
         let m = read_fixture(MODEL).unwrap();

@@ -152,7 +152,12 @@ impl Document {
         let mut pasted: Vec<Node> = pasted.into_iter().map(renumber_for_paste).collect();
         self.relative_model_references(&mut pasted);
 
-        if let (Some(target), Some(bounds)) = (target, paste_bounds(&pasted)) {
+        let bounds = if placement_grid.is_some() {
+            super::paste_bounds_with_points(&pasted, false).or_else(|| paste_bounds(&pasted))
+        } else {
+            paste_bounds(&pasted)
+        };
+        if let (Some(target), Some(bounds)) = (target, bounds) {
             // A NaN component means "leave this axis alone", which is how a 2D view says
             // it has no value to give for the axis it looks along.
             let center = bounds.center();

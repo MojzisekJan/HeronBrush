@@ -6114,11 +6114,11 @@ fn game_and_mod_materials_models_dependencies_shaders_and_reload_share_the_same_
     };
     assert_eq!(color(&doc), [0, 0, 255, 255]);
     assert_eq!(
-        doc.models["mdl_marker"].skins().next().unwrap().pixels[..4],
+        doc.models["#definition/0/0/progs/thing.mdl"].skins().next().unwrap().pixels[..4],
         [0, 0, 255, 255],
         "MDL palette comes from the winning mod"
     );
-    let model = doc.models.get("prop_marker").unwrap();
+    let model = doc.models.get("#definition/0/0/models/marker.obj").unwrap();
     assert_eq!(model.skins().next().unwrap().pixels[..4], [0, 0, 255, 255]);
     assert!(model
         .triangles
@@ -6151,12 +6151,12 @@ fn game_and_mod_materials_models_dependencies_shaders_and_reload_share_the_same_
     doc.load_entity_models();
     assert_eq!(color(&doc), [0, 255, 0, 255]);
     assert_eq!(
-        doc.models["mdl_marker"].skins().next().unwrap().pixels[..4],
+        doc.models["#definition/0/0/progs/thing.mdl"].skins().next().unwrap().pixels[..4],
         [0, 255, 0, 255],
         "palette and model caches change with mod order"
     );
     assert_eq!(
-        doc.models["prop_marker"].skins().next().unwrap().pixels[..4],
+        doc.models["#definition/0/0/models/marker.obj"].skins().next().unwrap().pixels[..4],
         [0, 255, 0, 255]
     );
     assert!(doc
@@ -6193,7 +6193,7 @@ fn game_and_mod_materials_models_dependencies_shaders_and_reload_share_the_same_
         "Reload sees newly added loose overrides"
     );
     assert_eq!(
-        doc.models["prop_marker"].skins().next().unwrap().pixels[..4],
+        doc.models["#definition/0/0/models/marker.obj"].skins().next().unwrap().pixels[..4],
         [255, 0, 0, 255]
     );
     assert!(

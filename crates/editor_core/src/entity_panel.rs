@@ -81,30 +81,60 @@ pub fn choice_menu(choices: &[Choice], value: &str) -> ChoiceMenu {
 /// Some games write them from 0 to 255 and some from 0 to 1; a value above 1 can only be
 /// the first, which is what tells them apart.
 pub fn parse_colour(value: &str) -> Option<[f32; 3]> {
-    let parts: Vec<f32> = value
+    let rgb = value
         .split_whitespace()
-        .filter_map(|part| part.parse::<f32>().ok())
-        .collect();
-    if parts.len() < 3 {
+        .take(3)
+        .map(str::parse::<f32>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    if rgb.len() != 3 || rgb.iter().any(|v| !v.is_finite()) {
         return None;
     }
+    parse_declared_colour(value, rgb.iter().all(|v| *v <= 1.))
+}
 
-    let scale = if parts.iter().any(|part| *part > 1.0) {
-        1.0 / 255.0
-    } else {
-        1.0
-    };
-    Some([
-        (parts[0] * scale).clamp(0.0, 1.0),
-        (parts[1] * scale).clamp(0.0, 1.0),
-        (parts[2] * scale).clamp(0.0, 1.0),
-    ])
+/// Reads a declared colour without guessing its units from dark RGB values or brightness.
+pub fn parse_declared_colour(value: &str, normalized: bool) -> Option<[f32; 3]> {
+    let mut parts = value.split_whitespace();
+    let mut rgb = [0.; 3];
+    for c in &mut rgb {
+        let v = parts.next()?.parse::<f32>().ok()?;
+        if !v.is_finite() {
+            return None;
+        }
+        *c = (v / if normalized { 1. } else { 255. }).clamp(0., 1.);
+    }
+    Some(rgb)
+}
+
+/// Replaces RGB while retaining additional components, notably Half-Life brightness.
+pub fn write_colour(value: &str, rgb: [u8; 3], normalized: bool) -> String {
+    let mut parts: Vec<String> = rgb
+        .into_iter()
+        .map(|c| {
+            if normalized {
+                (f64::from(c) / 255.).to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect();
+    parts.extend(value.split_whitespace().skip(3).map(str::to_owned));
+    parts.join(" ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use map_model::fgd::Choice;
+
+    #[test]
+    fn colour_brightness_does_not_change_rgb_units_and_bad_components_are_rejected() {
+        assert_eq!(parse_colour("1 0.5 0 300"), Some([1., 0.5, 0.]));
+        for text in ["NaN 1 1", "inf 1 1", "bad 1 1 1", "1 bad 1 1"] {
+            assert!(parse_colour(text).is_none(), "{text}");
+        }
+    }
 
     #[test]
     fn a_choice_menu_keeps_a_value_the_class_does_not_list() {

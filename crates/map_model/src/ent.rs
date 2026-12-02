@@ -516,7 +516,7 @@ fn read_property(
         "string" => PropertyType::String,
         "target" => PropertyType::TargetDestination,
         "targetname" => PropertyType::TargetSource,
-        "color" => PropertyType::Color,
+        "color" => PropertyType::Color1,
         other => declarations
             .iter()
             .find(|declaration| declaration.key == other)?
@@ -761,7 +761,7 @@ Target this entity with a misc_model.
             property(bobbing, "noise").kind,
             PropertyType::Other("sound".to_string())
         );
-        assert_eq!(property(bobbing, "color").kind, PropertyType::Color);
+        assert_eq!(property(bobbing, "color").kind, PropertyType::Color1);
         assert_eq!(property(bobbing, "color").default.as_deref(), Some("1 1 1"));
         assert_eq!(
             property(bobbing, "targetname").kind,
