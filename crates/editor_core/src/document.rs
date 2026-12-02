@@ -672,19 +672,18 @@ fn flags_match(tag: &crate::games::Tag, face: &map_model::brush_face::BrushFace)
 
 /// A model's triangles, put where the entity is and turned the way it faces.
 ///
-/// `EntityModelRenderer`: the model is drawn at the entity's origin, turned by its `angle`
-/// property, wearing its material skins. Supplied vertex normals control shading;
+/// The model is drawn at the entity's origin, turned by its orientation
+/// properties, wearing its material skins. Supplied vertex normals control shading;
 /// models without them use geometric face normals.
 fn model_triangles(
     model: &map_model::entity_model::EntityModel,
     materials: Vec<Option<usize>>,
-    placement: (Vec3d, f64),
+    placement: (Vec3d, Mat4x4d),
     scale: Vec3d,
     selected: bool,
     locked: bool,
 ) -> Vec<Triangle> {
-    let (origin, angle) = placement;
-    let (sin, cos) = geometry_math::scalar::to_radians(angle).sin_cos();
+    let (origin, rotation) = placement;
     // The model matrix is translation * rotation * scale: scale in model space, rotate, then place
     // at the entity origin.
     let place = |point: Vec3d| {
@@ -693,11 +692,7 @@ fn model_triangles(
             point.y() * scale.y(),
             point.z() * scale.z(),
         );
-        Vec3d::new(
-            point.x() * cos - point.y() * sin,
-            point.x() * sin + point.y() * cos,
-            point.z(),
-        ) + origin
+        rotation * point + origin
     };
 
     model
@@ -719,11 +714,7 @@ fn model_triangles(
                 corner_normals: triangle.normals.map(|normals| {
                     normals.map(|n| {
                         let n = Vec3d::new(n.x() / scale.x(), n.y() / scale.y(), n.z() / scale.z());
-                        geometry_math::vec::normalize(Vec3d::new(
-                            n.x() * cos - n.y() * sin,
-                            n.x() * sin + n.y() * cos,
-                            n.z(),
-                        ))
+                        geometry_math::vec::normalize(rotation * n)
                     })
                 }),
                 surface_material: None,
@@ -2008,33 +1999,49 @@ impl Document {
     }
 
     /// Where a point entity's model stands, and which way it faces.
-    ///
-    /// The origin, and the yaw its `angle` property gives -- which is what the game does
-    /// with that property, and so what the editor has to do to show where a monster will
-    /// be looking.
-    fn entity_placement(&self, node: NodeId) -> (Vec3d, f64) {
+    fn entity_placement(&self, node: NodeId) -> (Vec3d, Mat4x4d) {
         let Some(NodeKind::Entity(entity)) =
             node::find_node(&self.tree.world, node).map(|n| &n.kind)
         else {
-            return (Vec3d::zero(), 0.0);
+            return (Vec3d::zero(), Mat4x4d::identity());
         };
-        Self::entity_placement_of(entity)
+        self.entity_placement_of(entity)
     }
 
-    /// [`Document::entity_placement`] for an entity already in hand.
-    fn entity_placement_of(entity: &EntityNode) -> (Vec3d, f64) {
+    /// Imported models already have their rotation baked into their cached geometry.
+    /// Definition models use the same angle conventions as entity editing.
+    fn entity_placement_of(&self, entity: &EntityNode) -> (Vec3d, Mat4x4d) {
         let origin = entity.origin().unwrap_or_else(Vec3d::zero);
-        // `angle` is degrees about Z; the two negative values Quake gives it mean straight
-        // up and straight down, which a model in an editor is not turned by.
         if entity.property("_heron_model").is_some() {
-            return (origin, 0.0);
+            return (origin, Mat4x4d::identity());
         }
-        let angle = entity
-            .property("angle")
-            .and_then(|value| value.trim().parse::<f64>().ok())
-            .filter(|angle| *angle >= 0.0)
-            .unwrap_or(0.0);
-        (origin, angle)
+        let definition = entity
+            .classname()
+            .and_then(|name| self.definitions.as_ref()?.find(name));
+        let declared: Vec<String> = definition
+            .map(|d| d.properties.iter().map(|p| p.key.clone()).collect())
+            .unwrap_or_default();
+        let facts = map_model::entity_rotation::EntityFacts {
+            classname: entity.classname().unwrap_or(""),
+            point_entity: !entity.is_brush_entity(),
+            definition_bounds_center: definition
+                .and_then(|d| d.bounds)
+                .map_or_else(Vec3d::zero, |bounds| bounds.center()),
+            has_target: self.entity_has_target(entity, definition),
+            definition_keys: &declared,
+        };
+        let info = map_model::entity_rotation::rotation_info(&entity.properties, &facts);
+        let rotation = map_model::entity_rotation::rotation(&entity.properties, &info);
+        // Invalid map properties must not upload NaN vertices or normals to the GPU.
+        let finite = (0..4).all(|column| (0..4).all(|row| rotation[column][row].is_finite()));
+        (
+            origin,
+            if finite {
+                rotation
+            } else {
+                Mat4x4d::identity()
+            },
+        )
     }
 
     /// The name a model's skin is kept under in the material collection.

@@ -7560,3 +7560,98 @@ fn used_face_palette_tracks_solids_gradient_stops_opacity_and_undo() {
     doc.undo();assert_eq!(doc.used_face_colors(),vec![red]);
     doc.undo();assert!(doc.used_face_colors().is_empty());
 }
+
+
+#[test]
+fn entity_model_angles_update_preview_render_and_history() {
+    let root = std::env::temp_dir().join(format!("heron-entity-angles-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("baseq3")).unwrap();
+    std::fs::write(
+        root.join("baseq3/pak0.pk3"),
+        include_bytes!("../../../../examples/editor-checks/fixtures/md3/models.pk3"),
+    )
+    .unwrap();
+    let before = crate::preferences::pref(Clone::clone);
+    crate::preferences::edit(|p| {
+        p.game = "Quake 3".into();
+        p.game_path = root.to_string_lossy().into_owned();
+        p.game_mods.clear();
+    });
+    let fgd = root.join("preview.fgd");
+    std::fs::write(&fgd, r#"@PointClass size(-8 -8 -8, 8 8 8) model({"path":":models/check/preview.md3","scale":2}) = info_player_start []"#).unwrap();
+    let mut doc = Document::new(WorldBounds::default());
+    doc.load_definitions(&fgd).unwrap();
+    let origin = Vec3d::new(128., 32., 16.);
+    let id = doc.create_point_entity("info_player_start", origin);
+    let filters = crate::view_filters::ViewFilters::default();
+    let rest = doc.triangles(&filters);
+    assert_eq!(rest.len(), 2);
+    for (angles, axis) in [("90 0 0", 0), ("0 90 0", 1), ("0 0 90", 2)] {
+        // Independent expected quarter-turns: pitch about Y, yaw about Z, roll about X.
+        let turn = |v: Vec3d| match axis {
+            0 => Vec3d::new(v.z(), v.y(), -v.x()),
+            1 => Vec3d::new(-v.y(), v.x(), v.z()),
+            _ => Vec3d::new(v.x(), -v.z(), v.y()),
+        };
+        assert!(doc.set_entity_property_on(&[id], "angles", angles));
+        let changed = doc.triangles(&filters);
+        for triangles in [&changed, &doc.render_triangles()] {
+            assert_eq!(triangles.len(), rest.len());
+            for (actual, original) in triangles.iter().zip(&rest) {
+                for (p, source) in actual.positions.iter().zip(original.positions) {
+                    assert!(vec::length(*p - (turn(source - origin) + origin)) < 1e-9);
+                }
+                for (n, source) in actual
+                    .corner_normals
+                    .unwrap()
+                    .iter()
+                    .zip(original.corner_normals.unwrap())
+                {
+                    assert!(vec::length(*n - turn(source)) < 1e-9);
+                }
+                assert!(vec::length(actual.normal - turn(original.normal)) < 1e-9);
+                assert_eq!(actual.uv, original.uv);
+                assert_eq!(actual.material, original.material);
+            }
+        }
+        doc.undo().unwrap();
+        assert_eq!(doc.triangles(&filters)[0].positions, rest[0].positions);
+        doc.redo().unwrap();
+        assert_eq!(doc.triangles(&filters)[0].positions, changed[0].positions);
+        doc.undo().unwrap();
+    }
+    crate::preferences::edit(|p| *p = before);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn entity_model_orientation_handles_legacy_angles_and_imported_models() {
+    let doc = Document::new(WorldBounds::default());
+    let mut entity = EntityNode {
+        properties: vec![("classname".into(), "info_player_start".into())],
+        children: vec![],
+    };
+    let x = Vec3d::new(1., 0., 0.);
+    for (value, expected) in [
+        ("90", Vec3d::new(0., 1., 0.)),
+        ("-90", Vec3d::new(0., -1., 0.)),
+        ("-1", Vec3d::new(0., 0., 1.)),
+        ("-2", Vec3d::new(0., 0., -1.)),
+    ] {
+        entity.set_property("angle", value);
+        assert!(vec::length(doc.entity_placement_of(&entity).1 * x - expected) < 1e-9);
+    }
+    entity.set_property("angles", "0 90 0");
+    assert!(vec::length(doc.entity_placement_of(&entity).1 * x - Vec3d::new(0., 1., 0.)) < 1e-9);
+    for value in ["NaN 0 0", "inf 0 0", "invalid", "90 0"] {
+        entity.set_property("angles", value);
+        assert_eq!(doc.entity_placement_of(&entity).1 * x, x);
+    }
+    entity.set_property("angles", "0 90 0");
+    entity.set_property("_heron_model", "prop.glb");
+    assert_eq!(
+        doc.entity_placement_of(&entity).1 * x,
+        x,
+        "imported rotation is already baked"
+    );
+}

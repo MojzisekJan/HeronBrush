@@ -725,7 +725,7 @@ impl Document {
             Some((model, material, scale)) => model_triangles(
                 &model,
                 material,
-                Self::entity_placement_of(entity),
+                self.entity_placement_of(entity),
                 scale,
                 entity_box.selected,
                 locked,
