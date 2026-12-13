@@ -717,6 +717,10 @@ impl App {
                 self.dialogs.mcp = self.mcp.is_some();
             }
             Action::Save | Action::SaveAs => {
+                if self.editor.document.borrow().gesture_active() {
+                    self.chrome.action = Some(action);
+                    return;
+                }
                 save(
                     &mut self.editor.document.borrow_mut(),
                     matches!(action, Action::SaveAs),
@@ -992,10 +996,10 @@ impl App {
     fn swap_in(&mut self, ctx: &egui::Context, startup: crate::Startup) -> bool {
         self.editor.remember_camera();
         self.editor.document.borrow().save_material_info();
-        // The map going was saved or its changes let go: its recovery copy goes too.
-        self.recovery.discard();
         match Self::build(ctx, self.gpu.clone(), startup) {
             Ok(mut next) => {
+                // A failed open leaves the current document and its backup intact.
+                self.recovery.discard();
                 next.placed = self.placed && !self.startup;
                 next.startup = false;
                 next.mcp = self.mcp.take();

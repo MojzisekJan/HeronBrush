@@ -5990,6 +5990,130 @@ fn animation_of_brush_group_preserves_group_and_moves_every_member() {
     );
 }
 
+#[test]
+fn deferred_recovery_serializes_only_the_captured_revision() {
+    let mut doc = two_boxes();
+    let path = std::env::temp_dir().join("heron-recovery-snapshot.map");
+    let before = doc.recovery_text(&path);
+    let snapshot = doc.recovery_snapshot(&path);
+    assert!(doc.translate_selection(Vec3d::new(8.0, 0.0, 0.0)));
+    assert_ne!(before, doc.recovery_text(&path));
+    drop(doc);
+    assert_eq!(snapshot(), before);
+}
+
+#[test]
+fn edge_runs_match_a_full_walk_after_selection_changes_and_peer_updates() {
+    let mut doc = two_boxes();
+    let ids: Vec<_> = doc.selectable_brushes().iter().map(|(id, _)| *id).collect();
+    let read = |doc: &Document| {
+        (
+            doc.edges().clone(),
+            doc.selected_edges().clone(),
+            doc.locked_edges().clone(),
+            doc.peer_edges().clone(),
+        )
+    };
+    let check = |doc: &mut Document| {
+        let actual = read(doc);
+        let generation = doc.static_edges_generation();
+        doc.mark_changed();
+        assert_eq!(actual, read(doc));
+        assert_eq!(doc.static_edges_generation(), generation);
+    };
+    doc.clear_selection();
+    check(&mut doc);
+    doc.select_only(ids[0]);
+    check(&mut doc);
+    doc.select_only(ids[1]);
+    check(&mut doc);
+    doc.select_all();
+    check(&mut doc);
+    doc.clear_selection();
+    let _ = read(&doc);
+    let generation = doc.static_edges_generation();
+    doc.select_face_only(FaceRef {
+        node: ids[1],
+        face: 0,
+    });
+    assert_eq!(doc.static_edges_generation(), generation);
+    check(&mut doc);
+
+    doc.set_peer_selection(1, HashSet::from([ids[0]]));
+    doc.select_only(ids[0]);
+    check(&mut doc);
+    doc.select_only(ids[1]);
+    assert!(!doc.peer_edges().is_empty());
+    check(&mut doc);
+    doc.remove_peer(1);
+    let layer = doc.add_layer("locked");
+    doc.select_only(ids[1]);
+    doc.move_selection_to_layer(layer);
+    doc.set_layer_locked(layer, true);
+    assert!(!doc.locked_edges().is_empty());
+    doc.select_only(ids[0]);
+    check(&mut doc);
+    doc.hide_selection();
+    check(&mut doc);
+    doc.show_all();
+    check(&mut doc);
+}
+
+#[test]
+fn selection_queries_keep_face_bounds_and_distinct_material_names() {
+    let mut doc = two_boxes();
+    let ids: Vec<_> = doc.selectable_brushes().iter().map(|(id, _)| *id).collect();
+    doc.clear_selection();
+    assert_eq!(doc.paintable_face_count(), 0);
+    assert!(doc.selected_brushes().is_empty());
+    assert_eq!(doc.selection_bounds(), None);
+    doc.select_only(ids[1]);
+    assert_eq!(
+        doc.selection_bounds(),
+        Some(doc.brush(ids[1]).unwrap().bounds())
+    );
+    assert_eq!(doc.selected_brushes().len(), 1);
+    assert_eq!(doc.paintable_face_count(), 6);
+    let face = FaceRef {
+        node: ids[1],
+        face: 0,
+    };
+    doc.select_face_only(face);
+    assert_eq!(doc.paintable_face_count(), 1);
+    assert_ne!(
+        doc.selection_bounds(),
+        Some(doc.brush(ids[1]).unwrap().bounds())
+    );
+    assert!(doc.paint_face(face, "Brick"));
+    assert_eq!(doc.materials_in_use(), ["Brick", "stone"]);
+    doc.select_all();
+    assert_eq!(doc.paintable_face_count(), 12);
+    doc.undo();
+    assert_eq!(doc.materials_in_use(), ["stone"]);
+}
+
+#[test]
+fn drag_refill_preserves_grouped_brush_layers_and_multi_selection_order() {
+    let mut doc = two_boxes();
+    let ids: Vec<_> = doc.selectable_brushes().iter().map(|(id, _)| *id).collect();
+    let layer = doc.add_layer("detail");
+    doc.select_only(ids[0]);
+    assert_eq!(doc.move_selection_to_layer(layer), 1);
+    doc.group_selection("inside").unwrap();
+    let (brush, index) = node::find_node_with_layer(doc.tree_world(), ids[0]).unwrap();
+    assert_eq!(brush.id, ids[0]);
+    assert_eq!(index, layer);
+    for selection in [&ids[..1], &ids[..]] {
+        doc.select_nodes(selection).unwrap();
+        let _ = doc.edges();
+        assert!(doc.rebuild_selected_edges());
+        let refilled = doc.selected_edges().clone();
+        assert_eq!(refilled.len(), 12 * selection.len());
+        doc.mark_changed();
+        assert_eq!(*doc.selected_edges(), refilled);
+    }
+}
+
 /// The edges walked again for the selection alone (a drag) are the ones a full walk
 /// gives, through moves, a rollback, a commit, undo and redo; the unselected edges'
 /// generation stands still through all of that and moves when an unselected brush does.

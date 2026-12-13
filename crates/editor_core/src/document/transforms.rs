@@ -490,6 +490,14 @@ impl Document {
 
     /// Arrays can explicitly request independent copies of linked groups.
     pub(super) fn duplicate_selection_by_mode(&mut self, delta: Vec3d, keep_links: bool) -> usize {
+        self.duplicate_objects(delta, keep_links, false)
+    }
+
+    pub(crate) fn begin_copy_drag(&mut self) -> bool {
+        !self.in_transaction() && self.duplicate_objects(Vec3d::zero(), true, true) > 0
+    }
+
+    fn duplicate_objects(&mut self, delta: Vec3d, keep_links: bool, preview: bool) -> usize {
         if self.selection.is_empty() || !delta.v.iter().all(|v| v.is_finite()) {
             return 0;
         }
@@ -750,15 +758,27 @@ impl Document {
             return 0;
         }
         let count = selected.len();
-        self.selection = selected;
-        self.face_selection.clear();
         let edit = if edits.len() == 1 {
             edits.pop().unwrap()
         } else {
             Edit::Batch(edits)
         };
-        self.apply_and_record(edit);
-        self.remember_repeatable(Repeatable::Duplicate { delta, keep_links });
+        if count == 0 || !self.fits_session(&edit) {
+            return 0;
+        }
+        let original = preview.then(|| self.selection_snapshot());
+        self.selection = selected;
+        self.face_selection.clear();
+        if let Some(original) = original {
+            let modified = self.modified;
+            self.apply(&edit);
+            self.begin_transaction();
+            self.transaction_was_modified = modified;
+            self.pending_duplicate = Some((edit, original));
+        } else {
+            self.apply_and_record(edit);
+            self.remember_repeatable(Repeatable::Duplicate { delta, keep_links });
+        }
         count
     }
 }

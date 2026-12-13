@@ -493,20 +493,31 @@ impl History {
     ///
     /// The caller applies the returned edit; it is already reversed.
     pub fn undo(&mut self) -> Option<Edit> {
+        self.undo_with(Edit::clone)
+    }
+
+    /// Keep ownership in the history while the document applies the edit by reference.
+    pub(crate) fn undo_with<T>(&mut self, apply: impl FnOnce(&Edit) -> T) -> Option<T> {
         let edit = self.undo.pop()?;
         self.weight = self.weight.saturating_sub(edit.weight());
-        self.redo.push(edit.clone());
-        Some(edit.reversed())
+        let inverse = edit.reversed();
+        let result = apply(&inverse);
+        self.redo.push(inverse.reversed());
+        Some(result)
     }
 
     /// Takes the next edit to redo, and remembers it for undo.
     pub fn redo(&mut self) -> Option<Edit> {
+        self.redo_with(Edit::clone)
+    }
+
+    pub(crate) fn redo_with<T>(&mut self, apply: impl FnOnce(&Edit) -> T) -> Option<T> {
         let edit = self.redo.pop()?;
+        let result = apply(&edit);
         self.weight += edit.weight();
-        self.undo.push(edit.clone());
-        // A redone step can be the one that puts the stack over, the same as a new one.
+        self.undo.push(edit);
         self.forget_the_oldest();
-        Some(edit)
+        Some(result)
     }
 
     /// Returns what undoing would do, or `None` if there is nothing to undo. Kept for the
@@ -634,6 +645,35 @@ mod tests {
         assert_eq!(history.next_redo(), None);
         assert!(history.undo().is_none());
         assert!(history.redo().is_none());
+    }
+
+    #[test]
+    fn moving_history_between_stacks_keeps_owned_payloads() {
+        let mut history = History::new();
+        let before = vec![("key".to_owned(), "x".repeat(4096))];
+        let pointer = before[0].1.as_ptr();
+        history.record(Edit::WorldChanged {
+            before,
+            after: vec![],
+        });
+        for _ in 0..4 {
+            history
+                .undo_with(|edit| {
+                    let Edit::WorldChanged { after, .. } = edit else {
+                        panic!()
+                    };
+                    assert_eq!(after[0].1.as_ptr(), pointer);
+                })
+                .unwrap();
+            history
+                .redo_with(|edit| {
+                    let Edit::WorldChanged { before, .. } = edit else {
+                        panic!()
+                    };
+                    assert_eq!(before[0].1.as_ptr(), pointer);
+                })
+                .unwrap();
+        }
     }
 
     #[test]

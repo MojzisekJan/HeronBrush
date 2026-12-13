@@ -223,11 +223,11 @@ impl SceneTracker {
         let generation = document.generation();
         let materials = document.materials_revision();
         let mut full = false;
-        if self.materials != Some(materials) {
+        if self.generation != Some(generation) || self.materials != Some(materials) {
             sink.set_materials(document.materials().materials());
             full = true;
         }
-        if full || self.generation != Some(generation) || self.filters != Some(filters) {
+        if self.filters != Some(filters) {
             full = true;
         }
         let revision = document.revision();
@@ -255,13 +255,18 @@ impl SceneTracker {
         }
         let selection = document.selection_ids();
         let pose_moved = self.pose != Some(pose) || matches!(pose, Pose::Playing(_));
+        let animate = !matches!(pose, Pose::Rest);
         document.with_tool_preview_surfaces(&filters, clip, fillet, |surfaces| {
-            match self.epoch.and_then(|epoch| surfaces.changes_since(epoch)) {
+            let changes = self.epoch.and_then(|epoch| surfaces.changes_since(epoch));
+            // An unchanged timeline and document content leave other motions
+            // untouched. The log still covers selection and tool previews.
+            let pose_all = pose_moved || self.content != Some(content) || changes.is_none();
+            let mut seen = HashSet::new();
+            match changes {
                 Some(changes) => {
-                    let mut seen = HashSet::new();
                     for id in changes {
                         if seen.insert(id) {
-                            self.visit(surfaces, id, selection, sink);
+                            self.visit(surfaces, id, selection, animate, sink);
                         }
                     }
                 }
@@ -269,7 +274,7 @@ impl SceneTracker {
                     // Too far behind the log (or never synced): compare every drawn
                     // node's stamp, and drop what is no longer drawn.
                     for &id in surfaces.order() {
-                        self.visit(surfaces, id, selection, sink);
+                        self.visit(surfaces, id, selection, animate, sink);
                     }
                     let drawn: HashSet<ObjectKey> =
                         surfaces.order().iter().map(|id| key_of(*id)).collect();
@@ -287,19 +292,46 @@ impl SceneTracker {
                     }
                 }
             }
+            // An entity property can stop its children's motion without
+            // changing any brush triangles or adding the children to the log.
+            if animate && self.content != Some(content) && !self.posed.is_empty() {
+                let stopped: Vec<_> = self
+                    .posed
+                    .iter()
+                    .copied()
+                    .map(map_model::node::NodeId)
+                    .filter(|id| !surfaces.motions().contains_key(id))
+                    .collect();
+                for id in stopped {
+                    self.visit(surfaces, id, selection, false, sink);
+                }
+            }
             // The animation preview moves only the nodes that have a motion.
             match pose {
                 Pose::Rest => {
                     for key in std::mem::take(&mut self.posed) {
                         if let Some(sent) = self.objects.get_mut(&key) {
                             sent.stamp = 0;
-                            self.visit(surfaces, map_model::node::NodeId(key), selection, sink);
+                            self.visit(
+                                surfaces,
+                                map_model::node::NodeId(key),
+                                selection,
+                                false,
+                                sink,
+                            );
                         }
                     }
                 }
-                Pose::Frame(time) | Pose::Playing(time) if pose_moved => {
+                // A fixed timeline frame can still gain a different selection,
+                // geometry or animation, or be sent to a newly cleared sink.
+                Pose::Frame(time) | Pose::Playing(time)
+                    if pose_moved || self.epoch != Some(surfaces.epoch()) =>
+                {
                     let scrubbed = matches!(pose, Pose::Frame(_));
                     for (id, motion) in surfaces.motions() {
+                        if !pose_all && !seen.contains(id) {
+                            continue;
+                        }
                         let Some(surface) = surfaces.get(*id) else {
                             continue;
                         };
@@ -356,6 +388,7 @@ impl SceneTracker {
         surfaces: &SurfaceCache,
         id: map_model::node::NodeId,
         selection: &HashSet<map_model::node::NodeId>,
+        animate: bool,
         sink: &mut dyn SceneSink,
     ) {
         let key = key_of(id);
@@ -367,10 +400,12 @@ impl SceneTracker {
             }
             return;
         };
-        if self.posed.contains(&key) {
-            // The animation preview sends this one; the rest pose puts it back.
+        if animate && surfaces.motions().contains_key(&id) {
+            // Upload the posed mesh directly, without first sending the rest pose.
             return;
         }
+        // The object may have lost its animation while the timeline was paused.
+        self.posed.remove(&key);
         let state = ObjectState {
             selected: selection.contains(&id),
             locked: surface.locked,
@@ -459,19 +494,26 @@ impl Scene3d {
             (*self.tool.borrow() == crate::tool::Tool::Clip).then(|| self.clip.borrow().clone());
 
         let key = (document.generation(), document.revision());
-        if tracker.revision != Some(key.1) || tracker.generation != Some(key.0) {
-            *self.preview_motions.borrow_mut() = document.preview_motions();
-            // Only whether there are any is read on this path ([`Scene3d::playing`]); the
-            // GL path's triangle ranges do not exist here.
-            let motions =
-                document.with_preview_surfaces(&filters, clip_state.as_ref(), |surfaces| {
-                    surfaces
-                        .motions()
-                        .values()
-                        .map(|motion| (0..0, motion.clone()))
-                        .collect()
-                });
-            self.preview_mesh.borrow_mut().motions = motions;
+        let fillet_preview = self.fillet_surface_preview(&document, width, height);
+        if tracker.content != Some(document.content_revision())
+            || tracker.generation != Some(key.0)
+            || tracker.filters != Some(filters.geometry_only())
+        {
+            document.with_tool_preview_surfaces(
+                &filters,
+                clip_state.as_ref(),
+                fillet_preview.as_ref(),
+                |surfaces| {
+                    let motions = surfaces.motions();
+                    self.preview_motions.borrow_mut().clone_from(motions);
+                    // The retained backend only needs to know whether a motion exists.
+                    let mut mesh = self.preview_mesh.borrow_mut();
+                    mesh.motions.clear();
+                    if let Some(motion) = motions.values().next() {
+                        mesh.motions.push((0..0, motion.clone()));
+                    }
+                },
+            );
         }
         let playing = filters.animation_frame.is_none()
             && filters.preview_motion
@@ -484,7 +526,6 @@ impl Scene3d {
         } else {
             Pose::Rest
         };
-        let fillet_preview = self.fillet_surface_preview(&document, width, height);
         tracker.sync_tool_preview(
             &document,
             &filters,
@@ -536,6 +577,8 @@ mod tests {
 
     #[derive(Default)]
     struct Log {
+        material_uploads: usize,
+        first_x: HashMap<ObjectKey, f64>,
         cleared: usize,
         upserts: Vec<ObjectKey>,
         upserted_states: Vec<ObjectState>,
@@ -544,14 +587,19 @@ mod tests {
     }
 
     impl SceneSink for Log {
-        fn set_materials(&mut self, _: &[map_model::material::Material]) {}
+        fn set_materials(&mut self, _: &[map_model::material::Material]) {
+            self.material_uploads += 1;
+        }
         fn clear(&mut self) {
             self.cleared += 1;
         }
         fn remove(&mut self, key: ObjectKey) {
             self.removes.push(key);
         }
-        fn upsert(&mut self, key: ObjectKey, _: &[Triangle], state: ObjectState) {
+        fn upsert(&mut self, key: ObjectKey, triangles: &[Triangle], state: ObjectState) {
+            if let Some(triangle) = triangles.first() {
+                self.first_x.insert(key, triangle.positions[0].x());
+            }
             self.upserts.push(key);
             self.upserted_states.push(state);
         }
@@ -573,6 +621,176 @@ mod tests {
         }
         document.clear_selection();
         document
+    }
+
+    /// A CPU-only profile of the same retained update path used by the viewport.
+    /// The sink records uploads without measuring GPU or window-system time.
+    #[test]
+    #[ignore = "set HERON_PROFILE_MAP to the map to measure"]
+    fn profile_selection_pipeline() {
+        use std::{hint::black_box, time::Instant};
+        let path = std::env::var("HERON_PROFILE_MAP").expect("HERON_PROFILE_MAP");
+        let mut document = Document::open(path, Default::default()).unwrap();
+        let filters = ViewFilters::default();
+        let ids = document
+            .selectable_brushes()
+            .into_iter()
+            .map(|(id, _)| id)
+            .take(32)
+            .collect::<Vec<_>>();
+        assert!(ids.len() > 1, "need two selectable brushes");
+        let mut tracker = SceneTracker::new();
+        tracker.sync(&document, &filters, None, Pose::Rest, &mut Log::default());
+        black_box(document.edges());
+        eprintln!(
+            "brushes {} triangles {} debug_assertions {}",
+            document.brush_count(),
+            tracker.stats.triangles,
+            cfg!(debug_assertions)
+        );
+        let mut times = Vec::new();
+        let mut uploads = 0;
+        for &id in &ids {
+            let start = Instant::now();
+            document.select_only(id);
+            let selected = start.elapsed();
+            let start = Instant::now();
+            tracker.sync(&document, &filters, None, Pose::Rest, &mut Log::default());
+            let retained = start.elapsed();
+            uploads += tracker.stats.triangles;
+            let start = Instant::now();
+            black_box(document.preview_mesh(&filters));
+            let copied = start.elapsed();
+            let start = Instant::now();
+            black_box(document.edges());
+            let edges = start.elapsed();
+            let start = Instant::now();
+            black_box(document.materials_in_use());
+            times.push([selected, retained, copied, edges, start.elapsed()]);
+        }
+        for (i, label) in ["select", "retained", "copy", "edges", "used"]
+            .iter()
+            .enumerate()
+        {
+            times.sort_unstable_by_key(|row| row[i]);
+            eprintln!(
+                "{label} median {:?} p95 {:?}",
+                times[times.len() / 2][i],
+                times[(times.len() * 95).div_ceil(100) - 1][i]
+            );
+        }
+        eprintln!("selection uploaded {uploads} triangles");
+
+        // Compare the two staging paths on the same warm cache, alternating order.
+        document.with_preview_surfaces(&filters, None, |surfaces| {
+            let mut staging = surfaces.triangles();
+            let mut samples = [Vec::new(), Vec::new()];
+            for i in 0..32 {
+                for path in [i % 2, 1 - i % 2] {
+                    let start = Instant::now();
+                    if path == 0 {
+                        black_box(surfaces.mesh().0);
+                    } else {
+                        surfaces.copy_into(&mut staging, None);
+                        black_box(&staging);
+                    }
+                    samples[path].push(start.elapsed());
+                }
+            }
+            for (label, mut times) in ["with_owners", "reuse"].into_iter().zip(samples) {
+                times.sort_unstable();
+                eprintln!("{label} median {:?}", times[times.len() / 2]);
+            }
+        });
+    }
+
+    #[test]
+    fn switching_maps_with_equal_material_revisions_uploads_the_new_collection() {
+        let first = two_brushes();
+        let second = two_brushes();
+        assert_eq!(first.materials_revision(), second.materials_revision());
+        let mut tracker = SceneTracker::new();
+        let mut log = Log::default();
+        for document in [&first, &second, &second] {
+            tracker.sync(
+                document,
+                &ViewFilters::default(),
+                None,
+                Pose::Rest,
+                &mut log,
+            );
+        }
+        assert_eq!(log.material_uploads, 2);
+    }
+
+    #[test]
+    fn selecting_a_static_brush_does_not_resend_paused_motion() {
+        let mut doc = two_brushes();
+        let static_id = doc.selectable_brushes()[1].0;
+        doc.select_only(doc.selectable_brushes()[0].0);
+        doc.create_brush_entity("func_shuttle").unwrap();
+        doc.clear_selection();
+        let mut tracker = SceneTracker::new();
+        let filters = ViewFilters::default();
+        let frame = Pose::Frame(0.5);
+        let mut initial = Log::default();
+        tracker.sync(&doc, &filters, None, frame, &mut initial);
+        assert_eq!(initial.upserts.len(), 2);
+        assert_eq!(tracker.posed.len(), 1);
+        doc.select_only(static_id);
+        let mut log = Log::default();
+        tracker.sync(&doc, &filters, None, frame, &mut log);
+        assert_eq!(tracker.stats.triangles, 0);
+        assert_eq!(log.states.len(), 1);
+        assert_eq!(log.states[0].0, static_id.0);
+        assert!(log.states[0].1.selected);
+    }
+
+    #[test]
+    fn paused_frame_follows_selection_filter_changes_and_removed_animation() {
+        let mut doc = two_brushes();
+        let id = doc.selectable_brushes()[0].0;
+        doc.select_only(id);
+        let entity = doc.create_brush_entity("func_shuttle").unwrap();
+        doc.clear_selection();
+        let id = *doc.preview_motions().keys().next().unwrap();
+        let key = id.0;
+        let mut tracker = SceneTracker::new();
+        let mut filters = ViewFilters::default();
+        let frame = Pose::Frame(0.5);
+        let mut log = Log::default();
+        tracker.sync(&doc, &filters, None, Pose::Rest, &mut log);
+        let rest = log.first_x[&key];
+        tracker.sync(&doc, &filters, None, frame, &mut log);
+        let posed = log.first_x[&key];
+        assert_ne!(posed, rest);
+
+        doc.select_only(id);
+        let mut log = Log::default();
+        tracker.sync(&doc, &filters, None, frame, &mut log);
+        assert!(
+            log.states
+                .iter()
+                .any(|(k, state)| *k == key && state.selected)
+                || log
+                    .upserts
+                    .iter()
+                    .zip(&log.upserted_states)
+                    .any(|(k, state)| *k == key && state.selected)
+        );
+
+        filters.textured_faces = !filters.textured_faces;
+        tracker.sync(&doc, &filters, None, frame, &mut log);
+        assert_eq!(log.first_x[&key], posed);
+        doc.set_entity_property_on(&[entity], "start_on", "0");
+        assert!(doc.preview_motions().is_empty());
+        tracker.sync(&doc, &filters, None, frame, &mut log);
+        assert_eq!(log.first_x[&key], rest);
+        doc.undo();
+        tracker.sync(&doc, &filters, None, frame, &mut log);
+        assert_eq!(log.first_x[&key], posed);
+        tracker.sync(&doc, &filters, None, Pose::Rest, &mut log);
+        assert_eq!(log.first_x[&key], rest);
     }
 
     #[test]

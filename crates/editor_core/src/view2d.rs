@@ -1595,8 +1595,8 @@ pub enum Duplicate {
     No,
     /// The copy is made on the first step that moves.
     Pending,
-    /// The copy is made; the history stood at this mark before it.
-    Made(usize),
+    /// The provisional copy moves with the pointer.
+    Made,
 }
 
 /// What a press that never became a drag selects.
@@ -2085,7 +2085,39 @@ pub fn draw_entity_links(
     }
 }
 
-/// Strokes a set of world-space edges in the given colour.
+pub(crate) fn projected_segments(
+    camera: Camera2d,
+    edges: &[(Vec3d, Vec3d)],
+    viewport: (f64, f64),
+    width: f64,
+) -> impl Iterator<Item = (Vec2d, Vec2d)> + '_ {
+    let [u, v] = camera.plane.shown_axes();
+    let (cx, cy) = (camera.position[u], camera.position[v]);
+    let (w, h) = (viewport.0 * 0.5, viewport.1 * 0.5);
+    let margin = width + 2.0;
+    edges.iter().filter_map(move |(start, end)| {
+        if start[u] == end[u] && start[v] == end[v] {
+            return None;
+        }
+        let x0 = w + (start[u] - cx) * camera.zoom;
+        let x1 = w + (end[u] - cx) * camera.zoom;
+        if (x0 < -margin && x1 < -margin) || (x0 > viewport.0 + margin && x1 > viewport.0 + margin)
+        {
+            return None;
+        }
+        let y0 = h - (start[v] - cy) * camera.zoom;
+        let y1 = h - (end[v] - cy) * camera.zoom;
+        if (y0 < -margin && y1 < -margin)
+            || (y0 > viewport.1 + margin && y1 > viewport.1 + margin)
+            || (x0 == x1 && y0 == y1)
+        {
+            return None;
+        }
+        Some((Vec2d::new(x0, y0), Vec2d::new(x1, y1)))
+    })
+}
+
+/// Draw the projected edges that reach the viewport.
 pub fn stroke_edges(
     state: &ViewportState,
     edges: &[(Vec3d, Vec3d)],
@@ -2101,26 +2133,7 @@ pub fn stroke_edges(
     set_colour(cr, colour);
     cr.set_line_width(width);
 
-    let mut segments = edges.iter().filter_map(|(start, end)| {
-        let from = state.camera.world_to_screen(*start, viewport);
-        let to = state.camera.world_to_screen(*end, viewport);
-        // An edge running along the view axis projects to a point; skip it rather than
-        // asking cairo to stroke a zero-length line.
-        if (from - to) == Vec2d::zero() {
-            return None;
-        }
-        // Nor one wholly off one side of the view: zoomed in on a big map, almost every
-        // edge is, and each still cost the backend a path and a stroke.
-        let margin = width + 2.0;
-        if (from.x() < -margin && to.x() < -margin)
-            || (from.y() < -margin && to.y() < -margin)
-            || (from.x() > viewport.0 + margin && to.x() > viewport.0 + margin)
-            || (from.y() > viewport.1 + margin && to.y() > viewport.1 + margin)
-        {
-            return None;
-        }
-        Some((from, to))
-    });
+    let mut segments = projected_segments(state.camera, edges, viewport, width);
     #[cfg(feature = "test-support")]
     let legacy = crate::bench_support::legacy_line_paths();
     #[cfg(not(feature = "test-support"))]
@@ -3268,10 +3281,10 @@ impl SelectAndMove {
             if vec::length(Vec2d::new(dx, dy)) < DRAG_THRESHOLD {
                 return;
             }
-            let mark = document.edit_mark();
-            document.duplicate_selection_by(Vec3d::zero());
-            document.begin_transaction();
-            drag.duplicate = Duplicate::Made(mark);
+            if !document.begin_copy_drag() {
+                return;
+            }
+            drag.duplicate = Duplicate::Made;
         }
         let Some(bounds) = document.selection_bounds() else {
             return;
@@ -3390,9 +3403,6 @@ impl SelectAndMove {
             }
             // The whole drag becomes one step in the history, a Ctrl-drag's copy with it.
             let committed = document.borrow_mut().commit_transaction();
-            if let Duplicate::Made(mark) = drag.duplicate {
-                document.borrow_mut().fold_edits_since(mark);
-            }
             if committed && drag.mode == DragMode::Rotating {
                 crate::say!(
                     "{}",
@@ -4278,6 +4288,35 @@ mod tests {
     use crate::camera2d::ViewPlane;
     use crate::world::WorldBounds;
 
+    #[test]
+    fn fast_projection_preserves_crossings_margins_and_all_planes() {
+        let viewport = (640.0, 480.0);
+        for plane in [ViewPlane::Top, ViewPlane::Front, ViewPlane::Side] {
+            let mut camera = Camera2d::new(plane, 8192.);
+            camera.position = Vec3d::new(8., 12., 16.);
+            camera.zoom = 2.;
+            let point = |x, y| plane.unproject(camera.center() + Vec2d::new(x, y), 0.);
+            let edges = [
+                (point(-400., 0.), point(400., 0.)),
+                (point(161., -4.), point(161., 6.)),
+                (point(162., 0.), point(170., 0.)),
+                (point(0., -140.), point(0., -150.)),
+                (point(0., 0.), point(0., 0.) + camera.direction()),
+            ];
+            let result: Vec<_> = projected_segments(camera, &edges, viewport, 1.).collect();
+            let expected: Vec<_> = edges[..2]
+                .iter()
+                .map(|(a, b)| {
+                    (
+                        camera.world_to_screen(*a, viewport),
+                        camera.world_to_screen(*b, viewport),
+                    )
+                })
+                .collect();
+            assert_eq!(result, expected);
+        }
+    }
+
     /// Zooming one flat view zooms the others while "Link 2D views" is on, and leaves
     /// them alone while it is off.
     #[test]
@@ -4634,6 +4673,29 @@ mod tests {
             vec![floor]
         );
         assert!(!document.has_shape_preview());
+    }
+
+    #[test]
+    fn losing_focus_commits_one_copy_drag() {
+        let (mut doc, _, cube) = floor_and_cube();
+        doc.select_only(cube);
+        let before = doc.to_map_text();
+        let mark = doc.edit_mark();
+        let (drag, camera) = top_view(doc);
+        let size = (800., 600.);
+        let p = camera.world_to_screen(Vec3d::new(32., 32., 0.), size);
+        let ctrl = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        drag.begin(p.x(), p.y(), ctrl, size);
+        drag.update(64., 0., ctrl, size);
+        drag.lose();
+        let mut d = drag.document.borrow_mut();
+        assert_eq!(d.edit_mark(), mark + 1);
+        assert_eq!(d.brush_count(), 3);
+        d.undo().unwrap();
+        assert_eq!(d.to_map_text(), before);
     }
 
     /// A drag on a selected brush moves it, even with the floor in front of it.

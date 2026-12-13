@@ -1295,7 +1295,7 @@ impl App {
         self.live.tick();
         self.render_page.tick(ui.ctx(), &self.editor, &self.gpu);
         self.session.poll(&self.editor, &mut self.mcp_state);
-        if let Some(path) = self.autosaver.trigger(&self.editor.document.borrow()) {
+        if let Some(path) = self.autosaver.poll(&self.editor.document.borrow()) {
             editor_core::say!(
                 "{}",
                 editor_core::i18n::fill("Autosaved to {}", &[&path.display().to_string()])

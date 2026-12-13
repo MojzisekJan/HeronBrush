@@ -505,6 +505,27 @@ fn frustum_planes(m: &[[f32; 4]; 4]) -> [[f32; 4]; 6] {
     ]
 }
 
+fn hash_visible_generations<H: std::hash::Hasher>(
+    hasher: &mut H,
+    generations: impl ExactSizeIterator<Item = u64>,
+) {
+    hasher.write_usize(generations.len());
+    for generation in generations {
+        hasher.write_u64(generation);
+    }
+}
+
+#[test]
+fn different_visible_chunks_with_equal_sums_invalidate_the_prepass() {
+    use std::hash::{DefaultHasher, Hasher};
+    let key = |ids: [u64; 2]| {
+        let mut hasher = DefaultHasher::new();
+        hash_visible_generations(&mut hasher, ids.into_iter());
+        hasher.finish()
+    };
+    assert_ne!(key([1, 4]), key([2, 3]));
+}
+
 fn outside(planes: &[[f32; 4]; 6], (lo, hi): ([f32; 3], [f32; 3])) -> bool {
     planes.iter().any(|p| {
         // The box corner furthest along the plane's normal.
@@ -2657,13 +2678,9 @@ impl Renderer {
                 ao_on,
             )
                 .hash(&mut hasher);
-            // Chunk generations are unique, so their sum names the set drawn.
-            visible
-                .iter()
-                .fold(0u64, |sum, c| {
-                    sum.wrapping_add(c.generation.wrapping_mul(0x9e37_79b9_7f4a_7c15))
-                })
-                .hash(&mut hasher);
+            // Distinct generation sets can have the same sum (1+4 and 2+3).
+            // Hash the sequence, including its length, to avoid stale depth and IDs.
+            hash_visible_generations(&mut hasher, visible.iter().map(|c| c.generation));
             hasher.finish()
         });
         let reuse_prepass = prepass_key.is_some() && prepass_key == self.prepass_key;

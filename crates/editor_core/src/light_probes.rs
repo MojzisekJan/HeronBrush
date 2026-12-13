@@ -185,6 +185,13 @@ pub enum Status {
     Ready,
     Failed(String),
 }
+impl Status {
+    /// Pending debounce and worker completion need polling. A finished bake
+    /// stays idle until an edit or an explicit retry requests a new one.
+    pub fn needs_poll(&self) -> bool {
+        matches!(self, Self::Waiting | Self::Baking(..))
+    }
+}
 pub fn status(document: &Document) -> Status {
     let config = settings(document);
     if config.probes.is_empty() {
@@ -338,6 +345,15 @@ pub fn bake_blocking(
 mod tests {
     use super::*;
     use geometry_math::{bbox::Bbox3d, vec::Vec3d};
+    #[test]
+    fn only_pending_probe_work_wakes_the_view() {
+        assert!(Status::Waiting.needs_poll());
+        assert!(Status::Baking(0, 1).needs_poll());
+        assert!(!Status::Ready.needs_poll());
+        assert!(!Status::Disabled.needs_poll());
+        assert!(!Status::Failed("worker stopped".into()).needs_poll());
+    }
+
     fn room(emission: bool) -> Document {
         let mut document = Document::new(Default::default());
         let world = document.world_bounds();

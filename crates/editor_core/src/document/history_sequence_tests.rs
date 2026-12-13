@@ -16,6 +16,120 @@ fn scene() -> Document {
     doc
 }
 
+#[test]
+fn cancelling_a_gesture_preserves_the_savepoint_and_redo() {
+    let dir = std::env::temp_dir().join(format!("heron-save-drag-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut d = scene();
+    let path = dir.join("scene.map");
+    d.save_as(&path).unwrap();
+    let original = d.to_map_text();
+    let delta = Vec3d::new(16., 0., 0.);
+    d.translate_selection(delta);
+    d.undo().unwrap();
+    d.select_all();
+    for copy in [false, true] {
+        let selected = d.selection_snapshot();
+        if copy {
+            assert!(d.begin_copy_drag());
+        } else {
+            d.begin_transaction();
+        }
+        d.translate_selection(delta);
+        assert!(d.save().is_err());
+        assert!(d.save_as(dir.join("other.map")).is_err());
+        assert!(d.redo().is_none());
+        d.cancel_transaction();
+        assert!(!d.is_modified());
+        assert!(d.selection_snapshot() == selected);
+        assert_eq!(d.to_map_text(), original);
+    }
+    assert_eq!(
+        Document::open(&path, Default::default())
+            .unwrap()
+            .to_map_text(),
+        original
+    );
+    d.redo().unwrap();
+    d.begin_transaction();
+    d.translate_selection(delta);
+    d.cancel_transaction();
+    assert!(d.is_modified());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn snapshot_includes_each_owner_once_for_faces_and_entities() {
+    let mut d = scene();
+    let original = d.to_map_text();
+    let bounds = d.selection_bounds();
+    d.convert_selection_to_faces();
+    assert_eq!(d.selection_bounds(), bounds);
+    let mut stale = d.selected_faces()[0];
+    stale.face = usize::MAX;
+    d.face_selection.insert(stale);
+    assert_eq!(d.selection_bounds(), bounds);
+    d.face_selection.remove(&stale);
+    d.begin_transaction();
+    assert_eq!(d.transaction.as_ref().unwrap().len(), 3);
+    d.cancel_transaction();
+    d.select_all();
+    d.create_brush_entity("func_animate").unwrap();
+    let before = d.to_map_text();
+    d.begin_transaction();
+    assert_eq!(d.transaction.as_ref().unwrap().len(), 1);
+    d.translate_selection(Vec3d::new(16., 0., 0.));
+    assert!(d.commit_transaction());
+    let after = d.to_map_text();
+    d.undo().unwrap();
+    assert_eq!(d.to_map_text(), before);
+    d.redo().unwrap();
+    assert_eq!(d.to_map_text(), after);
+    assert_ne!(after, original);
+}
+
+#[test]
+fn remote_changes_survive_cancel_and_clear_invalid_face_handles() {
+    let mut d = scene();
+    d.modified = false;
+    d.begin_transaction();
+    let mut after = d.tree_world().properties.clone();
+    after.push(("remote-note".into(), "still here".into()));
+    d.apply_remote(&Edit::WorldChanged {
+        before: d.tree_world().properties.clone(),
+        after,
+    });
+    d.cancel_transaction();
+    assert!(d.is_modified());
+    assert!(d.to_map_text().contains("still here"));
+    d.convert_selection_to_faces();
+    let mut invalid = d.selected_faces()[0];
+    invalid.face = usize::MAX;
+    d.face_selection.insert(invalid);
+    d.apply_remote(&Edit::Batch(Vec::new()));
+    assert_eq!(d.face_selection_count(), 18);
+}
+
+#[test]
+fn repeat_ignores_cancelled_previews_and_duplicates_once_after_commit() {
+    let mut d = scene();
+    d.clear_repeatable();
+    let delta = Vec3d::new(0., 128., 0.);
+    assert!(d.begin_copy_drag());
+    d.translate_selection(delta);
+    d.cancel_transaction();
+    assert!(!d.can_repeat());
+    assert!(d.begin_copy_drag());
+    d.translate_selection(delta);
+    d.rollback_transaction();
+    d.translate_selection(delta);
+    assert!(d.commit_transaction());
+    let bounds = d.selection_bounds().unwrap();
+    assert!(d.repeat());
+    assert_eq!(d.brush_count(), 9);
+    assert_eq!(d.selection_bounds().unwrap().min, bounds.min + delta);
+}
+
 fn assert_selection_exists(doc: &Document) {
     let filters = crate::view_filters::ViewFilters::default();
     let cached = doc.preview_mesh(&filters);

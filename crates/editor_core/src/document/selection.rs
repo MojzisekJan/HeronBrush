@@ -91,7 +91,7 @@ impl Document {
     /// Converts selected brushes to their faces before extending a face selection, preserving
     /// everything already selected.
     pub fn toggle_face_selected(&mut self, face: FaceRef) {
-        self.convert_selection_to_faces();
+        self.expand_selection_to_faces();
         if !self.face_selection.remove(&face) {
             self.face_selection.insert(face);
         }
@@ -102,16 +102,26 @@ impl Document {
     /// `convertToFaceSelection`. A selection that holds no brushes is simply dropped, as
     /// a patch or a point entity has no faces to convert to.
     pub fn convert_selection_to_faces(&mut self) -> usize {
-        let mut faces = Vec::new();
-        for (id, brush) in node::brushes_with_ids(&self.tree.world) {
-            if !self.selection.contains(&id) {
-                continue;
-            }
-            faces.extend((0..brush.geometry().face_count()).map(|face| FaceRef { node: id, face }));
+        if !self.selection.is_empty() {
+            self.expand_selection_to_faces();
+            self.mark_selection_changed();
         }
-        self.selection.clear();
-        self.face_selection.extend(faces);
         self.face_selection.len()
+    }
+
+    /// Compound selection commands notify the views after adding the final faces.
+    fn expand_selection_to_faces(&mut self) {
+        if self.selection.is_empty() {
+            return;
+        }
+        node::visit_brushes(&self.tree.world, |id, brush, _| {
+            if self.selection.contains(&id) {
+                self.face_selection.extend(
+                    (0..brush.geometry().face_count()).map(|face| FaceRef { node: id, face }),
+                );
+            }
+        });
+        self.selection.clear();
     }
 
     /// Returns whether the given face is selected.
@@ -403,19 +413,39 @@ impl Document {
     /// Several faces can be selected wearing different colours; the first one stands in,
     /// the way the UV editor shows the first selected face's mapping.
     pub fn first_selected_face_color(&self) -> Option<map_model::brush_face::FaceColor> {
+        self.first_selected_brush_face()?.paint()
+    }
+
+    /// The inspector uses tree and geometry order, independent of hash-set iteration.
+    pub fn first_selected_brush_face(&self) -> Option<&map_model::brush_face::BrushFace> {
+        if self.selection.is_empty() {
+            if self.face_selection.len() <= 1 {
+                return self
+                    .face_selection
+                    .iter()
+                    .next()
+                    .and_then(|face| self.face_at(*face));
+            }
+        } else if self.selection.len() == 1 && self.face_selection.is_empty() {
+            let brush = self.brush(*self.selection.iter().next()?)?;
+            let source = brush.source_face_index(0)?;
+            return brush.faces().get(source);
+        }
         for (id, brush) in node::brushes_with_ids(&self.tree.world) {
-            let whole_brush = self.selection.contains(&id);
+            let whole = self.selection.contains(&id);
+            if !whole && self.face_selection.is_empty() {
+                continue;
+            }
             for index in 0..brush.geometry().face_count() {
-                let selected = whole_brush
+                if whole
                     || self.is_face_selected(FaceRef {
                         node: id,
                         face: index,
-                    });
-                if !selected {
-                    continue;
-                }
-                if let Some(source) = brush.source_face_index(index) {
-                    return brush.faces()[source].paint();
+                    })
+                {
+                    if let Some(source) = brush.source_face_index(index) {
+                        return brush.faces().get(source);
+                    }
                 }
             }
         }
@@ -462,42 +492,33 @@ impl Document {
     pub fn first_selected_surface_material(
         &self,
     ) -> Option<map_model::brush_face::SurfaceMaterial> {
-        for (id, brush) in node::brushes_with_ids(&self.tree.world) {
-            let whole_brush = self.selection.contains(&id);
-            for index in 0..brush.geometry().face_count() {
-                let selected = whole_brush
-                    || self.is_face_selected(FaceRef {
-                        node: id,
-                        face: index,
-                    });
-                if !selected {
-                    continue;
-                }
-                if let Some(source) = brush.source_face_index(index) {
-                    return brush.faces()[source].surface_material;
-                }
-            }
-        }
-        None
+        self.first_selected_brush_face()?.surface_material
     }
 
     /// How many faces a paint would reach: the selected ones, and every face of a brush
     /// selected whole.
     pub fn paintable_face_count(&self) -> usize {
-        let mut count = 0;
-        for (id, brush) in node::brushes_with_ids(&self.tree.world) {
-            let whole_brush = self.selection.contains(&id);
-            for index in 0..brush.geometry().face_count() {
-                if whole_brush
-                    || self.is_face_selected(FaceRef {
-                        node: id,
-                        face: index,
-                    })
-                {
-                    count += 1;
-                }
-            }
+        if self.selection.is_empty() && self.face_selection.len() <= 1 {
+            return usize::from(self.first_selected_brush_face().is_some());
         }
+        if self.face_selection.is_empty() && self.selection.len() == 1 {
+            return self
+                .selection
+                .iter()
+                .next()
+                .and_then(|id| self.brush(*id))
+                .map_or(0, |brush| brush.geometry().face_count());
+        }
+        let mut count = 0;
+        node::visit_brushes(&self.tree.world, |id, brush, _| {
+            if self.selection.contains(&id) {
+                count += brush.geometry().face_count();
+            } else if !self.face_selection.is_empty() {
+                count += (0..brush.geometry().face_count())
+                    .filter(|&face| self.is_face_selected(FaceRef { node: id, face }))
+                    .count();
+            }
+        });
         count
     }
 
@@ -934,7 +955,7 @@ impl Document {
                 self.selection.clear();
                 self.face_selection.clear();
             } else {
-                self.convert_selection_to_faces();
+                self.expand_selection_to_faces();
             }
             self.face_selection.extend(faces);
             self.mark_selection_changed();
@@ -1110,10 +1131,43 @@ impl Document {
     /// Returns the smallest box containing the selection, or `None` if nothing is
     /// selected.
     pub fn selection_bounds(&self) -> Option<Bbox3d> {
+        if self.selection.is_empty() && self.face_selection.is_empty() {
+            return None;
+        }
+        // For a single brush there is no need to collect patches, entity boxes
+        // or a list of every other brush in the map.
+        if self.selection.len() == 1 && self.face_selection.is_empty() {
+            if let Some(brush) = self.selection.iter().next().and_then(|id| self.brush(*id)) {
+                return Some(brush.bounds());
+            }
+        }
+        // Face tool handles always belong to an already selected brush. Only
+        // explicitly selected faces can extend these bounds independently.
+        let mut faces_by_node: HashMap<NodeId, Vec<usize>> = HashMap::new();
+        for face in &self.face_selection {
+            faces_by_node.entry(face.node).or_default().push(face.face);
+        }
+        let mut polygon = Vec::new();
         let brushes = node::brushes_with_ids(&self.tree.world)
             .into_iter()
-            .filter(|(id, _)| self.selection.contains(id))
-            .map(|(_, brush)| brush.bounds());
+            .filter_map(|(id, brush)| {
+                if self.selection.contains(&id) {
+                    return Some(brush.bounds());
+                }
+                let faces = faces_by_node.get(&id)?;
+                let geometry = brush.geometry();
+                faces
+                    .iter()
+                    .filter(|&&i| i < geometry.face_count())
+                    .filter_map(|&i| {
+                        geometry.face_positions_into(
+                            map_model::polyhedron::FaceId(i as u32),
+                            &mut polygon,
+                        );
+                        Bbox3d::merge_all(polygon.iter().copied())
+                    })
+                    .reduce(|a, b| a.merged(&b))
+            });
         // A Bézier patch stays inside the convex hull of its control points, so their bounds
         // contain its surface.
         let patches = node::patches_by_layer(&self.tree.world)
@@ -1128,19 +1182,9 @@ impl Document {
             .filter(|entity| self.selection.contains(&entity.node))
             .map(|entity| entity.bounds);
 
-        let faces = self.selected_edit_faces().into_iter().filter_map(|face| {
-            self.brush(face.node)
-                .map(|brush| {
-                    brush
-                        .geometry()
-                        .face_positions(map_model::polyhedron::FaceId(face.face as u32))
-                })
-                .and_then(Bbox3d::merge_all)
-        });
         brushes
             .chain(patches)
             .chain(entities)
-            .chain(faces)
             .reduce(|acc, bounds| acc.merged(&bounds))
     }
 
@@ -1197,86 +1241,84 @@ impl Document {
         // what a click meant; the same for something hidden by "Hide", and for anything
         // outside a group that is open.
         let open = self.open_group_contents();
-        let brushes = node::brushes_by_layer(&self.tree.world)
-            .into_iter()
-            .filter(|(id, _, layer)| self.is_editable_on(*id, *layer, &open) && accepts(*id))
-            .filter_map(|(id, brush, _)| {
-                let hit = pick::pick_brush(id, brush, ray)?;
-                let size = looks(&|axis| {
-                    brush
-                        .source_face_index(hit.face)
-                        .and_then(|index| brush.face_polygon(index))
-                        .map_or(0.0, |polygon| pick::projected_area(&polygon, axis))
-                });
-                let picked = Picked {
-                    node: hit.node,
-                    face: Some(hit.face),
-                    distance: hit.distance,
-                };
-                Some((picked, size))
+        let candidates = self.pick_candidates(ray);
+        let editable = |(node, layer, _): &(&Node, usize, Bbox3d)| {
+            self.is_editable_on(node.id, *layer, &open) && accepts(node.id)
+        };
+        let brushes = candidates.iter().filter_map(|entry| {
+            let brush = entry.0.as_brush()?;
+            if !editable(entry) {
+                return None;
+            }
+            let id = entry.0.id;
+            let hit = pick::pick_brush(id, brush, ray)?;
+            let size = looks(&|axis| {
+                brush
+                    .source_face_index(hit.face)
+                    .and_then(|index| brush.face_polygon(index))
+                    .map_or(0.0, |polygon| pick::projected_area(&polygon, axis))
             });
+            let picked = Picked {
+                node: hit.node,
+                face: Some(hit.face),
+                distance: hit.distance,
+            };
+            Some((picked, size))
+        });
 
-        // A point entity has no geometry, so it is picked by the box it is drawn as.
-        // The ray is asked first: it is cheap, and few boxes are on it, where whether an
-        // entity can be edited walks the tree.
-        let entities = self
-            .entity_boxes()
-            .into_iter()
-            .filter_map(|entity| {
-                geometry_math::intersection::intersect_ray_bbox(ray, &entity.bounds).map(
-                    |distance| {
-                        let picked = Picked {
-                            node: entity.node,
-                            face: None,
-                            distance,
-                        };
-                        let size = looks(&|axis| pick::projected_box_area(&entity.bounds, axis));
-                        (picked, size)
-                    },
-                )
-            })
-            .filter(|(hit, _)| self.is_editable(hit.node) && accepts(hit.node));
+        // A point entity is picked by the same box used to draw it.
+        let entities = candidates.iter().filter_map(|entry| {
+            let (node, _, bounds) = entry;
+            if !matches!(node.kind, super::NodeKind::Entity(_)) || !editable(entry) {
+                return None;
+            }
+            let distance = geometry_math::intersection::intersect_ray_bbox(ray, bounds)?;
+            let picked = Picked {
+                node: node.id,
+                face: None,
+                distance,
+            };
+            Some((
+                picked,
+                looks(&|axis| pick::projected_box_area(bounds, axis)),
+            ))
+        });
 
-        // A patch is picked against the surface it is drawn as, since that is what a
-        // click is aiming at; its control points sit off the surface and are not it.
-        let patches = node::patches_by_layer(&self.tree.world)
-            .into_iter()
-            .filter(|(id, _, layer)| self.is_editable_on(*id, *layer, &open) && accepts(*id))
-            .filter_map(|(id, patch, _)| {
-                // A Bezier surface stays inside its control-point bounds. Avoid
-                // allocating and tessellating patches that the ray cannot reach.
-                let bounds = Bbox3d::merge_all(patch.control_points.iter().map(|p| p.position))?;
-                if !bounds.contains_point(ray.origin)
-                    && geometry_math::intersection::intersect_ray_bbox(ray, &bounds).is_none()
-                {
-                    return None;
-                }
-                let triangles = map_model::patch_mesh::tessellate(
-                    patch,
-                    map_model::patch_mesh::DEFAULT_SUBDIVISIONS,
-                );
-                let distance = triangles
-                    .iter()
-                    .filter_map(|triangle| {
-                        geometry_math::intersection::intersect_ray_triangle(
-                            ray,
-                            triangle.positions[0],
-                            triangle.positions[1],
-                            triangle.positions[2],
-                        )
-                    })
-                    .min_by(|a, b| a.total_cmp(b))?;
-                let size = looks(&|axis| {
-                    Bbox3d::merge_all(triangles.iter().flat_map(|t| t.positions))
-                        .map_or(0.0, |bounds| pick::projected_box_area(&bounds, axis))
-                });
-                let picked = Picked {
-                    node: id,
-                    face: None,
-                    distance,
-                };
-                Some((picked, size))
+        // The broad phase checked the control bounds. Pick the actual curved surface.
+        let patches = candidates.iter().filter_map(|entry| {
+            let super::NodeKind::Patch(patch) = &entry.0.kind else {
+                return None;
+            };
+            if !editable(entry) {
+                return None;
+            }
+            let id = entry.0.id;
+            let triangles = map_model::patch_mesh::tessellate(
+                patch,
+                map_model::patch_mesh::DEFAULT_SUBDIVISIONS,
+            );
+            let distance = triangles
+                .iter()
+                .filter_map(|triangle| {
+                    geometry_math::intersection::intersect_ray_triangle(
+                        ray,
+                        triangle.positions[0],
+                        triangle.positions[1],
+                        triangle.positions[2],
+                    )
+                })
+                .min_by(|a, b| a.total_cmp(b))?;
+            let size = looks(&|axis| {
+                Bbox3d::merge_all(triangles.iter().flat_map(|t| t.positions))
+                    .map_or(0.0, |bounds| pick::projected_box_area(&bounds, axis))
             });
+            let picked = Picked {
+                node: id,
+                face: None,
+                distance,
+            };
+            Some((picked, size))
+        });
 
         let mut hits: Vec<(Picked, f64)> = brushes.chain(entities).chain(patches).collect();
         hits.sort_by(|(a, size_a), (b, size_b)| {

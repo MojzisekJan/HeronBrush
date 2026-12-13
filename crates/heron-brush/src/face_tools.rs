@@ -352,7 +352,7 @@ fn swatch_width(width: f32, count: usize) -> f32 {
 /// The Colour page.
 pub struct ColourPage {
     last_color: Option<FaceColor>,
-    palette_revision: Option<u64>,
+    palette_revision: Option<(u64, u64)>,
     used_colors: Vec<FaceColor>,
     /// The Mix colour.
     color: [u8; 3],
@@ -407,6 +407,14 @@ impl ColourPage {
         (self.opacity / 100.0 * 255.0).round().clamp(0.0, 255.0) as u8
     }
 
+    fn refresh_palette(&mut self, doc: &editor_core::document::Document) {
+        let revision = (doc.generation(), doc.content_revision());
+        if self.palette_revision != Some(revision) {
+            self.used_colors = doc.used_face_colors();
+            self.palette_revision = Some(revision);
+        }
+    }
+
     /// A compact, always-visible readout and reusable palette above the UV editor.
     /// Returns true when the user asks to reveal the complete Colour controls.
     pub fn summary(&mut self, ui: &mut egui::Ui, editor: &Editor) -> bool {
@@ -414,17 +422,11 @@ impl ColourPage {
             let doc = editor.document.borrow();
             let picked = doc.faces_at(&editor.handles.borrow().selected_face_centres());
             let current = if let Some(face) = picked.first() {
-                doc.brush(face.node).and_then(|b| {
-                    b.source_face_index(face.face)
-                        .and_then(|i| b.faces()[i].paint())
-                })
+                doc.face_at(*face).and_then(|face| face.paint())
             } else {
                 doc.first_selected_face_color()
             };
-            if self.palette_revision != Some(doc.content_revision()) {
-                self.used_colors = doc.used_face_colors();
-                self.palette_revision = Some(doc.content_revision());
-            }
+            self.refresh_palette(&doc);
             let faces = if picked.is_empty() {
                 doc.paintable_face_count()
             } else {
@@ -515,19 +517,14 @@ impl ColourPage {
             } else {
                 picked.len()
             };
-            let face = picked.first().and_then(|f| {
-                d.brush(f.node)
-                    .and_then(|b| b.source_face_index(f.face).map(|i| b.faces()[i].clone()))
-            });
-            let current = match &face {
-                Some(face) => face.paint(),
-                None => d.first_selected_face_color(),
-            };
-            let surface = match &face {
-                Some(face) => face.surface_material,
-                None => d.first_selected_surface_material(),
-            }
-            .unwrap_or_default();
+            let face = picked
+                .first()
+                .and_then(|f| d.face_at(*f))
+                .or_else(|| d.first_selected_brush_face());
+            let current = face.and_then(|face| face.paint());
+            let surface = face
+                .and_then(|face| face.surface_material)
+                .unwrap_or_default();
             (faces, current, surface)
         };
         // Follow the painted face, so the controls show what is there before they are
@@ -1426,6 +1423,37 @@ impl FilletPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn used_palette_changes_with_the_map_even_at_the_same_revision() {
+        let mut page = ColourPage::default();
+        let mut previous = None;
+        for value in [12, 210] {
+            let mut doc = editor_core::document::Document::new(Default::default());
+            let brush = map_model::shapes::create_cuboid(
+                &doc.world_bounds(),
+                &geometry_math::bbox::Bbox3d::from_scalars(-32.0, 32.0),
+                "wall",
+            )
+            .unwrap();
+            doc.add_brushes(vec![brush]);
+            doc.select_all();
+            let paint = FaceColor::solid(Rgb::new(value, 0, 0));
+            assert_eq!(doc.set_face_color(Some(paint)), 6);
+            if let Some(old) = previous {
+                assert_eq!(old, doc.content_revision());
+            }
+            previous = Some(doc.content_revision());
+            page.refresh_palette(&doc);
+            assert_eq!(page.used_colors, [paint]);
+            doc.clear_selection();
+            page.refresh_palette(&doc);
+            assert_eq!(page.used_colors, [paint]);
+            doc.undo();
+            page.refresh_palette(&doc);
+            assert!(page.used_colors.is_empty());
+        }
+    }
 
     fn stop(position: f32, v: u8) -> ColorStop {
         ColorStop {

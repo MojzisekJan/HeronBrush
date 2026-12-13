@@ -104,6 +104,7 @@ pub struct SurfaceCache {
     faces: HashSet<FaceRef>,
     nodes: FxHashMap<NodeId, NodeSurface>,
     order: Vec<NodeId>,
+    triangle_count: usize,
     motions: HashMap<NodeId, Motion>,
     walk: u64,
     stamp: u64,
@@ -152,54 +153,50 @@ impl SurfaceCache {
     /// The whole preview as one triangle list, with each run's owner and the motions'
     /// ranges in it: what the GL renderer uploads.
     pub fn mesh(&self) -> (Mesh, Vec<PreviewOwner>) {
-        let total = self
-            .order
-            .iter()
-            .map(|id| self.nodes[id].triangles.len())
-            .sum();
-        let mut triangles = Vec::with_capacity(total);
+        let mut mesh = Mesh::default();
         let mut owners = Vec::with_capacity(self.order.len());
-        let mut motions = Vec::new();
-        for id in &self.order {
-            let surface = &self.nodes[id];
-            let start = triangles.len();
-            triangles.extend_from_slice(&surface.triangles);
-            if surface.faces.is_empty() {
-                owners.push((start..triangles.len(), *id, None));
-            } else {
-                for run in &surface.faces {
-                    owners.push((
-                        start + run.range.start as usize..start + run.range.end as usize,
-                        *id,
-                        Some(run.face as usize),
-                    ));
-                }
-            }
-            if let Some(motion) = self.motions.get(id) {
-                motions.push((start..triangles.len(), motion.clone()));
-            }
-        }
-        (Mesh { triangles, motions }, owners)
+        self.copy_into(&mut mesh, Some(&mut owners));
+        (mesh, owners)
     }
 
-    /// [`SurfaceCache::mesh`] without the owners: what the GL renderer uploads, one copy
-    /// of each node's triangles.
+    /// The flat preview, without allocating per-face owner records.
     pub fn triangles(&self) -> Mesh {
-        let surfaces: Vec<(&NodeId, &NodeSurface)> =
-            self.order.iter().map(|id| (id, &self.nodes[id])).collect();
-        let mut triangles =
-            Vec::with_capacity(surfaces.iter().map(|(_, s)| s.triangles.len()).sum());
-        let mut motions = Vec::new();
-        for (id, surface) in surfaces {
-            let start = triangles.len();
-            triangles.extend_from_slice(&surface.triangles);
+        let mut mesh = Mesh::default();
+        self.copy_into(&mut mesh, None);
+        mesh
+    }
+
+    /// Reuse GL's staging buffers across successive uploads.
+    pub(crate) fn copy_into(&self, mesh: &mut Mesh, mut owners: Option<&mut Vec<PreviewOwner>>) {
+        mesh.triangles.clear();
+        mesh.triangles.reserve(self.triangle_count);
+        mesh.motions.clear();
+        mesh.motions.reserve(self.motions.len());
+        for id in &self.order {
+            let surface = &self.nodes[id];
+            let start = mesh.triangles.len();
+            mesh.triangles.extend_from_slice(&surface.triangles);
+            if let Some(owners) = &mut owners {
+                if surface.faces.is_empty() {
+                    owners.push((start..mesh.triangles.len(), *id, None));
+                } else {
+                    for run in &surface.faces {
+                        owners.push((
+                            start + run.range.start as usize..start + run.range.end as usize,
+                            *id,
+                            Some(run.face as usize),
+                        ));
+                    }
+                }
+            }
             if !self.motions.is_empty() {
                 if let Some(motion) = self.motions.get(id) {
-                    motions.push((start..triangles.len(), motion.clone()));
+                    mesh.motions
+                        .push((start..mesh.triangles.len(), motion.clone()));
                 }
             }
         }
-        Mesh { triangles, motions }
+        debug_assert_eq!(mesh.triangles.len(), self.triangle_count);
     }
 
     fn next_stamp(&mut self) -> u64 {
@@ -281,7 +278,7 @@ impl Document {
     /// the tree decides again what is drawn.
     pub(super) fn mark_visibility_changed(&mut self) {
         self.surface_cache.get_mut().rewalk = true;
-        self.note_changed();
+        self.invalidate_views();
     }
 
     fn surface_context(&self, filters: &ViewFilters) -> Context {
@@ -376,7 +373,7 @@ impl Document {
         // preview on (which follows the selection), build them again. Logged either way:
         // a renderer keeps the selection as object state, which changes even for a
         // brush whose faces are all painted and so never tinted.
-        let mut changed: Vec<NodeId> = cache
+        let mut changed: FxHashSet<NodeId> = cache
             .selection
             .symmetric_difference(&self.selection)
             .copied()
@@ -403,7 +400,8 @@ impl Document {
         }
 
         // A change of the selection alone leaves what is drawn, and its order, as it was.
-        if all || rewalk || !dirty.is_empty() || cache.clip != clip_owned {
+        let walk_needed = all || rewalk || !dirty.is_empty() || cache.clip != clip_owned;
+        if walk_needed {
             cache.walk += 1;
             let motions_stale = all
                 || dirty.is_empty()
@@ -576,6 +574,7 @@ impl Document {
             for id in gone {
                 cache.note(id);
             }
+            cache.triangle_count = cache.nodes.values().map(|s| s.triangles.len()).sum();
             cache.order = order;
             cache.clipped = clipped;
             cache.clip = clip_owned;
@@ -599,20 +598,21 @@ impl Document {
             cache.log_floor = cache.epoch;
         }
 
+        // A selection click only patches flags. Keep the exhaustive comparison
+        // in tests, without rebuilding a whole map on every click in a debug UI.
         #[cfg(debug_assertions)]
-        if incremental && cache.nodes.len() <= 4096 {
+        if incremental && cache.nodes.len() <= 4096 && (walk_needed || cfg!(test)) {
             let mut fresh = SurfaceCache::default();
             self.refresh_surfaces(&mut fresh, &filters, clip, fillet);
-            let (mesh, owners) = cache.mesh();
-            let (expected, expected_owners) = fresh.mesh();
             assert!(
-                mesh.triangles == expected.triangles
-                    && owners == expected_owners
-                    && mesh
-                        .motions
-                        .iter()
-                        .map(|m| &m.0)
-                        .eq(expected.motions.iter().map(|m| &m.0)),
+                cache.order == fresh.order
+                    && cache.order.iter().all(|id| {
+                        let kept = &cache.nodes[id];
+                        let expected = &fresh.nodes[id];
+                        kept.triangles == expected.triangles
+                            && kept.faces == expected.faces
+                            && cache.motions.contains_key(id) == fresh.motions.contains_key(id)
+                    }),
                 "the incrementally rebuilt preview differs from a rebuild from nothing"
             );
         }
@@ -817,8 +817,35 @@ fn brush_surface(
     hidden_by_tag: impl Fn(&map_model::brush_face::BrushFace) -> bool,
 ) -> (Vec<Triangle>, Vec<FaceRun>) {
     let filters = &inputs.filters;
-    let mut result = Vec::new();
-    let mut runs = Vec::new();
+    let skip_material = |face: &map_model::brush_face::BrushFace| {
+        face.material_name
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case("skip"))
+    };
+    // A convex brush with V vertices has 2V-4 triangles before paint.
+    // Count subdivided faces only on brushes that actually have radial paint.
+    let mut capacity = brush.geometry().vertex_count().saturating_sub(2) * 2;
+    if brush.faces().iter().any(|f| {
+        matches!(
+            f.color.as_deref(),
+            Some(map_model::brush_face::FaceColor::MultiGradient { radial: true, .. })
+        )
+    }) {
+        capacity = 0;
+        brush.for_each_geometry_face(|_, face, polygon| {
+            if hidden_by_tag(face) || (!filters.show_export_hidden && face.export_hidden) {
+                return;
+            }
+            let paint = face.color.as_deref().filter(|_| !skip_material(face));
+            capacity = capacity.saturating_add(map_model::brush_face::paint_triangle_capacity(
+                polygon.len(),
+                paint,
+            ));
+        });
+    }
+    let mut result = Vec::with_capacity(capacity.min(65536));
+    let mut runs = Vec::with_capacity(brush.geometry().face_count());
     let brush_selected = inputs.selection.contains(&id);
     let halves: Vec<_> = if let Some(clip) = clip {
         clip.clip_brush(&inputs.world_bounds, brush)
@@ -848,11 +875,7 @@ fn brush_surface(
             // colour that a material still showed through would not be a solid
             // colour. What it wears is kept, so taking the paint off puts it back.
             // Skip is an editor helper, even when old paint metadata remains.
-            let is_skip = face
-                .material_name
-                .rsplit('/')
-                .next()
-                .is_some_and(|name| name.eq_ignore_ascii_case("skip"));
+            let is_skip = skip_material(face);
             let paint = if is_skip { None } else { face.paint() };
             let material = if is_skip {
                 Some(render::SKIP_PREVIEW_MATERIAL)
@@ -957,6 +980,33 @@ mod tests {
         }
         document.clear_selection();
         document
+    }
+
+    #[test]
+    fn skip_faces_do_not_reserve_space_for_radial_subdivisions() {
+        use map_model::brush_face::{ColorStop, GradientStops};
+        let mut doc = boxes(1);
+        doc.select_all();
+        let stops = GradientStops::new(&[0.0, 1.0].map(|position| ColorStop {
+            position,
+            color: Rgb::new(0, 0, 0),
+        }))
+        .unwrap();
+        doc.edit_faces(|face| {
+            face.material_name = "special/skip".into();
+            face.set_paint(Some(FaceColor::MultiGradient {
+                stops,
+                radial: true,
+                angle: 0.0,
+                alpha: 255,
+                ends: None,
+            }));
+        });
+        doc.with_preview_surfaces(&ViewFilters::default(), None, |cache| {
+            let triangles = &cache.get(cache.order()[0]).unwrap().triangles;
+            assert_eq!(triangles.len(), 12);
+            assert!(triangles.capacity() < 24);
+        });
     }
 
     #[test]
@@ -1302,6 +1352,54 @@ mod tests {
         document.select_only(id);
         assert_fresh(&document, &filters, None);
         assert_eq!(rebuilt(&document), 0);
+    }
+
+    #[test]
+    fn converting_a_brush_to_faces_invalidates_views_and_logs_it_once() {
+        let mut doc = boxes(2);
+        let id = doc.selectable_brushes()[0].0;
+        doc.select_only(id);
+        let filters = ViewFilters::default();
+        let epoch = doc.with_preview_surfaces(&filters, None, SurfaceCache::epoch);
+        let content = doc.content_revision();
+        assert_eq!(doc.selected_edges().len(), 12);
+        assert_eq!(doc.convert_selection_to_faces(), 6);
+        assert_eq!(doc.content_revision(), content);
+        assert!(doc.selected_edges().is_empty());
+        doc.with_preview_surfaces(&filters, None, |surfaces| {
+            assert_eq!(
+                surfaces.changes_since(epoch).unwrap().collect::<Vec<_>>(),
+                [id]
+            );
+            assert_eq!(surfaces.rebuilt, 0);
+        });
+    }
+
+    #[test]
+    fn flat_preview_reuses_storage_and_drops_stale_motions_and_triangles() {
+        let mut doc = boxes(2);
+        let filters = ViewFilters::default();
+        let id = doc.selectable_brushes()[0].0;
+        doc.select_only(id);
+        doc.create_brush_entity("func_shuttle").unwrap();
+        let mut mesh = doc.preview_mesh(&filters);
+        assert!(!mesh.motions.is_empty());
+        let storage = mesh.triangles.as_ptr();
+        doc.undo();
+        doc.with_preview_surfaces(&filters, None, |surfaces| {
+            surfaces.copy_into(&mut mesh, None);
+            assert_eq!(storage, mesh.triangles.as_ptr());
+            assert!(mesh.motions.is_empty());
+            assert_eq!(mesh.triangles, surfaces.mesh().0.triangles);
+        });
+        let hidden = ViewFilters {
+            show_brushes: false,
+            ..filters
+        };
+        doc.with_preview_surfaces(&hidden, None, |surfaces| {
+            surfaces.copy_into(&mut mesh, None)
+        });
+        assert!(mesh.triangles.is_empty());
     }
 
     #[test]

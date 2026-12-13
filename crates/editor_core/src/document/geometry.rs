@@ -370,11 +370,20 @@ impl Document {
 
     /// Returns the selected brushes, for the handle tools to gather handles from.
     pub fn selected_brushes(&self) -> Vec<&Brush> {
-        node::brushes_with_ids(&self.tree.world)
-            .into_iter()
-            .filter(|(id, _)| self.selection.contains(id))
-            .map(|(_, brush)| brush)
-            .collect()
+        if self.selection.len() <= 1 {
+            return self
+                .selection
+                .iter()
+                .filter_map(|id| self.brush(*id))
+                .collect();
+        }
+        let mut selected = Vec::with_capacity(self.selection.len());
+        node::visit_brushes(&self.tree.world, |id, brush, _| {
+            if self.selection.contains(&id) {
+                selected.push(brush);
+            }
+        });
+        selected
     }
 
     /// Whether a material stays where it is on a face as the face moves.

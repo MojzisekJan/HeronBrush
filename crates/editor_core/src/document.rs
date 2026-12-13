@@ -25,6 +25,7 @@ mod light_marker;
 mod materials;
 pub(crate) use materials::relative_material_path;
 mod merge_columns;
+mod pick_index;
 mod scene_lights;
 mod sculpt;
 mod select_loop;
@@ -211,9 +212,62 @@ struct EdgeCache {
     /// picture it drew of them until they do -- an edit of the selection alone (a drag)
     /// leaves them as they were.
     static_generation: u64,
+    /// Editable brush runs in drawing order, partitioned between plain and
+    /// selected. Discard these offsets after a geometry or visibility change.
+    runs: Vec<(NodeId, usize)>,
+    run_content: Option<u64>,
     /// The selection the cache was last filled for in full, which is what makes refilling
     /// only `selected` safe.
     selection: HashSet<NodeId>,
+}
+
+impl EdgeCache {
+    /// Redistribute contiguous edge runs on a selection click. No brush geometry
+    /// changes here, and locked brushes never move between the two buffers.
+    fn repartition(&mut self, selection: &HashSet<NodeId>) {
+        if self.selection == *selection {
+            return;
+        }
+        // Avoid hashing every brush twice for the common single-selection case.
+        fn membership(ids: &HashSet<NodeId>) -> impl Fn(NodeId) -> bool + Copy + '_ {
+            let one = ids.iter().next().copied();
+            let many = ids.len() > 1;
+            move |id: NodeId| {
+                if many {
+                    ids.contains(&id)
+                } else {
+                    one == Some(id)
+                }
+            }
+        }
+        let was_selected = membership(&self.selection);
+        let is_selected = membership(selection);
+        let mut plain = Vec::with_capacity(self.plain.len());
+        let mut selected = Vec::with_capacity(self.selected.len());
+        let mut old_plain = self.plain.as_slice();
+        let mut old_selected = self.selected.as_slice();
+        for &(id, len) in &self.runs {
+            let from = if was_selected(id) {
+                &mut old_selected
+            } else {
+                &mut old_plain
+            };
+            let (edges, rest) = from.split_at(len);
+            *from = rest;
+            if is_selected(id) {
+                selected.extend_from_slice(edges);
+            } else {
+                plain.extend_from_slice(edges);
+            }
+        }
+        debug_assert!(old_plain.is_empty() && old_selected.is_empty());
+        if self.plain != plain {
+            self.static_generation = self.static_generation.wrapping_add(1);
+        }
+        self.plain = plain;
+        self.selected = selected;
+        self.selection.clone_from(selection);
+    }
 }
 
 /// The class of a render camera entity: an editing helper the 3D view places, never
@@ -241,6 +295,7 @@ pub struct Document {
     /// drag that emits an edit per pointer move, or a plugin that touches every face,
     /// rebuilds once per frame rather than once per edit.
     edge_cache: RefCell<EdgeCache>,
+    pick_index: RefCell<pick_index::Index>,
     animation_wireframe: RefCell<animation_wireframe::Cache>,
     pub trigger_preview: crate::animation_trigger::Preview,
     animation_path: RefCell<crate::animation_path::Cache>,
@@ -401,6 +456,10 @@ pub struct Document {
     /// A drag rolls back and reapplies changes from its original state, then commits the entire
     /// gesture as one undo step.
     transaction: Option<Vec<Node>>,
+    transaction_was_modified: bool,
+    // A copy drag is provisional until the pointer is released.
+    pending_duplicate: Option<(Edit, SelectionSnapshot)>,
+    gesture_repeat: Vec<Repeatable>,
     shape_preview: Option<shape_preview::ShapePreview>,
     text_preview: Option<text::TextPreview>,
     array_preview: Option<array::ArrayPreview>,
@@ -1456,6 +1515,7 @@ impl Document {
             tree,
             // Nothing selected yet, so the first read walks the tree into the plain set.
             edge_cache: RefCell::new(EdgeCache::default()),
+            pick_index: RefCell::default(),
             animation_wireframe: RefCell::new(animation_wireframe::Cache::default()),
             trigger_preview: Default::default(),
             animation_path: RefCell::new(crate::animation_path::Cache::default()),
@@ -1511,6 +1571,9 @@ impl Document {
             open_group: None,
             materials_revision: 0,
             transaction: None,
+            transaction_was_modified: false,
+            pending_duplicate: None,
+            gesture_repeat: Vec::new(),
             shape_preview: None,
             text_preview: None,
             array_preview: None,
@@ -2913,7 +2976,7 @@ impl Document {
         self.selection_change_count = self.selection_change_count.wrapping_add(1);
         // The surfaces stay: the next rebuild patches the selection flags of the nodes
         // whose selection changed.
-        self.note_changed();
+        self.invalidate_views();
         self.shape_preview = preview.map(|mut s| {
             s.revision = self.revision();
             s
@@ -2945,6 +3008,11 @@ impl Document {
         self.load_builtin_sprites();
         self.load_definition_models(false);
         self.load_imported_models();
+        self.invalidate_views();
+    }
+
+    /// Selection and visibility do not change any entity or its model.
+    fn invalidate_views(&mut self) {
         self.remember_selection_bounds();
         self.revision = self.revision.wrapping_add(1);
         self.surface_cache.get_mut().dirty_at = self.revision;
@@ -3034,17 +3102,36 @@ impl Document {
         if cache.selection != self.selection || !self.hidden_tags.is_empty() {
             return false;
         }
-        let mut selected = Vec::with_capacity(cache.selected.len());
-        for (id, brush, layer) in node::brushes_by_layer(&self.tree.world) {
-            if !self.selection.contains(&id) {
-                continue;
-            }
+        if self.selection.len() == 1 {
+            let id = *self.selection.iter().next().unwrap();
+            let Some((node, layer)) = node::find_node_with_layer(&self.tree.world, id) else {
+                return false;
+            };
+            let NodeKind::Brush(brush) = &node.kind else {
+                return false;
+            };
             if !self.node_is_drawn(id, layer) || !self.layer_is_editable(layer) {
                 return false;
             }
-            selected.extend(brush.edge_positions());
+            cache.selected.clear();
+            cache.selected.extend(brush.iter_edge_positions());
+        } else {
+            let mut selected = Vec::with_capacity(cache.selected.len());
+            let mut editable = true;
+            node::visit_brushes(&self.tree.world, |id, brush, layer| {
+                if editable && self.selection.contains(&id) {
+                    editable = self.node_is_drawn(id, layer) && self.layer_is_editable(layer);
+                    if editable {
+                        selected.extend(brush.iter_edge_positions());
+                    }
+                }
+            });
+            if !editable {
+                return false;
+            }
+            cache.selected = selected;
         }
-        cache.selected = selected;
+        cache.run_content = None;
         true
     }
 
@@ -3052,6 +3139,14 @@ impl Document {
     /// [`Document::edge_cache_ref`], on a read that found it stale.
     fn rebuild_edges(&self) {
         let mut cache = self.edge_cache.borrow_mut();
+        let content = self.content_revision();
+        if cache.run_content == Some(content) && self.peer_selection.is_empty() {
+            cache.repartition(&self.selection);
+            return;
+        }
+        cache.runs.clear();
+        // A peer may take a run from the plain buffer on deselection.
+        cache.run_content = self.peer_selection.is_empty().then_some(content);
         // The old lists are kept to compare with, so the generation only moves when the
         // unselected edges really changed.
         let old_plain = std::mem::take(&mut cache.plain);
@@ -3059,32 +3154,33 @@ impl Document {
         let old_peer = std::mem::take(&mut cache.peer);
         cache.selected.clear();
         let hidden_by_tag = self.brushes_hidden_by_tags();
-        for (id, brush, layer) in node::brushes_by_layer(&self.tree.world) {
+        cache.plain.reserve(old_plain.len());
+        cache.locked.reserve(old_locked.len());
+        node::visit_brushes(&self.tree.world, |id, brush, layer| {
             if !self.node_is_drawn(id, layer) || hidden_by_tag.contains(&id) {
-                continue;
+                return;
             }
-            let target = if !self.layer_is_editable(layer) {
-                &mut cache.locked
-            } else if self.selection.contains(&id) {
-                &mut cache.selected
+            let edges = brush.iter_edge_positions();
+            if !self.layer_is_editable(layer) {
+                cache.locked.extend(edges);
+                return;
+            }
+            if cache.run_content.is_some() {
+                cache.runs.push((id, edges.len()));
+            }
+            if self.selection.contains(&id) {
+                cache.selected.extend(edges);
             } else if let Some(peer) = self
                 .peer_selection
                 .iter()
                 .find(|(_, ids)| ids.contains(&id))
                 .map(|(peer, _)| *peer)
             {
-                cache.peer.extend(
-                    brush
-                        .edge_positions()
-                        .into_iter()
-                        .map(|(from, to)| (peer, from, to)),
-                );
-                continue;
+                cache.peer.extend(edges.map(|(from, to)| (peer, from, to)));
             } else {
-                &mut cache.plain
-            };
-            target.extend(brush.edge_positions());
-        }
+                cache.plain.extend(edges);
+            }
+        });
         if cache.plain != old_plain || cache.locked != old_locked || cache.peer != old_peer {
             cache.static_generation = cache.static_generation.wrapping_add(1);
         }
@@ -3388,11 +3484,21 @@ impl Document {
         self.save_as(path)
     }
 
+    pub fn gesture_active(&self) -> bool {
+        self.transaction.is_some()
+    }
+
     /// Writes the document to the given path, and remembers it as the document's own.
     pub fn save_as(&mut self, path: impl Into<PathBuf>) -> Result<(), SaveError> {
+        if self.gesture_active() {
+            return Err(SaveError::Io(std::io::Error::other(crate::i18n::tr(
+                "Finish the current drag first",
+            ))));
+        }
         let path = path.into();
         let imported_refs = self.imported_references_for(&path).map_err(SaveError::Io)?;
-        self.save_copy_to(&path).map_err(SaveError::Io)?;
+        self.write_with_references(&path, &imported_refs)
+            .map_err(SaveError::Io)?;
         let previous_path = self.path.replace(path);
         self.adopt_imported_references(&imported_refs, previous_path.as_deref());
         self.modified = false;
@@ -3412,6 +3518,33 @@ impl Document {
     /// `Map::saveTo`: the plain write the autosaver's numbered backups use. The document
     /// keeps pointing at the file it was opened from and stays marked modified.
     pub fn save_copy_to(&self, path: impl AsRef<Path>) -> std::io::Result<()> {
+        let path = path.as_ref();
+        let refs = self.imported_references_for(path)?;
+        self.write_with_references(path, &refs)
+    }
+
+    fn write_with_references(
+        &self,
+        path: &Path,
+        refs: &std::collections::BTreeMap<String, String>,
+    ) -> std::io::Result<()> {
+        crate::files::write_atomic(path, self.snapshot_with_references(path, refs)())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn backup_snapshot(
+        &self,
+        path: &Path,
+    ) -> std::io::Result<impl FnOnce() -> String + Send + 'static> {
+        let refs = self.imported_references_for(path)?;
+        Ok(self.snapshot_with_references(path, &refs))
+    }
+
+    fn snapshot_with_references(
+        &self,
+        path: &Path,
+        refs: &std::collections::BTreeMap<String, String>,
+    ) -> impl FnOnce() -> String + Send + 'static {
         // The lossless dialect, whatever the map was read as. A save is the editor's own
         // file and has to hold everything the editor knows; the flavour a level is
         // written *for* belongs to the export, where it can say what it drops. Saving a
@@ -3424,7 +3557,6 @@ impl Document {
             map_model::map_format::MapFormat::LOSSLESS,
             self.game.clone(),
         );
-        let refs = self.imported_references_for(path.as_ref())?;
         for entity in &mut map.entities {
             for (key, value) in &mut entity.properties {
                 if key == "_heron_model" {
@@ -3434,26 +3566,29 @@ impl Document {
                 }
             }
         }
-        crate::files::write_atomic(
-            path.as_ref(),
-            format!(
-                "{}{}",
-                self.saved_material_paths(path.as_ref()),
-                write_map(&map)
-            ),
-        )
+        let header = self.saved_material_paths(path);
+        move || map_model::io::map_writer::write_map_with_prefix(&map, header)
     }
 
     /// The map as a crash recovery copy at `copy` holds it: what a save writes, with
     /// the material paths relative to the copy, but imported models left where they
     /// are rather than copied along.
     pub fn recovery_text(&self, copy: &Path) -> String {
+        self.recovery_snapshot(copy)()
+    }
+
+    /// Take an owned snapshot on the UI thread, then format it on the recovery worker.
+    pub(crate) fn recovery_snapshot(
+        &self,
+        copy: &Path,
+    ) -> impl FnOnce() -> String + Send + 'static {
         let map = node::flatten_tree(
             &self.tree.world,
             map_model::map_format::MapFormat::LOSSLESS,
             self.game.clone(),
         );
-        format!("{}{}", self.saved_material_paths(copy), write_map(&map))
+        let header = self.saved_material_paths(copy);
+        move || map_model::io::map_writer::write_map_with_prefix(&map, header)
     }
 
     /// A recovery copy's `text`, read from `copy`, as the document it was a copy of: its

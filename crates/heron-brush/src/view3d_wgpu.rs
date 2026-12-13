@@ -154,8 +154,6 @@ impl WgpuView {
         let lights = editor_core::render_settings::entity_lights();
         let (probe_key, probe_guides) =
             crate::probe_controls::guides(ui.ctx(), &scene.document.borrow());
-        let mut guides = frame.overlay.guides.clone();
-        guides.extend(probe_guides);
         let key = frame.picture_key
             ^ probe_key
             ^ (tonemapper as u64 * 2 + u64::from(lights)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -182,7 +180,9 @@ impl WgpuView {
                 0
             };
             let camera = *scene.camera.borrow();
-            let mut settings = frame.settings.clone();
+            let mut guides = frame.overlay.guides;
+            guides.extend(probe_guides);
+            let mut settings = frame.settings;
             settings.handle_radius *= factor;
             if moving || factor < 1.0 {
                 settings.accumulate = false;
@@ -257,10 +257,7 @@ impl WgpuView {
         if frame.playing || !self.renderer.converged() {
             ui.ctx().request_repaint();
         }
-        if !editor_core::light_probes::settings(&scene.document.borrow())
-            .probes
-            .is_empty()
-        {
+        if editor_core::light_probes::status(&scene.document.borrow()).needs_poll() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }

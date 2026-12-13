@@ -1,8 +1,8 @@
 //! Document operations for history.
 
 use super::{
-    brush_node, brush_vertices, node, remove_nodes, touched_ids, Document, Edit, EditListener,
-    HashMap, HashSet, History, Node, NodeId, Rc, Repeatable,
+    brush_vertices, node, remove_nodes, touched_ids, Document, Edit, EditListener, HashMap,
+    HashSet, History, Node, NodeId, Rc, Repeatable,
 };
 
 impl Document {
@@ -160,6 +160,10 @@ impl Document {
         if self.repeating {
             return;
         }
+        if self.transaction.is_some() {
+            self.gesture_repeat.push(what);
+            return;
+        }
         if self.selection != self.repeat_selection {
             self.repeat_stack.clear();
             self.repeat_selection = self.selection.clone();
@@ -223,6 +227,7 @@ impl Document {
         else {
             return false;
         };
+        self.transaction_was_modified = self.modified;
         self.transaction = Some(vec![node]);
         true
     }
@@ -231,6 +236,7 @@ impl Document {
         let Some(before) = self.transaction.take() else {
             return false;
         };
+        self.gesture_repeat.clear();
         let after: Vec<_> = before
             .iter()
             .filter_map(|n| node::find_node(&self.tree.world, n.id).cloned())
@@ -246,12 +252,17 @@ impl Document {
             });
         if changed {
             self.record_edit(Edit::Changed { before, after });
+        } else {
+            self.modified = self.transaction_was_modified;
         }
         changed
     }
 
     pub fn begin_transaction(&mut self) {
-        self.transaction = Some(self.transaction_nodes());
+        if self.transaction.is_none() {
+            self.transaction_was_modified = self.modified;
+            self.transaction = Some(self.transaction_nodes());
+        }
     }
 
     /// Where the history stands, for [`Document::fold_edits_since`].
@@ -282,6 +293,7 @@ impl Document {
     /// each step rather than compounding, so the result depends only on where the pointer
     /// is now and not on the path it took.
     pub fn rollback_transaction(&mut self) {
+        self.gesture_repeat.clear();
         let Some(before) = &self.transaction else {
             return;
         };
@@ -317,15 +329,28 @@ impl Document {
                     }
             });
         if unchanged {
+            self.gesture_repeat.clear();
+            self.cancel_copy_preview();
+            self.modified = self.transaction_was_modified;
             return false;
         }
 
-        let edit = Edit::Changed { before, after };
+        let mut edit = Edit::Changed { before, after };
+        if let Some((copy, _)) = self.pending_duplicate.take() {
+            self.remember_repeatable(Repeatable::Duplicate {
+                delta: super::Vec3d::zero(),
+                keep_links: true,
+            });
+            edit = Edit::Batch(vec![copy, edit]);
+        }
         let full = match self.linked_contents_snapshot() {
             Some(pre) => self.with_linked_propagation(edit, Some(&pre)),
             None => edit,
         };
         self.record_edit(full);
+        for action in std::mem::take(&mut self.gesture_repeat) {
+            self.remember_repeatable(action);
+        }
         true
     }
 
@@ -333,8 +358,20 @@ impl Document {
     ///
     /// `Map::cancelTransaction`.
     pub fn cancel_transaction(&mut self) {
+        if self.transaction.is_none() {
+            return;
+        }
         self.rollback_transaction();
         self.transaction = None;
+        self.cancel_copy_preview();
+        self.modified = self.transaction_was_modified;
+    }
+
+    fn cancel_copy_preview(&mut self) {
+        if let Some((edit, selection)) = self.pending_duplicate.take() {
+            self.apply(&edit.reversed());
+            self.restore_selection(&selection);
+        }
     }
 
     /// Returns whether a transaction is open.
@@ -347,63 +384,41 @@ impl Document {
     /// the command touches; with brushes alone, a dragged entity was never put back
     /// before the next step and ran away from the pointer, and its move was not recorded.
     fn transaction_nodes(&self) -> Vec<Node> {
-        let mut whole: Vec<Node> = self
-            .selection
-            .iter()
-            .filter_map(|id| node::find_node(&self.tree.world, *id))
-            .filter(|node| !matches!(node.kind, super::NodeKind::Brush(_)))
-            .cloned()
-            .collect();
-        // A drag also changes instance placement and whole brush-entity properties,
-        // even though the selection normally names their contents rather than owners.
-        whole.extend(self.selected_group_placements().into_iter().cloned());
-        whole.extend(
-            node::entities_with_ids(&self.tree.world)
-                .into_iter()
-                .filter(|(id, entity)| {
-                    !self.selection.contains(id)
-                        && !entity.children.is_empty()
-                        && entity
-                            .children
-                            .iter()
-                            .all(|child| self.selection.contains(&child.id))
-                })
-                .filter_map(|(id, _)| node::find_node(&self.tree.world, id).cloned()),
-        );
-        whole.sort_by_key(|node| node.id);
-        whole.dedup_by_key(|node| node.id);
-        // A node inside another one that is kept whole is already in it.
-        let inside: std::collections::HashSet<NodeId> = whole
-            .iter()
-            .flat_map(|node| {
-                let mut ids = super::ids_under(std::slice::from_ref(node));
-                ids.remove(&node.id);
-                ids
-            })
-            .collect();
-        whole.retain(|node| !inside.contains(&node.id));
-        let mut nodes: Vec<Node> = self
-            .selected_brush_nodes()
-            .into_iter()
-            .filter(|node| !inside.contains(&node.id))
-            .collect();
-        nodes.append(&mut whole);
-        nodes.sort_by_key(|node| node.id);
-        nodes
-    }
+        use super::NodeKind;
+        let mut selected = self.selection.clone();
+        selected.extend(self.face_selection.iter().map(|f| f.node));
+        selected.extend(self.selected_group_placements().iter().map(|n| n.id));
 
-    /// Brushes selected directly or through their faces, in a stable order.
-    fn selected_brush_nodes(&self) -> Vec<Node> {
-        let mut nodes: Vec<(NodeId, Node)> = node::brushes_with_ids(&self.tree.world)
-            .into_iter()
-            .filter(|(id, _)| {
-                self.selection.contains(id)
-                    || self.face_selection.iter().any(|face| face.node == *id)
-            })
-            .map(|(id, brush)| (id, brush_node(id, brush.clone())))
-            .collect();
-        nodes.sort_by_key(|(id, _)| *id);
-        nodes.into_iter().map(|(_, node)| node).collect()
+        // Stop at a selected ancestor. Its snapshot already contains all descendants.
+        fn collect(
+            nodes: &[Node],
+            selected: &HashSet<NodeId>,
+            objects: &HashSet<NodeId>,
+            out: &mut Vec<Node>,
+        ) {
+            for n in nodes {
+                let whole_entity = matches!(&n.kind, NodeKind::Entity(e)
+                    if !e.children.is_empty() && e.children.iter().all(|c| objects.contains(&c.id)));
+                if selected.contains(&n.id) || whole_entity {
+                    out.push(n.clone());
+                    continue;
+                }
+                let children = match &n.kind {
+                    NodeKind::Layer(l) => &l.children,
+                    NodeKind::Group(g) => &g.children,
+                    NodeKind::Entity(e) => &e.children,
+                    _ => continue,
+                };
+                collect(children, selected, objects, out);
+            }
+        }
+
+        let mut nodes = Vec::new();
+        for layer in &self.tree.world.layers {
+            collect(&layer.children, &selected, &self.selection, &mut nodes);
+        }
+        nodes.sort_unstable_by_key(|n| n.id);
+        nodes
     }
 
     /// Marks the document changed since its last save and bumps the edit counter.
@@ -532,38 +547,39 @@ impl Document {
     /// Undoes the last edit. Returns what it undid, or `None` if there was nothing to
     /// undo.
     pub fn undo(&mut self) -> Option<String> {
-        if self.has_text_preview() {
-            return None;
-        }
-        self.reset_trigger_preview();
-        let edit = self.history.undo()?;
-        let description = edit.description();
-        self.apply(&edit);
-        self.modified = !self.history.is_saved();
-        self.forget_vanished_selection();
-        if let Some(on_edit) = self.on_edit.clone() {
-            on_edit(&edit, &self.layer_ids());
-        }
-        // `Map::transactionUndone`: what Repeat would play again is edits that have just
-        // been taken back, so it is emptied rather than left pointing at them.
-        self.clear_repeatable();
-        Some(description)
+        self.history_step(false)
     }
 
     /// Redoes the last undone edit.
     pub fn redo(&mut self) -> Option<String> {
-        if self.has_text_preview() {
+        self.history_step(true)
+    }
+
+    fn history_step(&mut self, redo: bool) -> Option<String> {
+        if self.in_transaction() {
             return None;
         }
         self.reset_trigger_preview();
-        let edit = self.history.redo()?;
-        let description = edit.description();
-        self.apply(&edit);
+        // Applying a step changes the world without recording another step.
+        // Move the stacks out briefly so applying can borrow the edit in place.
+        let mut history = std::mem::take(&mut self.history);
+        let apply = |edit: &Edit| {
+            let description = edit.description();
+            self.apply(edit);
+            self.forget_vanished_selection();
+            if let Some(on_edit) = self.on_edit.clone() {
+                on_edit(edit, &self.layer_ids());
+            }
+            description
+        };
+        let result = if redo {
+            history.redo_with(apply)
+        } else {
+            history.undo_with(apply)
+        };
+        self.history = history;
+        let description = result?;
         self.modified = !self.history.is_saved();
-        self.forget_vanished_selection();
-        if let Some(on_edit) = self.on_edit.clone() {
-            on_edit(&edit, &self.layer_ids());
-        }
         self.clear_repeatable();
         Some(description)
     }
@@ -575,13 +591,22 @@ impl Document {
         if self.selection.len() + self.face_selection.len() <= 8 {
             self.selection
                 .retain(|id| node::find_node(&self.tree.world, *id).is_some());
-            self.face_selection
-                .retain(|face| node::find_node(&self.tree.world, face.node).is_some());
+            self.face_selection.retain(|face| {
+                node::find_node(&self.tree.world, face.node)
+                    .and_then(Node::as_brush)
+                    .is_some_and(|brush| face.face < brush.geometry().face_count())
+            });
         } else {
             let present = node::all_node_ids(&self.tree.world);
             self.selection.retain(|id| present.contains(id));
-            self.face_selection
-                .retain(|face| present.contains(&face.node));
+            if !self.face_selection.is_empty() {
+                let counts: HashMap<_, _> = node::brushes_with_ids(&self.tree.world)
+                    .into_iter()
+                    .map(|(id, b)| (id, b.geometry().face_count()))
+                    .collect();
+                self.face_selection
+                    .retain(|f| counts.get(&f.node).is_some_and(|&n| f.face < n));
+            }
         }
     }
 
@@ -681,6 +706,8 @@ impl Document {
     pub fn adopt_world(&mut self, world: node::World) {
         // The snapshot belongs to the previous world and must never roll back this one.
         self.transaction = None;
+        self.pending_duplicate = None;
+        self.gesture_repeat.clear();
         self.text_preview = None;
         self.current_layer = 0;
         self.tree = node::Tree {
@@ -725,6 +752,9 @@ impl Document {
     /// message arrived first, and the console says what moved.
     pub fn apply_remote_to(&mut self, edit: &Edit, targets: &[Option<String>]) {
         self.history.invalidate_saved();
+        if self.transaction.is_some() {
+            self.transaction_was_modified = true;
+        }
         let mut moved = 0;
         self.apply_remote_parts(edit, &mut targets.iter(), &mut moved);
         if moved > 0 {
@@ -737,12 +767,7 @@ impl Document {
         self.clear_leak_trace();
         self.note_modification();
         self.mark_changed();
-        // Drop any selection on nodes the edit took away, so the views do not keep
-        // pointing at something that is gone.
-        self.selection
-            .retain(|id| node::find_node(&self.tree.world, *id).is_some());
-        self.face_selection
-            .retain(|face| node::find_node(&self.tree.world, face.node).is_some());
+        self.forget_vanished_selection();
     }
 
     /// Where a remote edit's layer is here: by id when the sender named it, else by

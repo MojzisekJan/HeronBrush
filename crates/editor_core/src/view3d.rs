@@ -1257,11 +1257,11 @@ pub fn update_drag(
             // A Ctrl-drag copies the selection on its first step and moves the copy; the
             // transaction is opened over the copy, and folded with it at the end.
             if duplicate == crate::view2d::Duplicate::Pending {
-                let mark = document.edit_mark();
-                document.duplicate_selection_by(Vec3d::zero());
-                document.begin_transaction();
+                if !document.begin_copy_drag() {
+                    return false;
+                }
                 drag.what = DragKind::MoveObjects {
-                    duplicate: crate::view2d::Duplicate::Made(mark),
+                    duplicate: crate::view2d::Duplicate::Made,
                 };
             }
 
@@ -1471,7 +1471,7 @@ pub struct Scene3d {
     /// Which document generation and revision the buffers hold.
     pub uploaded: Rc<RefCell<Option<(u64, u64)>>>,
     /// Which material collection the textures hold.
-    pub uploaded_materials: Rc<RefCell<Option<u64>>>,
+    pub uploaded_materials: Rc<RefCell<Option<(u64, u64)>>>,
     /// Which filters the buffers were built under.
     pub uploaded_filters: Rc<RefCell<Option<ViewFilters>>>,
     /// Which clip the buffers show.
@@ -1998,7 +1998,7 @@ impl Scene3d {
         let document = document.borrow();
 
         // The materials first: the geometry's batches index into them.
-        let materials_key = document.materials_revision();
+        let materials_key = (document.generation(), document.materials_revision());
         if *uploaded_materials.borrow() != Some(materials_key) {
             renderer.upload_materials(document.materials().materials());
             *uploaded_materials.borrow_mut() = Some(materials_key);
@@ -2025,12 +2025,14 @@ impl Scene3d {
             || *uploaded_clip.borrow() != clip_state
         {
             let started = crate::profile::start();
-            *preview_motions.borrow_mut() = document.preview_motions();
-            *preview_mesh.borrow_mut() = document.with_tool_preview_surfaces(
+            document.with_tool_preview_surfaces(
                 &current_filters,
                 clip_state.as_ref(),
                 fillet_preview.as_ref(),
-                |s| s.mesh().0,
+                |surfaces| {
+                    preview_motions.borrow_mut().clone_from(surfaces.motions());
+                    surfaces.copy_into(&mut preview_mesh.borrow_mut(), None);
+                },
             );
             crate::profile::add_scene_build(started);
             renderer.upload(&preview_mesh.borrow().triangles);
@@ -3680,17 +3682,6 @@ impl Scene3d {
         }
         if ended.is_some() {
             document.borrow_mut().commit_transaction();
-            // A Ctrl-drag's copy undoes with its move.
-            if let Some(Drag {
-                what:
-                    DragKind::MoveObjects {
-                        duplicate: crate::view2d::Duplicate::Made(mark),
-                    },
-                ..
-            }) = &ended
-            {
-                document.borrow_mut().fold_edits_since(*mark);
-            }
             render();
         }
         // A Shift press on a selected face that never moved it was a click after all:
@@ -5564,6 +5555,31 @@ mod pick_tests {
     /// A Ctrl-drag on the selected cube moves a copy, undone in one step; a Ctrl-click on
     /// the floor adds it to the selection on release.
     #[test]
+    fn escape_removes_provisional_copy_in_3d() {
+        let (scene, document, _, _, cube) = floor_and_cube_scene();
+        document.borrow_mut().select_only(cube);
+        let before = document.borrow().to_map_text();
+        let mark = document.borrow().edit_mark();
+        let ctrl = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        let size = (800., 600.);
+        let p = scene
+            .camera
+            .borrow()
+            .project(Vec3d::new(32., 32., 64.), size.0, size.1)
+            .unwrap();
+        scene.drag_begin(p.x(), p.y(), ctrl, size);
+        scene.drag_update(80., 0., ctrl, size);
+        assert_eq!(document.borrow().brush_count(), 3);
+        assert!(scene.escape());
+        assert_eq!(document.borrow().to_map_text(), before);
+        assert!(document.borrow().is_selected(cube));
+        assert_eq!(document.borrow().edit_mark(), mark);
+    }
+
+    #[test]
     fn ctrl_drag_copies_and_ctrl_click_toggles_in_3d() {
         let (scene, document, _, floor, cube) = floor_and_cube_scene();
         document.borrow_mut().select_only(cube);
@@ -6579,5 +6595,91 @@ mod multi_brush_extrude_tests {
         let mut document = boxes(&[A, thin]);
         let ray = Ray3d::new(Vec3d::new(32.0, -200.0, 32.0), Vec3d::new(0.0, 1.0, 0.0));
         assert_eq!(drag_3d(&mut document, ray, Vec3d::new(0.0, 16.0, 0.0)), 0);
+    }
+}
+
+#[cfg(test)]
+mod onion_parity_tests {
+    use super::*;
+
+    #[test]
+    fn onion_outlines_match_flat_views_at_clip_boundaries_without_editing() {
+        let mut document = Document::new(Default::default());
+        let brush = map_model::shapes::create_cuboid(
+            &document.world_bounds(),
+            &Bbox3d::from_scalars(0., 16.),
+            "stone",
+        )
+        .unwrap();
+        document.add_brushes(vec![brush]);
+        let entity = document.create_brush_entity("func_animate").unwrap();
+        document.set_entity_property(entity, "animation_keys", "0 0 0 0 0 0 0; 2 64 32 16 0 0 90");
+        document.set_entity_property(entity, "animation_pivot", "8 8 8");
+        let before = document.to_map_text();
+        let revision = document.revision();
+        let document = Rc::new(RefCell::new(document));
+        let scene = Scene3d::new(Scene3dParts {
+            document: Rc::clone(&document),
+            tool: Default::default(),
+            handles: Default::default(),
+            rotate: Default::default(),
+            camera: Default::default(),
+            fillet: Default::default(),
+            pending_shape: Default::default(),
+            shape_parameters: Default::default(),
+            clip: Default::default(),
+            assemble: Default::default(),
+            grid: Default::default(),
+            filters: Default::default(),
+            sweep: Default::default(),
+            paste_target: Default::default(),
+            refresh_panels: Rc::new(|| {}),
+            redraw: Rc::new(|| {}),
+            render: Rc::new(|| {}),
+            focus: Rc::new(|| {}),
+        });
+        *scene.preview_motions.borrow_mut() = document.borrow().preview_motions();
+        for frame in [0, 30, 60] {
+            for count in [0, 1, 4] {
+                let filters = ViewFilters {
+                    animation_frame: Some(frame),
+                    animation_fps: 30,
+                    onion_frames: count,
+                    onion_step: 15,
+                    ..Default::default()
+                };
+                *scene.filters.borrow_mut() = filters;
+                let d = document.borrow();
+                let flat = d.animation_wireframe(&filters);
+                let perspective = scene.build_overlay(&d, 800., 600., false);
+                for past in [true, false] {
+                    for offset in 1..=4 {
+                        let colour = if past {
+                            [0.25, 0.65, 1.0, 0.45 / offset as f32]
+                        } else {
+                            [1.0, 0.55, 0.2, 0.45 / offset as f32]
+                        };
+                        let actual: Vec<_> = perspective
+                            .guides
+                            .chunks_exact(2)
+                            .filter(|pair| pair[0].1 == colour && pair[1].1 == colour)
+                            .map(|p| (p[0].0, p[1].0))
+                            .collect();
+                        let expected: Vec<_> = flat
+                            .ghosts
+                            .iter()
+                            .filter(|(p, o, _)| *p == past && *o == offset)
+                            .flat_map(|(_, _, edges)| edges.iter().copied())
+                            .collect();
+                        assert_eq!(
+                            actual, expected,
+                            "frame {frame}, count {count}, past {past}, offset {offset}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(document.borrow().to_map_text(), before);
+        assert_eq!(document.borrow().revision(), revision);
     }
 }

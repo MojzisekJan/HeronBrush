@@ -30,7 +30,19 @@ pub struct Autosaver {
     interval: Duration,
     max_backups: usize,
     last_save: Instant,
-    last_modification_count: u64,
+    saved_revision: (u64, u64),
+    #[cfg(not(target_arch = "wasm32"))]
+    writer: Option<BackupWriter>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct BackupWriter {
+    revision: (u64, u64),
+    handle: std::thread::JoinHandle<std::io::Result<PathBuf>>,
+}
+
+fn revision(doc: &Document) -> (u64, u64) {
+    (doc.generation(), doc.modification_count())
 }
 
 impl Autosaver {
@@ -45,7 +57,9 @@ impl Autosaver {
             interval,
             max_backups: max_backups.max(1),
             last_save: Instant::now(),
-            last_modification_count: document.modification_count(),
+            saved_revision: revision(document),
+            #[cfg(not(target_arch = "wasm32"))]
+            writer: None,
         }
     }
 
@@ -55,9 +69,13 @@ impl Autosaver {
     /// [`MIN_RETRY`], so a backup that cannot happen yet -- a drag held still, a write
     /// that failed -- is retried at that pace rather than in a busy loop.
     pub fn next_due(&self, document: &Document) -> Option<Duration> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.writer.is_some() {
+            return Some(MIN_RETRY);
+        }
         if !document.is_modified()
-            || document.modification_count() == self.last_modification_count
-            || !document.path.as_deref().is_some_and(Path::is_file)
+            || revision(document) == self.saved_revision
+            || !document.path.as_deref().is_some_and(crate::files::is_file)
         {
             return None;
         }
@@ -68,29 +86,29 @@ impl Autosaver {
         )
     }
 
-    /// Writes a backup if one is due, returning the path written.
-    ///
-    /// `Autosaver::triggerAutosave`: a backup is due when the map has unsaved changes
-    /// that differ from the last backup, the interval has passed since the last one, the
-    /// map has a file on disk to sit beside, and no drag is in progress.
-    pub fn trigger(&mut self, document: &Document) -> Option<PathBuf> {
+    fn due<'a>(&self, document: &'a Document) -> Option<&'a Path> {
         if !document.is_modified()
-            || document.modification_count() == self.last_modification_count
+            || revision(document) == self.saved_revision
             || self.last_save.elapsed() < self.interval
             || document.in_transaction()
         {
             return None;
         }
+        document
+            .path
+            .as_deref()
+            .filter(|path| crate::files::is_file(path))
+    }
 
-        let map_path = document.path.as_deref()?;
-        if !map_path.is_file() {
-            return None;
-        }
-
-        match autosave(document, map_path, self.max_backups) {
+    fn complete(
+        &mut self,
+        revision: (u64, u64),
+        result: std::io::Result<PathBuf>,
+    ) -> Option<PathBuf> {
+        match result {
             Ok(path) => {
                 self.last_save = Instant::now();
-                self.last_modification_count = document.modification_count();
+                self.saved_revision = revision;
                 Some(path)
             }
             Err(error) => {
@@ -99,6 +117,83 @@ impl Autosaver {
             }
         }
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn finish(&mut self) -> Option<PathBuf> {
+        let writer = self.writer.take()?;
+        let result = writer
+            .handle
+            .join()
+            .unwrap_or_else(|_| Err(std::io::Error::other("Backup worker stopped")));
+        self.complete(writer.revision, result)
+    }
+
+    /// The desktop frame loop polls a single writer. Formatting, file writes
+    /// and rotation run off the UI thread, in that order.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn poll(&mut self, document: &Document) -> Option<PathBuf> {
+        if let Some(writer) = &self.writer {
+            if !writer.handle.is_finished() {
+                return None;
+            }
+            return self.finish();
+        }
+        let map = self.due(document)?.to_owned();
+        let revision = revision(document);
+        let max = self.max_backups;
+        let start = || -> std::io::Result<_> {
+            // All numbered copies share this directory. Resolve imported
+            // resources relative to it before the worker takes ownership.
+            let folder = backup_dir(&map);
+            crate::files::create_dir_all(&folder)?;
+            let snapshot = document.backup_snapshot(&folder.join("backup.map"))?;
+            std::thread::Builder::new()
+                .name("map backup".into())
+                .spawn(move || {
+                    let text = snapshot();
+                    autosave_with(&map, max, |path| crate::files::write_atomic(path, text))
+                })
+        };
+        match start() {
+            Ok(handle) => self.writer = Some(BackupWriter { revision, handle }),
+            Err(error) => return self.complete(revision, Err(error)),
+        }
+        None
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn poll(&mut self, document: &Document) -> Option<PathBuf> {
+        self.trigger(document)
+    }
+
+    /// A synchronous checkpoint for shutdown and callers that need the path now.
+    pub fn trigger(&mut self, document: &Document) -> Option<PathBuf> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = self.finish() {
+            if self.due(document).is_none() {
+                return Some(path);
+            }
+        }
+        let map_path = self.due(document)?;
+        self.complete(
+            revision(document),
+            autosave(document, map_path, self.max_backups),
+        )
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Autosaver {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+fn backup_dir(map_path: &Path) -> PathBuf {
+    map_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("autosave")
 }
 
 /// Writes one backup and rotates the folder around it.
@@ -111,10 +206,7 @@ fn autosave_with(
     max_backups: usize,
     write: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> std::io::Result<PathBuf> {
-    let dir = map_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("autosave");
+    let dir = backup_dir(map_path);
     crate::files::create_dir_all(&dir)?;
 
     let basename = map_path
@@ -152,14 +244,17 @@ fn backup_name(basename: &str, index: usize) -> String {
 /// Reads the number out of a backup's file name, or `None` if it is not one.
 ///
 /// `makeBackupPathMatcher`: the name has to be `<basename>.<digits>.map` with the number
-/// above zero. `<basename>.1-crash.map` is not a backup -- the part between the dots is
+/// above zero and no leading zeros. `<basename>.1-crash.map` is not a backup -- the part between the dots is
 /// not all digits -- so a crash file left in the folder is stepped over.
 fn backup_number(name: &str, basename: &str) -> Option<usize> {
     let middle = name
         .strip_prefix(basename)?
         .strip_prefix('.')?
         .strip_suffix(".map")?;
-    if middle.is_empty() || !middle.bytes().all(|byte| byte.is_ascii_digit()) {
+    if middle.is_empty()
+        || middle.starts_with('0')
+        || !middle.bytes().all(|byte| byte.is_ascii_digit())
+    {
         return None;
     }
     middle.parse().ok().filter(|&number| number > 0)
@@ -369,7 +464,10 @@ pub mod recovery {
         edited: Instant,
         /// The edit count and time of the last copy written.
         written: Option<(u64, Instant)>,
-        writer: Option<std::thread::JoinHandle<std::io::Result<()>>>,
+        writer: Option<(u64, std::thread::JoinHandle<std::io::Result<()>>)>,
+        failed: Option<Instant>,
+        // Keep the previous process's files until both replacement writes succeed.
+        adopted: Option<Orphan>,
     }
 
     impl Recovery {
@@ -389,6 +487,8 @@ pub mod recovery {
                 edited: Instant::now(),
                 written: None,
                 writer: None,
+                failed: None,
+                adopted: None,
             }
         }
 
@@ -402,6 +502,20 @@ pub mod recovery {
         /// Waits for a write in progress, as the tests do before looking at the disk.
         pub fn settle(&mut self) {
             self.finish_writer();
+        }
+
+        #[cfg(test)]
+        pub(super) fn fail_metadata_for_test(&self) -> PathBuf {
+            let path = self.meta_file();
+            std::fs::create_dir(&path).unwrap();
+            path
+        }
+
+        #[cfg(test)]
+        pub(super) fn wait_for_writer_for_test(&self) {
+            while self.writer.as_ref().is_some_and(|(_, w)| !w.is_finished()) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
 
         /// The files' name: the map's own name and a hash of its full path, or
@@ -455,6 +569,9 @@ pub mod recovery {
             if !self.enabled {
                 return None;
             }
+            if self.writer.as_ref().is_some_and(|(_, w)| w.is_finished()) {
+                self.finish_writer();
+            }
             // Saved under another name: the copy follows.
             let stem = Self::stem_for(document);
             if stem != self.stem {
@@ -463,12 +580,20 @@ pub mod recovery {
             }
             if !document.is_modified() {
                 // Saved, or never changed: nothing to recover.
-                if self.written.is_some() {
+                if self.written.is_some()
+                    || self.writer.is_some()
+                    || self.adopted.is_some()
+                    || self.failed.is_some()
+                {
                     self.discard();
                 }
                 return None;
             }
             if document.in_transaction()
+                || self.writer.is_some()
+                || self
+                    .failed
+                    .is_some_and(|at| at.elapsed() < super::MIN_RETRY)
                 || self.written.is_some_and(|(at, _)| at == count)
                 || self.edited.elapsed() < self.quiet
                 || self
@@ -477,15 +602,10 @@ pub mod recovery {
             {
                 return None;
             }
-            // A write still going: try again next frame.
-            if self.writer.as_ref().is_some_and(|w| !w.is_finished()) {
-                return None;
-            }
-            self.finish_writer();
-            // The text is made here, the disk written on another thread: the map's text
-            // takes tens of milliseconds for a large map, the write as long again.
+            // The worker owns an immutable snapshot, including the material
+            // paths for this recovery location. Later edits cannot leak into it.
             let map_file = self.map_file();
-            let text = document.recovery_text(&map_file);
+            let snapshot = document.recovery_snapshot(&map_file);
             let original = document.path.clone();
             let meta = format!(
                 "path={}\nsaved={}\npid={}\ninstance={}\nname={}\n",
@@ -505,29 +625,39 @@ pub mod recovery {
             );
             let (dir, meta_file) = (self.dir.clone(), self.meta_file());
             let copy = map_file.clone();
-            self.writer = Some(std::thread::spawn(move || {
-                crate::files::create_dir_all(&dir)?;
-                crate::files::write_atomic(&copy, text)?;
-                crate::files::write_atomic(&meta_file, meta)
-            }));
-            self.written = Some((count, Instant::now()));
+            self.writer = Some((
+                count,
+                std::thread::spawn(move || {
+                    crate::files::create_dir_all(&dir)?;
+                    crate::files::write_atomic(&copy, snapshot())?;
+                    crate::files::write_atomic(&meta_file, meta)
+                }),
+            ));
             Some(map_file)
         }
 
         /// Waits for the last write and reports it if it failed.
         fn finish_writer(&mut self) {
-            if let Some(writer) = self.writer.take() {
-                match writer.join() {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => {
-                        // Written again at the next chance.
-                        self.written = None;
-                        crate::complain!(
-                            "{}",
-                            crate::i18n::fill("Recovery copy failed: {}", &[&error.to_string()])
-                        );
+            let Some((count, writer)) = self.writer.take() else {
+                return;
+            };
+            match writer
+                .join()
+                .unwrap_or_else(|_| Err(std::io::Error::other("Recovery writer stopped")))
+            {
+                Ok(()) => {
+                    self.written = Some((count, Instant::now()));
+                    self.failed = None;
+                    if let Some(old) = self.adopted.take() {
+                        old.discard();
                     }
-                    Err(_) => self.written = None,
+                }
+                Err(error) => {
+                    self.failed = Some(Instant::now());
+                    crate::complain!(
+                        "{}",
+                        crate::i18n::fill("Recovery copy failed: {}", &[&error.to_string()])
+                    );
                 }
             }
         }
@@ -543,6 +673,9 @@ pub mod recovery {
             {
                 return None;
             }
+            if self.writer.is_some() {
+                return Some(super::MIN_RETRY);
+            }
             let quiet = self.quiet.saturating_sub(self.edited.elapsed());
             let gap = self.written.map_or(Duration::ZERO, |(_, when)| {
                 self.interval.saturating_sub(when.elapsed())
@@ -552,8 +685,12 @@ pub mod recovery {
 
         /// Removes this document's copy: it was saved, closed or its changes discarded.
         pub fn discard(&mut self) {
-            if let Some(writer) = self.writer.take() {
+            if let Some((_, writer)) = self.writer.take() {
                 let _ = writer.join();
+            }
+            self.failed = None;
+            if let Some(old) = self.adopted.take() {
+                old.discard();
             }
             let _ = crate::files::remove_file(&self.meta_file());
             let _ = crate::files::remove_file(&self.map_file());
@@ -562,10 +699,8 @@ pub mod recovery {
 
         /// Takes over a restored copy's files, so the next copy replaces them.
         pub fn adopt(&mut self, orphan: &Orphan) {
-            if orphan.stem != self.stem {
-                let _ = crate::files::remove_file(&self.meta_file());
-                let _ = crate::files::remove_file(&self.map_file());
-                self.stem = orphan.stem.clone();
+            if orphan.stem != self.stem || orphan.dir != self.dir {
+                self.adopted = Some(orphan.clone());
             }
             // Written again as soon as editing pauses.
             self.written = None;
@@ -731,6 +866,46 @@ mod tests {
         (document, saver)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn background_backup_tracks_the_captured_map_and_waits_on_drop() {
+        let dir = scratch("async-checkpoint");
+        let (mut doc, mut saver) = saved_document(&dir, 2);
+        add_cube(&mut doc, 0., 32.);
+        let first = doc.to_map_text();
+        assert!(saver.poll(&doc).is_none());
+        assert!(saver.writer.is_some());
+        add_cube(&mut doc, 40., 64.);
+        let path = saver.finish().unwrap();
+        assert_eq!(
+            Document::open(path, Default::default())
+                .unwrap()
+                .to_map_text(),
+            first
+        );
+        assert!(saver.next_due(&doc).is_some());
+        saver.poll(&doc);
+        drop(saver);
+        let last = dir.join("autosave/test.2.map");
+        assert_eq!(
+            Document::open(last, Default::default())
+                .unwrap()
+                .to_map_text(),
+            doc.to_map_text()
+        );
+    }
+
+    #[test]
+    fn switching_maps_with_equal_modification_counts_still_backs_up() {
+        let (mut a, mut saver) = saved_document(&scratch("same-count-first"), 2);
+        let (mut b, _) = saved_document(&scratch("same-count-second"), 2);
+        add_cube(&mut a, 0., 32.);
+        add_cube(&mut b, 32., 48.);
+        assert_eq!(a.modification_count(), b.modification_count());
+        assert!(saver.trigger(&a).is_some());
+        assert!(saver.trigger(&b).is_some());
+    }
+
     mod recovery_copies {
         use super::super::recovery::*;
         use super::*;
@@ -888,6 +1063,35 @@ mod tests {
         }
 
         #[test]
+        fn adoption_survives_quiet_time_and_a_failed_metadata_write() {
+            let dir = scratch("recover-retry");
+            let mut original = Document::new(WorldBounds::default());
+            add_cube(&mut original, 0., 8.);
+            crashed(&dir, "previous", None, &original.to_map_text(), 1);
+            let old = orphans(&dir).pop().unwrap();
+            let document = old.restore(WorldBounds::default()).unwrap();
+            let mut r = Recovery::new(dir.clone(), &document, true, DEFAULT_INTERVAL)
+                .with_quiet(Duration::from_secs(60), Duration::ZERO);
+            r.adopt(&old);
+            assert!(r.tick(&document).is_none());
+            assert!(old.map_file().exists());
+            let mut r = keeper(&dir, &document);
+            r.adopt(&old);
+            let meta = r.fail_metadata_for_test();
+            let path = r.tick(&document).unwrap();
+            r.wait_for_writer_for_test();
+            assert!(r.tick(&document).is_none());
+            assert!(old.map_file().exists());
+            fs::remove_dir(&meta).unwrap();
+            std::thread::sleep(r.next_due(&document).unwrap());
+            assert_eq!(r.tick(&document), Some(path.clone()));
+            r.wait_for_writer_for_test();
+            assert!(r.tick(&document).is_none());
+            assert!(r.next_due(&document).is_none());
+            assert!(path.exists() && meta.exists() && !old.map_file().exists());
+        }
+
+        #[test]
         fn turned_off_there_are_no_copies() {
             let dir = scratch("recovery-off");
             let mut document = Document::new(WorldBounds::default());
@@ -935,6 +1139,32 @@ mod tests {
         assert_eq!(backup_number("test.1-crash.map", "test"), None);
         assert_eq!(backup_number("other.1.map", "test"), None);
         assert_eq!(backup_number("test.1.txt", "test"), None);
+    }
+
+    #[test]
+    fn rotation_ignores_zero_padded_names() {
+        let dir = scratch("rotation-ambiguous");
+        let (mut doc, mut saver) = saved_document(&dir, 5);
+        let folder = dir.join("autosave");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("test.01.map"), "first").unwrap();
+        fs::write(folder.join("test.1.map"), "second").unwrap();
+        add_cube(&mut doc, 0., 8.);
+        let path = saver.trigger(&doc).unwrap();
+        assert_eq!(
+            fs::read_to_string(folder.join("test.01.map")).unwrap(),
+            "first"
+        );
+        assert_eq!(
+            fs::read_to_string(folder.join("test.1.map")).unwrap(),
+            "second"
+        );
+        assert_eq!(
+            Document::open(path, WorldBounds::default())
+                .unwrap()
+                .brush_count(),
+            1
+        );
     }
 
     #[test]

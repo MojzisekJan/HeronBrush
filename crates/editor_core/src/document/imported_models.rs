@@ -103,10 +103,8 @@ impl Document {
         &self,
         path: &Path,
     ) -> std::io::Result<std::collections::BTreeMap<String, String>> {
-        if !node::point_entities_by_layer(&self.tree.world)
-            .iter()
-            .any(|(_, e, _)| e.property(PROPERTY).is_some())
-        {
+        let entities = node::point_entities_by_layer(&self.tree.world);
+        if entities.is_empty() {
             return Ok(Default::default());
         }
         let folder = path.parent().unwrap_or(Path::new("."));
@@ -117,30 +115,39 @@ impl Document {
         };
         let same_folder = self
             .path
-            .as_ref()
-            .and_then(|p| p.parent())
+            .as_deref()
+            .and_then(Path::parent)
             .and_then(|p| p.canonicalize().ok())
-            == folder.canonicalize().ok();
+            .is_some_and(|p| folder.canonicalize().is_ok_and(|f| f == p));
         let mut refs = std::collections::BTreeMap::new();
-        for (_, entity, _) in node::point_entities_by_layer(&self.tree.world) {
+        let mut resolved = HashMap::new();
+        for (_, entity, _) in entities {
             let Some(reference) = entity.property(PROPERTY) else {
                 continue;
             };
-            if same_folder && !Path::new(reference).is_absolute() {
+            if refs.contains_key(reference) || (same_folder && !Path::new(reference).is_absolute())
+            {
                 continue;
             }
             let source = self
                 .imported_model_path(entity)
                 .ok_or_else(|| std::io::Error::other("Imported model path is unresolved"))?;
-            let copied = copy_model_bundle(&source, &folder).map_err(std::io::Error::other)?;
-            refs.insert(
-                reference.to_owned(),
-                copied
-                    .strip_prefix(&folder)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-            );
+            let source = source.canonicalize()?;
+            let relative = match resolved.entry(source) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let copied =
+                        copy_model_bundle(e.key(), &folder).map_err(std::io::Error::other)?;
+                    e.insert(
+                        copied
+                            .strip_prefix(&folder)
+                            .unwrap()
+                            .to_string_lossy()
+                            .replace('\\', "/"),
+                    )
+                }
+            };
+            refs.insert(reference.to_owned(), relative.clone());
         }
         Ok(refs)
     }
@@ -379,7 +386,14 @@ impl Document {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static BUNDLE_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn copy_model_bundle(source: &Path, folder: &Path) -> Result<std::path::PathBuf, String> {
+    #[cfg(test)]
+    BUNDLE_COPIES.with(|n| n.set(n.get() + 1));
     let source = source.canonicalize().map_err(|e| e.to_string())?;
     let parent = source.parent().ok_or("Model has no parent folder")?;
     if std::fs::metadata(&source).map_err(|e| e.to_string())?.len() > 256 * 1024 * 1024 {
@@ -741,6 +755,27 @@ mod tests {
         } else {
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn save_as_processes_each_imported_bundle_once() {
+        let root =
+            std::env::temp_dir().join(format!("heron-save-instances-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("new")).unwrap();
+        let model = root.join("box.obj");
+        std::fs::write(&model, "v 0 0 0\nv 32 0 0\nv 0 32 0\nf 1 2 3\n").unwrap();
+        let mut d = Document::new(Default::default());
+        for i in 0..100 {
+            d.import_model(&model, Vec3d::new(i as f64, 0., 0.))
+                .unwrap();
+        }
+        let path = root.join("new/level.map");
+        BUNDLE_COPIES.set(0);
+        d.save_as(&path).unwrap();
+        assert_eq!(BUNDLE_COPIES.get(), 1);
+        let reopened = Document::open(&path, Default::default()).unwrap();
+        assert_eq!(reopened.to_map_text(), d.to_map_text());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

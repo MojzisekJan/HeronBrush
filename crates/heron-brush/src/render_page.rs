@@ -414,10 +414,7 @@ impl RenderPage {
             (settings.environment, settings.probes)
         };
         let (environment, probes) = environment;
-        if !editor_core::light_probes::settings(&editor.document.borrow())
-            .probes
-            .is_empty()
-        {
+        if editor_core::light_probes::status(&editor.document.borrow()).needs_poll() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         if !editor_core::environment::settings(&editor.document.borrow())
