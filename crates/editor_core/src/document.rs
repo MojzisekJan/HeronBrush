@@ -5,6 +5,8 @@
 
 mod clipboard;
 mod corner_join;
+#[cfg(test)]
+mod interaction_bench;
 pub use corner_join::{CornerDraft, CornerRefusal};
 mod animation_wireframe;
 mod diagnostics;

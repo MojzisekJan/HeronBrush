@@ -3,6 +3,31 @@
 use super::*;
 use crate::world::WorldBounds;
 
+/// Isolate the 2D refill used during a drag, sampling across the tree.
+#[test]
+#[ignore = "set HERON_PROFILE_MAP to the map to measure"]
+fn profile_selection_pipeline_edge_refill() {
+    use std::{hint::black_box, time::Instant};
+    let path = std::env::var("HERON_PROFILE_MAP").expect("HERON_PROFILE_MAP");
+    let mut document = Document::open(path, WorldBounds::default()).unwrap();
+    let ids = document
+        .selectable_brushes()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
+    assert!(!ids.is_empty());
+    let mut times = Vec::new();
+    for i in 0..32 {
+        document.select_only(ids[i * (ids.len() - 1) / 31]);
+        black_box(document.edges());
+        let start = Instant::now();
+        assert!(document.rebuild_selected_edges());
+        times.push(start.elapsed());
+    }
+    times.sort_unstable();
+    eprintln!("drag_refill median {:?}", times[times.len() / 2]);
+}
+
 /// Read-only profiling of a user-supplied map; no machine-specific path is stored.
 #[test]
 #[ignore = "set HERON_PROFILE_MAP to a map path to measure interaction costs"]

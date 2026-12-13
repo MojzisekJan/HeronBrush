@@ -113,6 +113,70 @@ fn view<'a>(
     }
 }
 
+/// Measure CPU submission and count draw calls, culling and selection uploads.
+#[test]
+#[ignore = "requires a GPU and HERON_PROFILE_MAP"]
+fn bench_viewport_interactions() {
+    let (device, queue) = device().expect("benchmark needs a GPU adapter");
+    let mut doc = Document::open(
+        std::env::var_os("HERON_PROFILE_MAP").unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    let mut renderer = Renderer::new(&device, &queue);
+    let mut tracker = SceneTracker::new();
+    let filters = ViewFilters::default();
+    tracker.sync(&doc, &filters, None, Pose::Rest, &mut renderer.scene);
+    let mut camera = Camera3d::default();
+    camera.frame(&doc.bounds().unwrap());
+    let settings = single_frame_settings();
+    let mut times = Vec::new();
+    let mut draws = 0;
+    let mut culled = 0;
+    for i in 0..13 {
+        camera.yaw += 0.045;
+        let params = view(
+            &camera,
+            &settings,
+            DisplayMode::Solid,
+            Tonemapper::Agx,
+            (480, 320),
+        );
+        renderer.render(&params);
+        renderer.wait_idle();
+        if i > 0 {
+            times.push(renderer.stats.encode.as_nanos());
+            draws += renderer.stats.draws;
+            culled += renderer.stats.chunks_culled;
+        }
+    }
+    times.sort_unstable();
+    eprintln!("HERON encode {} {}", times[6], times[11]);
+    camera.yaw += std::f64::consts::PI;
+    renderer.render(&view(
+        &camera,
+        &settings,
+        DisplayMode::Solid,
+        Tonemapper::Agx,
+        (480, 320),
+    ));
+    renderer.wait_idle();
+    eprintln!(
+        "COUNTER facing_away_culled {}",
+        renderer.stats.chunks_culled
+    );
+    let id = doc.selectable_brushes()[0].0;
+    doc.select_only(id);
+    renderer.scene.stats = Default::default();
+    tracker.sync(&doc, &filters, None, Pose::Rest, &mut renderer.scene);
+    let bytes = renderer.scene.stats.geometry_bytes;
+    eprintln!("COUNTER draws {draws}");
+    eprintln!("COUNTER chunks_culled {culled}");
+    eprintln!("COUNTER selection_bytes {bytes}");
+    assert!(draws > 0);
+    assert_eq!(bytes, 0);
+}
+
 #[test]
 fn draws_every_mode_and_selects_by_state() {
     let Some((device, queue)) = device() else {
