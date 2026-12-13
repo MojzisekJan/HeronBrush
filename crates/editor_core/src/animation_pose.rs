@@ -12,16 +12,7 @@ pub struct Pose {
 }
 impl Pose {
     pub fn selected(d: &Document, time: f64) -> Result<Self, String> {
-        let selected = d.selection_ids();
-        let entity = map_model::node::entities_with_ids(d.tree_world())
-            .into_iter()
-            .find(|(id, e)| {
-                e.is_brush_entity()
-                    && !selected.is_empty()
-                    && selected.iter().all(|s| {
-                        *s == *id || map_model::node::contents_of(d.tree_world(), *id).contains(s)
-                    })
-            })
+        let entity = crate::animation_editor::selection_owner(d)?
             .map(|(id, _)| id)
             .ok_or(crate::i18n::translation_key(
                 "Select brushes from one animated entity.",

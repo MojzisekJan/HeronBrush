@@ -27,6 +27,7 @@ pub struct AnimationPage {
     pub open: bool,
     pub detached: bool,
     draft: Option<Draft>,
+    failed_read: Option<(u64, u64)>,
     state: Option<State>,
     /// The library name of the clip in `state`; a different one resets the view.
     name: String,
@@ -57,6 +58,7 @@ impl Default for AnimationPage {
             open: false,
             detached: false,
             draft: None,
+            failed_read: None,
             state: None,
             name: String::new(),
             clipboard: Vec::new(),
@@ -130,14 +132,19 @@ impl AnimationPage {
     /// reloads into the existing state, keeping the view; another one starts afresh.
     fn sync(&mut self, editor: &Editor) {
         let document = editor.document.borrow();
-        if self.draft.as_ref().is_some_and(|d| d.is_current(&document)) {
+        let key = (document.generation(), document.revision());
+        if self.failed_read == Some(key)
+            || self.draft.as_ref().is_some_and(|d| d.is_current(&document))
+        {
             return;
         }
         if self.state.as_ref().is_some_and(State::dragging) {
             return;
         }
+        self.failed_read = None;
         match Draft::read(&document) {
             Err(error) => {
+                self.failed_read = Some(key);
                 self.status = tr_text(&error);
                 self.draft = None;
                 self.state = None;
@@ -1598,6 +1605,20 @@ mod tests {
         page.advance(0.5, &editor);
         assert!((page.state.as_ref().unwrap().frame - 10.0).abs() < 1e-6);
     }
+    #[test]
+    fn invalid_selection_is_cached_until_the_next_change() {
+        let (_, editor, mut page) = setup();
+        editor.document.borrow_mut().clear_selection();
+        page.sync(&editor);
+        assert!(page.failed_read.is_some());
+        page.status = "unchanged".into();
+        page.sync(&editor);
+        assert_eq!(page.status, "unchanged");
+        editor.document.borrow_mut().select_all();
+        page.sync(&editor);
+        assert!(page.failed_read.is_none() && page.draft.is_some());
+    }
+
     #[test]
     fn scrubbing_previews_the_pose_without_editing_the_map() {
         let (_ctx, editor, mut page) = setup();

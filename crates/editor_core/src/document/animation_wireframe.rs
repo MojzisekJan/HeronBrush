@@ -79,6 +79,8 @@ impl Document {
             cache.revision = Some(self.revision());
             cache.show_export_hidden = filters.show_export_hidden;
             cache.key = None;
+            // Do not retain buffers for removed objects or departed peers.
+            cache.frame = Frame::default();
         }
         let key = (
             if playing {
@@ -102,7 +104,14 @@ impl Document {
             } else {
                 key.0 as f64 / key.1 as f64
             };
-            let mut frame = Frame::default();
+            let mut frame = std::mem::take(&mut cache.frame);
+            frame.plain.clear();
+            frame.selected.clear();
+            frame.locked.clear();
+            frame.ghosts.clear();
+            for edges in frame.peers.values_mut() {
+                edges.clear();
+            }
             for source in &cache.sources {
                 let target = if source.locked {
                     &mut frame.locked
@@ -113,6 +122,10 @@ impl Document {
                 } else {
                     &mut frame.plain
                 };
+                if source.motion.is_none() {
+                    target.extend_from_slice(&source.edges);
+                    continue;
+                }
                 target.extend(source.edges.iter().map(|(a, b)| {
                     let transform = |p| match &source.motion {
                         Some(
@@ -256,6 +269,7 @@ mod tests {
         f.animation_frame = Some(0);
         let frame = d.animation_wireframe(&f);
         assert_eq!(frame.selected, rest);
+        assert_eq!(frame.selected.as_ptr(), pointer);
         assert_eq!(frame.ghosts.len(), 1);
         assert!(!frame.ghosts[0].0);
         drop(frame);

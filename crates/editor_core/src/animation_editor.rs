@@ -3,11 +3,49 @@ use crate::{animation_curves::Clip, document::Document, keyframe_animation::Trac
 use map_model::node::{self, NodeId};
 use std::collections::HashSet;
 
+/// Count selected descendants once per brush entity, including its own ID.
+/// A partial match is different from a selection of loose world brushes.
+pub(crate) fn selection_owner(
+    document: &Document,
+) -> Result<Option<(NodeId, &node::EntityNode)>, String> {
+    fn count(nodes: &[node::Node], selected: &HashSet<NodeId>) -> usize {
+        nodes
+            .iter()
+            .map(|n| match &n.kind {
+                node::NodeKind::Group(g) => count(&g.children, selected),
+                node::NodeKind::Layer(l) => count(&l.children, selected),
+                node::NodeKind::Entity(e) => {
+                    usize::from(selected.contains(&n.id)) + count(&e.children, selected)
+                }
+                _ => usize::from(selected.contains(&n.id)),
+            })
+            .sum()
+    }
+    let selected = document.selection_ids();
+    if selected.is_empty() {
+        return Ok(None);
+    }
+    for (id, entity) in node::entities_with_ids(document.tree_world()) {
+        if !entity.is_brush_entity() {
+            continue;
+        }
+        let hits = usize::from(selected.contains(&id)) + count(&entity.children, selected);
+        if hits == selected.len() {
+            return Ok(Some((id, entity)));
+        }
+        if hits != 0 {
+            return Err(crate::i18n::translation_key("Select brushes from one entity.").into());
+        }
+    }
+    Ok(None)
+}
+
 pub struct Draft {
     pub entity: Option<NodeId>,
     pub clip: Clip,
     pub mode: String,
     pub pivot: [f64; 3],
+    generation: u64,
     revision: u64,
     selection: HashSet<NodeId>,
 }
@@ -17,24 +55,7 @@ impl Draft {
         let bounds = document
             .selection_bounds()
             .ok_or(crate::i18n::translation_key("Select brushes to animate"))?;
-        let entities = node::entities_with_ids(document.tree_world());
-        let entity = entities.iter().find(|(id, entity)| {
-            entity.is_brush_entity()
-                && !selected.is_empty()
-                && selected
-                    .iter()
-                    .all(|s| *s == *id || node::contents_of(document.tree_world(), *id).contains(s))
-        });
-        if entity.is_none()
-            && entities.iter().any(|(id, e)| {
-                e.is_brush_entity()
-                    && selected
-                        .iter()
-                        .any(|s| node::contents_of(document.tree_world(), *id).contains(s))
-            })
-        {
-            return Err(crate::i18n::translation_key("Select brushes from one entity.").into());
-        }
+        let entity = selection_owner(document)?;
         let mut mode = "loop".to_owned();
         let mut pivot = bounds.center().v;
         let clip = if let Some((_, e)) = entity {
@@ -61,10 +82,11 @@ impl Draft {
             empty_clip()
         };
         Ok(Self {
-            entity: entity.map(|(id, _)| *id),
+            entity: entity.map(|(id, _)| id),
             clip,
             mode,
             pivot,
+            generation: document.generation(),
             revision: document.revision(),
             selection: selected.clone(),
         })
@@ -120,7 +142,7 @@ impl Draft {
     /// Whether the document still selects what this draft was read from; a newer
     /// revision with the same selection is a reload, not a different animation.
     pub fn same_selection(&self, document: &Document) -> bool {
-        &self.selection == document.selection_ids()
+        self.generation == document.generation() && &self.selection == document.selection_ids()
     }
     fn property(&self, document: &Document, key: &str) -> Option<String> {
         let id = self.entity?;
@@ -141,7 +163,7 @@ impl Draft {
             .all(|key| self.property(document, key).is_none_or(|v| v.is_empty()))
     }
     pub fn is_current(&self, document: &Document) -> bool {
-        self.revision == document.revision() && &self.selection == document.selection_ids()
+        self.revision == document.revision() && self.same_selection(document)
     }
     pub fn commit(&mut self, document: &mut Document) -> Result<(), String> {
         if !self.is_current(document) {
@@ -205,6 +227,20 @@ mod tests {
         d.select_all();
         d
     }
+    #[test]
+    fn owner_handles_loose_single_and_mixed_selections() {
+        let mut d = document();
+        assert!(selection_owner(&d).unwrap().is_none());
+        let id = *d.selection_ids().iter().next().unwrap();
+        d.select_only(id);
+        let owner = d.create_brush_entity("func_animate").unwrap();
+        assert_eq!(Draft::read(&d).unwrap().entity, Some(owner));
+        d.select_all();
+        assert!(d.selection_count() > 1);
+        assert!(Draft::read(&d).is_err());
+        assert!(crate::animation_pose::Pose::selected(&d, 0.).is_err());
+    }
+
     #[test]
     fn creating_an_animation_is_one_undo_and_preserves_geometry() {
         let mut d = document();
