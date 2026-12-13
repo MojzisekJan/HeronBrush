@@ -15,6 +15,15 @@ use editor_core::{
 };
 use eframe::egui::{self, Rect, Sense, Stroke};
 
+/// File chooser grants live in the user profile, never in the map.
+pub(crate) fn save_local_permissions() {
+    if !cfg!(test) {
+        if let Err(error) = preferences::current().save(&Preferences::default_path()) {
+            editor_core::complain!("Could not save local permissions: {error}");
+        }
+    }
+}
+
 /// One preference row: the `Preferences` field and its label.
 type Row = (&'static str, &'static str);
 /// A heading and the rows under it. An empty heading draws no title.
@@ -38,16 +47,25 @@ const PAGES: [(&str, &[Section]); 8] = [
     ])]),
     (
         translation_key("Games"),
-        &[(
-            translation_key("Game"),
-            &[
-                ("game", translation_key("Game")),
-                ("game_path", translation_key("Where it is")),
-                ("game_mods", translation_key("Mods")),
-                ("collab_nickname", translation_key("Collaboration name")),
-                ("collab_color", translation_key("Colour")),
-            ],
-        )],
+        &[
+            (
+                translation_key("Game"),
+                &[
+                    ("game", translation_key("Game")),
+                    ("game_path", translation_key("Where it is")),
+                    ("game_mods", translation_key("Mods")),
+                    ("collab_nickname", translation_key("Collaboration name")),
+                    ("collab_color", translation_key("Colour")),
+                ],
+            ),
+            (
+                translation_key("Local permissions"),
+                &[
+                    ("approved_exports", translation_key("Export")),
+                    ("approved_materials", translation_key("Materials")),
+                ],
+            ),
+        ],
     ),
     (
         translation_key("View"),
@@ -547,6 +565,8 @@ fn field(settings: &mut Preferences, name: &str, action: Action) -> bool {
         };
     }
     fields!(
+        approved_exports,
+        approved_materials,
         update_repository,
         update_on_startup,
         update_prereleases,
@@ -1377,6 +1397,17 @@ impl Control for String {
     fn control(&mut self, ui: &mut egui::Ui, field: &str) {
         let width = control_width(ui);
         match field {
+            "approved_materials" | "approved_exports" => {
+                let count = serde_json::from_str::<Vec<serde_json::Value>>(self)
+                    .map_or(0, |list| list.len());
+                ui.label(count.to_string());
+                if ui
+                    .add_enabled(count > 0, egui::Button::new(tr("Clear")))
+                    .clicked()
+                {
+                    self.clear();
+                }
+            }
             "material_browser_hidden_folders" => {
                 ui.label(tr("Choose folders in the material browser settings"));
                 if ui.button(tr("Show all")).clicked() {

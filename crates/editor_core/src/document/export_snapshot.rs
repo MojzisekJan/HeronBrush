@@ -97,14 +97,9 @@ impl Document {
         let map = read_map(&snapshot.source, None).map_err(|e| e.to_string())?;
         let mut document =
             Self::from_map_owned(map, WorldBounds::new(snapshot.half_extent), snapshot.path);
-        crate::assets::load_library_materials(&mut document);
-        if !document.restore_material_paths(&snapshot.source, &snapshot.resource_base) {
-            if let Some(path) =
-                crate::document_setup::project_material_directory(&snapshot.resource_base)
-            {
-                document.load_materials(path).map_err(|e| e.to_string())?;
-            }
-        }
+        document
+            .restore_materials(&snapshot.source, &snapshot.resource_base, true)
+            .map_err(|error| error.to_string())?;
         document.definitions = snapshot
             .definitions
             .map(|definitions| {

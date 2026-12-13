@@ -356,11 +356,14 @@ pub struct Document {
     /// Retaining source paths allows individual material collections to be removed and the
     /// remainder reloaded.
     material_sources: Vec<MaterialSource>,
+    // Retain skipped references on save without exposing them to a later reload.
+    // Each index counts active project sources before this entry, excluding defaults.
+    deferred_materials: Vec<(usize, MaterialSource)>,
     material_defaults: HashSet<PathBuf>,
     /// Each folder's files as they were when it was last read (a hash of their names,
     /// sizes and times) and the materials it gave, so a rebuild moves an unchanged
     /// folder's materials across rather than decoding every image again.
-    material_folders: HashMap<PathBuf, (u64, Vec<String>)>,
+    material_folders: HashMap<PathBuf, materials::FolderCache>,
     /// The entity definitions in use, if an FGD has been loaded.
     definitions: Option<map_model::fgd::EntityDefinitions>,
     /// The built-in classes the loaded definitions do not define themselves. Empty until
@@ -1393,18 +1396,8 @@ impl Document {
         let source = crate::files::read_to_string(path).map_err(OpenError::Io)?;
         let map = read_map(&source, None).map_err(OpenError::Map)?;
         let mut document = Self::from_map_owned(map, bounds, Some(path.to_path_buf()));
-        crate::assets::load_library_materials(&mut document);
-        if !document.restore_material_paths(&source, path) {
-            if let Some(textures) = crate::document_setup::project_material_directory(path) {
-                match document.load_materials(&textures) {
-                    Ok(warnings) => {
-                        for warning in warnings {
-                            crate::complain!("materials: {warning}");
-                        }
-                    }
-                    Err(error) => crate::complain!("{}: {error}", textures.display()),
-                }
-            }
+        if let Err(error) = document.restore_materials(&source, path, true) {
+            crate::complain!("materials: {error}");
         }
         Ok(document)
     }
@@ -1503,6 +1496,7 @@ impl Document {
             peer_cameras: std::collections::HashMap::new(),
             peer_names: std::collections::HashMap::new(),
             material_sources: Vec::new(),
+            deferred_materials: Vec::new(),
             material_defaults: HashSet::new(),
             material_folders: HashMap::new(),
             definitions: Some(crate::builtin_entities::definitions()),
@@ -3472,8 +3466,9 @@ impl Document {
     ) -> Result<Self, OpenError> {
         let map = read_map(text, None).map_err(OpenError::Map)?;
         let mut document = Self::from_map_owned(map, bounds, path);
-        crate::assets::load_library_materials(&mut document);
-        document.restore_material_paths(text, copy);
+        if let Err(error) = document.restore_materials(text, copy, false) {
+            crate::complain!("materials: {error}");
+        }
         document.history.invalidate_saved();
         document.modified = true;
         Ok(document)

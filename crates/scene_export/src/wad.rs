@@ -30,6 +30,8 @@ pub struct Entry {
     pub height: u32,
     /// Where the miptex starts in the file.
     offset: usize,
+    /// End of the uncompressed texture record, excluding adjacent entries.
+    end: usize,
     /// `D` in WAD2, `C` in WAD3: the two spellings of "this is a texture".
     kind: u8,
 }
@@ -58,7 +60,7 @@ impl Wad {
         }
         let count = read_u32(&bytes, 4) as usize;
         let directory = read_u32(&bytes, 8) as usize;
-        if directory + count * 32 > bytes.len() {
+        if directory > bytes.len() || count > (bytes.len() - directory) / 32 {
             return Err(WadError::Truncated { path: name });
         }
 
@@ -67,13 +69,18 @@ impl Wad {
         for i in 0..count {
             let at = directory + i * 32;
             let offset = read_u32(&bytes, at) as usize;
+            let size = read_u32(&bytes, at + 4) as usize;
+            let Some(end_offset) = offset.checked_add(size).filter(|&end| end <= bytes.len())
+            else {
+                continue;
+            };
             let kind = bytes[at + 12];
             let raw = &bytes[at + 16..at + 32];
             let end = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
             let name = String::from_utf8_lossy(&raw[..end]).to_string();
             // Only textures. A WAD can also hold sounds, fonts and the console
             // picture, and none of those has a width to read.
-            if (kind != b'D' && kind != b'C') || offset + 24 > bytes.len() {
+            if (kind != b'D' && kind != b'C') || size < 40 || bytes[at + 13] != 0 {
                 continue;
             }
             let width = read_u32(&bytes, offset + 16);
@@ -87,6 +94,7 @@ impl Wad {
                 width,
                 height,
                 offset,
+                end: end_offset,
                 kind,
             });
         }
@@ -111,13 +119,13 @@ impl Wad {
     /// The texture as RGBA, or `None` when there is no palette to colour it
     /// with. WAD3 carries its own; WAD2 has to be handed one.
     pub fn pixels(&self, entry: &Entry, fallback: Option<&[u8; 768]>) -> Option<Vec<u8>> {
-        let at = entry.offset;
-        let first = at + read_u32(&self.bytes, at + 24) as usize;
-        let count = (entry.width * entry.height) as usize;
-        if first + count > self.bytes.len() {
+        let data = self.bytes.get(entry.offset..entry.end)?;
+        let first = read_u32(data, 24) as usize;
+        let count = (entry.width as usize).checked_mul(entry.height as usize)?;
+        if first < 40 {
             return None;
         }
-        let indices = &self.bytes[first..first + count];
+        let indices = data.get(first..first.checked_add(count)?)?;
 
         let mut own = [0u8; 768];
         let palette: &[u8; 768] = if entry.kind == b'C' {
@@ -125,14 +133,16 @@ impl Wad {
             let mut after = first;
             for level in 0..4 {
                 let step = 1 << level;
-                after = at
-                    + read_u32(&self.bytes, at + 24 + level * 4) as usize
-                    + (entry.width as usize / step) * (entry.height as usize / step);
+                let start = read_u32(data, 24 + level * 4) as usize;
+                if start < after {
+                    return None;
+                }
+                after = start.checked_add(
+                    (entry.width as usize / step).checked_mul(entry.height as usize / step)?,
+                )?;
             }
-            if after + 2 + 768 > self.bytes.len() {
-                return None;
-            }
-            own.copy_from_slice(&self.bytes[after + 2..after + 2 + 768]);
+            let palette_at = after.checked_add(2)?;
+            own.copy_from_slice(data.get(palette_at..palette_at.checked_add(768)?)?);
             &own
         } else {
             fallback?
@@ -309,6 +319,16 @@ mod tests {
         // The first pixel is palette entry 255, which is the hole.
         assert_eq!(&pixels[0..4], &[0, 0, 0, 0]);
         assert_eq!(pixels[7], 255, "and the rest is solid");
+    }
+
+    #[test]
+    fn texture_pixels_and_palette_stay_inside_their_record() {
+        let mut bytes = make_wad(b"WAD3", "wall", 8, 8, true);
+        let directory = read_u32(&bytes, 8) as usize;
+        let size = read_u32(&bytes, directory + 4);
+        bytes[directory + 4..directory + 8].copy_from_slice(&(size - 1).to_le_bytes());
+        let wad = Wad::from_bytes("short.wad".into(), bytes).unwrap();
+        assert!(wad.pixels(wad.get("wall").unwrap(), None).is_none());
     }
 
     #[test]

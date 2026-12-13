@@ -1540,19 +1540,20 @@ impl Brush {
     ///
     /// This is what the 2D views draw.
     pub fn edge_positions(&self) -> Vec<(Vec3d, Vec3d)> {
-        self.geometry
-            .edges()
-            .iter()
-            .map(|edge| {
-                let half_edge = self.geometry.half_edge(edge.first);
-                (
-                    self.geometry.vertex(half_edge.origin).position,
-                    self.geometry
-                        .vertex(self.geometry.destination(edge.first))
-                        .position,
-                )
-            })
-            .collect()
+        self.iter_edge_positions().collect()
+    }
+
+    /// Streams edge endpoints into a view's shared buffer without a per-brush allocation.
+    pub fn iter_edge_positions(&self) -> impl ExactSizeIterator<Item = (Vec3d, Vec3d)> + '_ {
+        self.geometry.edges().iter().map(|edge| {
+            let half_edge = self.geometry.half_edge(edge.first);
+            (
+                self.geometry.vertex(half_edge.origin).position,
+                self.geometry
+                    .vertex(self.geometry.destination(edge.first))
+                    .position,
+            )
+        })
     }
 }
 

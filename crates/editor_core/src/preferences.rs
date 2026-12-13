@@ -538,6 +538,8 @@ preferences! {
     git_added_color: Color = Color::rgba(0.2, 1.0, 0.35, 1.0), "Git/Added colour";
     git_removed_color: Color = Color::rgba(1.0, 0.2, 0.2, 1.0), "Git/Removed colour";
     git_changed_color: Color = Color::rgba(1.0, 0.8, 0.1, 1.0), "Git/Changed colour";
+    approved_exports: String = String::new(), "Export/Local approvals";
+    approved_materials: String = String::new(), "Materials/Local approvals";
     git_trusted_projects: String = String::new(), "Git/Trusted projects";
     git_no_hooks_projects: String = String::new(), "Git/Projects without hooks";
     /// Material browser viewport height in the Face inspector, in interface points.
@@ -971,7 +973,7 @@ impl Preferences {
         if let Some(directory) = path.parent() {
             crate::files::create_dir_all(directory)?;
         }
-        crate::files::write(
+        crate::files::write_atomic(
             path,
             format!("{STORE_VERSION_KEY}={STORE_VERSION}\n{}", self.write()),
         )

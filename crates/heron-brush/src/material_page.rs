@@ -26,6 +26,14 @@ const THUMBNAILS_KEPT: usize = 400;
 /// How long a frame may spend making thumbnails before leaving the rest to the next one.
 const THUMBNAIL_BUDGET: web_time::Duration = web_time::Duration::from_millis(4);
 
+// Revisions start at zero in every map. Include the document even in
+// background results that can arrive after switching maps.
+type CollectionKey = (u64, u64);
+
+fn collection_key(document: &Document) -> CollectionKey {
+    (document.generation(), document.materials_revision())
+}
+
 /// The thumbnails the grid has drawn: small textures made when a cell first scrolls into
 /// view, and dropped least recently used first. Made again when the collection changes.
 ///
@@ -36,10 +44,13 @@ const THUMBNAIL_BUDGET: web_time::Duration = web_time::Duration::from_millis(4);
 #[derive(Default)]
 pub struct Thumbnails {
     /// The collection they were made from (`Document::materials_revision`).
-    revision: u64,
+    revision: CollectionKey,
     textures: HashMap<String, (egui::TextureHandle, u64)>,
     /// Names sent to the workers and not back yet.
     requested: std::collections::HashSet<String>,
+    // Bound work across map switches, including stale jobs still in the queue.
+    in_flight: usize,
+    failed: std::collections::HashSet<String>,
     workers: Option<ThumbnailWorkers>,
     /// Counts frames, for least recently used.
     frame: u64,
@@ -52,14 +63,16 @@ pub struct Thumbnails {
 
 impl Thumbnails {
     /// Starts a frame of the grid for the collection at `revision`.
-    fn begin(&mut self, ctx: &egui::Context, revision: u64) {
+    fn begin(&mut self, ctx: &egui::Context, revision: CollectionKey) {
         if revision != self.revision {
             self.textures.clear();
             self.requested.clear();
+            self.failed.clear();
             self.revision = revision;
         }
         // What the workers finished since the last frame.
         while let Some((at, name, image)) = self.workers.as_ref().and_then(|w| w.pool.try_recv()) {
+            self.in_flight = self.in_flight.saturating_sub(1);
             if at != self.revision || !self.requested.remove(&name) {
                 continue;
             }
@@ -71,6 +84,9 @@ impl Thumbnails {
                 );
                 self.textures.insert(name, (texture, self.frame + 1));
                 self.made += 1;
+            } else {
+                // A failed decode must not wake the UI and queue itself forever.
+                self.failed.insert(name);
             }
         }
         self.frame += 1;
@@ -93,6 +109,9 @@ impl Thumbnails {
         }
         if self.deferred {
             ctx.request_repaint();
+        } else if self.in_flight != 0 {
+            // A worker can wake the window just before its result is delivered.
+            ctx.request_repaint_after(web_time::Duration::from_millis(50));
         }
     }
 
@@ -108,24 +127,25 @@ impl Thumbnails {
             *used = self.frame;
             return Some(texture.clone());
         }
-        if self.requested.contains(&material.name) {
+        if self.requested.contains(&material.name) || self.failed.contains(&material.name) {
             return None;
         }
-        if material.resident_pixels().is_none() {
-            if self.requested.insert(material.name.clone()) {
+        let Some(pixels) = material.resident_pixels() else {
+            if self.in_flight < 48 && self.requested.insert(material.name.clone()) {
+                self.in_flight += 1;
                 let revision = self.revision;
                 self.workers
                     .get_or_insert_with(|| ThumbnailWorkers::new(ctx))
                     .request(revision, material.clone());
             }
             return None;
-        }
+        };
         let started = *self.started.get_or_insert_with(web_time::Instant::now);
         if started.elapsed() > THUMBNAIL_BUDGET {
             self.deferred = true;
             return None;
         }
-        let image = thumbnail_image(material)?;
+        let image = shrink(material, &pixels)?;
         let texture = ctx.load_texture(
             format!("material-thumbnail:{}", material.name),
             image,
@@ -156,7 +176,10 @@ fn thumbnail_options() -> egui::TextureOptions {
 /// UI when one is done. A thumbnail asked for in a collection that has since been replaced
 /// is still made but dropped on arrival.
 struct ThumbnailWorkers {
-    pool: crate::pool::Pool<(u64, Material), (u64, String, Option<egui::ColorImage>)>,
+    pool: crate::pool::Pool<
+        (CollectionKey, Material),
+        (CollectionKey, String, Option<egui::ColorImage>),
+    >,
 }
 
 impl ThumbnailWorkers {
@@ -165,7 +188,7 @@ impl ThumbnailWorkers {
         let pool = crate::pool::Pool::new(
             "thumbnails",
             2,
-            move |(revision, material): (u64, Material)| {
+            move |(revision, material): (CollectionKey, Material)| {
                 let image = thumbnail_image(&material);
                 ctx.request_repaint();
                 (revision, material.name.clone(), image)
@@ -174,7 +197,7 @@ impl ThumbnailWorkers {
         ThumbnailWorkers { pool }
     }
 
-    fn request(&self, revision: u64, material: Material) {
+    fn request(&self, revision: CollectionKey, material: Material) {
         self.pool.send((revision, material));
     }
 }
@@ -187,11 +210,14 @@ impl ThumbnailWorkers {
 /// Decodes the image if its pixels are not in memory (so call it off the UI thread for a
 /// lazily read material), and holds them only while shrinking.
 pub fn thumbnail_image(material: &Material) -> Option<egui::ColorImage> {
+    shrink(material, &material.pixels()?)
+}
+
+fn shrink(material: &Material, pixels: &[u8]) -> Option<egui::ColorImage> {
     let (w, h) = (material.width as usize, material.height as usize);
     if w == 0 || h == 0 {
         return None;
     }
-    let pixels = material.pixels()?;
     let longest = w.max(h);
     if longest <= THUMBNAIL_PIXELS as usize {
         return Some(egui::ColorImage::from_rgba_unmultiplied(
@@ -246,17 +272,17 @@ pub struct MaterialPage {
     filter: String,
     pub settings_open: bool,
     used_only: bool,
-    used: (Option<u64>, std::collections::HashSet<String>),
+    used: (Option<(u64, u64)>, std::collections::HashSet<String>),
     hidden_folders: std::collections::BTreeSet<String>,
     folder_key: String,
-    folders: (u64, Vec<String>),
+    folders: (CollectionKey, Vec<String>),
     folder_tree: folder_tree::Folder,
     /// The grid's thumbnails.
     pub thumbnails: Thumbnails,
     /// The materials the filter matched (indices into the collection), with the filter and
     /// collection they were matched in, and how many the collection shows at all: matching
     /// ten thousand names every frame was a frame's worth of work on its own.
-    matched: (String, u64, Vec<usize>, usize),
+    matched: (String, CollectionKey, Vec<usize>, usize),
     /// Scroll the grid to the current material on the next frame: "Reveal in Material
     /// Browser".
     pub reveal: bool,
@@ -278,7 +304,7 @@ impl MaterialPage {
             self.folder_key = key;
         }
         let document = document.borrow();
-        let revision = document.materials_revision();
+        let revision = collection_key(&document);
         if self.folders.0 != revision || self.folders.1.is_empty() {
             let folders: std::collections::BTreeSet<_> = document
                 .materials()
@@ -441,8 +467,11 @@ impl MaterialPage {
                 .set_title(tr("Material folder"))
                 .pick_folder(clicked == Some(0))
             {
-                match document.borrow_mut().load_materials(&path) {
+                let loaded = document.borrow_mut().load_materials(&path);
+                match loaded {
                     Ok(warnings) => {
+                        document.borrow().remember_material_source(&path);
+                        crate::preferences_page::save_local_permissions();
                         for warning in warnings {
                             editor_core::complain!("materials: {warning}");
                         }
@@ -475,6 +504,8 @@ impl MaterialPage {
                 };
                 match loaded {
                     Ok(warnings) => {
+                        document.borrow().remember_material_source(&path);
+                        crate::preferences_page::save_local_permissions();
                         for warning in warnings {
                             editor_core::complain!("wad: {warning}");
                         }
@@ -528,7 +559,8 @@ impl MaterialPage {
         });
         {
             let document = document.borrow();
-            if self.used.0 != Some(document.revision()) {
+            let content = (document.generation(), document.content_revision());
+            if self.used.0 != Some(content) {
                 let mut used: std::collections::HashSet<_> =
                     document.materials_in_use().into_iter().collect();
                 used.extend(
@@ -536,7 +568,7 @@ impl MaterialPage {
                         .into_iter()
                         .map(|(_, p, _)| p.material_name.clone()),
                 );
-                self.used = (Some(document.revision()), used);
+                self.used = (Some(content), used);
             }
         }
 
@@ -545,7 +577,7 @@ impl MaterialPage {
         let mut select_faces = None;
         let (shown, total) = {
             let document = document.borrow();
-            let revision = document.materials_revision();
+            let revision = collection_key(&document);
             let all = document.materials().materials();
             let filter_key = format!(
                 "{}\n{}\n{}\n{:?}",
@@ -556,7 +588,7 @@ impl MaterialPage {
             );
             if self.matched.0 != filter_key
                 || self.matched.1 != revision
-                || self.matched.2.iter().any(|&i| i >= all.len())
+                || self.matched.2.last().is_some_and(|&i| i >= all.len())
             {
                 let needle = self.filter.to_lowercase();
                 // The `#`-prefixed names are the editor's own -- a model's skin, which the
@@ -872,7 +904,7 @@ impl MaterialPage {
 }
 
 /// The document and collection revisions, then the material names in use and all of them.
-type MaterialNames = ((u64, u64), Vec<String>, Vec<String>);
+type MaterialNames = ((u64, CollectionKey), Vec<String>, Vec<String>);
 
 /// The Replace Material dialog: a material in use on the left, what to put in its place
 /// on the right, across the selection when there is one and the map otherwise.
@@ -894,7 +926,7 @@ impl Replace {
     fn show(&mut self, ctx: &egui::Context, document: &Rc<RefCell<Document>>) -> bool {
         let key = {
             let document = document.borrow();
-            (document.revision(), document.materials_revision())
+            (document.content_revision(), collection_key(&document))
         };
         if self.names.as_ref().is_none_or(|(at, _, _)| *at != key) {
             let document = document.borrow();
@@ -1505,6 +1537,47 @@ mod tests {
     }
 
     #[test]
+    fn material_cache_follows_maps_with_equal_revisions_but_ignores_selection_changes() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut page = MaterialPage {
+            filter: "t000".into(),
+            ..Default::default()
+        };
+        let mut previous = None;
+        for (name, colour) in [("t0000", 10), ("t0001", 200)] {
+            let directory = folder(&format!("switch-{name}"), 2, colour);
+            let mut doc = Document::new(Default::default());
+            doc.load_materials(&directory).unwrap();
+            let brush = map_model::shapes::create_cuboid(
+                &doc.world_bounds(),
+                &geometry_math::bbox::Bbox3d::from_scalars(-32.0, 32.0),
+                name,
+            )
+            .unwrap();
+            doc.add_brushes(vec![brush]);
+            let revision = (doc.revision(), doc.materials_revision());
+            let document = Rc::new(RefCell::new(doc));
+            settle(&ctx, &mut page, &document);
+            let thumbnail = page.thumbnails.textures["t0000"].0.id();
+            if let Some((old_revision, old_thumbnail)) = previous {
+                assert_eq!(old_revision, revision);
+                assert_ne!(old_thumbnail, thumbnail);
+            }
+            previous = Some((revision, thumbnail));
+            assert_eq!(page.used.1.len(), 1);
+            assert!(page.used.1.contains(name));
+            let key = page.used.0;
+            document.borrow_mut().clear_selection();
+            document.borrow_mut().select_all();
+            frame(&ctx, &mut page, &document);
+            assert_ne!(revision.0, document.borrow().revision());
+            assert_eq!(page.used.0, key);
+            std::fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    #[test]
     fn used_filter_and_highlight_follow_material_edits_undo_and_redo() {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
@@ -1623,6 +1696,28 @@ mod tests {
             .expect("made again");
         assert_ne!(before, after, "a reloaded material gets a new thumbnail");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_thumbnail_stops_retrying_until_collection_changes() {
+        let ctx = egui::Context::default();
+        let mut thumbnails = Thumbnails::default();
+        let missing = Material::lazy("gone".into(), "does-not-exist.png".into(), 32, 32, true);
+        thumbnails.begin(&ctx, (1, 1));
+        assert!(thumbnails.get(&ctx, &missing).is_none());
+        for _ in 0..200 {
+            thumbnails.begin(&ctx, (1, 1));
+            if thumbnails.waiting() == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(thumbnails.in_flight, 0);
+        assert!(thumbnails.get(&ctx, &missing).is_none());
+        assert_eq!(thumbnails.waiting(), 0);
+        thumbnails.begin(&ctx, (2, 1));
+        let valid = Material::rgba("gone".into(), "new".into(), 1, 1, vec![0; 4]);
+        assert!(thumbnails.get(&ctx, &valid).is_some());
     }
 
     /// A big image shrinks to the thumbnail size, keeping its shape and its colours.

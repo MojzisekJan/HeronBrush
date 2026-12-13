@@ -96,6 +96,74 @@ fn key(target: Target) -> &'static str {
     }
 }
 
+// A shared project profile may request an automatic write. Only an explicit
+// action on this machine authorizes the resolved project, engine and destination.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+struct Approval {
+    project: PathBuf,
+    engine: String,
+    directory: PathBuf,
+}
+
+fn approvals() -> Vec<Approval> {
+    crate::preferences::pref(|p| serde_json::from_str(&p.approved_exports).unwrap_or_default())
+}
+
+fn project_folder(profile: &Path) -> Option<PathBuf> {
+    profile.parent()?.parent()?.canonicalize().ok()
+}
+
+pub fn set_export_approval(profile: &Path, options: &Options) -> Result<(), String> {
+    if profile.file_name().is_none_or(|n| n != "exports.json") {
+        return Ok(());
+    }
+    let project = project_folder(profile).ok_or("Cannot resolve export project")?;
+    let engine = key(options.target).to_owned();
+    let mut list = approvals();
+    list.retain(|a| a.project != project || a.engine != engine);
+    if options.export_on_save {
+        let directory = Path::new(&options.directory)
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        if !directory.is_dir() {
+            return Err("Choose an existing export folder".into());
+        }
+        list.push(Approval {
+            project,
+            engine,
+            directory,
+        });
+    }
+    let json = serde_json::to_string(&list).map_err(|e| e.to_string())?;
+    crate::preferences::edit(|p| p.approved_exports = json);
+    Ok(())
+}
+
+/// Whether the save handler may write automatically to this profile's destination.
+/// A shared project can request automatic exports but cannot grant local consent.
+pub fn automatic_export_enabled(profile: &Path, options: &Options) -> bool {
+    options.export_on_save
+        && !options.directory.is_empty()
+        && (profile
+            .file_name()
+            .is_none_or(|name| name != "exports.json")
+            || approved_destination(profile, options).is_some())
+}
+
+pub(crate) fn approved_destination(profile: &Path, options: &Options) -> Option<PathBuf> {
+    let project = project_folder(profile)?;
+    let directory = Path::new(&options.directory).canonicalize().ok()?;
+    if !directory.is_dir() {
+        return None;
+    }
+    approvals()
+        .into_iter()
+        .find(|a| {
+            a.project == project && a.engine == key(options.target) && a.directory == directory
+        })
+        .map(|a| a.directory)
+}
+
 /// What every engine is set to.
 #[derive(Debug, Clone, Default)]
 pub struct Settings {

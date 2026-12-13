@@ -1142,21 +1142,25 @@ where
 /// Walks the tree and returns every brush in it.
 pub fn brushes(world: &World) -> Vec<&Brush> {
     let mut result = Vec::new();
-    for layer in &world.layers {
-        collect_brushes(&layer.children, &mut result);
-    }
+    visit_brushes(world, |_, brush, _| result.push(brush));
     result
 }
 
-fn collect_brushes<'a>(nodes: &'a [Node], out: &mut Vec<&'a Brush>) {
-    for node in nodes {
-        match &node.kind {
-            NodeKind::Brush(brush) => out.push(brush),
-            NodeKind::Group(group) => collect_brushes(&group.children, out),
-            NodeKind::Entity(entity) => collect_brushes(&entity.children, out),
-            NodeKind::Layer(layer) => collect_brushes(&layer.children, out),
-            NodeKind::Patch(_) => {}
+/// Visits brushes in drawing order without allocating a list of the world's nodes.
+pub fn visit_brushes<'a>(world: &'a World, mut visit: impl FnMut(NodeId, &'a Brush, usize)) {
+    fn walk<'a>(nodes: &'a [Node], layer: usize, visit: &mut impl FnMut(NodeId, &'a Brush, usize)) {
+        for node in nodes {
+            match &node.kind {
+                NodeKind::Brush(brush) => visit(node.id, brush, layer),
+                NodeKind::Group(group) => walk(&group.children, layer, visit),
+                NodeKind::Entity(entity) => walk(&entity.children, layer, visit),
+                NodeKind::Layer(nested) => walk(&nested.children, layer, visit),
+                NodeKind::Patch(_) => {}
+            }
         }
+    }
+    for (index, layer) in world.layers.iter().enumerate() {
+        walk(&layer.children, index, &mut visit);
     }
 }
 
@@ -1223,10 +1227,9 @@ pub fn all_node_ids(world: &World) -> rustc_hash::FxHashSet<NodeId> {
 
 /// Walks the tree and returns every brush in it, with the id of the node holding it.
 pub fn brushes_with_ids(world: &World) -> Vec<(NodeId, &Brush)> {
-    brushes_by_layer(world)
-        .into_iter()
-        .map(|(id, brush, _)| (id, brush))
-        .collect()
+    let mut result = Vec::new();
+    visit_brushes(world, |id, brush, _| result.push((id, brush)));
+    result
 }
 
 /// Every brush in the world, with its id and which layer it is on.
@@ -1235,11 +1238,7 @@ pub fn brushes_with_ids(world: &World) -> Vec<(NodeId, &Brush)> {
 /// afterwards would mean walking the tree again for each brush.
 pub fn brushes_by_layer(world: &World) -> Vec<(NodeId, &Brush, usize)> {
     let mut result = Vec::new();
-    for (index, layer) in world.layers.iter().enumerate() {
-        let mut in_layer = Vec::new();
-        collect_brushes_with_ids(&layer.children, &mut in_layer);
-        result.extend(in_layer.into_iter().map(|(id, brush)| (id, brush, index)));
-    }
+    visit_brushes(world, |id, brush, layer| result.push((id, brush, layer)));
     result
 }
 
@@ -1305,24 +1304,7 @@ fn collect_entities_with_ids<'a>(nodes: &'a [Node], out: &mut Vec<(NodeId, &'a E
 
 /// Which layer the node with the given id is on.
 pub fn layer_of(world: &World, id: NodeId) -> Option<usize> {
-    for (index, layer) in world.layers.iter().enumerate() {
-        if contains_node(&layer.children, id) {
-            return Some(index);
-        }
-    }
-    None
-}
-
-fn contains_node(nodes: &[Node], id: NodeId) -> bool {
-    nodes.iter().any(|node| {
-        node.id == id
-            || match &node.kind {
-                NodeKind::Group(group) => contains_node(&group.children, id),
-                NodeKind::Entity(entity) => contains_node(&entity.children, id),
-                NodeKind::Layer(layer) => contains_node(&layer.children, id),
-                NodeKind::Brush(_) | NodeKind::Patch(_) => false,
-            }
-    })
+    find_node_with_layer(world, id).map(|(_, layer)| layer)
 }
 
 /// The outermost group containing the given node, if it is in one.
@@ -1783,18 +1765,6 @@ fn take_nodes(nodes: &mut Vec<Node>, ids: &[NodeId], out: &mut Vec<Node>) {
     }
 }
 
-fn collect_brushes_with_ids<'a>(nodes: &'a [Node], out: &mut Vec<(NodeId, &'a Brush)>) {
-    for node in nodes {
-        match &node.kind {
-            NodeKind::Brush(brush) => out.push((node.id, brush)),
-            NodeKind::Group(group) => collect_brushes_with_ids(&group.children, out),
-            NodeKind::Entity(entity) => collect_brushes_with_ids(&entity.children, out),
-            NodeKind::Layer(layer) => collect_brushes_with_ids(&layer.children, out),
-            NodeKind::Patch(_) => {}
-        }
-    }
-}
-
 /// [`replace_node`] for each of `replacements` in turn, in one walk of the tree rather
 /// than one per node: an edit of a few hundred brushes in a map of fifty thousand was a
 /// few hundred full walks. Returns how many were found.
@@ -1857,7 +1827,12 @@ pub fn replace_nodes(world: &mut World, replacements: &[Node]) -> usize {
 /// what a drag applies on every pointer move and then throws away.
 pub fn replace_nodes_owned(world: &mut World, replacements: Vec<Node>) -> usize {
     if replacements.len() <= 1 {
-        return replace_nodes(world, &replacements);
+        return usize::from(
+            replacements
+                .into_iter()
+                .next()
+                .is_some_and(|node| replace_node(world, node)),
+        );
     }
     let wanted: rustc_hash::FxHashMap<NodeId, usize> = replacements
         .iter()
@@ -1905,27 +1880,26 @@ pub fn replace_nodes_owned(world: &mut World, replacements: Vec<Node>) -> usize 
 /// Returns whether such a node was found. Replacing rather than removing and re-adding is
 /// what keeps a node's position in its layer stable across an edit.
 pub fn replace_node(world: &mut World, replacement: Node) -> bool {
-    for layer in &mut world.layers {
-        if replace_node_in(&mut layer.children, &replacement) {
-            return true;
+    fn slot(nodes: &mut [Node], id: NodeId) -> Option<&mut Node> {
+        for node in nodes {
+            if node.id == id {
+                return Some(node);
+            }
+            let found = match &mut node.kind {
+                NodeKind::Group(group) => slot(&mut group.children, id),
+                NodeKind::Entity(entity) => slot(&mut entity.children, id),
+                NodeKind::Layer(layer) => slot(&mut layer.children, id),
+                NodeKind::Brush(_) | NodeKind::Patch(_) => None,
+            };
+            if found.is_some() {
+                return found;
+            }
         }
+        None
     }
-    false
-}
-
-fn replace_node_in(nodes: &mut [Node], replacement: &Node) -> bool {
-    for node in nodes.iter_mut() {
-        if node.id == replacement.id {
-            *node = replacement.clone();
-            return true;
-        }
-        let found = match &mut node.kind {
-            NodeKind::Group(group) => replace_node_in(&mut group.children, replacement),
-            NodeKind::Entity(entity) => replace_node_in(&mut entity.children, replacement),
-            NodeKind::Layer(layer) => replace_node_in(&mut layer.children, replacement),
-            NodeKind::Brush(_) | NodeKind::Patch(_) => false,
-        };
-        if found {
+    for layer in &mut world.layers {
+        if let Some(node) = slot(&mut layer.children, replacement.id) {
+            *node = replacement;
             return true;
         }
     }
@@ -1947,6 +1921,11 @@ pub fn replace_brush(world: &mut World, id: NodeId, brush: Brush) -> bool {
 
 /// Returns the node with the given id, wherever it is in the tree.
 pub fn find_node(world: &World, id: NodeId) -> Option<&Node> {
+    find_node_with_layer(world, id).map(|(node, _)| node)
+}
+
+/// Finds a node and its top-level layer in one traversal, including grouped nodes.
+pub fn find_node_with_layer(world: &World, id: NodeId) -> Option<(&Node, usize)> {
     fn search(nodes: &[Node], id: NodeId) -> Option<&Node> {
         for node in nodes {
             if node.id == id {
@@ -1968,7 +1947,8 @@ pub fn find_node(world: &World, id: NodeId) -> Option<&Node> {
     world
         .layers
         .iter()
-        .find_map(|layer| search(&layer.children, id))
+        .enumerate()
+        .find_map(|(index, layer)| search(&layer.children, id).map(|node| (node, index)))
 }
 
 #[cfg(test)]

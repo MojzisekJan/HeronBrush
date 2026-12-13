@@ -334,28 +334,33 @@ struct TokenCursor<'a> {
     ended: bool,
 }
 impl<'a> TokenCursor<'a> {
-    fn peek(&mut self, offset: usize) -> Option<SpannedToken<'a>> {
-        while self.pending.len() <= offset && !self.ended {
-            match self.lexer.next_token() {
-                Ok(Some(token)) => {
-                    self.last_line = token.line;
-                    self.pending.push_back(token);
-                }
-                Ok(None) => self.ended = true,
-                Err(error) => {
-                    self.error = Some(error);
-                    self.ended = true;
-                }
+    fn read_next(&mut self) -> Option<SpannedToken<'a>> {
+        if self.ended {
+            return None;
+        }
+        match self.lexer.next_token() {
+            Ok(Some(token)) => {
+                self.last_line = token.line;
+                return Some(token);
             }
+            Ok(None) => {}
+            Err(error) => self.error = Some(error),
+        }
+        self.ended = true;
+        None
+    }
+
+    fn peek(&mut self, offset: usize) -> Option<SpannedToken<'a>> {
+        while self.pending.len() <= offset {
+            let token = self.read_next()?;
+            self.pending.push_back(token);
         }
         self.pending.get(offset).copied()
     }
+
     fn finish(&mut self) {
         self.pending.clear();
-        while !self.ended {
-            self.peek(0);
-            self.pending.clear();
-        }
+        while self.read_next().is_some() {}
     }
 }
 
@@ -443,8 +448,9 @@ impl<'a> Reader<'a> {
     }
 
     fn advance(&mut self) -> Option<SpannedToken<'a>> {
-        self.peek()?;
-        self.tokens.borrow_mut().pending.pop_front()
+        // Number and punctuation runs do not need a lookahead queue round trip.
+        let cursor = self.tokens.get_mut();
+        cursor.pending.pop_front().or_else(|| cursor.read_next())
     }
 
     fn expect(&mut self, expected: &Token) -> Result<(), ReadError> {
@@ -1474,6 +1480,23 @@ pub(crate) fn format_number(value: f64) -> String {
 #[cfg(test)]
 mod streaming_tests {
     use super::*;
+
+    #[test]
+    fn direct_reads_preserve_lookahead_and_utf8_columns() {
+        let mut reader = Reader::new("1 2 3 žluť//poznámka\n  4", None, false);
+        assert_eq!(reader.expect_number().unwrap(), 1.0);
+        assert_eq!(
+            reader.tokens.borrow_mut().peek(1).unwrap().token,
+            Token::Number(3.0)
+        );
+        assert_eq!(reader.expect_number().unwrap(), 2.0);
+        assert_eq!(reader.expect_number().unwrap(), 3.0);
+        assert_eq!(reader.advance().unwrap().token, Token::Word("žluť"));
+        assert_eq!(reader.advance().unwrap().column, 13);
+        assert_eq!(reader.expect_number().unwrap(), 4.0);
+        assert!(reader.advance().is_none());
+        assert_eq!(reader.line(), 2);
+    }
 
     #[test]
     fn lookahead_keeps_at_most_three_tokens() {

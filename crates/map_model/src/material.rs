@@ -87,7 +87,7 @@ impl NormalMap {
     /// The pixels, `width * height * 4` bytes, decoded now if nobody holds them;
     /// `None` when the file no longer decodes to that size.
     pub fn pixels(&self) -> Option<Arc<[u8]>> {
-        self.pixels.get((self.width * self.height * 4) as usize)
+        self.pixels.get(rgba_bytes(self.width, self.height)?)
     }
 }
 
@@ -203,7 +203,9 @@ impl Pixels {
     fn resident(&self) -> Option<Arc<[u8]>> {
         match &self.0.source {
             Source::Memory(bytes) => Some(bytes.clone()),
-            Source::File(_) | Source::Asset(_) => self.0.resident.lock().ok()?.as_ref()?.upgrade(),
+            Source::File(_) | Source::Asset(_) => {
+                self.0.resident.try_lock().ok()?.as_ref()?.upgrade()
+            }
         }
     }
 
@@ -258,16 +260,41 @@ impl Pixels {
 /// memory stays bounded however many images are looked at.
 const RECENT_BYTES: usize = 64 << 20;
 
+fn rgba_bytes(width: u32, height: u32) -> Option<usize> {
+    (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)
+}
+
+struct Recent {
+    images: std::collections::VecDeque<Arc<[u8]>>,
+    bytes: usize,
+}
+
+impl Recent {
+    fn insert(&mut self, bytes: &Arc<[u8]>, limit: usize) {
+        if bytes.len() > limit || bytes.is_empty() {
+            return;
+        }
+        // Limit metadata too, even for thousands of one-pixel textures.
+        while self.bytes > limit - bytes.len() || self.images.len() >= 4096 {
+            let Some(old) = self.images.pop_front() else {
+                break;
+            };
+            self.bytes -= old.len();
+        }
+        self.bytes += bytes.len();
+        self.images.push_back(bytes.clone());
+    }
+}
+
 fn keep_recent(bytes: &Arc<[u8]>) {
-    static RECENT: Mutex<std::collections::VecDeque<Arc<[u8]>>> =
-        Mutex::new(std::collections::VecDeque::new());
-    let Ok(mut recent) = RECENT.lock() else {
-        return;
-    };
-    recent.push_back(bytes.clone());
-    let mut total: usize = recent.iter().map(|b| b.len()).sum();
-    while total > RECENT_BYTES && recent.len() > 1 {
-        total -= recent.pop_front().map_or(0, |b| b.len());
+    static RECENT: Mutex<Recent> = Mutex::new(Recent {
+        images: std::collections::VecDeque::new(),
+        bytes: 0,
+    });
+    if let Ok(mut recent) = RECENT.lock() {
+        recent.insert(bytes, RECENT_BYTES);
     }
 }
 
@@ -496,7 +523,7 @@ impl Material {
     /// Decoding also settles [`Material::info`]. Hold the result only as long as it is
     /// needed: that is what keeps unused images out of memory.
     pub fn pixels(&self) -> Option<Arc<[u8]>> {
-        let pixels = self.pixels.get((self.width * self.height * 4) as usize)?;
+        let pixels = self.pixels.get(rgba_bytes(self.width, self.height)?)?;
         if self.pixels.0.info.get().is_none() {
             let _ = self.pixels.0.info.set(PixelInfo::of(&self.name, &pixels));
         }
@@ -506,9 +533,8 @@ impl Material {
     /// The pixels if they are in memory now (held by someone, or never on disk), without
     /// decoding anything.
     pub fn resident_pixels(&self) -> Option<Arc<[u8]>> {
-        self.pixels
-            .resident()
-            .filter(|p| p.len() >= (self.width * self.height * 4) as usize)
+        let len = rgba_bytes(self.width, self.height)?;
+        self.pixels.resident().filter(|p| p.len() >= len)
     }
 
     /// Whether the pixels come from a file and are decoded on demand.
@@ -835,21 +861,50 @@ impl MaterialCollection {
     /// A file whose header cannot be read is reported as a warning and skipped: one bad
     /// file in a directory of hundreds should not cost the other 999.
     pub fn load_directory(root: impl AsRef<Path>) -> Result<Self, MaterialError> {
-        let root = root.as_ref().to_path_buf();
+        let root = root.as_ref();
+        let mut files = file_store::material_files(root)?;
+        files.sort();
+        Self::from_images(root, files)
+    }
+
+    /// Build images and shaders from the same sorted inventory used for cache validation.
+    pub fn from_scanned_files(root: &Path, mut files: Vec<PathBuf>) -> Result<Self, MaterialError> {
+        let directory = root.join("scripts");
+        let mut scripts = Vec::new();
+        files.retain(|path| {
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("shader"))
+                && path.parent() == Some(directory.as_path())
+            {
+                scripts.push(path.clone());
+                return false;
+            }
+            true
+        });
+        let mut collection = Self::from_images(root, files)?;
+        let warnings = collection.load_shader_files(root, scripts);
+        collection.warnings.extend(warnings);
+        Ok(collection)
+    }
+
+    fn from_images(root: &Path, mut paths: Vec<PathBuf>) -> Result<Self, MaterialError> {
         let mut collection = Self {
-            root: root.clone(),
+            root: root.to_owned(),
             ..Default::default()
         };
-
-        let mut paths = Vec::new();
-        collect_image_files(&root, &mut paths)?;
-        // Read in a stable order, so the browser lists them the same way every time.
-        paths.sort();
+        paths.retain(|p| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                EXTENSIONS
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(ext))
+            })
+        });
 
         // Keep headers by file, including lower-priority duplicate material names:
         // companion selection may choose a different file than the albedo picker.
         let mut headers = HashMap::with_capacity(paths.len());
-        for decoded in read_headers(&root, &paths) {
+        for decoded in read_headers(root, &paths) {
             match decoded {
                 Ok(material) => {
                     headers.insert(material.path.clone(), (material.width, material.height));
@@ -946,7 +1001,10 @@ impl MaterialCollection {
     /// Returns what could not be read.
     pub fn load_shaders(&mut self, root: impl AsRef<Path>) -> Vec<String> {
         let root = root.as_ref();
-        let mut warnings = Vec::new();
+        let warnings = Vec::new();
+        if !inside_library(root, &root.join("scripts")) {
+            return warnings;
+        }
         let mut scripts: Vec<PathBuf> = match file_store::read_dir(&root.join("scripts")) {
             Ok(entries) => entries
                 .into_iter()
@@ -960,8 +1018,15 @@ impl MaterialCollection {
         };
         // Read in a stable order, so two runs give the same collection.
         scripts.sort();
+        self.load_shader_files(root, scripts)
+    }
 
+    fn load_shader_files(&mut self, root: &Path, scripts: Vec<PathBuf>) -> Vec<String> {
+        let mut warnings = Vec::new();
         for script in scripts {
+            if !inside_library(root, &script) {
+                continue;
+            }
             let Ok(text) = file_store::read_to_string(&script) else {
                 warnings.push(format!("{}: could not be read", script.display()));
                 continue;
@@ -1178,29 +1243,6 @@ impl InfoCache {
             }
         }
     }
-}
-
-/// Gathers every file under `directory` whose extension names an image format.
-fn collect_image_files(directory: &Path, into: &mut Vec<PathBuf>) -> Result<(), MaterialError> {
-    for path in file_store::read_dir(directory)? {
-        if file_store::is_dir(&path) {
-            collect_image_files(&path, into)?;
-            continue;
-        }
-
-        let is_image = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                EXTENSIONS
-                    .iter()
-                    .any(|known| known.eq_ignore_ascii_case(extension))
-            });
-        if is_image {
-            into.push(path);
-        }
-    }
-    Ok(())
 }
 
 fn is_wal(path: &Path) -> bool {
@@ -1438,9 +1480,23 @@ fn read_prefix(path: &Path, length: usize) -> std::io::Result<Vec<u8>> {
 
 /// A shader as a material: the first of its images that is on disk, under the shader's
 /// own name.
+fn inside_library(root: &Path, path: &Path) -> bool {
+    if cfg!(target_arch = "wasm32") {
+        return path.starts_with(root)
+            && !path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir));
+    }
+    path.canonicalize()
+        .is_ok_and(|p| root.canonicalize().is_ok_and(|r| p.starts_with(r)))
+}
+
 fn shader_material(root: &Path, shader: &crate::shader::Shader) -> Option<Material> {
     for candidate in shader.image_candidates() {
         for path in image_paths(root, candidate) {
+            if !inside_library(root, &path) {
+                continue;
+            }
             if let Ok(mut material) = read_material(root, &path) {
                 material.name = shader.name.clone();
                 material.surface_parms = shader.surface_parms.clone();
@@ -1523,6 +1579,17 @@ mod shader_tests {
         .expect("the script");
 
         let mut collection = MaterialCollection::load_directory(&root).expect("it loads");
+        let mut files = file_store::material_files(&root).unwrap();
+        files.sort();
+        std::fs::write(
+            root.join("scripts/later.shader"),
+            "textures/base/later\n{\nqer_editorimage textures/base/wall.tga\n}\n",
+        )
+        .unwrap();
+        let scanned = MaterialCollection::from_scanned_files(&root, files).unwrap();
+        assert!(scanned.get("textures/base/fancywall").is_some());
+        assert!(scanned.get("textures/base/later").is_none());
+        assert!(scanned.warnings().is_empty());
         // The image on its own is one material, under its own path.
         assert!(collection.get("textures/base/wall").is_some());
         assert!(collection.get("textures/base/fancywall").is_none());
@@ -1616,6 +1683,41 @@ mod shader_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_decodes_bound_bytes_and_tiny_entries() {
+        let mut recent = Recent {
+            images: Default::default(),
+            bytes: 0,
+        };
+        for n in [8, 6, 9, 0, 45, 2] {
+            recent.insert(&Arc::from(vec![0; n]), 16);
+            assert!(recent.bytes <= 16);
+            assert_eq!(
+                recent.bytes,
+                recent.images.iter().map(|p| p.len()).sum::<usize>()
+            );
+        }
+        assert_eq!(recent.bytes, 11);
+        let tiny: Arc<[u8]> = Arc::from([0u8]);
+        for _ in 0..5000 {
+            recent.insert(&tiny, 65536);
+        }
+        assert_eq!(recent.images.len(), 4096);
+        assert_eq!(recent.bytes, 4096);
+    }
+
+    #[test]
+    fn resident_check_skips_pending_decodes_and_rejects_bad_dimensions() {
+        let image = Material::lazy("test".into(), "missing.png".into(), 32, 32, true);
+        let _busy = image.pixels.0.resident.lock().unwrap();
+        assert!(image.resident_pixels().is_none());
+        let mut invalid = Material::rgba("bad".into(), "bad".into(), 1, 1, vec![0; 4]);
+        invalid.width = u32::MAX;
+        invalid.height = u32::MAX;
+        assert!(invalid.resident_pixels().is_none());
+        assert!(invalid.pixels().is_none());
+    }
 
     /// Writes a solid-colour PNG, so the tests do not need any files checked in.
     fn write_png(path: &Path, width: u32, height: u32, color: [u8; 4]) {

@@ -321,19 +321,20 @@ impl<'a> Tokenizer<'a> {
     /// one is a convenience, not a commitment.
     fn read_word_or_number(&mut self) -> Token<'a> {
         let start = self.position;
-        while let Some(c) = self.peek() {
+        // A word never includes whitespace, so every consumed byte advances
+        // the column without changing the line (also for UTF-8 material names).
+        let mut end = start;
+        while let Some(&c) = self.bytes.get(end) {
             if c.is_ascii_whitespace()
                 || matches!(c, b'{' | b'}' | b'(' | b')' | b'[' | b']' | b'"')
+                || (c == b'/' && self.bytes.get(end + 1) == Some(&b'/'))
             {
                 break;
             }
-            // A `//` starts a comment even with no space in front of it.
-            if c == b'/' && self.peek_at(1) == Some(b'/') {
-                break;
-            }
-            self.advance();
+            end += 1;
         }
-
+        self.column += end - start;
+        self.position = end;
         let text = &self.source[start..self.position];
         match text.parse::<f64>() {
             Ok(number) => Token::Number(number),

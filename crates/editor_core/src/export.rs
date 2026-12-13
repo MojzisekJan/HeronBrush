@@ -389,6 +389,15 @@ impl std::error::Error for Error {}
 /// Writes the document into `directory` for the engine the options name.
 pub fn export(document: &Document, directory: &Path, options: &Options) -> Result<Report, Error> {
     std::fs::create_dir_all(directory).map_err(|why| Error::Write(directory.to_path_buf(), why))?;
+    write_export(document, directory, options, false)
+}
+
+fn write_export(
+    document: &Document,
+    directory: &Path,
+    options: &Options,
+    automatic: bool,
+) -> Result<Report, Error> {
     let (mut report, files) = export_files(document, directory, options)?;
 
     let batch: Vec<_> = files
@@ -401,6 +410,12 @@ pub fn export(document: &Document, directory: &Path, options: &Options) -> Resul
             (path.clone(), bytes)
         })
         .collect();
+    if automatic {
+        check_automatic_path(directory, &directory.join(".heron-export.lock"))?;
+        for (path, _) in &batch {
+            check_automatic_path(directory, path)?;
+        }
+    }
     crate::files::write_batch_atomic(directory, &batch)
         .map_err(|why| Error::Write(directory.to_path_buf(), why))?;
     report.files.extend(files.into_iter().map(|(path, _)| path));
@@ -1856,6 +1871,34 @@ pub enum Contents {
     Bytes(Vec<u8>),
 }
 
+/// Validate the complete batch before staging or creating any directories.
+/// Manual exports may intentionally update a package outside the output folder.
+fn check_automatic_path(directory: &Path, path: &Path) -> Result<(), Error> {
+    let denied = || {
+        Error::Map(format!(
+            "Automatic export requires a regular path inside {}: {}",
+            directory.display(),
+            path.display()
+        ))
+    };
+    let relative = path.strip_prefix(directory).map_err(|_| denied())?;
+    let mut current = directory.to_owned();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(denied());
+        };
+        current.push(name);
+        match current.symlink_metadata() {
+            Ok(m) if m.is_symlink() => return Err(denied()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(Error::Write(current, e))
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Writes every engine that is set to keep up with the map, and returns what each one
 /// wrote or why it could not.
 ///
@@ -1878,9 +1921,24 @@ pub fn export_on_save(
         if !options.export_on_save || options.directory.is_empty() {
             continue;
         }
-        let directory = std::path::PathBuf::from(&options.directory);
+        let directory = if let Some(map) = document.path.as_deref() {
+            let profile = crate::export_settings::project_path(map);
+            let Some(approved) = crate::export_settings::approved_destination(&profile, &options)
+            else {
+                said.push(Err(format!(
+                    "{}: export once manually to approve automatic writes to {}",
+                    target.name(),
+                    options.directory
+                )));
+                continue;
+            };
+            approved
+        } else {
+            // Untitled documents use the local profile only.
+            std::path::PathBuf::from(&options.directory)
+        };
         options.name = document.level_name();
-        match export(document, &directory, &options) {
+        match write_export(document, &directory, &options, true) {
             Ok(report) => said.push(Ok(SavedExport {
                 target,
                 directory,
@@ -3170,6 +3228,44 @@ mod tests {
         let written =
             std::fs::read_to_string(scratch.0.join("classes.json")).expect("the level is there");
         assert!(written.contains("worldspawn"), "{written}");
+    }
+
+    #[test]
+    fn automatic_export_needs_local_consent_and_an_unchanged_destination() {
+        use crate::export_settings::{
+            approved_destination, project_path, set_export_approval, Settings,
+        };
+        let root =
+            std::env::temp_dir().join(format!("heron-export-consent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let output = root.join("output");
+        std::fs::create_dir_all(&output).unwrap();
+        let mut d = one_cube();
+        d.save_as(root.join("level.map")).unwrap();
+        let profile = project_path(d.path.as_deref().unwrap());
+        let mut settings = Settings::default();
+        let mut options = settings.for_target(Target::Godot);
+        options.directory = output.display().to_string();
+        options.export_on_save = true;
+        settings.set_in(Target::Godot, options.clone(), &profile);
+        let settings = Settings::for_map(d.path.as_deref());
+        assert!(export_on_save(&d, &settings)[0].is_err());
+        assert!(!output.join("level.tscn").exists());
+        set_export_approval(&profile, &options).unwrap();
+        assert!(export_on_save(&d, &settings)[0].is_ok());
+        assert!(output.join("level.tscn").exists());
+        assert!(check_automatic_path(&output, &output.join("../other/file")).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&root, output.join("redirect")).unwrap();
+            assert!(check_automatic_path(&output, &output.join("redirect/f")).is_err());
+        }
+        options.directory = root.display().to_string();
+        assert!(approved_destination(&profile, &options).is_none());
+        options.export_on_save = false;
+        set_export_approval(&profile, &options).unwrap();
+        assert!(export_on_save(&d, &settings)[0].is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

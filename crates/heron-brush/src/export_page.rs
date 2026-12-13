@@ -374,7 +374,18 @@ struct Problems {
     warnings: Vec<String>,
 }
 
+/// Only for presentation. Each actual export revalidates the destination.
+struct ApprovalDisplay {
+    profile: PathBuf,
+    target: Target,
+    directory: String,
+    version: u64,
+    checked: web_time::Instant,
+    enabled: bool,
+}
+
 pub struct ExportPage {
+    approval: Option<ApprovalDisplay>,
     pub open: bool,
     was_open: bool,
     /// The tab in front.
@@ -409,6 +420,7 @@ impl Default for ExportPage {
         let settings = Settings::load_from(&store);
         let target = editor_core::preferences::pref(|p| p.export_target);
         Self {
+            approval: None,
             open: false,
             was_open: false,
             tab: Tab::Engine(target),
@@ -436,6 +448,48 @@ impl ExportPage {
             settings,
             store,
             ..Self::default()
+        }
+    }
+
+    fn automatic_export_enabled(&mut self) -> bool {
+        if !self.options.export_on_save || self.options.directory.is_empty() {
+            return false;
+        }
+        let version = editor_core::preferences::version();
+        if let Some(state) = &self.approval {
+            if state.profile == self.store
+                && state.target == self.options.target
+                && state.directory == self.options.directory
+                && state.version == version
+                && state.checked.elapsed() < web_time::Duration::from_secs(1)
+            {
+                return state.enabled;
+            }
+        }
+        let enabled =
+            editor_core::export_settings::automatic_export_enabled(&self.store, &self.options);
+        self.approval = Some(ApprovalDisplay {
+            profile: self.store.clone(),
+            target: self.options.target,
+            directory: self.options.directory.clone(),
+            version,
+            checked: web_time::Instant::now(),
+            enabled,
+        });
+        enabled
+    }
+
+    fn set_automatic_export(&mut self, enabled: bool) {
+        let requested = self.options.export_on_save;
+        self.options.export_on_save = enabled;
+        self.approval = None;
+        if let Err(message) =
+            editor_core::export_settings::set_export_approval(&self.store, &self.options)
+        {
+            self.status = message;
+            self.options.export_on_save = requested;
+        } else {
+            crate::preferences_page::save_local_permissions();
         }
     }
 
@@ -500,6 +554,7 @@ impl ExportPage {
         if !self.was_open {
             // Opened afresh: the settings as they are on disk, the last engine in front.
             self.was_open = true;
+            self.approval = None;
             self.settings = Settings::load_from(&self.store);
             if let Tab::Engine(_) = self.tab {
                 let target = editor_core::preferences::pref(|p| p.export_target);
@@ -813,14 +868,25 @@ impl ExportPage {
         widgets::card(ui, tr("Keeping up with the map"), None, |ui| {
             // It needs somewhere to write, which is wherever this engine was last exported to.
             let exported = !self.options.directory.is_empty();
+            let was_enabled = self.automatic_export_enabled();
+            let mut enabled = was_enabled;
             ui.add_enabled_ui(exported, |ui| {
                 form::switch_row(
                     ui,
                     tr("Write again whenever the map is saved"),
                     Some(tr("Available once this engine has been exported once, since that is what says where to write")),
-                    &mut self.options.export_on_save,
+                    &mut enabled,
                 );
             });
+            if enabled != was_enabled {
+                self.set_automatic_export(enabled);
+            }
+            if exported && self.options.export_on_save && !self.automatic_export_enabled() {
+                form::note(
+                    ui,
+                    tr("Turn on to approve automatic export to this folder."),
+                );
+            }
             let destination = if exported {
                 self.options.directory.clone()
             } else {
@@ -1058,6 +1124,14 @@ impl ExportPage {
             Ok(report) => {
                 self.status = describe(&report);
                 self.options.directory = path.display().to_string();
+                self.approval = None;
+                if let Err(message) =
+                    editor_core::export_settings::set_export_approval(&self.store, &self.options)
+                {
+                    self.status = message;
+                } else {
+                    crate::preferences_page::save_local_permissions();
+                }
                 self.commit();
             }
             Err(why) => self.status = why.to_string(),
@@ -1281,6 +1355,45 @@ mod tests {
             std::env::temp_dir().join(format!("heron-brush-export-{name}-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         path
+    }
+
+    #[test]
+    fn automatic_export_switch_requires_consent_for_the_current_destination() {
+        let project = scratch("automatic-approval");
+        let store = project.join(".heron-brush/exports.json");
+        let destination = project.join("output");
+        std::fs::create_dir_all(&destination).unwrap();
+        let mut page = ExportPage::with_store(store.clone());
+        page.options.directory = destination.display().to_string();
+        page.options.export_on_save = true;
+        page.commit();
+
+        let mut page = ExportPage::with_store(store.clone());
+        assert!(page.options.export_on_save);
+        assert!(!page.automatic_export_enabled());
+        page.options.name_property = "other".into();
+        page.commit();
+        assert!(
+            Settings::load_from(&store)
+                .for_target(Target::Godot)
+                .export_on_save
+        );
+        assert!(!page.automatic_export_enabled());
+
+        page.set_automatic_export(true);
+        assert!(page.automatic_export_enabled());
+        page.options.directory = project.join("missing").display().to_string();
+        assert!(!page.automatic_export_enabled());
+        page.set_automatic_export(true);
+        assert!(!page.automatic_export_enabled());
+        assert!(page.options.export_on_save);
+        page.options.directory = destination.display().to_string();
+        assert!(page.automatic_export_enabled());
+        page.set_automatic_export(false);
+        assert!(!page.automatic_export_enabled());
+        page.options.export_on_save = true;
+        assert!(!page.automatic_export_enabled());
+        std::fs::remove_dir_all(project).unwrap();
     }
 
     /// "Name nodes after" names the property a node is named by, not the level, and a

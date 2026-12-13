@@ -523,6 +523,19 @@ impl PaintOnFace {
     }
 }
 
+const RADIAL_STEPS: usize = 16;
+
+/// Capacity for a triangle fan, including the subdivisions of a radial gradient.
+/// Linear gradient clipping can produce additional triangles.
+pub fn paint_triangle_capacity(corners: usize, paint: Option<&FaceColor>) -> usize {
+    let count = corners.saturating_sub(2);
+    if matches!(paint, Some(FaceColor::MultiGradient { radial: true, .. })) {
+        count.saturating_mul(RADIAL_STEPS * RADIAL_STEPS)
+    } else {
+        count
+    }
+}
+
 /// Subdivide painted faces so interior stops and radial centres survive vertex-colour rendering.
 pub fn paint_triangles(
     face: &BrushFace,
@@ -573,11 +586,11 @@ pub fn paint_triangles(
         return triangles;
     }
     let steps = if matches!(paint, Some(FaceColor::MultiGradient { radial: true, .. })) {
-        16
+        RADIAL_STEPS
     } else {
         1
     };
-    let mut triangles = Vec::new();
+    let mut triangles = Vec::with_capacity(paint_triangle_capacity(polygon.len(), paint.as_ref()));
     for k in 1..polygon.len().saturating_sub(1) {
         let a = polygon[0];
         let b = polygon[k];
@@ -1235,6 +1248,10 @@ mod tests {
         assert_eq!(sampler.at(&face, centre), [1.0, 0.0, 0.0]);
         assert_eq!(sampler.at(&face, polygon[0]), [0.0, 0.0, 1.0]);
         let mesh = paint_triangles(&face, &polygon, Some(paint));
+        assert_eq!(
+            mesh.len(),
+            paint_triangle_capacity(polygon.len(), Some(&paint))
+        );
         assert!(mesh
             .iter()
             .flatten()

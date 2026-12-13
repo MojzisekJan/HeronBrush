@@ -22,7 +22,20 @@ pub use primitive::{write_doom3_map, write_quake3_map};
 
 /// Writes a `.map` file.
 pub fn write_map(map: &MapFile) -> String {
-    let mut out = String::new();
+    write_map_with_prefix(map, String::new())
+}
+
+/// Appends a map to its already prepared material header in the same buffer.
+pub fn write_map_with_prefix(map: &MapFile, mut out: String) -> String {
+    // Estimate a face line plus a share of the brush header. Reserve once,
+    // with a cap so a large map does not demand a second huge buffer up front.
+    let faces = map
+        .entities
+        .iter()
+        .flat_map(|entity| &entity.brushes)
+        .map(|brush| brush.faces.len())
+        .sum::<usize>();
+    out.reserve(faces.saturating_mul(160).min(16 * 1024 * 1024));
 
     if let Some(game) = &map.game {
         let _ = writeln!(out, "// Game: {game}");

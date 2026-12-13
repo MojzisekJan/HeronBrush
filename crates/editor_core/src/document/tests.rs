@@ -608,6 +608,156 @@ fn material_dir(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn material_priority_survives_deferred_sources_and_explicit_reapproval() {
+    let first = material_dir("priority-first");
+    let last = material_dir("priority-last");
+    let project = material_dir("priority-project");
+    let defaults = material_dir("priority-defaults");
+    let map = project.join("level.map");
+    let mut doc = one_box();
+    for dir in [&first, &project, &last] {
+        doc.load_materials(dir).unwrap();
+    }
+    doc.save_as(&map).unwrap();
+    let original = doc.saved_material_paths(&map);
+    let mut opened = Document::open(&map, Default::default()).unwrap();
+    assert_eq!(opened.deferred_materials.len(), 2);
+    let initial = opened.material_sources().len();
+    opened.load_asset_materials(&defaults).unwrap();
+    opened
+        .load_asset_materials(&defaults.canonicalize().unwrap())
+        .unwrap();
+    assert_eq!(opened.material_sources().len(), initial + 1);
+    assert_eq!(opened.saved_material_paths(&map), original);
+    opened.save().unwrap();
+
+    let mut reopened = Document::open(&map, Default::default()).unwrap();
+    reopened.load_materials(&first).unwrap();
+    assert_eq!(reopened.saved_material_paths(&map), original);
+    assert!(reopened
+        .materials()
+        .get("brick")
+        .unwrap()
+        .path
+        .starts_with(project.canonicalize().unwrap()));
+    reopened.remember_material_source(&first);
+    let mut approved = Document::open(&map, Default::default()).unwrap();
+    assert_eq!(approved.saved_material_paths(&map), original);
+    assert!(approved
+        .materials()
+        .get("brick")
+        .unwrap()
+        .path
+        .starts_with(project.canonicalize().unwrap()));
+    approved.load_materials(&last).unwrap();
+    assert_eq!(approved.saved_material_paths(&map), original);
+    assert!(approved
+        .materials()
+        .get("brick")
+        .unwrap()
+        .path
+        .starts_with(last.canonicalize().unwrap()));
+
+    // Removing the intervening source leaves two deferred entries at the same slot.
+    assert!(opened.remove_material_source(initial));
+    opened.load_materials(&last).unwrap();
+    opened.load_materials(&first).unwrap();
+    assert_eq!(
+        opened.material_sources()[initial].path(),
+        first.canonicalize().unwrap()
+    );
+    assert_eq!(
+        opened.material_sources()[initial + 1].path(),
+        last.canonicalize().unwrap()
+    );
+    for dir in [first, project, last, defaults] {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn removing_nested_material_source_restores_the_parent_image() {
+    let root = material_dir("nested-priority");
+    let child = root.join("child");
+    std::fs::create_dir(&child).unwrap();
+    image::RgbaImage::new(8, 8).save(child.join("brick.png")).unwrap();
+    let mut doc = one_box();
+    doc.load_materials(&root).unwrap();
+    doc.load_materials(&child).unwrap();
+    assert_eq!(doc.materials().get("brick").unwrap().width, 8);
+    assert!(doc.remove_material_source(1));
+    assert_eq!(doc.materials().get("brick").unwrap().width, 32);
+    assert_eq!(doc.materials().get("child/brick").unwrap().width, 8);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn material_rebuild_shares_one_entry_limit_even_across_cached_folders() {
+    let first = material_dir("budget-first");
+    let last = material_dir("budget-last");
+    std::fs::rename(last.join("brick.png"), last.join("stone.png")).unwrap();
+    let mut doc = one_box();
+    doc.load_materials(&first).unwrap();
+    let revision = doc.materials_revision();
+    assert!(doc
+        .load_material_folder(&last, materials::FolderLoad::Explicit, 1)
+        .is_err());
+    assert_eq!(doc.materials_revision(), revision);
+    assert_eq!(doc.material_sources().len(), 1);
+    assert!(doc.materials().get("brick").is_some());
+    doc.load_material_folder(&last, materials::FolderLoad::Explicit, 2)
+        .unwrap();
+    doc.rebuild_materials_with_limit(1);
+    assert!(doc.materials().get("brick").is_some());
+    assert!(doc.materials().get("stone").is_none());
+    assert_eq!(doc.material_sources().len(), 2);
+    doc.rebuild_materials_with_limit(2);
+    assert!(doc.materials().get("brick").is_some());
+    assert!(doc.materials().get("stone").is_some());
+    std::fs::remove_dir_all(first).unwrap();
+    std::fs::remove_dir_all(last).unwrap();
+}
+
+#[test]
+fn external_material_folders_wait_for_local_approval_and_survive_resaving() {
+    let external = material_dir("approval-external");
+    let project = material_dir("approval-project");
+    let map = project.join("level.map");
+    let mut doc = one_box();
+    doc.load_materials(&external).unwrap();
+    doc.save_as(&map).unwrap();
+    let mut opened = Document::open(&map, Default::default()).unwrap();
+    assert!(opened.project_material_folder().is_none());
+    assert_eq!(opened.deferred_materials.len(), 1);
+    opened.rebuild_materials();
+    assert!(opened.materials().get("brick").is_none());
+    opened.save().unwrap();
+    let mut reopened = Document::open(&map, Default::default()).unwrap();
+    assert_eq!(reopened.deferred_materials.len(), 1);
+    reopened.load_materials(&external).unwrap();
+    reopened.remember_material_source(&external);
+    assert!(reopened.deferred_materials.is_empty());
+    let approved = Document::open(&map, Default::default()).unwrap();
+    assert!(approved.materials().get("brick").is_some());
+    std::fs::remove_dir_all(external).unwrap();
+    std::fs::remove_dir_all(project).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn project_textures_symlink_outside_the_project_is_not_implicitly_approved() {
+    let outside = material_dir("linked-outside");
+    let project = material_dir("linked-project");
+    std::os::unix::fs::symlink(&outside, project.join("textures")).unwrap();
+    let map = project.join("level.map");
+    std::fs::write(&map, one_box().to_map_text()).unwrap();
+    let opened = Document::open(&map, Default::default()).unwrap();
+    assert!(opened.project_material_folder().is_none());
+    std::fs::remove_dir_all(outside).unwrap();
+    std::fs::remove_dir_all(project).unwrap();
+}
+
+#[test]
 fn a_face_without_its_material_still_draws() {
     // The normal state of a map opened without its materials: the triangles are there,
     // they just have nothing to wear.

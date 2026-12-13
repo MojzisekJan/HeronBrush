@@ -147,6 +147,72 @@ pub fn read_dir(path: &Path) -> io::Result<Vec<PathBuf>> {
     }
 }
 
+/// Share one entry budget across every source in a material rebuild.
+pub const MATERIAL_ENTRY_LIMIT: usize = 100_000;
+
+/// Scan a standalone library with a fresh entry budget.
+pub fn material_files(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut remaining = MATERIAL_ENTRY_LIMIT;
+    walk_materials(root, &mut remaining)
+}
+
+/// Count directories and ignored entries too. Failed scans still consume work.
+pub fn walk_materials(root: &Path, remaining: &mut usize) -> io::Result<Vec<PathBuf>> {
+    let mut pending = vec![(root.to_owned(), 0)];
+    let mut files = Vec::new();
+    while let Some((dir, depth)) = pending.pop() {
+        if depth > 64 {
+            return Err(io::Error::other("Texture folder nesting exceeds 64 levels"));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let entries = std::fs::read_dir(&dir)?.map(|entry| {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            Ok::<_, io::Error>((entry.path(), kind.is_dir(), kind.is_file()))
+        });
+        #[cfg(target_arch = "wasm32")]
+        let entries = read_dir(&dir)?.into_iter().map(|p| {
+            let folder = is_dir(&p);
+            Ok::<_, io::Error>((p, folder, !folder))
+        });
+        for entry in entries {
+            *remaining = remaining
+                .checked_sub(1)
+                .ok_or_else(|| io::Error::other("Too many texture folder entries"))?;
+            let (path, directory, file) = entry?;
+            if directory {
+                pending.push((path, depth + 1));
+            } else if file {
+                files.push(path);
+            }
+        }
+    }
+    Ok(files)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn material_scan_skips_links_and_limits_work() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("textures");
+    std::fs::create_dir(&folder).unwrap();
+    let image = folder.join("a.png");
+    std::fs::write(&image, []).unwrap();
+    std::os::unix::fs::symlink(&folder, folder.join("cycle")).unwrap();
+    std::os::unix::fs::symlink(&image, folder.join("other.png")).unwrap();
+    assert_eq!(material_files(root.path()).unwrap(), vec![image]);
+    let mut remaining = 4;
+    assert_eq!(
+        walk_materials(root.path(), &mut remaining).unwrap().len(),
+        1
+    );
+    assert_eq!(remaining, 0);
+    assert!(walk_materials(&folder, &mut remaining).is_err());
+    let mut short = 2;
+    assert!(walk_materials(root.path(), &mut short).is_err());
+    assert_eq!(short, 0);
+}
+
 /// Deletes a file.
 pub fn remove_file(path: &Path) -> io::Result<()> {
     #[cfg(target_arch = "wasm32")]

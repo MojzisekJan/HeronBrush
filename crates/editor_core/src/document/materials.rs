@@ -1,13 +1,23 @@
 //! Document operations for materials.
 
+use map_model::material::Material;
+use std::hash::{Hash, Hasher};
+
 use super::{
     brush_node, node, Document, Edit, FaceRef, HashMap, MaterialCollection, MaterialSource, NodeId,
     Path, PathBuf, Vec2f,
 };
 
+/// How a new texture directory came to the document.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FolderLoad {
+    Library,
+    Discovered,
+    Explicit,
+}
+
 /// Editor helper textures are embedded so maps never depend on a project copy.
 pub(super) fn add_special_materials(collection: &mut MaterialCollection) {
-    use map_model::material::Material;
     for (name, bytes) in [
         (
             "skip",
@@ -169,9 +179,7 @@ impl Document {
         // Read once here, so a file that is not a `.wad` is an error before it is added
         // to what the map draws on.
         let warnings = self.read_wad(path)?;
-        self.material_sources.retain(|source| source.path() != path);
-        self.material_sources
-            .push(MaterialSource::Package(path.to_path_buf()));
+        self.register_source(MaterialSource::Package(path.to_path_buf()));
         self.rebuild_materials();
         Ok(warnings)
     }
@@ -204,10 +212,11 @@ impl Document {
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .collect();
+        let resolved = resolved_source(path);
         let already = self
             .wads_named_by_the_map()
             .iter()
-            .any(|found| absolute_material_path(found) == absolute_material_path(path));
+            .any(|found| resolved_source(found) == resolved);
         if !already {
             packages.push(&written);
             let value = packages.join(";");
@@ -221,20 +230,48 @@ impl Document {
     /// skipped or why it failed.
     pub fn load_named_wads(&mut self) -> Vec<(PathBuf, Result<Vec<String>, String>)> {
         let mut tried = Vec::new();
-        for wad in self.wads_named_by_the_map() {
-            // The same file may be spelled differently by the map's own note on its
-            // material sources, which is read first.
-            let same = |path: &Path| {
-                path == wad || absolute_material_path(path) == absolute_material_path(&wad)
-            };
-            let loaded = self
-                .material_sources
-                .iter()
-                .any(|source| matches!(source, MaterialSource::Package(path) if same(path)));
-            if !loaded {
-                let result = self.load_wad(&wad);
-                tried.push((wad, result));
+        let named = self.wads_named_by_the_map();
+        if named.is_empty() {
+            return tried;
+        }
+        let mut loaded: std::collections::HashSet<_> = self
+            .material_sources
+            .iter()
+            .filter_map(|s| match s {
+                MaterialSource::Package(path) => Some(resolved_source(path)),
+                _ => None,
+            })
+            .chain(
+                self.deferred_materials
+                    .iter()
+                    .map(|(_, source)| source.path().to_owned()),
+            )
+            .collect();
+        let mut changed = false;
+        for wad in named {
+            let path = resolved_source(&wad);
+            if !loaded.insert(path) {
+                continue;
             }
+            if !self.allows_material_path(&wad) {
+                tried.push((
+                    wad,
+                    Err("Select this external package in Materials to load it".into()),
+                ));
+                continue;
+            }
+            let result = self.read_wad(&wad);
+            if result.is_ok() {
+                self.material_sources
+                    .push(MaterialSource::Package(wad.clone()));
+                changed = true;
+            }
+            tried.push((wad, result));
+        }
+        // These packages were appended in priority order by read_wad. No
+        // folder needs to be rescanned and no archive needs decoding twice.
+        if changed {
+            self.finish_materials();
         }
         tried
     }
@@ -362,7 +399,11 @@ impl Document {
         &mut self,
         path: impl AsRef<Path>,
     ) -> Result<Vec<String>, map_model::material::MaterialError> {
-        self.load_material_folder(path.as_ref(), false)
+        self.load_material_folder(
+            path.as_ref(),
+            FolderLoad::Explicit,
+            file_store::MATERIAL_ENTRY_LIMIT,
+        )
     }
 
     /// Asset textures are defaults; explicit project material sources keep precedence.
@@ -370,49 +411,60 @@ impl Document {
         &mut self,
         path: &Path,
     ) -> Result<Vec<String>, map_model::material::MaterialError> {
-        if self
-            .material_sources
-            .iter()
-            .any(|source| source.path() == path)
-        {
-            return Ok(Vec::new());
-        }
         let current = self.current_material.clone();
-        let result = self.load_material_folder(path, true);
+        let result =
+            self.load_material_folder(path, FolderLoad::Library, file_store::MATERIAL_ENTRY_LIMIT);
         self.current_material = current;
         result
     }
 
-    fn load_material_folder(
+    pub(super) fn load_material_folder(
         &mut self,
         path: &Path,
-        defaults: bool,
+        mode: FolderLoad,
+        mut remaining: usize,
     ) -> Result<Vec<String>, map_model::material::MaterialError> {
         let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let path = resolved.as_path();
-        if defaults {
-            self.material_defaults.insert(resolved.clone());
-        } else {
-            self.material_defaults.remove(path);
+        if mode == FolderLoad::Library
+            && self
+                .material_sources
+                .iter()
+                .any(|source| source.path() == resolved)
+        {
+            return Ok(Vec::new());
         }
-        // Loaded once here so a folder that cannot be read is an error before anything
-        // is changed, rather than an empty collection afterwards.
-        let mut collection = MaterialCollection::load_directory(path)?;
-        let mut warnings = collection.warnings().to_vec();
-        // An idTech 3 game keeps some of its surfaces in `scripts/*.shader` rather than
-        // as images; a directory with no `scripts` in it is left alone.
-        warnings.extend(collection.load_shaders(path));
-
-        self.material_sources.retain(|source| source.path() != path);
-        let source = MaterialSource::Folder(path.to_path_buf());
-        if defaults {
+        // Reserve the existing folders first. Adding an oversized source must
+        // fail before changing the document, not evict already loaded textures.
+        let scans = self.scan_folders(Some(&resolved), &mut remaining);
+        let prepared = scan_folder(&resolved, &mut remaining)
+            .map_err(map_model::material::MaterialError::from)
+            .and_then(|(stamp, files)| {
+                MaterialCollection::from_scanned_files(&resolved, files)
+                    .map(|collection| (stamp, collection))
+            });
+        let (stamp, collection) = match prepared {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                // During open the defaults are queued, not yet in the collection.
+                if mode == FolderLoad::Discovered && !scans.is_empty() {
+                    let current = self.current_material.clone();
+                    self.rebuild_materials_with(scans, None);
+                    self.current_material = current;
+                }
+                return Err(error);
+            }
+        };
+        let warnings = collection.warnings().to_vec();
+        let source = MaterialSource::Folder(resolved.clone());
+        if mode == FolderLoad::Library {
+            self.material_defaults.insert(resolved.clone());
             self.material_sources.insert(0, source);
         } else {
-            self.material_sources.push(source);
+            self.register_source(source);
         }
         // The folder was read just above; reading it again for the rebuild doubled the
         // time a big texture folder took to load.
-        self.rebuild_materials_with(Some((path.to_path_buf(), collection)));
+        self.rebuild_materials_with(scans, Some((resolved, stamp, collection)));
         Ok(warnings)
     }
 
@@ -429,7 +481,7 @@ impl Document {
         if at >= self.material_sources.len() {
             return false;
         }
-        self.material_sources.remove(at);
+        self.unregister_source(at);
         self.rebuild_materials();
         true
     }
@@ -454,7 +506,7 @@ impl Document {
         // Resolved before the source goes, while the package is still mounted the way it
         // was found.
         let kept = package.zip(named).map(|(package, named)| {
-            let package = absolute_material_path(&package);
+            let package = resolved_source(&package);
             let names: Vec<&str> = named
                 .split(';')
                 .map(str::trim)
@@ -465,7 +517,7 @@ impl Document {
                 .copied()
                 .filter(|name| {
                     self.find_named_wad(name)
-                        .is_none_or(|found| absolute_material_path(&found) != package)
+                        .is_none_or(|found| resolved_source(&found) != package)
                 })
                 .collect();
             (kept.len() != names.len()).then(|| kept.join(";"))
@@ -488,12 +540,33 @@ impl Document {
     /// Later sources win where two of them hold a material of the same name, which is
     /// what loading them in order means.
     pub(super) fn rebuild_materials(&mut self) {
-        self.rebuild_materials_with(None);
+        self.rebuild_materials_with_limit(file_store::MATERIAL_ENTRY_LIMIT);
     }
 
-    /// [`Document::rebuild_materials`], with one folder's collection already read (shaders
-    /// and all), which is used rather than read again.
-    fn rebuild_materials_with(&mut self, mut loaded: Option<(PathBuf, MaterialCollection)>) {
+    pub(super) fn rebuild_materials_with_limit(&mut self, mut remaining: usize) {
+        let scans = self.scan_folders(None, &mut remaining);
+        self.rebuild_materials_with(scans, None);
+    }
+
+    fn scan_folders(&self, except: Option<&Path>, remaining: &mut usize) -> FolderScans {
+        let mut scans = HashMap::new();
+        for source in &self.material_sources {
+            if let MaterialSource::Folder(path) = source {
+                if Some(path.as_path()) != except {
+                    scans
+                        .entry(path.clone())
+                        .or_insert_with(|| scan_folder(path, remaining));
+                }
+            }
+        }
+        scans
+    }
+
+    fn rebuild_materials_with(
+        &mut self,
+        mut scans: FolderScans,
+        mut loaded: Option<(PathBuf, u64, MaterialCollection)>,
+    ) {
         // What was loaded before, by name, for the folders that have not changed to take
         // their materials back from: adding a second folder used to decode the first
         // one's every image again.
@@ -517,42 +590,61 @@ impl Document {
             }
             match source {
                 MaterialSource::Folder(path) => {
-                    let stamp = folder_stamp(&path);
-                    let materials: Vec<map_model::material::Material> =
-                        match loaded.take_if(|(at, _)| *at == path) {
-                            Some((_, collection)) => collection.into_materials(),
-                            None => match folders
-                                .get(&path)
-                                .filter(|(was, _)| *was == stamp)
-                                .and_then(|(_, names)| take_named(&mut previous, names, &path))
-                            {
-                                Some(kept) => kept,
-                                None => MaterialCollection::load_directory(&path)
-                                    .ok()
-                                    .map(|mut collection| {
-                                        collection.load_shaders(&path);
-                                        collection.into_materials()
-                                    })
-                                    .unwrap_or_default(),
-                            },
+                    let (stamp, materials) = if let Some((_, stamp, collection)) =
+                        loaded.take_if(|(at, ..)| *at == path)
+                    {
+                        (stamp, collection.into_materials())
+                    } else {
+                        let Some(scan) = scans.remove(&path) else {
+                            crate::complain!("Duplicate material folder: {}", path.display());
+                            continue;
                         };
-                    folders.insert(
-                        path.clone(),
-                        (
-                            stamp,
-                            materials
-                                .iter()
-                                .map(|material| material.name.clone())
-                                .collect(),
-                        ),
-                    );
+                        let (stamp, files) = match scan {
+                            Ok(scan) => scan,
+                            Err(error) => {
+                                crate::complain!("{}: {error}", path.display());
+                                folders.remove(&path);
+                                continue;
+                            }
+                        };
+                        if let Some(kept) = folders
+                            .get(&path)
+                            .filter(|cache| cache.stamp == stamp)
+                            .and_then(|cache| cache.take_materials(&mut previous))
+                        {
+                            for material in kept {
+                                self.materials.insert(material);
+                            }
+                            continue;
+                        }
+                        let materials = match MaterialCollection::from_scanned_files(&path, files) {
+                            Ok(collection) => {
+                                for warning in collection.warnings() {
+                                    crate::complain!("materials: {warning}");
+                                }
+                                collection.into_materials()
+                            }
+                            Err(error) => {
+                                crate::complain!("{}: {error}", path.display());
+                                folders.remove(&path);
+                                continue;
+                            }
+                        };
+                        (stamp, materials)
+                    };
+                    folders.insert(path, FolderCache::new(stamp, &materials));
                     for material in materials {
                         self.materials.insert(material);
                     }
                 }
-                MaterialSource::Package(path) => {
-                    let _ = self.read_wad(&path);
-                }
+                MaterialSource::Package(path) => match self.read_wad(&path) {
+                    Ok(warnings) => {
+                        for warning in warnings {
+                            crate::complain!("wad: {warning}");
+                        }
+                    }
+                    Err(error) => crate::complain!("{}: {error}", path.display()),
+                },
             }
         }
 
@@ -568,8 +660,11 @@ impl Document {
                 .any(|source| matches!(source, MaterialSource::Folder(at) if at == path))
         });
         self.material_folders = folders;
+        self.finish_materials();
+    }
 
-        // The collection was emptied, so the models' skins have to go back into it.
+    fn finish_materials(&mut self) {
+        // Put model skins back after replacing or extending the collection.
         self.load_entity_models();
 
         self.materials_revision = self.materials_revision.wrapping_add(1);
@@ -795,18 +890,19 @@ impl Document {
     /// "with" list from the same; this is for showing which of them are actually in use,
     /// so replacing one that is not there is not offered.
     pub fn materials_in_use(&self) -> Vec<String> {
-        let mut names: Vec<String> = node::brushes_with_ids(&self.tree.world)
-            .into_iter()
-            .flat_map(|(_, brush)| {
-                brush
-                    .faces()
-                    .iter()
-                    .map(|face| face.material_name.to_string())
-            })
-            .collect();
-        names.sort();
-        names.dedup();
-        names
+        let mut names = std::collections::BTreeSet::new();
+        // Adjacent faces often share a name, especially on uniformly painted brushes.
+        let mut previous = None;
+        node::visit_brushes(&self.tree.world, |_, brush, _| {
+            for face in brush.faces() {
+                let name = face.material_name.as_str();
+                if previous != Some(name) {
+                    names.insert(name);
+                    previous = Some(name);
+                }
+            }
+        });
+        names.into_iter().map(str::to_owned).collect()
     }
 
     /// Whether a face is in reach of [`Self::replace_material`]: any face when nothing is
@@ -932,6 +1028,11 @@ impl Document {
 
 const MATERIAL_PATHS: &str = "// heron material-sources ";
 
+fn resolved_source(path: &Path) -> PathBuf {
+    path.canonicalize()
+        .unwrap_or_else(|_| absolute_material_path(path))
+}
+
 fn absolute_material_path(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
@@ -957,12 +1058,8 @@ pub(crate) fn relative_material_path(path: &Path, map: &Path) -> String {
     // Both sides resolved through symlinks, as material sources are when they load: on
     // macOS `/var` and `/tmp` are links into `/private`, and comparing a resolved source
     // with an unresolved map folder left no shared prefix and an absolute path.
-    let resolve = |p: &Path| {
-        p.canonicalize()
-            .unwrap_or_else(|_| absolute_material_path(p))
-    };
-    let path = resolve(path);
-    let base = resolve(map.parent().unwrap_or(Path::new(".")));
+    let path = resolved_source(path);
+    let base = resolved_source(map.parent().unwrap_or(Path::new(".")));
     let a: Vec<_> = path.components().collect();
     let b: Vec<_> = base.components().collect();
     let shared = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
@@ -985,20 +1082,29 @@ pub(crate) fn relative_material_path(path: &Path, map: &Path) -> String {
 impl Document {
     /// Persist editor resource references as a comment, without changing engine entities.
     pub(super) fn saved_material_paths(&self, map: &Path) -> String {
-        let paths: Vec<_> = self
+        let mut active = self
             .material_sources
             .iter()
-            .filter(|source| !self.material_defaults.contains(source.path()))
-            .map(|source| {
-                (
-                    match source {
-                        MaterialSource::Folder(_) => "folder",
-                        MaterialSource::Package(_) => "wad",
-                    },
-                    relative_material_path(source.path(), map),
-                )
-            })
-            .collect();
+            .filter(|s| !self.material_defaults.contains(s.path()));
+        let mut deferred = self.deferred_materials.iter().peekable();
+        let mut index = 0;
+        let paths: Vec<_> = std::iter::from_fn(|| {
+            if deferred.peek().is_some_and(|(at, _)| *at == index) {
+                return deferred.next().map(|(_, source)| source);
+            }
+            index += 1;
+            active.next()
+        })
+        .map(|source| {
+            (
+                match source {
+                    MaterialSource::Folder(_) => "folder",
+                    MaterialSource::Package(_) => "wad",
+                },
+                relative_material_path(source.path(), map),
+            )
+        })
+        .collect();
         format!(
             "{MATERIAL_PATHS}{}\n",
             serde_json::to_string(&paths).expect("string resource paths serialize")
@@ -1017,7 +1123,157 @@ impl Document {
             })
     }
 
-    pub(super) fn restore_material_paths(&mut self, source: &str, map: &Path) -> bool {
+    /// Only call after a successful explicit selection in the file chooser.
+    pub fn remember_material_source(&self, path: &Path) {
+        let Ok(path) = path.canonicalize() else {
+            return;
+        };
+        crate::preferences::edit(|p| {
+            let mut list: std::collections::BTreeSet<PathBuf> =
+                serde_json::from_str(&p.approved_materials).unwrap_or_default();
+            if list.insert(path) {
+                if let Ok(value) = serde_json::to_string(&list) {
+                    p.approved_materials = value;
+                }
+            }
+        });
+    }
+
+    fn unregister_source(&mut self, at: usize) {
+        let removed = self.material_sources.remove(at);
+        if self.material_defaults.remove(removed.path()) {
+            return;
+        }
+        let index = at - self.material_defaults.len();
+        for (before, _) in &mut self.deferred_materials {
+            if *before > index {
+                *before -= 1;
+            }
+        }
+    }
+
+    /// Enabling a deferred source restores its original priority. Explicitly
+    /// re-adding an already active source still moves it to the end.
+    fn register_source(&mut self, source: MaterialSource) {
+        let path = match &source {
+            MaterialSource::Package(path) => resolved_source(path),
+            MaterialSource::Folder(path) => path.clone(),
+        };
+        if let Some(at) = self.material_sources.iter().position(|s| {
+            s.path() == path
+                || matches!(s, MaterialSource::Package(p) if resolved_source(p) == path)
+        }) {
+            self.unregister_source(at);
+        }
+        // Restored references already hold canonical paths when they exist.
+        if let Some(slot) = self
+            .deferred_materials
+            .iter()
+            .position(|(_, s)| s.path() == path)
+        {
+            let (index, _) = self.deferred_materials.remove(slot);
+            for (before, _) in &mut self.deferred_materials[slot..] {
+                *before += 1;
+            }
+            self.material_sources
+                .insert(self.material_defaults.len() + index, source);
+        } else {
+            self.material_sources.push(source);
+        }
+    }
+
+    pub(crate) fn allows_material_path(&self, path: &Path) -> bool {
+        if cfg!(target_arch = "wasm32") {
+            return true;
+        }
+        let Ok(actual) = path.canonicalize() else {
+            return false;
+        };
+        if let Some(parent) = self.path.as_deref().and_then(Path::parent) {
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            let root = parent
+                .ancestors()
+                .find(|p| {
+                    p.file_name()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("maps"))
+                })
+                .and_then(Path::parent)
+                .filter(|p| p.parent().is_some())
+                .unwrap_or(parent);
+            if root.canonicalize().is_ok_and(|r| actual.starts_with(r)) {
+                return true;
+            }
+            // Save As can put the map beside maps/ in another project subfolder.
+            // Only admit the real shared textures/ subtree, never a symlink out.
+            if let Some(project) = parent
+                .canonicalize()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_owned))
+            {
+                if project.join("maps").is_dir() && actual.starts_with(project.join("textures")) {
+                    return true;
+                }
+            }
+        }
+        crate::preferences::pref(|p| {
+            let approved: Vec<PathBuf> =
+                serde_json::from_str(&p.approved_materials).unwrap_or_default();
+            approved.contains(&actual)
+                || (!p.game_path.is_empty()
+                    && Path::new(&p.game_path)
+                        .canonicalize()
+                        .is_ok_and(|game| actual.starts_with(game)))
+        })
+    }
+
+    /// On open, submit library and project folders together to the same scan.
+    /// A recovery copy has its own explicit paths and must not discover siblings.
+    pub(super) fn restore_materials(
+        &mut self,
+        source: &str,
+        map: &Path,
+        discover: bool,
+    ) -> Result<(), map_model::material::MaterialError> {
+        for folder in crate::assets::folders() {
+            let path = folder.join("textures");
+            if crate::files::is_dir(&path) {
+                let path = path.canonicalize().unwrap_or(path);
+                if self.material_defaults.insert(path.clone()) {
+                    self.material_sources
+                        .insert(0, MaterialSource::Folder(path));
+                }
+            }
+        }
+        let explicit = self.restore_material_paths(source, map);
+        if !explicit && discover {
+            if let Some(path) = crate::document_setup::project_material_directory(map)
+                .filter(|p| self.allows_material_path(p))
+            {
+                for warning in self.load_material_folder(
+                    &path,
+                    FolderLoad::Discovered,
+                    file_store::MATERIAL_ENTRY_LIMIT,
+                )? {
+                    crate::complain!("materials: {warning}");
+                }
+                return Ok(());
+            }
+        }
+        if !self.material_sources.is_empty() {
+            let current = self.current_material.clone();
+            self.rebuild_materials();
+            if self.material_sources.len() == self.material_defaults.len() {
+                self.current_material = current;
+            }
+        }
+        Ok(())
+    }
+
+    fn restore_material_paths(&mut self, source: &str, map: &Path) -> bool {
         let Some(line) = source
             .lines()
             .find_map(|line| line.strip_prefix(MATERIAL_PATHS))
@@ -1031,84 +1287,112 @@ impl Document {
                 return false;
             }
         };
-        for (kind, name) in paths {
-            let path = absolute_material_path(&map.parent().unwrap_or(Path::new(".")).join(name));
-            let result = match kind.as_str() {
-                "folder" => self
-                    .load_materials(&path)
-                    .map_err(|error| error.to_string()),
-                "wad" => self.load_wad(&path),
+        let mut seen = std::collections::HashSet::new();
+        // Keep the last occurrence, just as loading a directory again moves it last.
+        let mut sources = Vec::new();
+        let mut active_count = 0;
+        for (kind, name) in paths.into_iter().rev() {
+            let raw = absolute_material_path(&map.parent().unwrap_or(Path::new(".")).join(name));
+            let folder = match kind.as_str() {
+                "folder" => true,
+                "wad" => false,
                 _ => {
                     crate::complain!("unknown material source: {kind}");
                     continue;
                 }
             };
-            match result {
-                Ok(warnings) => {
-                    for warning in warnings {
-                        crate::complain!("materials: {warning}");
-                    }
+            let path = raw.canonicalize().unwrap_or(raw);
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let active = active_count < 64 && self.allows_material_path(&path);
+            if active {
+                active_count += 1;
+            } else {
+                crate::complain!(
+                    "Skipped material source {}. Select it in Materials to load it.",
+                    path.display()
+                );
+            }
+            let source = if folder {
+                MaterialSource::Folder(path)
+            } else {
+                MaterialSource::Package(path)
+            };
+            sources.push((source, active));
+        }
+        let mut before = 0;
+        for (source, active) in sources.into_iter().rev() {
+            if active {
+                if self.material_defaults.remove(source.path()) {
+                    self.material_sources.retain(|s| s.path() != source.path());
                 }
-                Err(error) => {
-                    crate::complain!("{}: {error}", path.display());
-                    // Keep missing references so a save does not erase the user's settings.
-                    self.material_sources.push(if kind == "folder" {
-                        MaterialSource::Folder(path)
-                    } else {
-                        MaterialSource::Package(path)
-                    });
-                }
+                self.material_sources.push(source);
+                before += 1;
+            } else {
+                self.deferred_materials.push((before, source));
             }
         }
         true
     }
 }
 
-/// A hash of the names, sizes and times of every file under `folder`: if it is what it
-/// was, the folder holds what it held.
-fn folder_stamp(folder: &Path) -> u64 {
-    use std::hash::{Hash, Hasher};
-    fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64, Option<std::time::SystemTime>)>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            match entry.metadata() {
-                Ok(meta) if meta.is_dir() => walk(&path, out),
-                Ok(meta) => out.push((path, meta.len(), meta.modified().ok())),
-                Err(_) => {}
-            }
-        }
-    }
-    let mut files = Vec::new();
-    walk(folder, &mut files);
+type FolderScans = HashMap<PathBuf, std::io::Result<(u64, Vec<PathBuf>)>>;
+
+/// Hash and load exactly the same inventory, without walking a folder twice.
+fn scan_folder(folder: &Path, remaining: &mut usize) -> std::io::Result<(u64, Vec<PathBuf>)> {
+    let mut files = file_store::walk_materials(folder, remaining)?;
     files.sort();
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    files.hash(&mut h);
-    h.finish()
+    for path in &files {
+        path.hash(&mut h);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let meta = path.symlink_metadata()?;
+            if !meta.is_file() {
+                return Err(std::io::Error::other("Texture library changed during scan"));
+            }
+            meta.len().hash(&mut h);
+            meta.modified().ok().hash(&mut h);
+        }
+    }
+    Ok((h.finish(), files))
 }
 
-/// Takes the materials named `names` out of `previous`, provided every one of them is
-/// there and came from `folder` (a later folder may have replaced one); otherwise takes
-/// nothing and returns `None`, and the folder is read again.
-fn take_named(
-    previous: &mut HashMap<String, map_model::material::Material>,
-    names: &[String],
-    folder: &Path,
-) -> Option<Vec<map_model::material::Material>> {
-    let all_there = names.iter().all(|name| {
-        previous
-            .get(name)
-            .is_some_and(|material| material.path.starts_with(folder))
-    });
-    if !all_there {
-        return None;
+/// A later source may have overridden a name even if its file is under
+/// the same root. Check the original file paths in order before reusing pixels.
+pub(super) struct FolderCache {
+    stamp: u64,
+    names: Vec<String>,
+    paths_hash: u64,
+}
+
+impl FolderCache {
+    fn new(stamp: u64, materials: &[Material]) -> Self {
+        let mut paths = std::collections::hash_map::DefaultHasher::new();
+        let mut names = Vec::with_capacity(materials.len());
+        for material in materials {
+            names.push(material.name.clone());
+            material.path.hash(&mut paths);
+        }
+        Self {
+            stamp,
+            names,
+            paths_hash: paths.finish(),
+        }
     }
-    Some(
-        names
+
+    fn take_materials(&self, previous: &mut HashMap<String, Material>) -> Option<Vec<Material>> {
+        let mut paths = std::collections::hash_map::DefaultHasher::new();
+        for name in &self.names {
+            previous.get(name)?.path.hash(&mut paths);
+        }
+        if paths.finish() != self.paths_hash {
+            return None;
+        }
+        self.names
             .iter()
-            .filter_map(|name| previous.remove(name))
-            .collect(),
-    )
+            .map(|name| previous.remove(name))
+            .collect()
+    }
 }

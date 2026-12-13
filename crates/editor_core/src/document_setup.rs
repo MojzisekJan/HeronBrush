@@ -88,10 +88,15 @@ fn finish(
     }
     apply_game(&mut document, game.as_ref(), path.is_some());
     let fgd = fgd.or_else(|| definition_file(path.as_deref(), game.as_ref()));
-    let materials = materials.or_else(|| document.project_material_folder());
+    // Document::open already restored the project sources. Only an explicit
+    // override needs another load. Keep the resolved folder available for F6.
+    let restored_folder = document.project_material_folder();
 
     // What was loaded, so F5 and F6 can load it again after it has been edited.
-    let mut sources = Sources::default();
+    let mut sources = Sources {
+        materials: restored_folder,
+        ..Default::default()
+    };
 
     // Entity definitions are optional: without them a map still opens, the editor just
     // cannot say what an entity's properties mean.

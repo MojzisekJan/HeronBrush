@@ -183,6 +183,39 @@ fn a_wad_removed_from_the_map_is_no_longer_named() {
 }
 
 #[test]
+fn multiple_named_wads_refresh_materials_once_without_rescanning_folders() {
+    let dir = scratch("wad-batch");
+    write_wad(&dir.join("a.wad"), "brick1");
+    write_wad(&dir.join("b.wad"), "metal1");
+    let map = dir.join("level.map");
+    std::fs::write(
+        &map,
+        r#"{
+"classname" "worldspawn"
+"wad" "a.wad;b.wad;./a.wad"
+}
+"#,
+    )
+    .unwrap();
+    let mut document = Document::open(&map, Default::default()).unwrap();
+    let textures = dir.join("extra");
+    std::fs::create_dir(&textures).unwrap();
+    image::RgbaImage::new(1, 1)
+        .save(textures.join("panel.png"))
+        .unwrap();
+    document.load_materials(&textures).unwrap();
+    std::fs::remove_dir_all(&textures).unwrap();
+    let revision = document.materials_revision;
+    assert_eq!(document.load_named_wads().len(), 2);
+    assert_eq!(document.materials_revision, revision.wrapping_add(1));
+    assert!(document.materials().get("panel").is_some());
+    assert!(document.materials().get("brick1").is_some());
+    assert!(document.materials().get("metal1").is_some());
+    assert!(document.load_named_wads().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_wad_named_relative_to_the_map_loads_once_when_it_opens() {
     let directory = scratch("open-wad");
     write_wad(&directory.join("wads").join("bricks.wad"), "brick1");
