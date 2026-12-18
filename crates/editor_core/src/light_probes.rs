@@ -226,6 +226,41 @@ pub fn request_bake() {
         cache.ready = None;
     });
 }
+fn bake_key(revision: (u64, u64, u64), config: &str, settings: &render::RenderSettings) -> u64 {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    revision.hash(&mut hash);
+    config.hash(&mut hash);
+    settings.shadows.hash(&mut hash);
+    for rgb in [
+        settings.sky_color,
+        settings.horizon_color,
+        settings.ground_color,
+        settings.sun_color,
+    ] {
+        rgb.map(f32::to_bits).hash(&mut hash);
+    }
+    [
+        settings.sun_intensity,
+        settings.sun_elevation,
+        settings.sun_azimuth,
+        settings.default_metalness,
+        settings.default_roughness,
+    ]
+    .map(f32::to_bits)
+    .hash(&mut hash);
+    settings
+        .environment
+        .as_ref()
+        .map(|env| {
+            (
+                env.image.fingerprint(),
+                env.rotation_degrees.to_bits(),
+                env.intensity.to_bits(),
+            )
+        })
+        .hash(&mut hash);
+    hash.finish()
+}
 /// Reuses an immutable completed bake; expensive capture and filtering run on a worker.
 pub fn apply(document: &Document, target: &mut render::RenderSettings) {
     let config = settings(document);
@@ -248,24 +283,7 @@ pub fn apply(document: &Document, target: &mut render::RenderSettings) {
     }
     let encoded = serde_json::to_string(&config).expect("finite settings");
     let revision = revision(document);
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    revision.hash(&mut hash);
-    encoded.hash(&mut hash);
-    format!(
-        "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
-        bake_settings.sky_color,
-        bake_settings.horizon_color,
-        bake_settings.ground_color,
-        bake_settings.sun_color,
-        bake_settings.sun_intensity,
-        bake_settings.sun_elevation,
-        bake_settings.sun_azimuth,
-        bake_settings.environment,
-        bake_settings.default_metalness,
-        bake_settings.default_roughness
-    )
-    .hash(&mut hash);
-    let key = hash.finish();
+    let key = bake_key(revision, &encoded, &bake_settings);
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if cache.key != Some(key) {
@@ -346,6 +364,14 @@ mod tests {
     use super::*;
     use geometry_math::{bbox::Bbox3d, vec::Vec3d};
     #[test]
+    fn inherited_shadow_changes_invalidate_the_bake() {
+        let mut settings = crate::render_settings::from_preferences();
+        let key = bake_key((1, 2, 3), "{}", &settings);
+        settings.shadows = !settings.shadows;
+        assert_ne!(key, bake_key((1, 2, 3), "{}", &settings));
+    }
+
+    #[test]
     fn only_pending_probe_work_wakes_the_view() {
         assert!(Status::Waiting.needs_poll());
         assert!(Status::Baking(0, 1).needs_poll());
@@ -354,7 +380,7 @@ mod tests {
         assert!(!Status::Failed("worker stopped".into()).needs_poll());
     }
 
-    fn room(emission: bool) -> Document {
+    pub(super) fn room(emission: bool) -> Document {
         let mut document = Document::new(Default::default());
         let world = document.world_bounds();
         let cube = |lo: [f64; 3], hi: [f64; 3]| {

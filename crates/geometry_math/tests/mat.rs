@@ -498,3 +498,18 @@ fn a_transform_and_its_inverse_round_trip_a_point() {
     let inverse = mat::invert(translate).expect("a translation is invertible");
     assert_approx_eq!(inverse * (translate * point), point);
 }
+
+#[test]
+fn inversion_rejects_non_finite_diagonal_and_upper_entries() {
+    for value in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        assert!(mat::invert(Mat2x2d::from_rows([[value, 0.0], [1.0, 1.0]])).is_none());
+        assert!(mat::invert(Mat2x2d::from_rows([[1.0, value], [0.0, 1.0]])).is_none());
+    }
+}
+
+#[test]
+fn rectangular_identities_stop_at_the_shorter_dimension() {
+    let wide = Matrix::<f64, 2, 3>::from_rows([[1., 0., 0.], [0., 1., 0.]]);
+    assert_eq!(Matrix::<f64, 2, 3>::identity(), wide);
+    assert_eq!(Matrix::<f64, 3, 2>::identity(), wide.transpose());
+}

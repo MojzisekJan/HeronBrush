@@ -98,11 +98,88 @@ pub fn outline_of(handle: &Handle) -> Vec<(Vec3d, Vec3d)> {
 /// from.
 const SAME_HANDLE: f64 = 0.001;
 
+// Preserve insertion order in the handle lists. Larger lists also have a
+// spatial index. Each bucket links back through earlier positions in that
+// bucket, so even coincident vertices require no per-bucket allocation.
+#[derive(Debug, Clone, Default)]
+struct PositionIndex {
+    heads: rustc_hash::FxHashMap<[i64; 3], usize>,
+    previous: Vec<usize>,
+}
+
+impl PositionIndex {
+    const LINEAR: usize = 32;
+
+    fn cell(position: Vec3d) -> [i64; 3] {
+        // One cell is wider than twice the matching tolerance. A query
+        // touches at most two cells on each axis, including across zero.
+        std::array::from_fn(|i| (position[i] * 64.0).floor() as i64)
+    }
+
+    fn clear(&mut self) {
+        self.heads.clear();
+        self.previous.clear();
+    }
+
+    fn rebuild(&mut self, positions: &[Vec3d]) {
+        self.clear();
+        if positions.len() >= Self::LINEAR {
+            for &position in positions {
+                self.insert(position);
+            }
+        }
+    }
+
+    fn insert(&mut self, position: Vec3d) {
+        let old = self.heads.insert(Self::cell(position), self.previous.len());
+        self.previous.push(old.unwrap_or(usize::MAX));
+    }
+
+    fn appended(&mut self, count: usize, at: impl Fn(usize) -> Vec3d) {
+        if count == Self::LINEAR {
+            for i in 0..count {
+                self.insert(at(i));
+            }
+        } else if count > Self::LINEAR {
+            self.insert(at(count - 1));
+        }
+    }
+
+    fn find(&self, position: Vec3d, count: usize, at: impl Fn(usize) -> Vec3d) -> Option<usize> {
+        if count < Self::LINEAR {
+            return (0..count).find(|&i| is_same(at(i), position));
+        }
+        let margin = Vec3d::fill(SAME_HANDLE * 1.001);
+        let lo = Self::cell(position - margin);
+        let hi = Self::cell(position + margin);
+        let mut first = usize::MAX;
+        for x in lo[0]..=hi[0] {
+            for y in lo[1]..=hi[1] {
+                for z in lo[2]..=hi[2] {
+                    let Some(&head) = self.heads.get(&[x, y, z]) else {
+                        continue;
+                    };
+                    let mut i = head;
+                    while i != usize::MAX {
+                        if i < first && is_same(at(i), position) {
+                            first = i;
+                        }
+                        i = self.previous[i];
+                    }
+                }
+            }
+        }
+        (first != usize::MAX).then_some(first)
+    }
+}
+
 /// The handles of the selected brushes, and which of them are selected.
 #[derive(Debug, Clone, Default)]
 pub struct HandleManager {
     kind: Option<HandleKind>,
     handles: Vec<Handle>,
+    handle_index: PositionIndex,
+    selection_index: PositionIndex,
     /// The positions of the selected handles, kept as positions rather than indices so
     /// they survive the brushes being rebuilt by a drag.
     selected: Vec<Vec3d>,
@@ -121,6 +198,7 @@ impl HandleManager {
     pub fn collect<'a>(&mut self, kind: HandleKind, brushes: impl Iterator<Item = &'a Brush>) {
         self.kind = Some(kind);
         self.handles.clear();
+        self.handle_index.clear();
 
         let mut split_sources = Vec::new();
         for brush in brushes {
@@ -180,6 +258,7 @@ impl HandleManager {
     ) {
         self.kind = Some(HandleKind::ControlPoint);
         self.handles.clear();
+        self.handle_index.clear();
 
         for patch in patches {
             for point in &patch.control_points {
@@ -193,13 +272,15 @@ impl HandleManager {
     /// A handle that is gone -- merged away by a drag, or on something that is no longer
     /// selected -- takes its selection with it.
     fn forget_handles_that_are_gone(&mut self) {
-        let handles = std::mem::take(&mut self.handles);
+        let old_len = self.selected.len();
         self.selected.retain(|position| {
-            handles
-                .iter()
-                .any(|handle| is_same(handle.position, *position))
+            self.handle_index
+                .find(*position, self.handles.len(), |i| self.handles[i].position)
+                .is_some()
         });
-        self.handles = handles;
+        if old_len != self.selected.len() {
+            self.selection_index.rebuild(&self.selected);
+        }
     }
 
     /// Adds a handle, merging it with one already at the same place.
@@ -209,24 +290,19 @@ impl HandleManager {
 
     /// Adds a handle that splits what it stands for rather than moving it.
     fn add_split(&mut self, position: Vec3d, vertices: Vec<Vec3d>) {
-        // A corner already offered wins: dragging it moves it, which is the commoner
-        // thing to want where the two land in the same place.
-        if self
-            .handles
-            .iter()
-            .any(|handle| is_same(handle.position, position))
-        {
-            return;
-        }
         self.add_handle(position, vertices, true);
     }
 
     fn add_handle(&mut self, position: Vec3d, vertices: Vec<Vec3d>, splits: bool) {
-        if let Some(existing) = self
-            .handles
-            .iter_mut()
-            .find(|handle| is_same(handle.position, position))
+        if let Some(i) = self
+            .handle_index
+            .find(position, self.handles.len(), |i| self.handles[i].position)
         {
+            // Moving a corner takes priority over splitting at the same spot.
+            if splits {
+                return;
+            }
+            let existing = &mut self.handles[i];
             for vertex in vertices {
                 if !existing.vertices.iter().any(|v| is_same(*v, vertex)) {
                     existing.vertices.push(vertex);
@@ -240,13 +316,17 @@ impl HandleManager {
             vertices,
             splits,
         });
+        self.handle_index
+            .appended(self.handles.len(), |i| self.handles[i].position);
     }
 
     /// Forgets everything, which is what leaving the tool does.
     pub fn clear(&mut self) {
         self.kind = None;
         self.handles.clear();
+        self.handle_index.clear();
         self.selected.clear();
+        self.selection_index.clear();
     }
 
     /// Returns which kind of handle is being shown, if any.
@@ -271,7 +351,9 @@ impl HandleManager {
 
     /// Returns whether the handle at the given position is selected.
     pub fn is_selected(&self, position: Vec3d) -> bool {
-        self.selected.iter().any(|p| is_same(*p, position))
+        self.selection_index
+            .find(position, self.selected.len(), |i| self.selected[i])
+            .is_some()
     }
 
     /// Returns how many handles are selected.
@@ -328,22 +410,33 @@ impl HandleManager {
         if !enabled || self.kind != Some(HandleKind::Vertex) {
             return;
         }
-        let aligned = |a: Vec3d, b: Vec3d| {
-            let mut delta = a - b;
-            delta[depth_axis] = 0.0;
-            vec::squared_distance(delta, Vec3d::zero()) <= SAME_HANDLE * SAME_HANDLE
+        let projected = |mut point: Vec3d| {
+            point[depth_axis] = 0.0;
+            point
         };
+        let mut index = PositionIndex::default();
+        if self.selected.len() >= PositionIndex::LINEAR {
+            for &position in &self.selected {
+                index.insert(projected(position));
+            }
+        }
         let behind: Vec<_> = self
             .movable()
-            .filter(|handle| {
-                self.selected
-                    .iter()
-                    .any(|selected| aligned(handle.position, *selected))
-            })
             .map(|handle| handle.position)
-            .filter(|position| !self.is_selected(*position))
+            .filter(|&position| !self.is_selected(position))
+            .filter(|&position| {
+                index
+                    .find(projected(position), self.selected.len(), |i| {
+                        projected(self.selected[i])
+                    })
+                    .is_some()
+            })
             .collect();
+        if behind.is_empty() {
+            return;
+        }
         self.selected.extend(behind);
+        self.selection_index.rebuild(&self.selected);
     }
 
     /// The handle under the cursor, of any kind: one that moves or one that splits.
@@ -376,14 +469,18 @@ impl HandleManager {
         radius: f64,
         project: impl Fn(Vec3d) -> Vec2d,
     ) -> Option<Vec3d> {
+        if radius < 0.0 {
+            return None;
+        }
         among
-            .map(|handle| (handle.position, project(handle.position)))
-            .filter(|(_, on_screen)| vec::distance(*on_screen, cursor) <= radius)
-            .min_by(|(_, a), (_, b)| {
-                vec::squared_distance(*a, cursor)
-                    .partial_cmp(&vec::squared_distance(*b, cursor))
-                    .unwrap_or(std::cmp::Ordering::Equal)
+            .map(|handle| {
+                (
+                    handle.position,
+                    vec::squared_distance(project(handle.position), cursor),
+                )
             })
+            .filter(|(_, distance)| *distance <= radius * radius)
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
             .map(|(position, _)| position)
     }
 
@@ -394,14 +491,21 @@ impl HandleManager {
     pub fn select(&mut self, position: Vec3d, add: bool) {
         if !add {
             self.selected.clear();
+            self.selection_index.clear();
             self.selected.push(position);
             return;
         }
 
-        if let Some(index) = self.selected.iter().position(|p| is_same(*p, position)) {
+        if let Some(index) = self
+            .selection_index
+            .find(position, self.selected.len(), |i| self.selected[i])
+        {
             self.selected.remove(index);
+            self.selection_index.rebuild(&self.selected);
         } else {
             self.selected.push(position);
+            self.selection_index
+                .appended(self.selected.len(), |i| self.selected[i]);
         }
     }
 
@@ -415,11 +519,13 @@ impl HandleManager {
     /// Drops the selection.
     pub fn clear_selection(&mut self) {
         self.selected.clear();
+        self.selection_index.clear();
     }
 
     /// Selects every handle a drag would move.
     pub fn select_all(&mut self) {
         self.selected = self.movable().map(|handle| handle.position).collect();
+        self.selection_index.rebuild(&self.selected);
     }
 
     /// The ends of the selected edge handles, as pairs.
@@ -462,13 +568,18 @@ impl HandleManager {
     /// The vertex positions a drag of the selected handles would move.
     pub fn selected_vertices(&self) -> Vec<Vec3d> {
         let mut vertices: Vec<Vec3d> = Vec::new();
+        let mut index = PositionIndex::default();
         for handle in &self.handles {
             if !self.is_selected(handle.position) {
                 continue;
             }
             for vertex in &handle.vertices {
-                if !vertices.iter().any(|v| is_same(*v, *vertex)) {
+                if index
+                    .find(*vertex, vertices.len(), |i| vertices[i])
+                    .is_none()
+                {
                     vertices.push(*vertex);
+                    index.appended(vertices.len(), |i| vertices[i]);
                 }
             }
         }
@@ -483,6 +594,7 @@ impl HandleManager {
         for position in &mut self.selected {
             *position += delta;
         }
+        self.selection_index.rebuild(&self.selected);
     }
 }
 
@@ -763,6 +875,56 @@ mod tests {
         // Collecting from a brush that has no such vertex drops it.
         manager.collect(HandleKind::Vertex, std::iter::once(&cube(-8.0, 8.0)));
         assert_eq!(manager.selected_count(), 0);
+    }
+
+    #[test]
+    fn large_position_index_matches_linear_order_and_tolerance_across_cells() {
+        let mut positions = Vec::new();
+        let mut index = PositionIndex::default();
+        for x in -50..50 {
+            for offset in [-0.0007, 0.0007] {
+                positions.push(Vec3d::new(x as f64 + offset, 0.0, -0.5));
+                index.appended(positions.len(), |i| positions[i]);
+            }
+        }
+        for &p in &positions {
+            for delta in [-0.0011, -0.0009, 0.0, 0.0009, 0.0011] {
+                let query = p + Vec3d::new(delta, 0.0, 0.0);
+                assert_eq!(
+                    index.find(query, positions.len(), |i| positions[i]),
+                    positions.iter().position(|v| is_same(*v, query)),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn selection_index_tracks_toggles_stack_expansion_moves_and_recollection() {
+        let brushes: Vec<_> = (0..16)
+            .map(|i| cube(i as f64 * 8.0, i as f64 * 8.0 + 4.0))
+            .collect();
+        let mut manager = collected(HandleKind::Vertex, &brushes);
+        let points: Vec<_> = manager.movable().map(|h| h.position).collect();
+        for &point in &points {
+            if point.z().round() % 8.0 == 0.0 {
+                manager.select(point, true);
+            }
+        }
+        assert_eq!(manager.selected_count(), 64);
+        manager.expand_vertex_stacks(2, true);
+        assert_eq!(manager.selected_vertices().len(), 128);
+        manager.select(points[1], true);
+        assert!(!manager.is_selected(points[1]));
+        manager.select_all();
+        assert_eq!(manager.selected_vertices(), points);
+        let delta = Vec3d::fill(8.0);
+        manager.move_selection(delta);
+        manager.collect(HandleKind::Vertex, brushes.iter());
+        assert_eq!(manager.selected_count(), 120);
+        manager.collect(HandleKind::Vertex, brushes[1..3].iter());
+        assert_eq!(manager.selected_count(), 16);
+        manager.clear();
+        assert!(!manager.is_selected(points[0]));
     }
 
     #[test]

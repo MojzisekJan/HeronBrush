@@ -35,6 +35,17 @@ static inline void HbWaterVelocity(int water,const double current[3],const doubl
     double f=1-exp(-w->drag*dt);
     for(int i=0;i<3;i++)out[i]=current[i]+(wish[i]-current[i])*f;
 }
+/* Entries are emitted in ascending entity order. Visible meshes call this
+ * on every pass; a level may have thousands of unrelated water entities. */
+static inline int HbWaterOf(int entity){
+    int lo=0,hi=HB_WATER_COUNT;
+    while(lo<hi){
+        int mid=lo+(hi-lo)/2;
+        if(hb_waters[mid].entity<entity)lo=mid+1;
+        else hi=mid;
+    }
+    return lo<HB_WATER_COUNT&&hb_waters[lo].entity==entity?lo:-1;
+}
 #if defined(RAYLIB_H)
 #include "rlgl.h"
 /* One shader for the whole level: textures and material colours as raylib draws
@@ -72,8 +83,6 @@ static inline int HbWaterView(HbWaterShader *s,Vector3 camera,float time){
     s->fog=(Color){(unsigned char)(color[0]*255),(unsigned char)(color[1]*255),(unsigned char)(color[2]*255),255};
     s->underwater=water;return water;
 }
-/* The water volume drawn by the entity `entity`, or -1. */
-static inline int HbWaterOf(int entity){for(int i=0;i<HB_WATER_COUNT;i++)if(hb_waters[i].entity==entity)return i;return -1;}
 /* Draws a model through the shader. A water volume's baseline surface
  * (surface_material) waves and is see-through from both sides; draw those after
  * everything opaque, a volume keeping its own material with the rest. */

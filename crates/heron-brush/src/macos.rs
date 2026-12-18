@@ -87,7 +87,7 @@ pub fn run(options: eframe::NativeOptions, creator: eframe::AppCreator<'_>) -> e
                 class,
                 objc2::sel!(application:openURLs:),
                 implementation,
-                b"v@:@@\0".as_ptr().cast(),
+                c"v@:@@".as_ptr(),
             )
             .as_bool(),
             "could not register Finder document callback"

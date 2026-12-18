@@ -346,3 +346,13 @@ fn groups() {
         )
     );
 }
+
+#[test]
+fn malformed_numbers_do_not_become_zero() {
+    for s in [".", "1e", "1e+", ".e1"] {
+        assert!(parse(s).is_err(), "{s}");
+    }
+    for s in ["1.", ".5", "1e-2", "trueColor", "false_", "null1"] {
+        assert!(parse(s).is_ok(), "{s}");
+    }
+}

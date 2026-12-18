@@ -53,6 +53,24 @@ pub struct Surface {
     pub indices: Vec<u32>,
 }
 
+impl Surface {
+    pub(crate) fn append_transformed(
+        &mut self,
+        incoming: &Surface,
+        to_local: impl Fn(Vec3) -> Vec3,
+    ) {
+        let offset = self.vertices.len() as u32;
+        self.vertices
+            .extend(incoming.vertices.iter().map(|v| Vertex {
+                position: to_local(v.position),
+                normal: math::to_godot(v.normal),
+                uv: v.uv,
+            }));
+        self.indices
+            .extend(incoming.indices.iter().map(|i| i + offset));
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Mesh {
     pub surfaces: Vec<Surface>,
@@ -103,6 +121,9 @@ struct FaceWinding {
     /// Set when an opposing face of another brush covers this one exactly, so
     /// it sits inside the solid and can never be seen.
     culled: bool,
+    /// Two touching collision volumes have no internal wall, even when one
+    /// is an invisible clip brush and the other still needs a visible face.
+    internal_collision: bool,
     plane: Plane,
     vertices: Vec<Vec3>,
     normals: Vec<Vec3>,
@@ -164,8 +185,9 @@ fn face_uv(vertex: Vec3, plane: &Plane, uv: &UvParams, texture_size: Vec2) -> Ve
         UvFormat::Standard => {
             let (u_axis, v_axis) = standard_axes(plane.normal);
             let planar = Vec2::new(u_axis.dot(vertex), v_axis.dot(vertex));
-            // The rotation field turns the texture, so the coordinates turn back.
-            let r = -uv.rotation.to_radians();
+            // Standard rotates the basis about V × U. In projected UV
+            // coordinates this has the positive sign (see map_model::uv).
+            let r = uv.rotation.to_radians();
             let (sin, cos) = r.sin_cos();
             let rotated = Vec2::new(
                 planar.x * cos - planar.y * sin,
@@ -255,6 +277,7 @@ fn brush_windings(brush: &Brush, settings: &Settings, merge_distance: f64) -> Br
             // redundant planes. Keep the entry so face indices stay aligned.
             faces.push(FaceWinding {
                 culled: false,
+                internal_collision: false,
                 plane: face.plane,
                 vertices: Vec::new(),
                 normals: Vec::new(),
@@ -268,6 +291,7 @@ fn brush_windings(brush: &Brush, settings: &Settings, merge_distance: f64) -> Br
         let normals = vec![face.plane.normal; winding.len()];
         faces.push(FaceWinding {
             culled: false,
+            internal_collision: false,
             plane: face.plane,
             vertices: winding,
             normals,
@@ -293,7 +317,11 @@ fn merge_coplanar_faces(brushes: &mut [BrushWinding], settings: &Settings) -> us
             continue;
         }
         for (fi, face) in brush.faces.iter().enumerate() {
-            if face.culled || face.vertices.len() < 3 || settings.is_skip(&face.texture) {
+            if face.culled
+                || face.internal_collision
+                || face.vertices.len() < 3
+                || settings.is_skip(&face.texture)
+            {
                 continue;
             }
             // Smoothing gives a face corners that disagree with its plane, and
@@ -1003,7 +1031,7 @@ fn uv_key(uv: &UvParams) -> [i64; 12] {
 ///
 /// Only exact matches: a partly buried face would have to be cut up, which
 /// leaves T junctions.
-fn cull_interior_faces(brushes: &mut [BrushWinding]) -> usize {
+fn cull_interior_faces(brushes: &mut [BrushWinding], settings: &Settings) -> usize {
     // Faces are keyed by their vertex set, which is identical for the two
     // halves of a shared boundary regardless of where each winding starts.
     let mut by_shape: HashMap<Vec<[i64; 3]>, Vec<(usize, usize)>> = HashMap::default();
@@ -1047,9 +1075,21 @@ fn cull_interior_faces(brushes: &mut [BrushWinding]) -> usize {
                 }
                 taken[a] = true;
                 taken[b] = true;
-                brushes[ba].faces[fa].culled = true;
-                brushes[bb].faces[fb].culled = true;
-                culled += 2;
+                let a = &brushes[ba].faces[fa].texture;
+                let b = &brushes[bb].faces[fb].texture;
+                if !settings.is_tool_texture(a) && !settings.is_tool_texture(b) {
+                    brushes[ba].faces[fa].culled = true;
+                    brushes[bb].faces[fb].culled = true;
+                    culled += 2;
+                } else {
+                    let blocks = |t: &str| {
+                        !settings.is_skip(t) || t == crate::settings::EXPORT_HIDDEN_TEXTURE
+                    };
+                    if blocks(a) && blocks(b) {
+                        brushes[ba].faces[fa].internal_collision = true;
+                        brushes[bb].faces[fb].internal_collision = true;
+                    }
+                }
                 break;
             }
         }
@@ -1125,9 +1165,9 @@ fn resolve_origin(
     entity: &Entity,
     brushes: &[BrushWinding],
     kind: OriginKind,
+    all: Option<Aabb>,
     settings: &Settings,
 ) -> Vec3 {
-    let all = bounds_of(brushes, false).or_else(|| bounds_of(brushes, true));
     let center = all.map(|b| b.center()).unwrap_or(Vec3::ZERO);
 
     match kind {
@@ -1145,6 +1185,21 @@ fn resolve_origin(
                     }
                 }
             }
+            let other = entity
+                .patches
+                .iter()
+                .filter(|p| !settings.is_origin(&p.texture))
+                .flat_map(|p| p.points.iter().copied())
+                .chain(
+                    entity
+                        .external_surfaces
+                        .iter()
+                        .flat_map(|s| s.vertices.iter().map(|v| v.position)),
+                );
+            for v in other {
+                sum += v;
+                count += 1;
+            }
             if count == 0 {
                 Vec3::ZERO
             } else {
@@ -1158,7 +1213,6 @@ fn resolve_origin(
             None => {
                 // No origin brush. An explicit `origin` property is the next
                 // best pivot, then the bounding box centre.
-                let _ = settings;
                 entity.get_vec3("origin").unwrap_or(center)
             }
         },
@@ -1264,7 +1318,7 @@ pub fn build_solid(
         .map(|v| v != "0" && !v.is_empty() && !v.eq_ignore_ascii_case("false"))
         .unwrap_or(settings.cull_hidden);
     let pressed_faces = if cull_interior {
-        cull_interior_faces(&mut brushes)
+        cull_interior_faces(&mut brushes, settings)
     } else {
         0
     };
@@ -1280,7 +1334,11 @@ pub fn build_solid(
 
     let mut bounds = bounds_of(&brushes, false).or_else(|| bounds_of(&brushes, true));
     if !entity.patches.is_empty() {
-        let corners = entity.patches.iter().flat_map(|p| p.points.iter().copied());
+        let corners = entity
+            .patches
+            .iter()
+            .filter(|p| !settings.is_origin(&p.texture))
+            .flat_map(|p| p.points.iter().copied());
         if let Some(around) = Aabb::from_points(corners) {
             bounds = Some(match bounds {
                 Some(b) => Aabb {
@@ -1308,7 +1366,7 @@ pub fn build_solid(
     let origin = if options.force_zero_origin {
         Vec3::ZERO
     } else {
-        resolve_origin(entity, &brushes, options.origin_kind, settings)
+        resolve_origin(entity, &brushes, options.origin_kind, bounds, settings)
     };
 
     let scale = settings.scale_factor;
@@ -1333,23 +1391,14 @@ pub fn build_solid(
         // One surface per texture, in first-seen order so rebuilds stay stable.
         let mut surfaces: IndexMap<String, Surface> = IndexMap::new();
         for incoming in &entity.external_surfaces {
-            let mut surface = incoming.clone();
-            for vertex in &mut surface.vertices {
-                vertex.position = to_local(vertex.position);
-                vertex.normal = math::to_godot(vertex.normal);
-            }
             let target = surfaces
-                .entry(surface.texture.clone())
+                .entry(incoming.texture.clone())
                 .or_insert_with(|| Surface {
-                    texture: surface.texture.clone(),
+                    texture: incoming.texture.clone(),
                     vertices: Vec::new(),
                     indices: Vec::new(),
                 });
-            let offset = target.vertices.len() as u32;
-            target.vertices.extend(surface.vertices);
-            target
-                .indices
-                .extend(surface.indices.into_iter().map(|i| i + offset));
+            target.append_transformed(incoming, to_local);
         }
 
         for brush in &brushes {
@@ -1392,7 +1441,7 @@ pub fn build_solid(
             }
         }
         for patch in &entity.patches {
-            if settings.is_skip(&patch.texture) || settings.is_origin(&patch.texture) {
+            if settings.is_tool_texture(&patch.texture) {
                 continue;
             }
             let surface = surfaces
@@ -1483,7 +1532,7 @@ pub fn build_solid(
             // a concave shape. An entity that wants convex collision gets none
             // from its patches.
             for patch in &entity.patches {
-                if settings.is_skip(&patch.texture) {
+                if settings.is_skip(&patch.texture) || settings.is_origin(&patch.texture) {
                     continue;
                 }
                 let mut scratch = Surface {
@@ -1506,6 +1555,7 @@ pub fn build_solid(
                     // Culled faces are inside the solid or already covered by the face that
                     // ate them. Left in, four blocks in a row cost 48 triangles instead of 12.
                     if face.culled
+                        || face.internal_collision
                         || face.vertices.len() < 3
                         || (settings.is_skip(&face.texture)
                             && face.texture != crate::settings::EXPORT_HIDDEN_TEXTURE)
@@ -2701,6 +2751,203 @@ concrete
         );
         assert!(geo.unbounded_brushes.is_empty());
         assert_eq!(geo.mesh.triangle_count(), 12);
+    }
+
+    #[test]
+    fn diagonal_box_stays_closed_at_every_world_corner() {
+        let original = map::parse(&cube_map("stone"), "cube.map")
+            .unwrap()
+            .entities
+            .remove(0);
+        for x in [-14000., 14000.] {
+            for y in [-14000., 14000.] {
+                for z in [-14000., 14000.] {
+                    let offset = Vec3::new(x, y, z);
+                    let mut e = original.clone();
+                    for f in &mut e.brushes[0].faces {
+                        f.points = f
+                            .points
+                            .map(|p| Vec3::new(p.x - p.y, p.x + p.y, p.z) + offset);
+                        let [a, b, c] = f.points;
+                        f.plane = Plane::from_points(a, b, c).unwrap();
+                    }
+                    let g = build_solid(
+                        &e,
+                        &Settings::default(),
+                        SolidOptions {
+                            collision: CollisionKind::Concave,
+                            ..Default::default()
+                        },
+                        &TextureSizes::new(32.),
+                    );
+                    assert_eq!(g.mesh.triangle_count(), 12);
+                    assert_eq!(g.concave_triangles.len(), 36);
+                    assert!(g.origin.distance(offset) < 1e-6);
+                    for v in &g.mesh.surfaces[0].vertices {
+                        assert!((v.position.length_squared() - 5.).abs() < 1e-6);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn standard_uv_rotation_agrees_with_a_basis_turned_about_v_cross_u() {
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z, -Vec3::X, -Vec3::Y, -Vec3::Z];
+        let point = Vec3::new(32., -21., 11.);
+        for normal in axes {
+            let (u, v) = standard_axes(normal);
+            for rotation in [-90.0_f64, 0., 30., 90., 180.] {
+                let angle = glam::DQuat::from_axis_angle(v.cross(u), rotation.to_radians());
+                let uv = UvParams {
+                    format: UvFormat::Standard,
+                    axes: [Vec3::ZERO; 2],
+                    offset: Vec2::new(2., 3.),
+                    rotation,
+                    scale: Vec2::new(2., -3.),
+                };
+                let expected = Vec2::new((angle * u).dot(point), (angle * v).dot(point)) / uv.scale
+                    + uv.offset;
+                let actual = face_uv(point, &Plane { normal, d: 0. }, &uv, Vec2::splat(128.));
+                assert!(expected.distance(actual * 128.) < 1e-8);
+            }
+        }
+    }
+
+    #[test]
+    fn patch_tool_materials_and_local_pivots_match_their_roles() {
+        let points: Vec<_> = (0..3)
+            .flat_map(|x| (0..3).map(move |y| Vec3::new(x as f64 * 32., 16. + y as f64 * 32., 32.)))
+            .collect();
+        for (name, draw, collide) in [
+            ("stone", 72, 72),
+            ("tools/clip", 0, 72),
+            ("origin", 0, 0),
+            ("skip", 0, 0),
+        ] {
+            let e = Entity {
+                patches: vec![map::Patch {
+                    texture: name.into(),
+                    width: 3,
+                    height: 3,
+                    points: points.clone(),
+                    uvs: vec![Vec2::ZERO; 9],
+                    subdivisions: None,
+                }],
+                ..Default::default()
+            };
+            for (kind, offset) in [
+                (OriginKind::BoundsCenter, Vec3::new(32., 48., 32.)),
+                (OriginKind::BoundsMins, Vec3::new(0., 16., 32.)),
+                (OriginKind::BoundsMaxs, Vec3::new(64., 80., 32.)),
+                (OriginKind::Averaged, Vec3::new(32., 48., 32.)),
+            ] {
+                let g = build_solid(
+                    &e,
+                    &Settings::default(),
+                    SolidOptions {
+                        origin_kind: kind,
+                        collision: CollisionKind::Concave,
+                        ..Default::default()
+                    },
+                    &TextureSizes::new(32.),
+                );
+                assert_eq!(g.mesh.triangle_count(), draw);
+                assert_eq!(g.concave_triangles.len(), 3 * collide);
+                if name == "stone" {
+                    assert_eq!(g.origin, offset);
+                    let first = g.mesh.surfaces[0].vertices[0].position;
+                    assert_eq!(first, math::to_godot(points[0] - offset) / 32.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tool_brush_culling_keeps_a_visible_wall_and_an_internal_pivot() {
+        use crate::builder::{build_level, LevelOptions};
+        let visible = cube_brush(-32., -32., -32., 32., 32., 32.);
+        let settings = Settings {
+            clip_texture: "myclip".into(),
+            origin_texture: "pivot".into(),
+            default_collision: CollisionKind::Concave,
+            merge_faces: false,
+            ..Default::default()
+        };
+        for (special, expected_pivot, collision) in [
+            (
+                cube_brush(-64., -64., -64., 64., 64., 64.).replace("stone", "tools/MYCLIP"),
+                Vec3::ZERO,
+                24,
+            ),
+            (
+                cube_brush(32., -32., -32., 96., 32., 32.).replace("stone", "tools/myclip"),
+                Vec3::new(32., 0., 0.),
+                20,
+            ),
+            (
+                cube_brush(0., -4., -6., 16., 12., 10.).replace("stone", "pivot"),
+                Vec3::new(8., 4., 2.),
+                12,
+            ),
+        ] {
+            let text=format!("{{\n\"classname\" \"worldspawn\"\n}}\n{{\n\"classname\" \"func_door\"\n{visible}\n{special}\n}}\n");
+            let map = map::parse(&text, "tools.map").unwrap();
+            let level = build_level(
+                &map,
+                &Default::default(),
+                &settings,
+                &LevelOptions {
+                    inline_collision: true,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(level.stats.triangles, 12);
+            assert_eq!(
+                level.level.entities[1].transform.translation,
+                (math::to_godot(expected_pivot) / 32.).to_array()
+            );
+            assert_eq!(level.collision[1].triangles.len(), collision * 3);
+        }
+    }
+
+    #[test]
+    fn merging_groups_keeps_patches_and_populates_an_empty_world() {
+        use crate::builder::{build_level, LevelOptions};
+        let classes = crate::fgd::parse(
+            "// @heron_brush spawn=merge_worldspawn\n@SolidClass = func_group : \"Group\" []\n",
+            "groups.fgd",
+        )
+        .unwrap()
+        .resolved();
+        for world_has_geometry in [true, false] {
+            let mut m = map::parse(&cube_map("stone"), "group.map").unwrap();
+            let mut group = Entity {
+                source_index: 1,
+                ..Default::default()
+            };
+            group
+                .properties
+                .insert("classname".into(), "func_group".into());
+            if !world_has_geometry {
+                group.brushes = std::mem::take(&mut m.entities[0].brushes);
+            }
+            group.patches.push(map::Patch {
+                texture: "curve".into(),
+                width: 3,
+                height: 3,
+                points: (0..9)
+                    .map(|i| Vec3::new((i / 3) as f64 * 32., (i % 3) as f64 * 32., 128.))
+                    .collect(),
+                uvs: vec![Vec2::ZERO; 9],
+                subdivisions: None,
+            });
+            m.entities.push(group);
+            let result = build_level(&m, &classes, &Settings::default(), &LevelOptions::default());
+            assert_eq!(result.level.entities.len(), 1);
+            assert_eq!(result.stats.triangles, 12 + 72);
+            assert_eq!(result.stats.brushes, 1);
+        }
     }
 
     #[test]

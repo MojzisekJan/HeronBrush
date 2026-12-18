@@ -549,7 +549,7 @@ pub fn write_textures(dir: &Path, count: usize, big: usize, seed: u64) -> std::i
     Ok(total)
 }
 
-/// A directory under the system's temporary directory, emptied first and removed when
+/// An exclusively created temporary directory, removed when
 /// dropped (unless `HERON_BENCH_KEEP` is set).
 pub struct Scratch(pub PathBuf);
 
@@ -559,10 +559,19 @@ impl Scratch {
         let root = std::env::var_os("HERON_BENCH_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
-        let path = root.join(format!("heron-bench-{name}"));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).expect("the scratch directory can be made");
-        Self(path)
+        std::fs::create_dir_all(&root).expect("the benchmark parent directory can be made");
+        for attempt in 0u64.. {
+            let path = root.join(format!(
+                "heron-bench-{name}-{}-{attempt}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("failed to create scratch directory: {e}"),
+            }
+        }
+        unreachable!()
     }
 }
 
@@ -741,4 +750,19 @@ pub fn with_legacy_line_paths<R>(legacy: bool, body: impl FnOnce() -> R) -> R {
 
 pub(crate) fn legacy_line_paths() -> bool {
     LEGACY_LINE_PATHS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+    #[test]
+    fn concurrent_benchmarks_never_erase_each_others_inputs() {
+        let first = Scratch::new("shared");
+        let marker = first.0.join("fixture.map");
+        std::fs::write(&marker, "sample").unwrap();
+        let second = Scratch::new("shared");
+        assert_ne!(first.0, second.0);
+        drop(second);
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "sample");
+    }
 }

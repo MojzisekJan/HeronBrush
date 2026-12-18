@@ -309,7 +309,7 @@ fn fs_resolve(in: FullscreenOut) -> @location(0) vec4<f32> {
         let center = textureLoad(ids, p, 0).r;
         if (!is_selected(center)) {
             var hit = false;
-            for (var y = -width; y <= width; y += 1) {
+            for (var y = -width; y <= width && !hit; y += 1) {
                 for (var x = -width; x <= width; x += 1) {
                     if (x * x + y * y > width * width) {
                         continue;
@@ -319,6 +319,7 @@ fn fs_resolve(in: FullscreenOut) -> @location(0) vec4<f32> {
                     // nearer the camera (reverse-Z: larger depth) hides the outline.
                     if (is_selected(textureLoad(ids, q, 0).r) && d <= textureLoad(depth, q, 0) + 1e-6) {
                         hit = true;
+                        break;
                     }
                 }
             }

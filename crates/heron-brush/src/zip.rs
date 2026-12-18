@@ -2,7 +2,7 @@
 //! desktop is a folder of files. Each entry is deflated, unless that would not make it
 //! smaller (a PNG), in which case it is stored.
 
-use std::io::Write as _;
+use std::io::{self, Write as _};
 
 /// One file of the archive: its path inside it, with `/` between folders, and its bytes.
 pub struct Entry {
@@ -11,19 +11,23 @@ pub struct Entry {
 }
 
 /// The archive holding `entries`, in their order.
-pub fn write(entries: &[Entry]) -> Vec<u8> {
+pub fn write(entries: &[Entry]) -> io::Result<Vec<u8>> {
+    let count = u16::try_from(entries.len()).map_err(|_| too_large())?;
     let mut out = Vec::new();
     let mut directory = Vec::new();
     for entry in entries {
+        let length = zip_size(entry.contents.len())?;
+        let name = entry.path.as_bytes();
+        let name_len = u16::try_from(name.len()).map_err(|_| too_large())?;
+        let offset = zip_size(out.len())?;
         let crc = crc32fast::hash(&entry.contents);
-        let deflated = deflate(&entry.contents);
+        let deflated = deflate(&entry.contents)?;
         let (method, data): (u16, &[u8]) = if deflated.len() < entry.contents.len() {
             (8, &deflated)
         } else {
             (0, &entry.contents)
         };
-        let name = entry.path.as_bytes();
-        let offset = out.len() as u32;
+        let compressed = zip_size(data.len())?;
         // Local file header.
         out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
         out.extend_from_slice(&20u16.to_le_bytes()); // version needed: 2.0
@@ -32,9 +36,9 @@ pub fn write(entries: &[Entry]) -> Vec<u8> {
         out.extend_from_slice(&0u16.to_le_bytes()); // time
         out.extend_from_slice(&0x0021u16.to_le_bytes()); // date: 1980-01-01
         out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(entry.contents.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&compressed.to_le_bytes());
+        out.extend_from_slice(&length.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes()); // no extra field
         out.extend_from_slice(name);
         out.extend_from_slice(data);
@@ -47,39 +51,63 @@ pub fn write(entries: &[Entry]) -> Vec<u8> {
         directory.extend_from_slice(&0u16.to_le_bytes());
         directory.extend_from_slice(&0x0021u16.to_le_bytes());
         directory.extend_from_slice(&crc.to_le_bytes());
-        directory.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        directory.extend_from_slice(&(entry.contents.len() as u32).to_le_bytes());
-        directory.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        directory.extend_from_slice(&compressed.to_le_bytes());
+        directory.extend_from_slice(&length.to_le_bytes());
+        directory.extend_from_slice(&name_len.to_le_bytes());
         directory.extend_from_slice(&[0; 8]); // extra, comment, disk, internal attributes
         directory.extend_from_slice(&0u32.to_le_bytes()); // external attributes
         directory.extend_from_slice(&offset.to_le_bytes());
         directory.extend_from_slice(name);
     }
-    let start = out.len() as u32;
+    let start = zip_size(out.len())?;
+    let size = zip_size(directory.len())?;
+    start
+        .checked_add(size)
+        .and_then(|n| n.checked_add(22))
+        .ok_or_else(too_large)?;
     out.extend_from_slice(&directory);
     // End of central directory.
     out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
     out.extend_from_slice(&[0; 4]); // this disk, the disk the directory starts on
-    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(directory.len() as u32).to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
     out.extend_from_slice(&start.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes()); // no comment
-    out
+    Ok(out)
+}
+
+fn too_large() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "Export exceeds ZIP32 limits")
+}
+
+fn zip_size(size: usize) -> io::Result<u32> {
+    u32::try_from(size).map_err(|_| too_large())
 }
 
 /// Raw deflate, as a zip entry holds it.
-fn deflate(bytes: &[u8]) -> Vec<u8> {
+fn deflate(bytes: &[u8]) -> io::Result<Vec<u8>> {
     let mut encoder =
         flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-    // Writing to a Vec cannot fail.
-    let _ = encoder.write_all(bytes);
-    encoder.finish().unwrap_or_default()
+    encoder.write_all(bytes)?;
+    encoder.finish()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zip32_does_not_wrap_the_name_byte_count() {
+        let entries = [Entry {
+            path: "ž".repeat(32768),
+            contents: Vec::new(),
+        }];
+        assert_eq!(
+            write(&entries).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
 
     /// The archive opens with the system's unzip and gives back what went in.
     #[test]
@@ -97,7 +125,8 @@ mod tests {
                 path: "level/mesh 0.bin".into(),
                 contents: noise.clone(),
             },
-        ]);
+        ])
+        .unwrap();
         let Ok(output) = std::process::Command::new("unzip").arg("-v").output() else {
             return;
         };

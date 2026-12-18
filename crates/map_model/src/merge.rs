@@ -9,7 +9,7 @@
 //! singleton and everything else positional within its classname), then merges each
 //! entity's properties key by key and its brushes and patches as sets.
 //!
-//! A brush carries no id, so an edited brush reads as one removed and one added. A base
+//! For files without IDs an edited brush reads as one removed and one added. A base
 //! brush both sides dropped is paired with a similar brush each side added -- similar
 //! meaning they share most of their face planes, which survives a face being dragged or
 //! retextured -- so an edit of one brush on both sides comes out as a single [`Conflict`]
@@ -24,6 +24,7 @@
 //! - Group and layer structure rides along as ordinary `_tb_` properties, so a move
 //!   between layers on both sides is a property conflict, not a structural one.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -107,7 +108,7 @@ impl std::fmt::Display for EntityKey {
 }
 
 /// Something the merge could not decide on its own. The merge still produces a complete
-/// map; a conflict says which part of it was resolved by preferring *ours*.
+/// map. A conflict says which change was kept. Moves survive concurrent deletion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
     /// Where the conflict is, e.g. `worldspawn` or `light #2`.
@@ -188,11 +189,11 @@ fn key_entities(map: &MapFile) -> Vec<(EntityKey, usize)> {
             let candidate = if let Some(name) =
                 entity.property(keys::TARGETNAME).filter(|s| !s.is_empty())
             {
-                Candidate::Named(classname.clone(), name.to_string())
+                Candidate::Named(classname, name.to_string())
             } else if let Some(origin) = entity.property(keys::ORIGIN).and_then(normalize_origin) {
-                Candidate::Spot(classname.clone(), origin)
+                Candidate::Spot(classname, origin)
             } else {
-                Candidate::Positional(classname.clone())
+                Candidate::Positional(classname)
             };
             let nth = *counts
                 .entry(candidate.clone())
@@ -224,10 +225,6 @@ fn same_entity(a: &Entity, b: &Entity) -> bool {
     a.properties == b.properties && a.id == b.id && a.brushes == b.brushes && a.patches == b.patches
 }
 
-fn lookup(keyed: &[(EntityKey, usize)], key: &EntityKey) -> Option<usize> {
-    keyed.iter().find(|(k, _)| k == key).map(|(_, i)| *i)
-}
-
 /// Merges `ours` and `theirs`, which both descend from `base`.
 pub fn merge(base: &MapFile, ours: &MapFile, theirs: &MapFile) -> MergeOutput {
     let mut conflicts = Vec::new();
@@ -254,15 +251,13 @@ pub fn merge(base: &MapFile, ours: &MapFile, theirs: &MapFile) -> MergeOutput {
     let ours_keys = key_entities(ours);
     let theirs_keys = key_entities(theirs);
 
-    let settled = settle_moved_brushes(
-        [base, ours, theirs],
-        [&base_keys, &ours_keys, &theirs_keys],
-        &mut conflicts,
-    );
-    let (ours, theirs) = match &settled {
-        Some((ours, theirs)) => (ours, theirs),
-        None => (ours, theirs),
-    };
+    let inputs = [
+        (base, base_keys.as_slice()),
+        (ours, ours_keys.as_slice()),
+        (theirs, theirs_keys.as_slice()),
+    ];
+    let brushes = moves(inputs, "brush", |e| &e.brushes, |b| b.id, &mut conflicts);
+    let patches = moves(inputs, "patch", |e| &e.patches, |p| p.id, &mut conflicts);
 
     // The key order: base's entities in base order, then keys new in ours, then new in
     // theirs.
@@ -290,11 +285,25 @@ pub fn merge(base: &MapFile, ours: &MapFile, theirs: &MapFile) -> MergeOutput {
     let (bi, oi, ti) = (index(&base_keys), index(&ours_keys), index(&theirs_keys));
     let mut entities = Vec::new();
     for key in &order {
-        let in_base = bi.get(key).copied().map(|i| &base.entities[i]);
-        let in_ours = oi.get(key).copied().map(|i| &ours.entities[i]);
-        let in_theirs = ti.get(key).copied().map(|i| &theirs.entities[i]);
+        let local = |entity| without_moves(entity, &brushes, &patches);
+        let in_base = bi.get(key).map(|&i| local(&base.entities[i]));
+        let in_ours = oi.get(key).map(|&i| local(&ours.entities[i]));
+        let in_theirs = ti.get(key).map(|&i| local(&theirs.entities[i]));
+        let incoming_brushes = brushes.incoming.get(key);
+        let incoming_patches = patches.incoming.get(key);
+        let incoming = incoming_brushes.is_some() || incoming_patches.is_some();
+        let before = entities.len();
 
-        match (in_base, in_ours, in_theirs) {
+        match (in_base.as_deref(), in_ours.as_deref(), in_theirs.as_deref()) {
+            (Some(_), Some(e), None) | (Some(_), None, Some(e)) if incoming => {
+                // A move into an entity deleted by the other branch still needs
+                // its destination. Keep the surviving version and say so.
+                conflicts.push(Conflict {
+                    scope: key.to_string(),
+                    detail: "geometry moved into a removed entity, kept the destination".into(),
+                });
+                entities.push(e.clone());
+            }
             (Some(b), Some(o), Some(t)) => {
                 entities.push(merge_entity(key, b, o, t, &mut conflicts));
             }
@@ -337,6 +346,15 @@ pub fn merge(base: &MapFile, ours: &MapFile, theirs: &MapFile) -> MergeOutput {
             (None, None, Some(t)) => entities.push(t.clone()),
             (None, None, None) => unreachable!("a key came from one of the three maps"),
         }
+        if incoming {
+            let entity = &mut entities[before];
+            if let Some(items) = incoming_brushes {
+                entity.brushes.extend(items.iter().copied().cloned());
+            }
+            if let Some(items) = incoming_patches {
+                entity.patches.extend(items.iter().copied().cloned());
+            }
+        }
     }
 
     MergeOutput {
@@ -352,128 +370,142 @@ pub fn merge(base: &MapFile, ours: &MapFile, theirs: &MapFile) -> MergeOutput {
     }
 }
 
-/// Where each brush id sits: the index of the entity holding it, the first if several do.
-fn brush_homes(map: &MapFile) -> HashMap<u64, usize> {
-    let mut homes = HashMap::new();
-    for (at, entity) in map.entities.iter().enumerate() {
-        for brush in &entity.brushes {
-            if let Some(id) = brush.id {
-                homes.entry(id).or_insert(at);
-            }
-        }
-    }
-    homes
+/// A stable ID can change owners. Route it once, outside the per-entity
+/// merge, or two destinations would each interpret it as a new addition.
+struct Moves<'a, T> {
+    ids: HashSet<u64>,
+    incoming: HashMap<&'a EntityKey, Vec<&'a T>>,
 }
 
-/// Settles a brush the two sides put in different entities before the entities are
-/// merged one by one, which would otherwise see two unrelated additions and keep the
-/// brush twice under one id.
-///
-/// Where it goes and what it holds are each merged three ways: a side that left one of
-/// them as the base had it yields to the side that changed it. Two different moves, or
-/// two different edits, are a conflict and ours wins. The settled brush is put in the
-/// destination entity on whichever side has that entity and taken out of every other
-/// entity, so the per-entity merge sees the same brush on both sides in one place.
-/// A brush one side moved and the other removed is kept where it was moved, with a
-/// conflict. Returns `None` when no brush moved, so nothing is copied.
-fn settle_moved_brushes(
-    [base, ours, theirs]: [&MapFile; 3],
-    [base_keys, ours_keys, theirs_keys]: [&[(EntityKey, usize)]; 3],
+type Input<'a> = (&'a MapFile, &'a [(EntityKey, usize)]);
+
+/// Merge ownership and payload independently. A move survives a concurrent
+/// deletion. Conflicting moves or edits prefer ours for that dimension only.
+fn moves<'a, T: PartialEq>(
+    inputs: [Input<'a>; 3],
+    kind: &str,
+    items: fn(&Entity) -> &[T],
+    identity: fn(&T) -> Option<u64>,
     conflicts: &mut Vec<Conflict>,
-) -> Option<(MapFile, MapFile)> {
-    let base_homes = brush_homes(base);
-    let ours_homes = brush_homes(ours);
-    let theirs_homes = brush_homes(theirs);
-    let brush = |map: &MapFile, at: usize, id: u64| -> Brush {
-        map.entities[at]
+) -> Moves<'a, T> {
+    let mut locations = HashMap::new();
+    let mut ambiguous = HashSet::new();
+    for (side, (map, keys)) in inputs.into_iter().enumerate() {
+        for (key, at) in keys {
+            for item in items(&map.entities[*at]) {
+                let Some(id) = identity(item) else { continue };
+                let slots = locations.entry(id).or_insert([None; 3]);
+                if slots[side].replace((key, item)).is_some() {
+                    // Duplicate source IDs cannot identify a move reliably.
+                    ambiguous.insert(id);
+                }
+            }
+        }
+    }
+    let mut pending = Vec::new();
+    for (id, [base, ours, theirs]) in locations {
+        if ambiguous.contains(&id) {
+            continue;
+        }
+        let moved = match (base, ours, theirs) {
+            (Some((b, _)), Some((o, _)), Some((t, _))) => o != b || t != b,
+            (Some((b, _)), Some((other, _)), None) | (Some((b, _)), None, Some((other, _))) => {
+                b != other
+            }
+            (None, Some(_), Some(_)) => true,
+            _ => false,
+        };
+        if moved {
+            pending.push((id, base, ours, theirs));
+        }
+    }
+    pending.sort_unstable_by_key(|entry| entry.0);
+    let mut result = Moves {
+        ids: HashSet::new(),
+        incoming: HashMap::new(),
+    };
+    for (id, base, ours, theirs) in pending {
+        let (destination, content) = match (ours, theirs) {
+            (Some((ok, o)), Some((tk, t))) => {
+                let destination = if ok == tk || base.is_some_and(|(b, _)| b == tk) {
+                    ok
+                } else if base.is_some_and(|(b, _)| b == ok) {
+                    tk
+                } else {
+                    conflicts.push(Conflict {
+                        scope: ok.to_string(),
+                        detail: format!("{kind} {id:x} placed here on our side and in {tk} on theirs, kept ours"),
+                    });
+                    ok
+                };
+                let content = if o == t || base.is_some_and(|(_, b)| b == t) {
+                    o
+                } else if base.is_some_and(|(_, b)| b == o) {
+                    t
+                } else {
+                    conflicts.push(Conflict {
+                        scope: destination.to_string(),
+                        detail: format!("{kind} {id:x} changed on both sides, kept our version"),
+                    });
+                    o
+                };
+                (destination, content)
+            }
+            (Some((key, item)), None) | (None, Some((key, item))) => {
+                let side = if ours.is_some() {
+                    "our side"
+                } else {
+                    "their side"
+                };
+                conflicts.push(Conflict {
+                    scope: key.to_string(),
+                    detail: format!("{kind} {id:x} moved here on {side} and removed on the other, kept the move"),
+                });
+                (key, item)
+            }
+            (None, None) => unreachable!("a move has a destination"),
+        };
+        result.ids.insert(id);
+        result
+            .incoming
+            .entry(destination)
+            .or_default()
+            .push(content);
+    }
+    result
+}
+
+/// Filter all three versions so a moved child does not make an otherwise
+/// unedited entity look changed. Borrow unrelated entities without copying.
+fn without_moves<'a>(
+    entity: &'a Entity,
+    brushes: &Moves<'_, Brush>,
+    patches: &Moves<'_, Patch>,
+) -> Cow<'a, Entity> {
+    let moved_brush = |b: &Brush| b.id.is_some_and(|id| brushes.ids.contains(&id));
+    let moved_patch = |p: &Patch| p.id.is_some_and(|id| patches.ids.contains(&id));
+    if (brushes.ids.is_empty() || !entity.brushes.iter().any(moved_brush))
+        && (patches.ids.is_empty() || !entity.patches.iter().any(moved_patch))
+    {
+        return Cow::Borrowed(entity);
+    }
+    Cow::Owned(Entity {
+        properties: entity.properties.clone(),
+        brushes: entity
             .brushes
             .iter()
-            .find(|brush| brush.id == Some(id))
-            .expect("a brush home holds the brush")
-            .clone()
-    };
-
-    // (id, ours' entity, theirs' entity, where it goes, what it becomes)
-    let mut moves: Vec<(u64, usize, usize, EntityKey, Brush)> = Vec::new();
-    let mut ids: Vec<u64> = ours_homes.keys().copied().collect();
-    ids.sort_unstable();
-    for id in ids {
-        let ours_at = ours_homes[&id];
-        let ours_key = &ours_keys[ours_at].0;
-        let base_at = base_homes.get(&id).copied();
-        let base_key = base_at.map(|at| &base_keys[at].0);
-        let Some(&theirs_at) = theirs_homes.get(&id) else {
-            if base_key.is_some_and(|key| key != ours_key) {
-                conflicts.push(Conflict {
-                    scope: ours_key.to_string(),
-                    detail: "a brush was moved here on our side and removed on theirs; kept ours"
-                        .into(),
-                });
-            }
-            continue;
-        };
-        let theirs_key = &theirs_keys[theirs_at].0;
-        if ours_key == theirs_key {
-            continue;
-        }
-        let destination = if base_key == Some(ours_key) {
-            theirs_key
-        } else if base_key == Some(theirs_key) {
-            ours_key
-        } else {
-            conflicts.push(Conflict {
-                scope: ours_key.to_string(),
-                detail: format!(
-                    "a brush was put here on our side and in {theirs_key} on theirs; kept ours"
-                ),
-            });
-            ours_key
-        };
-        let (o, t) = (brush(ours, ours_at, id), brush(theirs, theirs_at, id));
-        let merged = match base_at.map(|at| brush(base, at, id)) {
-            Some(b) if o == b => t,
-            Some(b) if t == b || o == t => o,
-            None if o == t => o,
-            _ => {
-                conflicts.push(Conflict {
-                    scope: destination.to_string(),
-                    detail: "a moved brush was edited on both sides; kept ours".into(),
-                });
-                o
-            }
-        };
-        moves.push((id, ours_at, theirs_at, destination.clone(), merged));
-    }
-    for (id, &theirs_at) in &theirs_homes {
-        let theirs_key = &theirs_keys[theirs_at].0;
-        let base_key = base_homes.get(id).map(|at| &base_keys[*at].0);
-        if !ours_homes.contains_key(id) && base_key.is_some_and(|key| key != theirs_key) {
-            conflicts.push(Conflict {
-                scope: theirs_key.to_string(),
-                detail: "a brush was removed on our side and moved here on theirs; dropped".into(),
-            });
-        }
-    }
-    if moves.is_empty() {
-        return None;
-    }
-
-    let mut ours = ours.clone();
-    let mut theirs = theirs.clone();
-    for (id, ours_at, theirs_at, destination, merged) in moves {
-        for (map, keys, at) in [
-            (&mut ours, ours_keys, ours_at),
-            (&mut theirs, theirs_keys, theirs_at),
-        ] {
-            map.entities[at]
-                .brushes
-                .retain(|brush| brush.id != Some(id));
-            if let Some(dest) = lookup(keys, &destination) {
-                map.entities[dest].brushes.push(merged.clone());
-            }
-        }
-    }
-    Some((ours, theirs))
+            .filter(|b| !moved_brush(b))
+            .cloned()
+            .collect(),
+        patches: entity
+            .patches
+            .iter()
+            .filter(|p| !moved_patch(p))
+            .cloned()
+            .collect(),
+        id: entity.id,
+        line: entity.line,
+    })
 }
 
 fn merge_entity(
@@ -584,18 +616,31 @@ fn merge_patches(
     let mut base_rest = Vec::new();
     let mut ours_taken = vec![false; ours.len()];
     let mut theirs_taken = vec![false; theirs.len()];
-    let find = |pool: &[Patch], taken: &[bool], id: u64| {
+    // Index the first occurrence and retain the old first-unused semantics
+    // for malformed files with duplicate IDs.
+    let index = |pool: &[Patch]| {
         pool.iter()
             .enumerate()
-            .position(|(at, patch)| !taken[at] && patch.id == Some(id))
+            .rev()
+            .filter_map(|(i, patch)| patch.id.map(|id| (id, i)))
+            .collect::<HashMap<_, _>>()
+    };
+    let ours_by_id = index(ours);
+    let theirs_by_id = index(theirs);
+    let find = |pool: &[Patch], by_id: &HashMap<u64, usize>, taken: &[bool], id: u64| {
+        let &at = by_id.get(&id)?;
+        if !taken[at] {
+            return Some(at);
+        }
+        (at + 1..pool.len()).find(|&i| !taken[i] && pool[i].id == Some(id))
     };
     for b in base {
         let Some(id) = b.id else {
             base_rest.push(b.clone());
             continue;
         };
-        let ours_at = find(ours, &ours_taken, id);
-        let theirs_at = find(theirs, &theirs_taken, id);
+        let ours_at = find(ours, &ours_by_id, &ours_taken, id);
+        let theirs_at = find(theirs, &theirs_by_id, &theirs_taken, id);
         match (ours_at, theirs_at) {
             (Some(oi), Some(ti)) => {
                 ours_taken[oi] = true;

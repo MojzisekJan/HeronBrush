@@ -14,7 +14,7 @@ use geometry_math::vec::Vec3d;
 /// the surface.
 pub const RANGE: f32 = 3.0;
 
-/// The most samples one field holds, 256 × 256 × 64: about 8 MB in memory.
+/// The most samples one field holds, 256 × 256 × 64: 16 MiB of density samples.
 pub const MAX_SAMPLES: usize = 256 * 256 * 64;
 
 /// `p` on the eighth-unit lattice brushes are written on. A brush whose corners all lie
@@ -163,7 +163,8 @@ impl VoxelField {
             return Err("Set a grid size first.");
         }
         let origin = bounds.min - Vec3d::new(cell, cell, cell);
-        let dims = [0, 1, 2].map(|a| ((bounds.max[a] - bounds.min[a]) / cell).ceil() as usize + 3);
+        let dims = [0, 1, 2]
+            .map(|a| (((bounds.max[a] - bounds.min[a]) / cell).ceil() as usize).saturating_add(3));
         let count = dims.iter().try_fold(1usize, |n, d| n.checked_mul(*d));
         match count {
             Some(n) if n <= MAX_SAMPLES => Ok(Self {
@@ -480,6 +481,27 @@ impl VoxelField {
         ))
     }
 
+    /// Keep a dab's samples and just the one-cell border read by the smoothing kernel.
+    fn smoothing_region(&self, first: [usize; 3], last: [usize; 3]) -> (Self, [usize; 3]) {
+        let start = first.map(|v| v.saturating_sub(1));
+        let end = [0, 1, 2].map(|a| (last[a] + 2).min(self.dims[a]));
+        let dims = [0, 1, 2].map(|a| end[a] - start[a]);
+        let mut density = Vec::with_capacity(dims.iter().product());
+        for k in start[2]..end[2] {
+            for j in start[1]..end[1] {
+                let offset = self.index(start[0], j, k);
+                density.extend_from_slice(&self.density[offset..offset + dims[0]]);
+            }
+        }
+        let region = Self {
+            origin: self.position(start[0], start[1], start[2]),
+            cell: self.cell,
+            dims,
+            density,
+        };
+        (region, start)
+    }
+
     /// One dab of `tool` at `centre`, reaching `radius` units, with `strength` from 0 to 1.
     /// Add and Remove move the surface at the centre by a tenth of the radius at full
     /// strength; Smooth and Flatten go all the way there, most at the centre. Returns the samples it changed as a box, or
@@ -504,7 +526,10 @@ impl VoxelField {
         tool: VoxelTool,
         affects: impl Fn(Vec3d) -> bool,
     ) -> Option<Bbox3d> {
-        let strength = strength.clamp(0.0, 1.0);
+        if !radius.is_finite() || radius <= 0.0 || !strength.is_finite() || strength <= 0.0 {
+            return None;
+        }
+        let strength = strength.min(1.0);
         let lo = (centre - Vec3d::new(radius, radius, radius) - self.origin) / self.cell;
         let hi = (centre + Vec3d::new(radius, radius, radius) - self.origin) / self.cell;
         let range = |a: usize| {
@@ -517,10 +542,28 @@ impl VoxelField {
             return None;
         }
         // Smooth reads the samples as they were before the dab.
-        let before = matches!(tool, VoxelTool::Smooth).then(|| self.density.clone());
+        let before = matches!(tool, VoxelTool::Smooth).then(|| {
+            self.smoothing_region(
+                [*ri.start(), *rj.start(), *rk.start()],
+                [*ri.end(), *rj.end(), *rk.end()],
+            )
+        });
+        let tool = match tool {
+            VoxelTool::Add { along } => VoxelTool::Add {
+                along: vec::normalize(along),
+            },
+            VoxelTool::Remove { along } => VoxelTool::Remove {
+                along: vec::normalize(along),
+            },
+            VoxelTool::Flatten { at, normal } => VoxelTool::Flatten {
+                at,
+                normal: vec::normalize(normal),
+            },
+            VoxelTool::Smooth => VoxelTool::Smooth,
+        };
         let shift = radius * 0.1 * strength;
         let mut changed: Option<Bbox3d> = None;
-        for k in rk.clone() {
+        for k in rk {
             for j in rj.clone() {
                 for i in ri.clone() {
                     let p = self.position(i, j, k);
@@ -545,13 +588,11 @@ impl VoxelField {
                         // samples round about, which on a coarse grid would blur the move
                         // away dab after dab.
                         VoxelTool::Add { along } => {
-                            let along = vec::normalize(along);
                             let behind = vec::dot(centre + along * shift - p, along);
                             let inside = behind.min(radius - distance) / self.cell;
                             d.max(inside as f32)
                         }
                         VoxelTool::Remove { along } => {
-                            let along = vec::normalize(along);
                             let ahead = vec::dot(p - (centre - along * shift), along);
                             let inside = ahead.min(radius - distance) / self.cell;
                             d.min(-inside as f32)
@@ -561,18 +602,13 @@ impl VoxelField {
                         // thin wall, and with it the wall, dab after dab.
                         VoxelTool::Smooth if d.abs() >= 1.0 => d,
                         VoxelTool::Smooth => {
-                            let old = before.as_ref().expect("kept for Smooth");
+                            let (old, start) = before.as_ref().expect("kept for Smooth");
                             let read = |di: i64, dj: i64, dk: i64| {
-                                let (ni, nj, nk) = (i as i64 + di, j as i64 + dj, k as i64 + dk);
-                                let inside = |v: i64, n: usize| v >= 0 && (v as usize) < n;
-                                if inside(ni, self.dims[0])
-                                    && inside(nj, self.dims[1])
-                                    && inside(nk, self.dims[2])
-                                {
-                                    old[self.index(ni as usize, nj as usize, nk as usize)]
-                                } else {
-                                    -RANGE
-                                }
+                                old.sample(
+                                    (i - start[0]) as i64 + di,
+                                    (j - start[1]) as i64 + dj,
+                                    (k - start[2]) as i64 + dk,
+                                )
                             };
                             let average = (read(-1, 0, 0)
                                 + read(1, 0, 0)
@@ -584,7 +620,6 @@ impl VoxelField {
                             d + (average - d) * strength as f32 * weight
                         }
                         VoxelTool::Flatten { at: level, normal } => {
-                            let normal = vec::normalize(normal);
                             let target = (vec::dot(level - p, normal) / self.cell) as f32;
                             d + (target.clamp(-RANGE, RANGE) - d) * strength as f32 * weight
                         }
@@ -999,7 +1034,7 @@ mod tests {
             .iter()
             .zip(&field.density)
             .all(|(a, b)| (a - b).abs() < RANGE / 30000.0));
-        let mut damaged = bytes.clone();
+        let mut damaged = bytes;
         let last = damaged.len() - 1;
         damaged[last] ^= 0xff;
         assert!(VoxelField::from_bytes(&damaged).is_err());
@@ -1068,6 +1103,69 @@ mod tests {
     }
 
     #[test]
+    fn zero_strength_cannot_add_or_remove_ground() {
+        let centre = Vec3d::new(1.0, 1.0, 1.0);
+        let along = Vec3d::new(0.0, 0.0, 1.0);
+        for (tool, value) in [
+            (VoxelTool::Add { along }, -RANGE),
+            (VoxelTool::Remove { along }, RANGE),
+        ] {
+            let mut field = VoxelField::sampled(Vec3d::zero(), 1.0, [3; 3], |_| value).unwrap();
+            assert!(field.sculpt(centre, 2.0, 0.0, tool).is_none());
+            assert!(field.density.iter().all(|&d| d == value));
+        }
+    }
+
+    #[test]
+    fn local_smoothing_matches_an_unchanged_field_at_edges_and_inside() {
+        let original = VoxelField::sampled(Vec3d::zero(), 1.0, [11, 12, 13], |p| {
+            ((p.x() + 2.0 * p.y() + 3.0 * p.z()) % 7.0 - 3.0) as f32 * 0.25
+        })
+        .unwrap();
+        let (region, _) = original.smoothing_region([3, 3, 3], [7, 7, 7]);
+        assert_eq!(region.density.len(), 7 * 7 * 7);
+        let affects = |p: Vec3d| p.y() != 1.0;
+        for centre in [
+            Vec3d::new(5.2, 6.0, 6.9),
+            Vec3d::zero(),
+            Vec3d::new(10.0, 11.0, 12.0),
+        ] {
+            let mut field = original.clone();
+            let changed = field.sculpt_where(centre, 2.4, 0.5, VoxelTool::Smooth, affects);
+            let mut bounds: Option<Bbox3d> = None;
+            for k in 0..13 {
+                for j in 0..12 {
+                    for i in 0..11 {
+                        let p = original.position(i, j, k);
+                        let d = original.value([i, j, k]);
+                        let weight = falloff(vec::length(p - centre), 2.4) as f32;
+                        let read = |a: i64, b: i64, c: i64| {
+                            original.sample(i as i64 + a, j as i64 + b, k as i64 + c)
+                        };
+                        let avg = (read(-1, 0, 0)
+                            + read(1, 0, 0)
+                            + read(0, -1, 0)
+                            + read(0, 1, 0)
+                            + read(0, 0, -1)
+                            + read(0, 0, 1))
+                            / 6.0;
+                        let next = d + (avg - d) * 0.5 * weight;
+                        let expected = if affects(p) && (next - d).abs() > f32::EPSILON {
+                            bounds =
+                                Some(bounds.map_or(Bbox3d::new(p, p), |b| b.merged_with_point(p)));
+                            next
+                        } else {
+                            d
+                        };
+                        assert_eq!(field.value([i, j, k]), expected);
+                    }
+                }
+            }
+            assert_eq!(changed, bounds);
+        }
+    }
+
+    #[test]
     fn a_grid_too_big_or_without_a_cell_is_refused() {
         let huge = Bbox3d::new(
             Vec3d::new(0.0, 0.0, 0.0),
@@ -1075,5 +1173,6 @@ mod tests {
         );
         assert!(VoxelField::solid_box(&huge, 1.0).is_err());
         assert!(VoxelField::solid_box(&huge, 0.0).is_err());
+        assert!(VoxelField::solid_box(&huge, f64::MIN_POSITIVE).is_err());
     }
 }

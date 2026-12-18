@@ -9,9 +9,8 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc,
+        mpsc, Arc,
     },
     time::{Duration, Instant},
 };
@@ -558,22 +557,9 @@ impl Project {
             false,
         )?)?;
         // Literal pathspecs are used everywhere, so filter the tracked list ourselves.
-        let mut maps: BTreeSet<PathBuf> = client
-            .run(root, &strings(&["ls-files", "-z"]), false)?
-            .split(|b| *b == 0)
-            .filter(|s| !s.is_empty())
-            .map(|s| {
-                String::from_utf8(s.to_vec())
-                    .map(PathBuf::from)
-                    .map_err(|_| "A project filename is not UTF-8".to_string())
-            })
-            .collect::<Result<_>>()?;
-        maps.extend(changes.iter().map(|change| change.path.clone()));
-        maps.retain(|path| {
-            path.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("map"))
-                && root.join(path).is_file()
-        });
+        let tracked = client.run(root, &strings(&["ls-files", "-z"]), false)?;
+        let maps = map_paths(root, &tracked, &changes)?;
+        drop(tracked);
         let history = if head.is_some() {
             self.history(client, map)?
         } else {
@@ -893,35 +879,7 @@ impl Project {
         if state.user_name.is_empty() || state.user_email.is_empty() {
             return Err("Set your Git author name and email first".into());
         }
-        let mut selected = BTreeSet::new();
-        let mut stage = BTreeSet::new();
-        for path in paths {
-            relative(path)?;
-            let change = state
-                .changes
-                .iter()
-                .find(|change| change.path == *path)
-                .ok_or("The reviewed changes are out of date; refresh the file list")?;
-            selected.insert(path.clone());
-            // A rename or deletion already staged has no old entry left to add.
-            if change
-                .status
-                .as_bytes()
-                .get(1)
-                .is_some_and(|status| *status != b' ')
-            {
-                stage.insert(path.clone());
-            }
-            if let Some(old) = &change.previous_path {
-                if self.root.join(old).symlink_metadata().is_ok() && !paths.contains(old) {
-                    return Err(format!(
-                        "The original path {} exists again. Review and select it too before committing this rename.",
-                        old.display()
-                    ));
-                }
-                selected.insert(old.clone());
-            }
-        }
+        let (selected, stage) = reviewed_paths(&self.root, &state.changes, paths)?;
         let mut add = strings(&["add", "-A", "--"]);
         add.extend(stage.iter().map(|path| path.as_os_str().to_owned()));
         if !stage.is_empty() {
@@ -1227,6 +1185,70 @@ impl Project {
     }
 }
 
+/// Keep only map candidates in the ordered set. Asset-heavy projects can
+/// contain many thousands of unrelated tracked paths.
+fn map_paths(root: &Path, tracked: &[u8], changes: &[Change]) -> Result<BTreeSet<PathBuf>> {
+    let mut maps = BTreeSet::new();
+    let mut include = |path: &Path| {
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("map"))
+        {
+            maps.insert(path.to_owned());
+        }
+    };
+    for bytes in tracked.split(|b| *b == 0).filter(|s| !s.is_empty()) {
+        let path = std::str::from_utf8(bytes).map_err(|_| "A project filename is not UTF-8")?;
+        include(Path::new(path));
+    }
+    for change in changes {
+        include(&change.path);
+    }
+    maps.retain(|path| root.join(path).is_file());
+    Ok(maps)
+}
+
+fn reviewed_paths<'a>(
+    root: &Path,
+    changes: &'a [Change],
+    paths: &'a [PathBuf],
+) -> Result<(BTreeSet<&'a Path>, BTreeSet<&'a Path>)> {
+    let by_path: std::collections::HashMap<_, _> = changes
+        .iter()
+        .map(|change| (change.path.as_path(), change))
+        .collect();
+    let mut selected: BTreeSet<_> = paths.iter().map(PathBuf::as_path).collect();
+    let mut stage = BTreeSet::new();
+    let mut removed = Vec::new();
+    for path in &selected {
+        relative(path)?;
+        let change = by_path
+            .get(path)
+            .ok_or("The reviewed changes are out of date; refresh the file list")?;
+        if change
+            .status
+            .as_bytes()
+            .get(1)
+            .is_some_and(|status| *status != b' ')
+        {
+            stage.insert(*path);
+        }
+        // A copy has a source too, but that source is never removed.
+        if let Some(old) = change
+            .previous_path
+            .as_deref()
+            .filter(|_| change.status.contains('R'))
+        {
+            if !selected.contains(old) && root.join(old).symlink_metadata().is_ok() {
+                return Err(format!("The original path {} exists again. Review and select it too before committing this rename.",old.display()));
+            }
+            removed.push(old);
+        }
+    }
+    selected.extend(removed);
+    Ok((selected, stage))
+}
+
 fn parse_status(bytes: &[u8]) -> Result<Vec<Change>> {
     let mut fields = bytes.split(|b| *b == 0).filter(|s| !s.is_empty());
     let mut result = Vec::new();
@@ -1267,7 +1289,15 @@ mod tests;
 
 fn preview_text(bytes: &[u8], limit: usize) -> String {
     let limit = limit.clamp(1024, OUTPUT_LIMIT);
-    let mut text = String::from_utf8_lossy(&bytes[..bytes.len().min(limit)]).into_owned();
+    let mut prefix = &bytes[..bytes.len().min(limit)];
+    if bytes.len() > limit {
+        if let Err(error) = std::str::from_utf8(prefix) {
+            if error.error_len().is_none() {
+                prefix = &prefix[..error.valid_up_to()];
+            }
+        }
+    }
+    let mut text = String::from_utf8_lossy(prefix).into_owned();
     if bytes.len() > limit {
         text.push_str("\n… Preview truncated; the complete file will be committed.\n");
     }

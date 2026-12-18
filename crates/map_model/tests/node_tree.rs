@@ -603,7 +603,7 @@ fn replacing_many_nodes_at_once_matches_replacing_them_in_turn() {
         .find(|(_, e)| e.classname() == Some("func_door"))
         .map(|(id, e)| (id, e.clone()))
         .unwrap();
-    let mut changed_door = door.clone();
+    let mut changed_door = door;
     changed_door.properties.push(("speed".into(), "50".into()));
     let door_child = changed_door.children[0].id;
     let brush_of = |id| {
@@ -891,4 +891,202 @@ fn deferred_uv_resolution_preserves_nested_nodes_and_missing_materials() {
         node::flatten_tree(&tree.world, MapFormat::Valve, None),
         saved
     );
+}
+
+#[test]
+fn sibling_groups_keep_their_order_across_repeated_saves() {
+    use map_model::io::map_writer::write_map;
+    use map_model::map_format::MapFormat;
+    use map_model::node::{build_tree_owned, flatten_tree, groups_with_ids};
+    let mut source = String::from(
+        r#"
+{ "classname" "worldspawn" }
+{ "classname" "func_group" "_tb_type" "_tb_group" "_tb_name" "A" "_tb_id" "1" }
+{ "classname" "func_group" "_tb_type" "_tb_group" "_tb_name" "B" "_tb_id" "2" "_tb_group" "1" }
+{ "classname" "func_group" "_tb_type" "_tb_group" "_tb_name" "C" "_tb_id" "3" "_tb_group" "1" }
+{ "classname" "func_group" "_tb_type" "_tb_group" "_tb_name" "D" "_tb_id" "4" }
+"#,
+    );
+    for pass in 0..3 {
+        let map = read_map(&source, None).unwrap();
+        let tree = if pass % 2 == 0 {
+            build_tree(&map, &world_bounds())
+        } else {
+            build_tree_owned(map, &world_bounds())
+        };
+        let names: Vec<_> = groups_with_ids(&tree.world)
+            .iter()
+            .map(|(_, g)| g.name.as_str())
+            .collect();
+        assert_eq!(names, ["A", "B", "C", "D"]);
+        let saved = write_map(&flatten_tree(&tree.world, MapFormat::LOSSLESS, None));
+        if pass > 0 {
+            assert_eq!(source, saved);
+        }
+        source = saved;
+    }
+}
+
+#[test]
+fn generated_group_and_layer_ids_skip_reserved_ids_even_when_they_appear_later() {
+    use map_model::map_format::MapFormat;
+    use map_model::node::flatten_tree;
+    let t = tree(
+        r#"
+{ "classname" "worldspawn" }
+{ "classname" "func_group" "_tb_type" "_tb_group" "_tb_name" "A" }
+{ "classname" "func_group" "_tb_type" "_tb_layer" "_tb_name" "B" }
+{ "classname" "func_group" "_tb_type" "_tb_group" "_tb_id" "1000001" "_tb_name" "C" }
+{ "classname" "func_group" "_tb_type" "_tb_layer" "_tb_id" "1000002" "_tb_name" "D" }
+{ "classname" "light" "_tb_group" "1000001" }
+"#,
+    );
+    let out = flatten_tree(&t.world, MapFormat::LOSSLESS, None);
+    let ids: std::collections::HashSet<_> = out
+        .entities
+        .iter()
+        .filter_map(|e| e.property("_tb_id"))
+        .collect();
+    assert_eq!(ids.len(), 4);
+    let reopened = build_tree(&out, &world_bounds());
+    assert!(reopened.warnings.is_empty());
+    let owner = map_model::node::groups_with_ids(&reopened.world)
+        .into_iter()
+        .find(|(_, g)| !g.children.is_empty())
+        .unwrap()
+        .1;
+    assert_eq!(owner.name, "C");
+}
+
+#[test]
+fn fresh_node_ids_preserve_the_full_session_prefix() {
+    use map_model::node::NodeId;
+    assert_eq!(
+        NodeId::next().0 >> 32,
+        u64::from(map_model::ids::session_prefix())
+    );
+}
+
+#[test]
+fn dissolving_a_group_splices_children_between_existing_siblings() {
+    use map_model::node::{dissolve_group, make_group};
+    let mut w = tree(
+        r#"
+{ "classname" "worldspawn" }
+{ "classname" "light" }
+{ "classname" "light" }
+{ "classname" "light" }
+{ "classname" "light" }
+"#,
+    )
+    .world;
+    let ids: Vec<_> = w.layers[0].children.iter().map(|n| n.id).collect();
+    let group = make_group(&mut w, &ids[1..3], "middle", "8".into(), 0).unwrap();
+    w.layers[0].children.swap(1, 2);
+    assert_eq!(dissolve_group(&mut w, group), ids[1..3]);
+    assert_eq!(
+        w.layers[0]
+            .children
+            .iter()
+            .map(|n| n.id)
+            .collect::<Vec<_>>(),
+        ids
+    );
+}
+
+#[test]
+fn bulk_layer_move_keeps_depth_first_order_and_leaves_existing_targets_in_place() {
+    use map_model::node::{entities_with_ids, move_to_layer};
+    let source = format!(
+        r#"
+{{ "classname" "worldspawn" }}
+{{ "classname" "func_group" "_tb_type" "_tb_layer" "_tb_id" "88" }}
+{{ "classname" "light" "_tb_layer" "88" }}
+{{ "classname" "func_group" "_tb_type" "_tb_group" "_tb_id" "44" }}
+{}
+"#,
+        (0..64)
+            .map(|i| if i % 2 == 0 {
+                "{ \"classname\" \"light\" }\n"
+            } else {
+                "{ \"classname\" \"light\" \"_tb_group\" \"44\" }\n"
+            })
+            .collect::<String>()
+    );
+    let mut w = tree(&source).world;
+    let ids: Vec<_> = entities_with_ids(&w).iter().map(|(id, _)| *id).collect();
+    let mut selected: Vec<_> = ids.iter().step_by(2).copied().collect();
+    selected.reverse();
+    let target = ids[64];
+    assert_eq!(move_to_layer(&mut w, &selected, 1), 32);
+    let expected: Vec<_> = std::iter::once(target)
+        .chain(ids[..64].iter().step_by(2).copied())
+        .collect();
+    assert_eq!(
+        w.layers[1]
+            .children
+            .iter()
+            .map(|n| n.id)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(move_to_layer(&mut w, &selected, 1), 0);
+}
+
+#[test]
+fn older_full_width_node_ids_are_not_rewritten_on_save() {
+    use map_model::io::map_writer::write_map;
+    use map_model::map_format::MapFormat;
+    use map_model::node::{build_tree_owned, flatten_tree, NodeId};
+    let text = r#"
+{ "classname" "worldspawn" }
+// heron_brush id abcdef0000000001
+{ "classname" "light" "origin" "0 0 0" }
+// heron_brush id fffffffffffffffe
+{ "classname" "light" "origin" "32 0 0" }
+"#;
+    let world = tree(text).world;
+    let output = write_map(&flatten_tree(&world, MapFormat::LOSSLESS, None));
+    let reopened = build_tree_owned(read_map(&output, None).unwrap(), &world_bounds());
+    assert!(reopened.warnings.is_empty());
+    let ids = reopened.world.layers[0]
+        .children
+        .iter()
+        .map(|n| n.id)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        [NodeId(0xabcdef0000000001), NodeId(0xfffffffffffffffe)]
+    );
+}
+
+#[test]
+fn bulk_move_keeps_selected_subtrees_whole_and_orders_nested_nodes() {
+    use map_model::node::{
+        groups_with_ids, move_to_layer, point_entities_by_layer, visit_point_entities,
+    };
+    let mut world = tree(
+        r#"
+{ "classname" "worldspawn" }
+{ "classname" "func_group" "_tb_type" "_tb_layer" "_tb_id" "88" }
+{ "classname" "func_group" "_tb_type" "_tb_group" "_tb_id" "4" }
+{ "classname" "func_group" "_tb_type" "_tb_group" "_tb_id" "5" "_tb_group" "4" }
+{ "classname" "light" "origin" "0 0 0" "_tb_group" "4" }
+{ "classname" "light" "origin" "8 0 0" "_tb_group" "5" }
+"#,
+    )
+    .world;
+    let outer = groups_with_ids(&world)[0].0;
+    let id = point_entities_by_layer(&world)[0].0;
+    assert_eq!(move_to_layer(&mut world, &[id, outer, outer], 1), 1);
+    assert_eq!(world.layers[1].children.len(), 1);
+    assert_eq!(world.layers[1].children[0].id, outer);
+    let mut items = Vec::new();
+    visit_point_entities(&world, |id, entity, layer| {
+        items.push((id, entity.origin().unwrap().x(), layer))
+    });
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0], (id, 0., 1));
+    assert_eq!(items[1].1, 8.);
+    assert_eq!(items[1].2, 1);
 }

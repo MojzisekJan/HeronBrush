@@ -17,6 +17,16 @@ export class HeronAnimation {
     this.playing = d.autoplay;
     this.posed = this.playing;
   }
+  snapshot() {
+    return {definition:JSON.stringify({version:this.data.version,selected:this.data.selected,autoplay:this.data.autoplay}), clip:this.clip.name, time:this.time, playing:this.playing, posed:this.posed};
+  }
+  restore(state) {
+    if (!state || state.definition !== JSON.stringify({version:this.data.version,selected:this.data.selected,autoplay:this.data.autoplay}) || !Number.isFinite(state.time) || state.time < 0 || typeof state.playing !== 'boolean' || typeof state.posed !== 'boolean') return false;
+    const clip = this.data.clips.find(c=>c.name===state.clip);
+    if (!clip) return false;
+    this.clip=clip; this.time=state.time; this.playing=state.playing; this.posed=state.posed;
+    this.update(0); return true;
+  }
   play(name) {
     const clip = this.data.clips.find(c => c.name === name);
     if (!clip) return false;
@@ -63,8 +73,12 @@ export class HeronAnimation {
 function sample(keys, time) {
   if (!keys.length) return 0;
   if (time <= keys[0].time) return keys[0].value;
-  let index = 0;
-  while (index + 1 < keys.length && keys[index + 1].time <= time) index++;
+  let index = 0, end = keys.length;
+  while (index + 1 < end) {
+    const mid = Math.floor((index + end) / 2);
+    if (keys[mid].time <= time) index = mid;
+    else end = mid;
+  }
   const a = keys[index], b = keys[index + 1];
   if (!b || a.interpolation === 'hold') return a.value;
   const duration = b.time - a.time, f = (time - a.time) / duration, u = 1 - f;
@@ -78,7 +92,16 @@ export class HeronAnimationTrigger {
     this.data = typeof json === 'string' ? JSON.parse(json) : json;
     this.object = object; this.inside = new Set(); this.wait = 0; this.fired = false; this.pending = false;
   }
+  snapshot() {
+    return {definition:JSON.stringify(this.data), inside:[...this.inside], wait:this.wait, fired:this.fired, pending:this.pending};
+  }
+  restore(state) {
+    if (!state || state.definition !== JSON.stringify(this.data) || !Array.isArray(state.inside) || state.inside.length > 1024 || !state.inside.every(id=>typeof id==='string') || !Number.isFinite(state.wait) || state.wait<0 || typeof state.fired!=='boolean' || typeof state.pending!=='boolean') return false;
+    this.inside=new Set(state.inside); this.wait=state.wait; this.fired=state.fired; this.pending=state.pending; return true;
+  }
   activate() { this.pending = true; }
+  // actors: [id, point] pairs, as a Map or an array. One id may give several points
+  // (a player's feet, middle and head); it is inside when any of them is.
   update(dt, actors, animations) {
     this.wait = Math.max(0, this.wait - dt);
     this.object.updateWorldMatrix(true, false);

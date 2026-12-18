@@ -116,6 +116,9 @@ pub fn array_transforms(
 ) -> Result<Vec<Mat4x4d>, &'static str> {
     let p = parameters;
     let finite = [
+        centre.x(),
+        centre.y(),
+        centre.z(),
         p.step.x(),
         p.step.y(),
         p.step.z(),
@@ -130,7 +133,11 @@ pub fn array_transforms(
     }
     let count = p.count[0] as usize;
     let items = match p.kind {
-        ArrayKind::Grid => p.count.iter().map(|&n| n.max(1) as usize).product(),
+        ArrayKind::Grid => p
+            .count
+            .iter()
+            .map(|&n| n.max(1) as usize)
+            .fold(1, usize::saturating_mul),
         _ => count,
     };
     if items < 2 {
@@ -208,6 +215,12 @@ pub fn array_transforms(
                 .collect()
         }
     };
+    if transforms
+        .iter()
+        .any(|m| (0..4).any(|c| (0..4).any(|r| !m[c][r].is_finite())))
+    {
+        return Err(translation_key("Enter numbers for every value."));
+    }
     Ok(transforms)
 }
 
@@ -294,14 +307,13 @@ impl Document {
         let preview = self.array_preview.take().expect("checked");
         // Taken back first, so the copies are made from the original selection again.
         self.undo();
-        self.selection = preview.originals.clone();
+        self.selection.clone_from(&preview.originals);
         let made = self.make_array(&preview.originals, &parameters, preview.linkable);
         let parameters = if made.is_ok() {
             parameters
         } else {
             // Puts the last good array back.
-            self.make_array(&preview.originals, &preview.parameters, preview.linkable)
-                .expect("it was made before");
+            self.make_array(&preview.originals, &preview.parameters, preview.linkable)?;
             preview.parameters
         };
         self.array_preview = Some(ArrayPreview {
@@ -353,7 +365,7 @@ impl Document {
         let made = self.run_as_one_edit(|document| {
             let mut selected = originals.clone();
             for transform in &transforms {
-                document.selection = originals.clone();
+                document.selection.clone_from(originals);
                 let copied = if linked {
                     document.create_linked_duplicate(0.0).is_some()
                 } else {
@@ -376,7 +388,7 @@ impl Document {
             self.undo();
         }
         if made.is_err() {
-            self.selection = originals.clone();
+            self.selection.clone_from(originals);
         }
         self.face_selection.clear();
         self.mark_selection_changed();
@@ -413,6 +425,22 @@ mod tests {
             .collect();
         centres.sort();
         centres
+    }
+
+    #[test]
+    fn rejects_overflow_before_placing_copies() {
+        let grid = ArrayParameters {
+            kind: ArrayKind::Grid,
+            count: [u32::MAX; 3],
+            ..Default::default()
+        };
+        assert!(array_transforms(&grid, Vec3d::zero()).is_err());
+        let line = ArrayParameters {
+            step: Vec3d::fill(f64::MAX),
+            ..Default::default()
+        };
+        assert!(array_transforms(&line, Vec3d::zero()).is_err());
+        assert!(array_transforms(&Default::default(), Vec3d::fill(f64::NAN)).is_err());
     }
 
     #[test]

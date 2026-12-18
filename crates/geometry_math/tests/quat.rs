@@ -186,3 +186,14 @@ fn negation_preserves_rotation_and_conjugation_reverses_it() {
     assert_ne!(q, q.conjugate());
     assert_eq!(q * -1.0, -q);
 }
+
+#[test]
+fn nearly_aligned_directions_still_rotate_by_the_requested_angle() {
+    let from = Vec3d::new(1.0, 0.0, 0.0);
+    for angle in [0.0001_f64, 0.01, std::f64::consts::PI - 0.01] {
+        let to = Vec3d::new(angle.cos(), angle.sin(), 0.0);
+        let q = Quatd::from_to(from, to);
+        assert_approx_eq!(q * from, to, 1e-10);
+        assert_approx_eq!(q.axis(), Vec3d::new(0.0, 0.0, 1.0), 1e-10);
+    }
+}

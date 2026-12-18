@@ -63,11 +63,11 @@ fn vs_point(v: LineIn, @builtin(vertex_index) index: u32) -> LineOut {
 
 @fragment
 fn fs_point(in: LineOut) -> @location(0) vec4<f32> {
-    if (section_clipped(in.world)) { discard; }
     let radius = length(in.corner);
-    if (radius > 1.0) {
+    let rim = max(fwidth(radius) * 1.5, 0.00001);
+    if (section_clipped(in.world) || radius > 1.0) {
         discard;
     }
-    let edge = smoothstep(1.0, 1.0 - fwidth(radius) * 1.5, radius);
+    let edge = 1.0 - smoothstep(1.0 - rim, 1.0, radius);
     return vec4<f32>(in.color.rgb, in.color.a * fade.alpha.x * edge);
 }

@@ -208,7 +208,8 @@ pub fn brushes_from_triangles(
     } else {
         triangles.to_vec()
     };
-    let scaled = scale_to_fit(&stood_up, options.size);
+    let mut scaled = stood_up;
+    scale_to_fit(&mut scaled, options.size);
 
     if options.layered {
         let Some(grid) = options.snap.filter(|g| *g > 0.0) else {
@@ -413,11 +414,11 @@ fn solids_meet(a: &Brush, b: &Brush) -> bool {
 
 /// Whether a face of `a` has all of `b` on or beyond it.
 fn apart(a: &Brush, b: &Brush) -> bool {
-    let corners: Vec<Vec3d> = b.geometry().vertices().iter().map(|v| v.position).collect();
+    let corners = b.geometry().vertices();
     a.faces().iter().any(|face| {
         corners
             .iter()
-            .all(|corner| face.plane.point_distance(*corner) > -1e-6)
+            .all(|corner| face.plane.point_distance(corner.position) > -1e-6)
     })
 }
 
@@ -425,33 +426,21 @@ fn apart(a: &Brush, b: &Brush) -> bool {
 ///
 /// A modelling tool's model is a couple of units across and a map's grid is measured in
 /// tens, so an unscaled import lands as a speck. `None` keeps what the file said.
-fn scale_to_fit(triangles: &[[Vec3d; 3]], size: Option<f64>) -> Vec<[Vec3d; 3]> {
-    let Some(size) = size else {
-        return triangles.to_vec();
-    };
-    let mut bounds: Option<Bbox3d> = None;
-    for triangle in triangles {
-        for corner in triangle {
-            bounds = Some(match bounds {
-                Some(box3) => box3.merged_with_point(*corner),
-                None => Bbox3d::new(*corner, *corner),
-            });
-        }
-    }
-    let Some(bounds) = bounds else {
-        return Vec::new();
+fn scale_to_fit(triangles: &mut [[Vec3d; 3]], size: Option<f64>) {
+    let Some(size) = size else { return };
+    let Some(bounds) = Bbox3d::merge_all(triangles.iter().flatten().copied()) else {
+        return;
     };
     let extent = bounds.size();
     let longest = extent.x().max(extent.y()).max(extent.z());
     if longest <= 0.0 {
-        return triangles.to_vec();
+        return;
     }
     let factor = size / longest;
     let centre = bounds.center();
-    triangles
-        .iter()
-        .map(|triangle| triangle.map(|corner| (corner - centre) * factor))
-        .collect()
+    for corner in triangles.iter_mut().flatten() {
+        *corner = (*corner - centre) * factor;
+    }
 }
 
 /// The model sliced into horizontal slabs, each with the outlines of its cross-section.

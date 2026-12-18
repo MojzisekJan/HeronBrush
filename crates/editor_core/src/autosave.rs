@@ -286,17 +286,16 @@ fn backup_number(name: &str, basename: &str) -> Option<usize> {
 fn collect_backups(dir: &Path, basename: &str) -> std::io::Result<Vec<PathBuf>> {
     let mut found: Vec<(usize, PathBuf)> = Vec::new();
     for path in crate::files::read_dir(dir)? {
-        if !crate::files::is_file(&path) {
-            continue;
-        }
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
         if let Some(number) = backup_number(name, basename) {
-            found.push((number, path));
+            if crate::files::is_file(&path) {
+                found.push((number, path));
+            }
         }
     }
-    found.sort_by_key(|(number, _)| *number);
+    found.sort_unstable_by_key(|(number, _)| *number);
     Ok(found.into_iter().map(|(_, path)| path).collect())
 }
 
@@ -485,6 +484,8 @@ pub mod recovery {
         quiet: Duration,
         /// The name of this document's files, without extension.
         stem: String,
+        generation: u64,
+        source: Option<PathBuf>,
         /// The edit count last seen, and when it changed.
         seen: u64,
         edited: Instant,
@@ -509,6 +510,8 @@ pub mod recovery {
                 interval: interval.max(Duration::from_secs(1)),
                 quiet: QUIET,
                 stem,
+                generation: document.generation(),
+                source: document.path.clone(),
                 seen: document.modification_count(),
                 edited: Instant::now(),
                 written: None,
@@ -545,9 +548,11 @@ pub mod recovery {
         }
 
         /// The files' name: the map's own name and a hash of its full path, or
-        /// "untitled", and this editor's token, so two editors never share files.
+        /// "untitled". Include both the editor and document identities: two
+        /// untitled maps in the same process must not replace each other's copies.
         fn stem_for(document: &Document) -> String {
             let (_, token) = instance();
+            let generation = document.generation();
             match document.path.as_deref() {
                 Some(path) => {
                     let name: String = path
@@ -559,9 +564,12 @@ pub mod recovery {
                         .take(40)
                         .collect();
                     let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-                    format!("{name}-{:016x}-{token}", fnv(&full.to_string_lossy()))
+                    format!(
+                        "{name}-{:016x}-{token}-{generation}",
+                        fnv(&full.to_string_lossy())
+                    )
                 }
-                None => format!("untitled-{token}"),
+                None => format!("untitled-{token}-{generation}"),
             }
         }
 
@@ -598,11 +606,13 @@ pub mod recovery {
             if self.writer.as_ref().is_some_and(|(_, w)| w.is_finished()) {
                 self.finish_writer();
             }
-            // Saved under another name: the copy follows.
-            let stem = Self::stem_for(document);
-            if stem != self.stem {
+            // A document switch may keep both the same edit count and path.
+            // Avoid hashing and allocating the absolute path on every frame.
+            if self.generation != document.generation() || self.source != document.path {
                 self.discard();
-                self.stem = stem;
+                self.generation = document.generation();
+                self.source.clone_from(&document.path);
+                self.stem = Self::stem_for(document);
             }
             if !document.is_modified() {
                 // Saved, or never changed: nothing to recover.
@@ -695,11 +705,15 @@ pub mod recovery {
         /// How long until [`Recovery::tick`] is worth calling, for a frontend that
         /// sleeps: `None` while there is nothing to copy.
         pub fn next_due(&self, document: &Document) -> Option<Duration> {
-            if !self.enabled
-                || !document.is_modified()
-                || self
-                    .written
-                    .is_some_and(|(at, _)| at == document.modification_count())
+            if !self.enabled || !document.is_modified() {
+                return None;
+            }
+            if self.generation != document.generation() || self.source != document.path {
+                return Some(super::MIN_RETRY);
+            }
+            if self
+                .written
+                .is_some_and(|(at, _)| at == document.modification_count())
             {
                 return None;
             }
@@ -1050,6 +1064,29 @@ mod tests {
         }
 
         #[test]
+        fn simultaneous_untitled_documents_keep_independent_recovery_files() {
+            let dir = scratch("recover-two-untitled");
+            let mut first = Document::new(WorldBounds::default());
+            let mut second = Document::new(WorldBounds::default());
+            add_cube(&mut first, 0., 8.);
+            add_cube(&mut second, 16., 24.);
+            assert_eq!(first.modification_count(), second.modification_count());
+            let mut a = keeper(&dir, &first);
+            let mut b = keeper(&dir, &second);
+            let one = a.tick(&first).unwrap();
+            a.settle();
+            assert!(a.next_due(&second).is_some());
+            let two = b.tick(&second).unwrap();
+            b.settle();
+            assert_ne!(one, two);
+            assert_ne!(fs::read(&one).unwrap(), fs::read(&two).unwrap());
+            a.discard();
+            assert!(two.exists());
+            b.discard();
+            assert!(copies(&dir).is_empty());
+        }
+
+        #[test]
         fn an_untitled_map_is_copied_too_and_restores_untitled() {
             let dir = scratch("recovery-untitled");
             let mut document = Document::new(WorldBounds::default());
@@ -1223,7 +1260,7 @@ mod tests {
             assert!(recovery.tick(&document).is_none(), "editing has not paused");
             let due = recovery.next_due(&document).unwrap();
             assert!(due > Duration::from_secs(50), "{due:?}");
-            let mut recovery = Recovery::new(dir.clone(), &document, true, DEFAULT_INTERVAL)
+            let mut recovery = Recovery::new(dir, &document, true, DEFAULT_INTERVAL)
                 .with_quiet(Duration::ZERO, Duration::from_secs(60));
             add_cube(&mut document, 16.0, 24.0);
             assert!(recovery.tick(&document).is_some());

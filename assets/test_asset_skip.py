@@ -107,4 +107,24 @@ class SharedFaceTests(unittest.TestCase):
         self.assertEqual(hidden_faces([solid_box(1,[0,0,0],[1,1,1]),solid_box(2,[0,0,0],[1,1,1])]),[])
 
 
+class BatchTests(unittest.TestCase):
+    def test_quoted_material_replacement_preserves_uv(self):
+        from asset_skip import FACE
+        prefix = '  ( 1 0 0 ) ( 0 1 0 ) ( 0 0 1 ) '
+        suffix = ' 4 5 0 1 1 // face'
+        for material in ['oak', '"old oak"', r'"oak \"red\""']:
+            match = FACE.match(prefix + material + suffix)
+            self.assertEqual(match.groups(), (prefix, material, suffix))
+
+    def test_sparse_contacts_keep_face_order(self):
+        from asset_skip import hidden_faces
+        records = []
+        brushes = [solid_box(i, [x, 0, 0], [x + 1, 1, 1])
+                   for i, x in enumerate([0, 100, 1, 101, 999])]
+        self.assertEqual(hidden_faces(brushes, lambda *x: records.append(x)),
+                         [('0', 1), ('1', 1), ('2', 0), ('3', 0)])
+        self.assertEqual(records, [(0, 1), (1, 2), (2, 3), (3, 4), (4, 4)])
+        self.assertEqual(hidden_faces([]), [])
+
+
 if __name__=='__main__': unittest.main()

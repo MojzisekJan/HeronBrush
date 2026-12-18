@@ -556,7 +556,10 @@ fn build(
     }
     let has_animation = map_model::node::entities_with_ids(document.tree_world())
         .iter()
-        .any(|(_, entity)| entity.property("animation_keys").is_some());
+        .any(|(_, entity)| {
+            entity.property("animation_keys").is_some()
+                || entity.property("animation_curves").is_some()
+        });
     const ANIMATION_WARNING: &str = "This export target does not generate a keyframe playback controller. Godot, raylib, Defold, Bevy, Three.js, Babylon.js, PlayCanvas, Flax, Unity, Stride, GDevelop and Cocos Creator exports support keyframe playback.";
     if matches!(options.target, Target::Gltf | Target::Glb) {
         let (mut report, files) = gltf_export::build(document, directory, options)?;
@@ -573,13 +576,15 @@ fn build(
     let mut map = scene_export::map::parse(&text, &options.name)
         .map_err(|why| Error::Map(why.to_string()))?;
 
-    paint_files.extend(prepare_imported(
-        document,
-        &mut map,
-        &mut settings,
-        directory,
-        options,
-    )?);
+    if options.target != Target::Obj {
+        paint_files.extend(prepare_imported(
+            document,
+            &mut map,
+            &mut settings,
+            directory,
+            options,
+        )?);
+    }
     let (mut classes, class_warnings) = entity_classes(document);
     crate::export_bindings::apply(&map, &mut classes, &options.entities).map_err(Error::Map)?;
     settings.check_geometry = checking;
@@ -681,14 +686,14 @@ fn build(
                 directory.join(format!("{}.tscn", options.name)),
                 Contents::Text(writer::tscn::write(&built.scene)),
             ));
-            for mesh in &built.meshes {
+            for mesh in built.meshes {
                 let path = directory.join(&options.name).join(&mesh.file_name);
                 if let Some(import) = godot_import_defaults(&path) {
                     files.push((import.0, Contents::Text(import.1)));
                 }
-                files.push((path, Contents::Text(mesh.contents.clone())));
+                files.push((path, Contents::Text(mesh.contents)));
             }
-            report.warnings = built.warnings.clone();
+            report.warnings = built.warnings;
             report.triangles = built.stats.triangles;
             report.saved_faces =
                 built.stats.buried_faces + built.stats.pressed_faces + built.stats.merged_faces;
@@ -711,11 +716,6 @@ fn build(
                 );
                 return Ok((report, Vec::new()));
             }
-            let map = scene_export::map::parse(&document.to_map_text(), &options.name)
-                .map_err(|error| Error::Map(error.to_string()))?;
-            let (mut classes, class_warnings) = entity_classes(document);
-            crate::export_bindings::apply(&map, &mut classes, &options.entities)
-                .map_err(Error::Map)?;
             report.warnings.extend(class_warnings);
             let (written, obj_files) = crate::obj_export::files_scaled(
                 document,
@@ -819,31 +819,13 @@ fn build(
                 target,
             ));
             let unity_mtl = format!("{}_paint.mtl", options.name);
-            for mesh in &built.meshes {
-                let bytes = if target == Target::Unity && mesh.file_name.ends_with(".obj") {
-                    let mut bytes = if settings.generated_materials.is_empty() {
-                        Vec::new()
-                    } else {
-                        format!("mtllib {unity_mtl}\n").into_bytes()
-                    };
-                    bytes.extend_from_slice(
-                        String::from_utf8_lossy(&mesh.bytes)
-                            .replace("\no ", "\ng ")
-                            .as_bytes(),
-                    );
-                    bytes
-                } else {
-                    mesh.bytes.clone()
-                };
-                files.push((
-                    directory.join(&options.name).join(&mesh.file_name),
-                    Contents::Bytes(bytes),
-                ));
-            }
+            // Web, Raylib, GDevelop and Stride still need to borrow the original
+            // meshes. Insert them at this position after the writers finish.
+            let mesh_start = files.len();
             if target == Target::Unity && !settings.generated_materials.is_empty() {
                 let mtl = paint_mtl(&settings, &format!("../{}_paint", options.name), true);
                 files.push((
-                    directory.join(&options.name).join(unity_mtl),
+                    directory.join(&options.name).join(&unity_mtl),
                     Contents::Text(mtl),
                 ));
                 // The importer turns these into the materials' normal maps; they are
@@ -901,11 +883,12 @@ fn build(
                         files.push((directory.join("heron_animation_bevy.md"),Contents::Text("# Bevy animation\n\nCopy heron_animation.rs into src/, declare mod heron_animation, and add HeronAnimationPlugin to your Bevy 0.19 app. Requires serde with derive and serde_json. For each exported entity, read properties._heron_animation.value (a JSON string in the tagged property map) and attach HeronAnimation::from_json(data)? to the SAME root as the rest Transform and its mesh/collision children. The plugin updates that Transform in Update before transform propagation. The root must use the exported parent coordinate frame; keep scene-wide transforms on a common parent.\n\nplay(name), pause(), resume(), seek(seconds), stop() control playback. Autoplay respects start_on. stop restores the rest pose. For Avian with its default FixedPostUpdate schedule, add HeronAnimationFixedPlugin instead and run support carrying after HeronAnimationSet in FixedPreUpdate. Use a kinematic body, never a dynamic body. Other physics adapters must synchronize animation with their simulation schedule. Exported func_button, trigger_once and trigger_multiple links are stored in _heron_trigger. Attach HeronAnimationName(entity.name) to animated roots, HeronAnimationTrigger::from_json(data)? to trigger roots, and HeronActivator to the player root. The plugin tests entry into the exported convex volumes. Call trigger.activate() from interaction code for button presses. Once-only behavior and wait cooldowns are shared with the other runtimes.\n".into())));
                     }
                     let sky = options.sky.then(|| map_sky(document, &built.level));
-                    let mut level_json = if matches!(target, Target::Babylon | Target::PlayCanvas) {
-                        writer::babylon::write(&built.level, &built.collision)
+                    let mut value = if matches!(target, Target::Babylon | Target::PlayCanvas) {
+                        writer::babylon::level_data(&built.level, &built.collision)
                     } else {
-                        writer::three::write(&built.level, &built.collision)
+                        writer::three::level_data(&built.level, &built.collision)
                     };
+                    let mut page_sky = None;
                     let authored_web_sky = if sky.is_some() {
                         match target {
                             Target::ThreeJs => {
@@ -921,8 +904,6 @@ fn build(
                         None
                     };
                     if let Some(sky) = &sky {
-                        let mut value: serde_json::Value =
-                            serde_json::from_str(&level_json).expect("level JSON");
                         if matches!(
                             target,
                             Target::ThreeJs | Target::Babylon | Target::PlayCanvas
@@ -939,10 +920,14 @@ fn build(
                                     );
                                 value["environment"]["shadows"] = serde_json::json!(render.shadows);
                             }
-                            let bytes = if let Some((bytes, show_background)) = &authored_web_sky {
+                            if authored_web_sky.is_some() || target == Target::Babylon {
+                                // Babylon may replace this file with its own baked panorama.
+                                page_sky = Some(files.len());
+                            }
+                            let bytes = if let Some((bytes, show_background)) = authored_web_sky {
                                 value["environment"]["show_background"] =
                                     serde_json::json!(show_background);
-                                bytes.clone()
+                                bytes
                             } else {
                                 sky.panorama_hdr(
                                     1024,
@@ -1004,10 +989,8 @@ fn build(
                                 ),
                             ));
                         }
-                        level_json = serde_json::to_string_pretty(&value).expect("level JSON");
                     }
                     if target == Target::Babylon && options.sky {
-                        let mut value = serde_json::from_str(&level_json).expect("level JSON");
                         babylon_export::enhance(
                             document,
                             options.scale,
@@ -1016,12 +999,10 @@ fn build(
                             &mut value,
                             &mut files,
                         )?;
-                        level_json = serde_json::to_string_pretty(&value).expect("level JSON");
                     }
-                    let babylon_level = level_json.clone();
                     files.push((
                         directory.join(format!("{}.json", options.name)),
-                        Contents::Text(level_json),
+                        Contents::Text(serde_json::to_string_pretty(&value).expect("level JSON")),
                     ));
                     if target == Target::Babylon {
                         files.push((
@@ -1030,23 +1011,12 @@ fn build(
                         ));
                         files.push((
                             directory.join(format!("{}.html", options.name)),
-                            Contents::Text(babylon_export::embed_page(
-                                writer::babylon::write_html(
-                                    &built.level,
-                                    &built.collision,
-                                    &built.meshes,
-                                    sky.as_ref(),
-                                ),
-                                &babylon_level,
-                                files.iter().find_map(|(path, contents)| {
-                                    if path == &directory.join(format!("{}/sky.hdr", options.name))
-                                    {
-                                        if let Contents::Bytes(bytes) = contents {
-                                            return Some(bytes.as_slice());
-                                        }
-                                    }
-                                    None
-                                }),
+                            Contents::Text(writer::babylon::write_html_with_data(
+                                &built.level,
+                                &built.meshes,
+                                &value,
+                                sky.as_ref(),
+                                page_sky.map(|i| files[i].1.as_bytes()),
                             )),
                         ));
                     }
@@ -1055,16 +1025,12 @@ fn build(
                             directory.join("heron_playcanvas.js"),
                             Contents::Text(writer::playcanvas::RUNTIME.into()),
                         ));
-                        let page = writer::playcanvas::write_html(
+                        let page = writer::playcanvas::write_html_with_data(
                             &built.level,
-                            &built.collision,
                             &built.meshes,
+                            &value,
                             sky.as_ref(),
-                        );
-                        let page = babylon_export::embed_page(
-                            page,
-                            &babylon_level,
-                            authored_web_sky.as_ref().map(|(bytes, _)| bytes.as_slice()),
+                            page_sky.map(|i| files[i].1.as_bytes()),
                         );
                         files.push((
                             directory.join(format!("{}.html", options.name)),
@@ -1124,8 +1090,10 @@ fn build(
                             let bytes = settings
                                 .generated_materials
                                 .get(&texture.name)
-                                .map(|image| Ok(image.png.clone()))
-                                .unwrap_or_else(|| crate::files::read(&path));
+                                .map(|image| Ok(std::borrow::Cow::Borrowed(image.png.as_slice())))
+                                .unwrap_or_else(|| {
+                                    crate::files::read(&path).map(std::borrow::Cow::Owned)
+                                });
                             match bytes {
                                 Ok(bytes) => {
                                     textures.insert(
@@ -1141,17 +1109,12 @@ fn build(
                                     .push(format!("HTML preview: {}: {error}", path.display())),
                             }
                         }
-                        let page = writer::three::write_html(
+                        let page = writer::three::write_html_with_data(
                             &built.level,
-                            &built.collision,
                             &built.meshes,
                             &textures,
-                            sky.as_ref(),
-                        );
-                        let page = babylon_export::embed_page(
-                            page,
-                            &babylon_level,
-                            authored_web_sky.as_ref().map(|(bytes, _)| bytes.as_slice()),
+                            &value,
+                            page_sky.map(|i| files[i].1.as_bytes()),
                         );
                         files.push((
                             directory.join(format!("{}.html", options.name)),
@@ -1218,18 +1181,15 @@ fn build(
                     ));
                     // The compact C-friendly format flattens arrays and newlines.
                     // Keep a lossless sidecar for custom game integrations.
-                    let mut level_json = writer::three::write(&built.level, &built.collision);
+                    let mut value = writer::three::level_data(&built.level, &built.collision);
                     if let Some(sky) = &sky {
-                        let mut value: serde_json::Value =
-                            serde_json::from_str(&level_json).expect("level JSON");
                         value["environment"] = writer::three::environment(sky, None);
                         value["environment"]["cubemap"] = serde_json::json!(sky_path);
                         value["environment"]["show_background"] = serde_json::json!(show_sky);
-                        level_json = serde_json::to_string_pretty(&value).expect("level JSON");
                     }
                     files.push((
                         directory.join(format!("{}.json", options.name)),
-                        Contents::Text(level_json),
+                        Contents::Text(serde_json::to_string_pretty(&value).expect("level JSON")),
                     ));
                 }
                 Target::Defold => {
@@ -1274,10 +1234,7 @@ fn build(
                         .is_some_and(|source| !source.show_background);
 
                     for file in writer::defold::write(&built.level, &built.collision, &defold) {
-                        files.push((
-                            directory.join(&file.path),
-                            Contents::Text(file.contents.clone()),
-                        ));
+                        files.push((directory.join(&file.path), Contents::Text(file.contents)));
                     }
                     if let Some(sky) = &defold.sky {
                         let sky_files = match &authored {
@@ -1347,9 +1304,6 @@ fn build(
                 }
                 Target::Flax => {
                     writer::flax::validate(&built.level).map_err(Error::Map)?;
-                    report
-                        .warnings
-                        .extend(flax_export::material_warnings(&files));
                     let mut flax = writer::flax::FlaxOptions::for_level(&options.name);
                     flax.sky = options.sky.then(|| map_sky(document, &built.level));
                     let camera = crate::render_camera::cameras(document)
@@ -1564,7 +1518,36 @@ fn build(
                 }
             }
 
-            report.warnings.extend(built.warnings.clone());
+            files.splice(
+                mesh_start..mesh_start,
+                built.meshes.into_iter().map(|mesh| {
+                    let bytes = if target == Target::Unity && mesh.file_name.ends_with(".obj") {
+                        let mut bytes = if settings.generated_materials.is_empty() {
+                            Vec::new()
+                        } else {
+                            format!("mtllib {unity_mtl}\n").into_bytes()
+                        };
+                        bytes.extend_from_slice(
+                            String::from_utf8_lossy(&mesh.bytes)
+                                .replace("\no ", "\ng ")
+                                .as_bytes(),
+                        );
+                        bytes
+                    } else {
+                        mesh.bytes
+                    };
+                    (
+                        directory.join(&options.name).join(&mesh.file_name),
+                        Contents::Bytes(bytes),
+                    )
+                }),
+            );
+            if target == Target::Flax {
+                report
+                    .warnings
+                    .extend(flax_export::material_warnings(&files));
+            }
+            report.warnings.extend(built.warnings);
             report.triangles = built.stats.triangles;
             report.saved_faces =
                 built.stats.buried_faces + built.stats.pressed_faces + built.stats.merged_faces;
@@ -1869,6 +1852,15 @@ pub enum Contents {
     Text(String),
     /// A `.glb`, which is binary.
     Bytes(Vec<u8>),
+}
+
+impl Contents {
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(text) => text.as_bytes(),
+            Self::Bytes(bytes) => bytes,
+        }
+    }
 }
 
 /// Validate the complete batch before staging or creating any directories.

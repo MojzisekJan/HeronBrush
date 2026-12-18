@@ -191,7 +191,7 @@ impl ThumbnailWorkers {
             move |(revision, material): (CollectionKey, Material)| {
                 let image = thumbnail_image(&material);
                 ctx.request_repaint();
-                (revision, material.name.clone(), image)
+                (revision, material.name, image)
             },
         );
         ThumbnailWorkers { pool }
@@ -418,7 +418,7 @@ impl MaterialPage {
                             .iter()
                             .map(|source| {
                                 (
-                                    source.name().to_string(),
+                                    source.name(),
                                     source.path().display().to_string(),
                                 )
                             })
@@ -524,7 +524,7 @@ impl MaterialPage {
                         "{}",
                         fill(
                             "Could not load {}: {}",
-                            &[&path.display().to_string(), &error.to_string()]
+                            &[&path.display().to_string(), &error]
                         )
                     ),
                 }

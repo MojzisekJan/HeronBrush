@@ -24,8 +24,17 @@ struct Owner<'a> {
 /// entity, bounds, size and materials; `entities` with their class, name, origin and
 /// brush count; `groups` with their names; `patches` with their bounds.
 pub fn describe(document: &Document) -> Value {
+    describe_limited(document, usize::MAX)
+}
+
+/// The first `per_kind` objects of each kind, in the same order as [`describe`].
+/// The count still covers the full selection. Used by the inspector's short preview.
+pub fn describe_limited(document: &Document, per_kind: usize) -> Value {
     let selection = document.selection_ids();
-    let mut report = Report::default();
+    let mut report = Report {
+        per_kind,
+        ..Default::default()
+    };
     for layer in &document.tree_world().layers {
         walk(&layer.children, None, &layer.name, selection, &mut report);
     }
@@ -43,7 +52,12 @@ pub fn describe(document: &Document) -> Value {
 /// agent driving the editor over MCP.
 pub fn text(document: &Document) -> String {
     let report = describe(document);
-    let list = |key: &str| report[key].as_array().cloned().unwrap_or_default();
+    let list = |key: &str| {
+        report[key]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    };
     let (brushes, entities, groups, patches) = (
         list("brushes"),
         list("entities"),
@@ -71,7 +85,7 @@ pub fn text(document: &Document) -> String {
         )
     };
     let triple = |v: &Value| format!("({} {} {})", number(&v[0]), number(&v[1]), number(&v[2]));
-    for brush in &brushes {
+    for brush in brushes {
         let materials: Vec<&str> = brush["materials"]
             .as_array()
             .map(|m| m.iter().filter_map(Value::as_str).collect())
@@ -90,7 +104,7 @@ pub fn text(document: &Document) -> String {
             materials.join(", ")
         ));
     }
-    for entity in &entities {
+    for entity in entities {
         let name = entity["name"]
             .as_str()
             .map(|n| format!(" \"{n}\""))
@@ -107,14 +121,14 @@ pub fn text(document: &Document) -> String {
             entity["brushes"]
         ));
     }
-    for group in &groups {
+    for group in groups {
         out.push_str(&format!(
             "- group {} \"{}\"\n",
             group["id"].as_str().unwrap_or(""),
             group["name"].as_str().unwrap_or("")
         ));
     }
-    for patch in &patches {
+    for patch in patches {
         out.push_str(&format!(
             "- patch {} from {} to {}\n",
             patch["id"].as_str().unwrap_or(""),
@@ -128,6 +142,7 @@ pub fn text(document: &Document) -> String {
 
 #[derive(Default)]
 struct Report {
+    per_kind: usize,
     brushes: Vec<Value>,
     entities: Vec<Value>,
     groups: Vec<Value>,
@@ -145,7 +160,7 @@ fn walk(
         let selected = selection.contains(&node.id);
         match &node.kind {
             NodeKind::Brush(brush) => {
-                if selected {
+                if selected && report.brushes.len() < report.per_kind {
                     let bounds = brush.bounds();
                     let mut materials: Vec<&str> = brush
                         .faces()
@@ -174,11 +189,15 @@ fn walk(
                 }
             }
             NodeKind::Entity(entity) => {
+                let include = selected && report.entities.len() < report.per_kind;
+                if !include && entity.children.is_empty() {
+                    continue;
+                }
                 let classname = entity.classname().unwrap_or("");
                 let name = entity
                     .property("targetname")
                     .or_else(|| entity.property("name"));
-                if selected {
+                if include {
                     let brushes = count_brushes(&entity.children);
                     report.entities.push(json!({
                         "id": node.id.0.to_string(),
@@ -202,14 +221,14 @@ fn walk(
                 );
             }
             NodeKind::Group(group) => {
-                if selected {
+                if selected && report.groups.len() < report.per_kind {
                     report.groups.push(json!({"id": node.id.0.to_string(), "name": group.name, "linked": group.linked_group_id.is_some()}));
                 }
                 walk(&group.children, owner, layer, selection, report);
             }
             NodeKind::Layer(inner) => walk(&inner.children, owner, &inner.name, selection, report),
             NodeKind::Patch(patch) => {
-                if selected {
+                if selected && report.patches.len() < report.per_kind {
                     let (min, max) = patch_bounds(patch);
                     report.patches.push(json!({"id": node.id.0.to_string(), "layer": layer, "min": min, "max": max}));
                 }
@@ -250,4 +269,25 @@ fn count_brushes(nodes: &[Node]) -> usize {
             NodeKind::Patch(_) => 0,
         })
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preview_preserves_order_and_leaves_the_full_copy_available() {
+        let mut d = Document::new(Default::default());
+        for _ in 0..15 {
+            d.create_point_entity("light", geometry_math::vec::Vec3d::zero());
+        }
+        d.select_all();
+        let short = describe_limited(&d, 8);
+        let full = describe(&d);
+        assert_eq!(short["count"], 15);
+        assert_eq!(
+            short["entities"].as_array().unwrap().as_slice(),
+            &full["entities"].as_array().unwrap()[..8]
+        );
+        assert_eq!(text(&d).matches("- entity ").count(), 15);
+    }
 }

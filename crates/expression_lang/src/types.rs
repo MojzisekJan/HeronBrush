@@ -4,11 +4,9 @@ use std::fmt;
 
 /// Length of the inclusive integer interval `[first, last]`, in either direction.
 fn detail_length(first: i64, last: i64) -> usize {
-    if first <= last {
-        (last - first + 1) as usize
-    } else {
-        (first - last + 1) as usize
-    }
+    usize::try_from(first.abs_diff(last))
+        .unwrap_or(usize::MAX)
+        .saturating_add(1)
 }
 
 /// Visits every integer in the inclusive interval from `first` to `last`, in either direction.
@@ -18,12 +16,14 @@ fn detail_for_each(first: i64, last: i64, mut f: impl FnMut(i64)) {
             f(i);
         }
     } else {
-        let mut i = first;
-        while i >= last {
+        for i in (last..=first).rev() {
             f(i);
-            i -= 1;
         }
     }
+}
+
+fn last_index(size: usize) -> i64 {
+    i64::try_from(size.saturating_sub(1)).unwrap_or(i64::MAX)
 }
 
 /// A range with only a lower bound: `[first..]`. The upper bound is the last index of
@@ -37,12 +37,12 @@ pub struct LeftBoundedRange {
 impl LeftBoundedRange {
     /// The number of indices the range covers over an indexable of the given size.
     pub fn length(&self, indexable_size: usize) -> usize {
-        detail_length(self.first, (indexable_size as i64 - 1).max(0))
+        detail_length(self.first, last_index(indexable_size))
     }
 
     /// Visits each index the range covers over an indexable of the given size.
     pub fn for_each(&self, f: impl FnMut(i64), indexable_size: usize) {
-        detail_for_each(self.first, indexable_size as i64 - 1, f);
+        detail_for_each(self.first, last_index(indexable_size), f);
     }
 }
 
@@ -57,12 +57,12 @@ pub struct RightBoundedRange {
 impl RightBoundedRange {
     /// The number of indices the range covers over an indexable of the given size.
     pub fn length(&self, indexable_size: usize) -> usize {
-        detail_length((indexable_size as i64 - 1).max(0), self.last)
+        detail_length(last_index(indexable_size), self.last)
     }
 
     /// Visits each index the range covers over an indexable of the given size.
     pub fn for_each(&self, f: impl FnMut(i64), indexable_size: usize) {
-        detail_for_each(indexable_size as i64 - 1, self.last, f);
+        detail_for_each(last_index(indexable_size), self.last, f);
     }
 }
 

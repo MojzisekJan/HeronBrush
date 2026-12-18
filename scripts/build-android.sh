@@ -10,7 +10,7 @@
 #   scripts/build-android.sh --release       # optimised (still signed with the debug key)
 #   scripts/build-android.sh --install       # then adb install -r
 #   scripts/build-android.sh --run           # then install and start it
-#   scripts/build-android.sh --check         # cargo check only: needs no SDK or NDK
+#   scripts/build-android.sh --check         # check with NDK, without packaging
 #   scripts/build-android.sh --bundle-only   # only stage the bundled data
 #
 # Needs: rustup targets aarch64-linux-android / x86_64-linux-android, cargo-ndk, an
@@ -60,10 +60,27 @@ rust_target() {
 OUT="$ROOT/target/android"
 STAGE="$OUT/stage-$PROFILE"
 
+# Where Android Studio and sdkmanager put the SDK by default: ~/Library/Android/sdk on
+# macOS, ~/Android/Sdk on Linux.
+if [ "$(uname -s)" = Darwin ]; then DEFAULT_SDK="$HOME/Library/Android/sdk"; else DEFAULT_SDK="$HOME/Android/Sdk"; fi
+: "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-$DEFAULT_SDK}}"
+if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+  ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1 || true)"
+fi
 if [ "$CHECK" = 1 ]; then
-  for abi in "${ABIS[@]}"; do
-    cargo check -p heron-brush-android --target "$(rust_target "$abi")"
-  done
+  # Native dependencies (including ring) run their C build even on cargo check.
+  # Prefer the same target compilers as the APK build. Keep support for hosts
+  # that already configured their cross-compiler in the environment.
+  if [ -d "$ANDROID_NDK_HOME" ] && command -v cargo-ndk >/dev/null; then
+    export ANDROID_HOME ANDROID_NDK_HOME
+    for abi in "${ABIS[@]}"; do
+      cargo ndk -t "$abi" --platform "$MIN_SDK" check -p heron-brush-android
+    done
+  else
+    for abi in "${ABIS[@]}"; do
+      cargo check -p heron-brush-android --target "$(rust_target "$abi")"
+    done
+  fi
   exit 0
 fi
 
@@ -87,16 +104,9 @@ stage_bundle() {
 stage_bundle
 [ "$BUNDLE_ONLY" = 1 ] && exit 0
 
-# Where Android Studio and sdkmanager put the SDK by default: ~/Library/Android/sdk on
-# macOS, ~/Android/Sdk on Linux.
-if [ "$(uname -s)" = Darwin ]; then DEFAULT_SDK="$HOME/Library/Android/sdk"; else DEFAULT_SDK="$HOME/Android/Sdk"; fi
-: "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-$DEFAULT_SDK}}"
 if [ ! -d "$ANDROID_HOME" ]; then
   echo "No Android SDK at $ANDROID_HOME: set ANDROID_HOME (docs/android.md)." >&2
   exit 1
-fi
-if [ -z "${ANDROID_NDK_HOME:-}" ]; then
-  ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1 || true)"
 fi
 if [ -z "$ANDROID_NDK_HOME" ] || [ ! -d "$ANDROID_NDK_HOME" ]; then
   echo "No NDK: install one with sdkmanager \"ndk;27.2.12479018\" or set ANDROID_NDK_HOME." >&2

@@ -237,7 +237,7 @@ impl Gestures {
             match event {
                 Event::Touch { id, phase, pos, .. } => {
                     ctx.data_mut(|d| d.insert_temp(seen_id(), true));
-                    out.push(event.clone());
+                    out.push(event);
                     let before = self.state != State::Idle;
                     // A finger on the strip is the strip's, not a view's.
                     let on_strip = strip.is_some_and(|strip| strip.contains(pos));

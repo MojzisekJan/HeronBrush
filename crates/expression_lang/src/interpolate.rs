@@ -1,7 +1,5 @@
 //! `${...}` string interpolation.
 
-use text_utils::string_utils::str_find_next_delimited_string;
-
 use crate::context::{EvaluationContext, VariableStore};
 use crate::parser::{parse_expression, ParseMode};
 use crate::types::ValueType;
@@ -11,21 +9,13 @@ fn find_expressions(s: &str) -> Result<Vec<(usize, usize)>, String> {
     let mut result = Vec::new();
     let mut total_offset = 0usize;
     let mut rest = s;
-    while let Some(part) = str_find_next_delimited_string(rest, "${", "}", None) {
-        match part.length {
-            None => {
-                return Err(format!(
-                    "At position {}: Unterminated expression",
-                    total_offset + part.start
-                ));
-            }
-            Some(len) => {
-                result.push((total_offset + part.start, len));
-                let cut = part.start + len;
-                rest = &rest[cut..];
-                total_offset += cut;
-            }
-        }
+    while let Some(local) = rest.find("${") {
+        let start = total_offset + local;
+        let length = 2 + crate::parser::interpolation_end(&s[start + 2..])
+            .ok_or_else(|| format!("At position {start}: Unterminated expression"))?;
+        result.push((start, length));
+        total_offset = start + length;
+        rest = &s[total_offset..];
     }
     Ok(result)
 }
@@ -37,6 +27,9 @@ fn find_expressions(s: &str) -> Result<Vec<(usize, usize)>, String> {
 pub fn interpolate(variables: &dyn VariableStore, s: &str) -> Result<String, String> {
     let positions = find_expressions(s)?;
 
+    if positions.is_empty() {
+        return Ok(s.to_owned());
+    }
     let mut ctx = EvaluationContext::with_variables(variables);
 
     let mut expressions = Vec::with_capacity(positions.len());
@@ -52,7 +45,7 @@ pub fn interpolate(variables: &dyn VariableStore, s: &str) -> Result<String, Str
         values.push(node.evaluate(&mut ctx).map_err(|e| e.into_message())?);
     }
 
-    let mut result = String::new();
+    let mut result = String::with_capacity(s.len());
     let mut previous_end = 0usize;
     for (i, &(start, length)) in positions.iter().enumerate() {
         result.push_str(&s[previous_end..start]);

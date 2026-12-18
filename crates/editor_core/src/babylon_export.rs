@@ -81,7 +81,7 @@ pub(super) fn enhance(
     let config = crate::light_probes::settings(document);
     if !config.probes.is_empty() {
         let mut capture = crate::render_settings::from_preferences();
-        capture.environment = settings.environment.clone();
+        capture.environment = settings.environment;
         if let Some(lighting) = &config.lighting {
             lighting.apply(&mut capture);
             capture.sun_elevation = config.sun_elevation;
@@ -135,25 +135,6 @@ fn rgbe(c: [f32; 3]) -> [u8; 4] {
         (exponent + 128) as u8,
     ]
 }
-/// The standalone page embeds the exact same environment payload and HDR image as
-/// the external level, so local files and hosted levels use one lighting path.
-pub(super) fn embed_page(page: String, level: &str, panorama: Option<&[u8]>) -> String {
-    let marker = "<script id=\"level-data\" type=\"application/json\">";
-    let start = page.find(marker).expect("Babylon page data") + marker.len();
-    let end = start
-        + page[start..]
-            .find("</script>")
-            .expect("Babylon page data end");
-    let mut data: Value = serde_json::from_str(&page[start..end]).expect("Babylon page JSON");
-    data["level"] = serde_json::from_str(level).expect("level JSON");
-    if let Some(bytes) = panorama {
-        data["sky"] = json!(scene_export::encode_base64(bytes));
-    }
-    let mut result = page.clone();
-    result.replace_range(start..end, &data.to_string().replace('<', "\\u003c"));
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,7 +277,7 @@ mod tests {
         let path = root.0.join("environment.hdr");
         let mut hdr = Vec::new();
         image::codecs::hdr::HdrEncoder::new(&mut hdr)
-            .encode(&vec![image::Rgb([2.0, 0.5, 0.25]); 8], 4, 2)
+            .encode(&[image::Rgb([2.0, 0.5, 0.25]); 8], 4, 2)
             .unwrap();
         std::fs::write(&path, hdr).unwrap();
         crate::environment::save(

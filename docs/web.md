@@ -149,7 +149,8 @@ export, including unsaved geometry, GLBs, textures, collision and animation.
 Changes are exported in memory after 300 ms without another content edit. Within
 one map and runtime template, the viewer stages a scene update in the same iframe.
 Only changed GLBs/textures and changed entity fields travel over BroadcastChannel;
-unchanged assets are reused. Collision trees are rebuilt before committing. Player
+unchanged assets are reused. The viewer reuses the static collision tree when
+shapes, order and transforms match. It rebuilds moving colliders separately. Player
 position, look, velocity, mouse capture and compatible animation clocks/trigger state
 survive. Triggers whose definitions change reset; animations retain time/playing/pose
 when their version, selected clip and autoplay remain compatible. Removed objects

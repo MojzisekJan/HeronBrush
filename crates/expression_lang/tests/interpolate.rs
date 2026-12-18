@@ -87,3 +87,17 @@ fn string_with_unterminated_el() {
     assert!(interp(&vars, " an ${TEST").is_err());
     assert!(interp(&vars, " an ${TEST expression").is_err());
 }
+
+#[test]
+fn closing_braces_in_strings_maps_and_comments_are_not_delimiters() {
+    let vars: VariableTable = [("trueColor", Value::string("ok"))].into_iter().collect();
+    for (input, expected) in [
+        ("č${'a}'}${trueColor}", "ča}ok"),
+        ("${ {key:'č'}['key'] }", "č"),
+        ("${1 // }\n + 2}", "3"),
+        (r#"${"a\"}b"}"#, "a\"}b"),
+        ("${ {{ true -> 'ok' }} }", "ok"),
+    ] {
+        assert_eq!(interp(&vars, input), Ok(expected.to_owned()), "{input}");
+    }
+}

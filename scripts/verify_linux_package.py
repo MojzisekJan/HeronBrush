@@ -5,7 +5,7 @@ Runs only the executable from a trusted package you built. This is a host smoke
 check, not proof that another Linux distribution or graphics driver works.
 """
 import argparse
-import hashlib
+from package_hash import sha256_file
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -17,7 +17,7 @@ import tempfile
 def verify(archive):
     archive = archive.resolve(strict=True)
     checksum = archive.with_name(archive.name + '.sha256').read_text().strip()
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    digest = sha256_file(archive)
     if checksum != f'{digest}  {archive.name}':
         raise ValueError('Archive checksum mismatch')
     with tempfile.TemporaryDirectory(prefix='heron-relocated-') as temporary:
@@ -34,7 +34,7 @@ def verify(archive):
         if actual != set(metadata['sha256']):
             raise ValueError('Packaged file set differs from PACKAGE.json')
         for name, expected in metadata['sha256'].items():
-            if hashlib.sha256((release / name).read_bytes()).hexdigest() != expected:
+            if sha256_file((release / name)) != expected:
                 raise ValueError(f'Packaged file checksum mismatch: {name}')
         unrelated = root / 'empty-working-directory'
         unrelated.mkdir()

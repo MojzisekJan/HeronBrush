@@ -20,15 +20,18 @@ fi
 
 # quemap reads the map from its search path and writes the bsp beside it, under the
 # write path it is given.
-out=$here/build
-mkdir -p "$out/maps"
+mkdir -p "$here/build"
+out=$(mktemp -d "$here/build/maps.XXXXXXXX")
+mkdir -p "$out/maps" "$out/data"
 for map in heron_yard heron_yard_playtest; do
     cp "$here/$map.map" "$out/maps/"
     # quemap searches the user folder too, and hashes the bsp it finds first for the
     # manifest: an installed copy from an earlier build would leave the new manifest
     # naming the old bsp, and the client then refuses the map.
-    rm -f "$user/maps/$map.bsp" "$user/maps/$map.mf"
-    "$quetoo/bin/quemap" -w "$out" -bsp "maps/$map.map"
+    # Compile in a private data home, leaving a playable installation intact
+    # until both maps and both fresh manifests have been produced.
+    XDG_DATA_HOME="$out/data" "$quetoo/bin/quemap" -w "$out" -bsp "maps/$map.map"
+    test -s "$out/maps/$map.bsp" && test -s "$out/maps/$map.mf" || exit 1
 done
 
 # The client wants the map's manifest too: without heron_yard.mf it tries to download

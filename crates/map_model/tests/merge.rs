@@ -647,3 +647,112 @@ fn many_entities_keep_stable_order_and_independent_changes() {
     assert_eq!(out.map.entities[100].property("message"), Some("ours"));
     assert_eq!(out.map.entities[1900].property("message"), Some("theirs"));
 }
+
+fn unique_patch_owner(map: &MapFile) -> (usize, &map_model::io::map_reader::Patch) {
+    let mut found = map.entities.iter().enumerate().flat_map(|(i, entity)| {
+        entity
+            .patches
+            .iter()
+            .filter(|p| p.id == Some(42))
+            .map(move |p| (i, p))
+    });
+    let result = found.next().expect("patch 42 must survive");
+    assert!(found.next().is_none(), "patch 42 was duplicated");
+    result
+}
+
+#[test]
+fn patch_moves_merge_content_and_parent_independently_in_either_order() {
+    let patch = patch_42(64);
+    let base = reparent_fixture(&patch, "", "");
+    let moved = reparent_fixture("", &patch, "");
+    let edited = reparent_fixture(&patch_42(96), "", "");
+    for (a, b) in [(&moved, &edited), (&edited, &moved)] {
+        let out = merge(&base, a, b);
+        assert!(out.conflicts.is_empty(), "{:?}", out.conflicts);
+        assert_eq!(
+            unique_patch_owner(&out.map),
+            (1, &edited.entities[0].patches[0])
+        );
+    }
+
+    // One branch changes the parent, the other changes both parent and content.
+    let other = reparent_fixture("", "", &patch_42(96));
+    for (a, b, destination) in [(&moved, &other, 1), (&other, &moved, 2)] {
+        let out = merge(&base, a, b);
+        assert_eq!(out.conflicts.len(), 1, "{:?}", out.conflicts);
+        assert_eq!(
+            unique_patch_owner(&out.map),
+            (destination, &edited.entities[0].patches[0])
+        );
+    }
+}
+
+#[test]
+fn same_destination_and_two_patch_edits_keep_our_content_once() {
+    let base = reparent_fixture(&patch_42(64), "", "");
+    let one = reparent_fixture("", &patch_42(96), "");
+    let two = reparent_fixture("", &patch_42(128), "");
+    for (a, b) in [(&one, &two), (&two, &one)] {
+        let out = merge(&base, a, b);
+        assert_eq!(out.conflicts.len(), 1, "{:?}", out.conflicts);
+        assert_eq!(unique_patch_owner(&out.map), (1, &a.entities[1].patches[0]));
+    }
+}
+
+#[test]
+fn deletion_against_a_move_keeps_the_moved_geometry_and_reports_it() {
+    let brush = format!("// heron_brush id 7b\n{BRUSH_A}");
+    let patch = patch_42(64);
+    let both = format!("{brush}{patch}");
+    let base = reparent_fixture(&both, "", "");
+    let moved = reparent_fixture("", &both, "");
+    let removed = reparent_fixture("", "", "");
+    for (a, b) in [(&moved, &removed), (&removed, &moved)] {
+        let out = merge(&base, a, b);
+        let brushes = brushes_with_id(&out.map, 123);
+        assert_eq!(brushes.len(), 1);
+        assert_eq!(brushes[0].0, 1);
+        assert_eq!(unique_patch_owner(&out.map).0, 1);
+        assert_eq!(out.conflicts.len(), 2, "{:?}", out.conflicts);
+        assert!(out
+            .conflicts
+            .iter()
+            .all(|c| c.detail.contains("kept the move")));
+    }
+}
+
+#[test]
+fn patch_move_to_a_new_parent_survives_source_removal_and_an_independent_edit() {
+    let patch = patch_42(64);
+    let mut base = reparent_fixture("", &patch, "");
+    base.entities.pop();
+    let mut edited = reparent_fixture("", &patch_42(96), "");
+    edited.entities.pop();
+    let mut moved = reparent_fixture("", "", &patch);
+    moved.entities.remove(1);
+    for (a, b) in [(&moved, &edited), (&edited, &moved)] {
+        let out = merge(&base, a, b);
+        assert!(out.conflicts.is_empty(), "{:?}", out.conflicts);
+        let (owner, result) = unique_patch_owner(&out.map);
+        assert_eq!(out.map.entities[owner].id, Some(0x22));
+        assert_eq!(result, &edited.entities[1].patches[0]);
+    }
+}
+
+#[test]
+fn patch_move_into_a_concurrently_removed_parent_preserves_destination_and_content() {
+    let patch = patch_42(64);
+    let base = reparent_fixture(&patch, "", "");
+    let moved = reparent_fixture("", &patch, "");
+    let mut edited = reparent_fixture(&patch_42(96), "", "");
+    edited.entities.remove(1);
+    for (a, b) in [(&moved, &edited), (&edited, &moved)] {
+        let out = merge(&base, a, b);
+        assert_eq!(out.conflicts.len(), 1, "{:?}", out.conflicts);
+        assert!(out.conflicts[0].detail.contains("kept the destination"));
+        let (owner, result) = unique_patch_owner(&out.map);
+        assert_eq!(out.map.entities[owner].id, Some(0x11));
+        assert_eq!(result, &edited.entities[0].patches[0]);
+    }
+}

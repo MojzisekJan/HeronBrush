@@ -11,21 +11,41 @@ import hashlib
 from pathlib import Path
 import struct
 import sys
+import tempfile
 
 
-def archive(entries_and_data, destination: Path, stem: str):
-    """Writes `<stem>-<sha256>.bin` and returns its index entry."""
+def archive(entries_and_paths, destination: Path, stem: str):
+    """Stream one HBW1 archive, keeping its directory and one input block in memory."""
+    files = list(entries_and_paths)
     entries = []
-    payload = bytearray()
-    for name, data in entries_and_data:
-        entries.append([name, len(payload), len(data)])
-        payload.extend(data)
+    offset = 0
+    for name, path in files:
+        size = path.stat().st_size
+        entries.append([name, offset, size])
+        offset += size
     manifest = json.dumps(entries, ensure_ascii=False, separators=(',', ':')).encode('utf8')
-    blob = b'HBW1' + struct.pack('<I', len(manifest)) + manifest + payload
-    digest = hashlib.sha256(blob).hexdigest()
-    filename = f'{stem}-{digest}.bin'
-    (destination / filename).write_bytes(blob)
-    return {'file': filename, 'sha256': digest, 'bytes': len(blob)}, entries, len(payload)
+    header = b'HBW1' + struct.pack('<I', len(manifest)) + manifest
+    sha = hashlib.sha256(header)
+    with tempfile.TemporaryDirectory(dir=destination) as folder:
+        temporary = Path(folder) / 'archive.bin'
+        with temporary.open('wb') as output:
+            output.write(header)
+            for (_, path), (name, _, size) in zip(files, entries):
+                with path.open('rb') as source:
+                    remaining = size
+                    while remaining:
+                        block = source.read(min(remaining, 256 * 1024))
+                        if not block:
+                            raise ValueError(f'File shrank during packaging: {name}')
+                        sha.update(block)
+                        output.write(block)
+                        remaining -= len(block)
+                    if source.read(1):
+                        raise ValueError(f'File grew during packaging: {name}')
+        digest = sha.hexdigest()
+        filename = f'{stem}-{digest}.bin'
+        temporary.replace(destination / filename)
+    return {'file': filename, 'sha256': digest, 'bytes': len(header) + offset}, entries, offset
 
 
 def pack(root: Path, destination: Path):
@@ -40,7 +60,7 @@ def pack(root: Path, destination: Path):
                 continue
             if prefix == 'assets' and (path.suffix in {'.py', '.md'} or (len(relative.parts) == 1 and path.suffix == '.png')):
                 continue
-            item = (f'{prefix}/{relative.as_posix()}', path.read_bytes())
+            item = (f'{prefix}/{relative.as_posix()}', path)
             # The full CJK faces wait for a language that needs them; their licence stays
             # with the picker faces.
             (cjk if prefix == 'fonts' and len(relative.parts) == 1 and path.suffix == '.otf' else startup).append(item)
@@ -48,8 +68,13 @@ def pack(root: Path, destination: Path):
     index, entries, payload = archive(startup, destination, 'startup')
     index['format'] = 1
     index['cjk'], cjk_entries, cjk_payload = archive(cjk, destination, 'cjk')
-    (destination / 'index.json').write_text(json.dumps(index, separators=(',', ':')) + '\n', encoding='utf8')
-    (destination / 'files.txt').write_text(''.join(f'{path}\n' for path, _, _ in entries + cjk_entries), encoding='utf8')
+    # Publish the index last so a reader can never observe a partial JSON file.
+    with tempfile.TemporaryDirectory(dir=destination) as folder:
+        temporary = Path(folder)
+        (temporary / 'files.txt').write_text(''.join(f'{path}\n' for path, _, _ in entries + cjk_entries), encoding='utf8')
+        (temporary / 'index.json').write_text(json.dumps(index, separators=(',', ':')) + '\n', encoding='utf8')
+        (temporary / 'files.txt').replace(destination / 'files.txt')
+        (temporary / 'index.json').replace(destination / 'index.json')
     print(f'Web startup: {len(entries)} files, {payload} payload bytes; CJK fonts: {len(cjk_entries)} files, {cjk_payload} bytes, fetched on demand')
 
 

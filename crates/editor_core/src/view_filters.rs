@@ -96,17 +96,24 @@ impl ViewFilters {
         &self,
         brush: &map_model::brush::Brush,
     ) -> Vec<(geometry_math::vec::Vec3d, geometry_math::vec::Vec3d)> {
-        if self.show_export_hidden {
+        if self.show_export_hidden || !brush.faces().iter().any(|face| face.export_hidden) {
             return brush.edge_positions();
         }
-        let mut edges = Vec::new();
-        brush.for_each_geometry_face(|_, face, polygon| {
-            if !face.export_hidden {
-                for i in 0..polygon.len() {
-                    edges.push((polygon[i], polygon[(i + 1) % polygon.len()]));
-                }
+        // A shared edge is drawn once if either adjacent surface is visible.
+        // Geometry face numbers can differ from indices in the source map.
+        let geometry = brush.geometry();
+        let visible = |edge| {
+            let face = geometry.half_edge(edge).face;
+            brush
+                .source_face_index(face.index())
+                .is_some_and(|source| !brush.faces()[source].export_hidden)
+        };
+        let mut edges = Vec::with_capacity(geometry.edges().len());
+        for (edge, positions) in geometry.edges().iter().zip(brush.iter_edge_positions()) {
+            if visible(edge.first) || visible(edge.second) {
+                edges.push(positions);
             }
-        });
+        }
         edges
     }
 
@@ -232,6 +239,34 @@ pub fn report_tag_outcome(name: &str, outcome: Option<crate::document::TagOutcom
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wireframe_emits_shared_edges_once_and_hides_only_fully_hidden_edges() {
+        use geometry_math::bbox::Bbox3d;
+        let cube = map_model::shapes::create_cuboid(
+            &Bbox3d::from_scalars(-256., 256.),
+            &Bbox3d::from_scalars(-32., 32.),
+            "stone",
+        )
+        .unwrap();
+        let mut filters = ViewFilters {
+            show_export_hidden: false,
+            ..Default::default()
+        };
+        assert_eq!(filters.brush_edges(&cube).len(), 12);
+        let mut faces = cube.faces().to_vec();
+        faces[0].export_hidden = true;
+        let brush = cube.with_exact_face_attributes(&faces).unwrap();
+        assert_eq!(filters.brush_edges(&brush).len(), 12);
+        for face in &mut faces {
+            face.export_hidden = true;
+        }
+        faces[0].export_hidden = false;
+        let brush = cube.with_exact_face_attributes(&faces).unwrap();
+        assert_eq!(filters.brush_edges(&brush).len(), 4);
+        filters.show_export_hidden = true;
+        assert_eq!(filters.brush_edges(&brush).len(), 12);
+    }
 
     #[test]
     fn everything_is_drawn_until_something_is_turned_off() {

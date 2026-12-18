@@ -42,8 +42,12 @@ const EMBEDDED_SKY: (u32, u32) = (256, 128);
 /// `collision` is `LevelResult::collision`, aligned with `level.entities`, as for
 /// [`super::three::write`].
 pub fn write(level: &Level, collision: &[CollisionMesh]) -> String {
-    let mut root: Value =
-        serde_json::from_str(&super::three::write(level, collision)).unwrap_or(Value::Null);
+    serde_json::to_string_pretty(&level_data(level, collision)).unwrap_or_default()
+}
+
+/// The level and collision geometry including the Babylon.js light descriptors.
+pub fn level_data(level: &Level, collision: &[CollisionMesh]) -> Value {
+    let mut root = super::three::level_data(level, collision);
     if let Some(entities) = root.get_mut("entities").and_then(Value::as_array_mut) {
         for (entity, json) in level.entities.iter().zip(entities.iter_mut()) {
             if let Some(light) = light(entity) {
@@ -51,7 +55,7 @@ pub fn write(level: &Level, collision: &[CollisionMesh]) -> String {
             }
         }
     }
-    serde_json::to_string_pretty(&root).unwrap_or_default()
+    root
 }
 
 /// The `light` block of a light entity, or `None` for anything else.
@@ -79,37 +83,57 @@ pub fn write_html(
     meshes: &[crate::level::MeshFile],
     sky: Option<&Sky>,
 ) -> String {
-    let embedded: std::collections::BTreeMap<_, _> = level
-        .entities
-        .iter()
-        .filter_map(|entity| {
-            let path = entity.mesh.as_ref()?;
-            let mesh = meshes
-                .iter()
-                .find(|mesh| path.rsplit('/').next() == Some(mesh.file_name.as_str()))?;
-            Some((path.clone(), crate::encode_base64(&mesh.bytes)))
-        })
-        .collect();
-    let mut level_json: Value =
-        serde_json::from_str(&write(level, collision)).expect("serialized level");
-    let mut panorama = Value::Null;
+    let mut level_json = super::babylon::level_data(level, collision);
     if let Some(sky) = sky {
         level_json["environment"] = super::three::environment(sky, None);
+    }
+    write_html_with_data(level, meshes, &level_json, sky, None)
+}
+
+/// Use the exported level and optional authored panorama directly in the page.
+pub fn write_html_with_data(
+    level: &Level,
+    meshes: &[crate::level::MeshFile],
+    level_json: &Value,
+    sky: Option<&Sky>,
+    panorama: Option<&[u8]>,
+) -> String {
+    let sky = panorama.map(crate::encode_base64).or_else(|| {
         let (width, height) = EMBEDDED_SKY;
-        panorama = json!(crate::encode_base64(&sky.panorama_hdr(
+        Some(crate::encode_base64(&sky?.panorama_hdr(
             width,
             height,
             super::sky::babylon_panorama_direction,
-        )));
-    }
-    let data = json!({ "level": level_json, "meshes": embedded, "sky": panorama });
-    // JSON lives in a raw-text script element, so map properties must not close it.
-    let json = data.to_string().replace('<', "\\u003c");
+        )))
+    });
+    let json = super::babylon::page_data(level, meshes, level_json, sky);
     include_str!("babylon_player.html")
         .replace("__BABYLON_VERSION__", BABYLON_VERSION)
         .replace("__HAVOK_VERSION__", HAVOK_VERSION)
         .replace("__RUNTIME__", &inline_module(RUNTIME))
         .replace("__LEVEL_DATA__", &json)
+}
+
+pub(super) fn page_data(
+    level: &Level,
+    meshes: &[crate::level::MeshFile],
+    level_json: &Value,
+    sky: Option<String>,
+) -> String {
+    #[derive(serde::Serialize)]
+    struct Preview<'a> {
+        level: &'a Value,
+        meshes: std::collections::BTreeMap<&'a str, String>,
+        sky: Option<String>,
+    }
+    let data = Preview {
+        level: level_json,
+        meshes: super::three::embedded_meshes(level, meshes, None),
+        sky,
+    };
+    serde_json::to_string(&data)
+        .expect("serialized level")
+        .replace('<', "\\u003c")
 }
 
 /// The runtime module as plain declarations, for a page that inlines it.

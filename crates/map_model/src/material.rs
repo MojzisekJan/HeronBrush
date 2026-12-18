@@ -1370,18 +1370,22 @@ fn read_headers(root: &Path, paths: &[PathBuf]) -> Vec<Result<Material, Material
     }
     let chunk = paths.len().div_ceil(threads);
     std::thread::scope(|scope| {
-        let workers: Vec<_> = paths
-            .chunks(chunk)
-            .map(|part| scope.spawn(move || part.iter().map(|path| read(path)).collect::<Vec<_>>()))
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| {
+        // Start all readers before waiting on any of them. Joining in chunk
+        // order preserves the precedence of files with matching names.
+        let mut workers = Vec::with_capacity(threads);
+        for part in paths.chunks(chunk) {
+            workers
+                .push(scope.spawn(move || part.iter().map(|path| read(path)).collect::<Vec<_>>()));
+        }
+        let mut headers = Vec::with_capacity(paths.len());
+        for worker in workers {
+            headers.extend(
                 worker
                     .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
-            .collect()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            );
+        }
+        headers
     })
 }
 
@@ -1946,7 +1950,7 @@ mod tests {
             assert_eq!(material.decoded_alpha(), mode);
             let mut lazy =
                 Material::lazy("imported".into(), PathBuf::from("missing.png"), 1, 1, true);
-            lazy.model_pbr = material.model_pbr.clone();
+            lazy.model_pbr = material.model_pbr;
             assert!(lazy.alpha_known());
             assert_eq!(lazy.decoded_alpha(), mode);
             assert!(

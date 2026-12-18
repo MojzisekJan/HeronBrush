@@ -417,10 +417,11 @@ pub fn tr_ctx(context: &'static str, text: &'static str) -> &'static str {
 
 /// The translation of `text` in `table`, if it has one.
 fn look_up(table: &'static [(&'static str, &'static str)], text: &str) -> Option<&'static str> {
+    // Every catalog is sorted and unique, enforced by the catalog tests.
     table
-        .iter()
-        .find(|(english, _)| *english == text)
-        .map(|(_, translated)| *translated)
+        .binary_search_by(|(key, _)| key.cmp(&text))
+        .ok()
+        .map(|i| table[i].1)
 }
 
 /// The text in the language in force, or the English it was written in.
@@ -461,12 +462,17 @@ pub fn counted(count: usize, noun: &str) -> String {
 /// The pattern is a string in the tables like `"{} to paint"`, so the translation can put
 /// the number where its own language wants it.
 pub fn fill(pattern: &'static str, values: &[&str]) -> String {
-    let mut out = tr(pattern).to_string();
+    let mut rest = tr(pattern);
+    let mut out = String::with_capacity(rest.len());
     for value in values {
-        if let Some(at) = out.find("{}") {
-            out.replace_range(at..at + 2, value);
-        }
+        let Some((prefix, remaining)) = rest.split_once("{}") else {
+            break;
+        };
+        out.push_str(prefix);
+        out.push_str(value);
+        rest = remaining;
     }
+    out.push_str(rest);
     out
 }
 
@@ -854,7 +860,7 @@ mod tests {
             if info.complete {
                 let missing: Vec<_> = keys
                     .iter()
-                    .filter(|key| !info.table.iter().any(|(k, _)| k == key))
+                    .filter(|key| look_up(info.table, key).is_none())
                     .collect();
                 assert!(
                     missing.is_empty(),
@@ -876,6 +882,9 @@ mod tests {
         // first of two would win and the second would never be seen.
         for info in translations() {
             let table = info.table;
+            for &(key, value) in table {
+                assert_eq!(look_up(table, key), Some(value), "{}: {key}", info.code);
+            }
             let mut sorted: Vec<&str> = table.iter().map(|(english, _)| *english).collect();
             let given = sorted.clone();
             sorted.sort_unstable();
@@ -1134,6 +1143,11 @@ mod tests {
         assert_eq!(fill("{} to paint", &["3 faces"]), "3 faces to paint");
         // More values than the pattern has room for is not an error: the rest are left.
         assert_eq!(fill("{} to paint", &["one", "two"]), "one to paint");
+        // Literal braces in user-supplied values are not placeholders.
+        assert_eq!(
+            fill("{} across {} wear “{}”", &["{}", "two", "a{}b"]),
+            "{} across two wear “a{}b”"
+        );
     }
 
     #[test]

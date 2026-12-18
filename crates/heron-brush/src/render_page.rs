@@ -105,13 +105,7 @@ fn with_lighting(mut settings: Settings) -> Settings {
     settings
 }
 
-/// The framebuffer the preview is drawn into.
-struct Target {
-    framebuffer: glow::Framebuffer,
-    color: glow::Renderbuffer,
-    depth: glow::Renderbuffer,
-    size: (i32, i32),
-}
+use crate::gl_glue::{Framebuffers, Target};
 
 /// One saved camera as last seen in the map: its node, its pose and its settings.
 type Seen = (NodeId, [f64; 5], Settings);
@@ -328,14 +322,7 @@ impl RenderPage {
             renderer.destroy();
         }
         if let (Some(gl), Some(target)) = (&self.gl, self.preview.take()) {
-            // SAFETY: The caller keeps the GL context current, as the doc says (`tick` calls this
-            // with the main window's context current). The names were made by `gl`, and `take`
-            // removes them, so they are not used again.
-            unsafe {
-                gl.delete_framebuffer(target.framebuffer);
-                gl.delete_renderbuffer(target.color);
-                gl.delete_renderbuffer(target.depth);
-            }
+            target.destroy(gl);
         }
         #[cfg(feature = "wgpu")]
         {
@@ -494,14 +481,13 @@ impl RenderPage {
                 let pixels = (!job.hdr)
                     .then(|| preview.renderer.read_output())
                     .flatten()
-                    .map(|(width, _, pixels)| {
-                        let row = width as usize * 4;
-                        pixels
-                            .chunks_exact(row)
-                            .rev()
-                            .flatten()
-                            .copied()
-                            .collect::<Vec<u8>>()
+                    .and_then(|(width, height, mut pixels)| {
+                        if (width as i32, height as i32)
+                            != (job.settings.width, job.settings.height)
+                        {
+                            return None;
+                        }
+                        flip_rgba(&mut pixels, width, height).then_some(pixels)
                     });
                 let done = if job.hdr {
                     Some(match preview.renderer.read_hdr() {
@@ -595,13 +581,7 @@ impl RenderPage {
             return;
         };
         let document = editor.document.borrow();
-        // In WebGL the bound framebuffer may be egui's, which this context cannot name;
-        // egui draws to the canvas there.
-        #[cfg(not(target_arch = "wasm32"))]
-        // SAFETY: `tick` runs with the main window's GL context current, which `gl` wraps.
-        let previous = unsafe { gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING) };
-        #[cfg(target_arch = "wasm32")]
-        let previous = None;
+        let previous = Framebuffers::current(gl);
         // SAFETY: Same context, and `target.framebuffer` is the live preview `resize` made.
         unsafe { gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer)) };
         if let Some(job) = &mut self.job {
@@ -615,18 +595,25 @@ impl RenderPage {
                 // A posed scene is not the one the preview shows.
                 self.uploaded = job.video.is_none().then_some(content);
             }
-            let result = renderer.capture_step(
-                &job.camera,
-                job.settings.width,
-                job.settings.height,
-                job.completed == 0,
-                target.size,
-            );
+            // Reading an intermediate sample forces the CPU to wait for the GPU
+            // and transfers a whole frame that is never saved.
+            let (width, height) = (job.settings.width, job.settings.height);
+            let first = job.completed == 0;
+            let result = if job.completed.saturating_add(1) >= job.settings.samples {
+                renderer
+                    .capture_step(&job.camera, width, height, first, target.size)
+                    .map(Some)
+            } else {
+                renderer
+                    .preview_capture_step(&job.camera, width, height, first, target.size)
+                    .map(|()| None)
+            };
             let done = match result {
                 Ok(pixels) => {
                     let finished = job.advance();
+                    debug_assert_eq!(finished, pixels.is_some());
                     self.progress = progress(job);
-                    match finished.then(|| finish_frame(job, &pixels)).flatten() {
+                    match pixels.and_then(|pixels| finish_frame(job, &pixels)) {
                         Some(status) => {
                             self.status = status;
                             // The finished render stays in the preview until the form changes.
@@ -660,8 +647,7 @@ impl RenderPage {
             self.drawn = Some(key);
             ctx.request_repaint();
         }
-        // SAFETY: Same context, and `previous` is the binding read above.
-        unsafe { gl.bind_framebuffer(glow::FRAMEBUFFER, previous) };
+        previous.restore(gl);
     }
 
     /// What the preview depends on.
@@ -682,62 +668,13 @@ impl RenderPage {
     fn resize(&mut self, (width, height): (i32, i32)) {
         let Some(gl) = &self.gl else { return };
         if let Some(old) = self.preview.take() {
-            // SAFETY: Only `tick_gl` calls this, with the context current. `old` was taken out of
-            // `self.preview`, so its names are not used again.
-            unsafe {
-                gl.delete_framebuffer(old.framebuffer);
-                gl.delete_renderbuffer(old.color);
-                gl.delete_renderbuffer(old.depth);
-            }
+            old.destroy(gl);
         }
-        // SAFETY: Same context. The objects are made here, the previous draw binding is restored,
-        // and an incomplete framebuffer is deleted rather than kept.
-        unsafe {
-            let (Ok(framebuffer), Ok(color), Ok(depth)) = (
-                gl.create_framebuffer(),
-                gl.create_renderbuffer(),
-                gl.create_renderbuffer(),
-            ) else {
-                self.status = tr("Render failed").to_string();
-                return;
-            };
-            #[cfg(not(target_arch = "wasm32"))]
-            let previous = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
-            #[cfg(target_arch = "wasm32")]
-            let previous = None;
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
-            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, width, height);
-            gl.framebuffer_renderbuffer(
-                glow::FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::RENDERBUFFER,
-                Some(color),
-            );
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
-            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH_COMPONENT24, width, height);
-            gl.framebuffer_renderbuffer(
-                glow::FRAMEBUFFER,
-                glow::DEPTH_ATTACHMENT,
-                glow::RENDERBUFFER,
-                Some(depth),
-            );
-            let complete =
-                gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
-            gl.bind_renderbuffer(glow::RENDERBUFFER, None);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, previous);
-            if complete {
-                self.preview = Some(Target {
-                    framebuffer,
-                    color,
-                    depth,
-                    size: (width, height),
-                });
-            } else {
-                gl.delete_framebuffer(framebuffer);
-                gl.delete_renderbuffer(color);
-                gl.delete_renderbuffer(depth);
-            }
+        self.preview = Target::create(gl, (width, height));
+        if self.preview.is_none() {
+            self.status = tr("Render failed").to_string();
+            self.job = None;
+            self.uploaded = None;
         }
     }
 
@@ -1512,6 +1449,25 @@ fn progress(job: &Job) -> (f32, String) {
     }
 }
 
+/// wgpu returns rows top first, while both encoders expect the GL order.
+#[cfg(any(feature = "wgpu", test))]
+fn flip_rgba(pixels: &mut [u8], width: u32, height: u32) -> bool {
+    let Some(stride) = (width as usize).checked_mul(4) else {
+        return false;
+    };
+    if stride == 0 || height == 0 || stride.checked_mul(height as usize) != Some(pixels.len()) {
+        return false;
+    }
+    let (top, bottom) = pixels.split_at_mut((height as usize / 2) * stride);
+    for (a, b) in top
+        .chunks_exact_mut(stride)
+        .zip(bottom.rchunks_exact_mut(stride))
+    {
+        a.swap_with_slice(b);
+    }
+    true
+}
+
 /// Takes a finished frame's `pixels`, bottom row first: writes a still out, or adds the
 /// frame to the animation and starts the next. Returns the status line once the job is
 /// over, `None` while more frames are to come.
@@ -1553,6 +1509,20 @@ fn finish_frame(job: &mut Job, pixels: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flips_complete_rgba_rows_without_touching_a_partial_frame() {
+        for h in 1..=4 {
+            let mut frame: Vec<_> = (0..h as u8 * 8).collect();
+            let original = frame.clone();
+            assert!(flip_rgba(&mut frame, 2, h));
+            assert!(frame.chunks_exact(8).eq(original.rchunks_exact(8)));
+            assert!(!flip_rgba(&mut frame, 0, h));
+            assert!(!flip_rgba(&mut frame, 2, h + 1));
+            assert!(flip_rgba(&mut frame, 2, h));
+            assert_eq!(frame, original);
+        }
+    }
 
     /// The output presets set their sizes; the lighting presets and number rows keep
     /// their order and ranges.

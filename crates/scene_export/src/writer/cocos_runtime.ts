@@ -58,8 +58,12 @@ interface Clip { name: string; mode: string; duration: number; channels: { keys:
 const sample = (keys: Key[], time: number): number => {
     if (!keys.length) return 0;
     if (time <= keys[0].time) return keys[0].value;
-    let i = 0;
-    while (i + 1 < keys.length && keys[i + 1].time <= time) i++;
+    let i = 0, end = keys.length;
+    while (i + 1 < end) {
+        const mid = Math.floor((i + end) / 2);
+        if (keys[mid].time <= time) i = mid;
+        else end = mid;
+    }
     const a = keys[i], b = keys[i + 1];
     if (!b || a.interpolation === 'hold') return a.value;
     const span = b.time - a.time, f = (time - a.time) / span, u = 1 - f;

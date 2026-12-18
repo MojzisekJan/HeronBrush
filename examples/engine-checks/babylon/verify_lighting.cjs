@@ -8,8 +8,9 @@ const fs=require('fs'),path=require('path'),http=require('http'),{chromium}=requ
  const shell='<!doctype html><body style="margin:0">'+scripts.map(s=>`<script src="${s}"></script>`).join('')+'<canvas id="view" width="960" height="640"></canvas>';
  const server=http.createServer((req,res)=>{const url=new URL(req.url,'http://localhost');if(url.pathname==='/'){res.setHeader('Content-Type','text/html');return res.end(shell);}const file=path.resolve(root,'.'+url.pathname);if(!file.startsWith(root+'/')||!fs.existsSync(file)){res.statusCode=404;return res.end();}res.setHeader('Content-Type',({'.js':'text/javascript','.json':'application/json','.html':'text/html','.hdr':'application/octet-stream','.png':'image/png','.glb':'model/gltf-binary'})[path.extname(file)]||'application/octet-stream');res.end(fs.readFileSync(file));});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+server.address().port;
- const browser=await chromium.launch({headless:true,args:['--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader']});const errors=[];
+ let browser;
  try {
+ browser=await chromium.launch({headless:true,args:['--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader']});const errors=[];
  const page=await browser.newPage({viewport:{width:960,height:640}});page.on('pageerror',e=>{errors.push(e.message);console.log('PAGE ERROR',e.message)});page.on('console',m=>{if(m.type()==='error'){errors.push(m.text());console.log('CONSOLE ERROR',m.text())}});
  await page.route('https://cdn.jsdelivr.net/**',async route=>{const url=route.request().url(),file=path.join(cache,url.replace(/[^a-zA-Z0-9.@-]/g,'_'));let body;if(fs.existsSync(file))body=fs.readFileSync(file);else{const r=await route.fetch();body=await r.body();fs.writeFileSync(file,body);}return route.fulfill({body,headers:{'content-type':url.endsWith('.wasm')?'application/wasm':'text/javascript','access-control-allow-origin':'*'}});});
  await page.goto(origin);const report=await page.evaluate(async()=>{
@@ -40,5 +41,5 @@ const fs=require('fs'),path=require('path'),http=require('http'),{chromium}=requ
  fs.writeFileSync(path.join(out,'lighting.png'),Buffer.from(report.png.split(',')[1],'base64'));delete report.png;
  await page.goto(origin+'/lighting.html?verify=1');await page.waitForFunction(()=>window.heronPlaytest,null,{timeout:120000});await page.evaluate(()=>{document.getElementById('menu').hidden=true;});await page.screenshot({path:path.join(out,'standalone.png')});report.errors=errors;fs.writeFileSync(path.join(out,'results.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));
  if(!Object.values(report.toneMaps).every(v=>v>0)||new Set(Object.values(report.toneMaps).map(v=>Math.round(v*100))).size<3||errors.length||!report.layers.tangent||report.shadows.count===0||report.shadowPixelDifference<.01||report.background||report.post===0||!report.plugins||report.diffusePixelDifference<.01||report.reflectionPixelDifference<.01||report.gradingPixelDifference<.01||!Object.values(report.loosePbr).every(Boolean))throw new Error('Babylon feature regression');
- }finally{await browser.close();server.close();}
+ }finally{try {await browser?.close();} finally {server.close();}}
 })().catch(e=>{console.error(e);process.exitCode=1;});

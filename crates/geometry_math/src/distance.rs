@@ -130,14 +130,18 @@ pub fn squared_distance_segment_point<T: Float, const S: usize>(
     p: Vector<T, S>,
 ) -> PointDistance<T> {
     let vector = s.end() - s.start();
-    let len = vec::length(vector);
-    let dir = vector / len;
-
-    let scale = vec::dot(p - s.start(), dir);
-    // The closest point is clamped to the segment's own extent.
-    let position = scalar::min(scalar::max(T::ZERO, scale), len);
-    let distance = vec::squared_length(p - s.point_at_distance(position));
-    PointDistance::new(position, distance)
+    let length2 = vec::squared_length(vector);
+    let offset = p - s.start();
+    let projection = vec::dot(offset, vector);
+    if length2 == T::ZERO || projection <= T::ZERO {
+        return PointDistance::new(T::ZERO, vec::squared_length(offset));
+    }
+    let len = length2.sqrt();
+    if projection >= length2 {
+        return PointDistance::new(len, vec::squared_distance(p, s.end()));
+    }
+    let delta = offset - vector * (projection / length2);
+    PointDistance::new(projection / len, vec::squared_length(delta))
 }
 
 /// Returns the distance from the given segment to the given point.
@@ -168,6 +172,11 @@ pub fn squared_distance_ray_segment<T: Float, const S: usize>(
     let d = vec::dot(u, w);
     let e = vec::dot(v, w);
     let denominator = a * c - b * b;
+
+    if a == T::ZERO {
+        let point = squared_distance_ray_point(r, p1);
+        return LineDistance::parallel(point.position, point.distance, T::ZERO);
+    }
 
     if scalar::is_zero(denominator, T::ALMOST_ZERO) {
         let p1_on_r = r.distance_to_projected_point(p1);
@@ -216,19 +225,14 @@ pub fn squared_distance_ray_segment<T: Float, const S: usize>(
         t_denominator = c;
     }
 
-    let sc = if scalar::is_zero(s_numerator, T::ALMOST_ZERO) {
-        T::ZERO
-    } else {
-        s_numerator / s_denominator
-    };
-    let tc = scalar::max(
-        if scalar::is_zero(t_numerator, T::ALMOST_ZERO) {
-            T::ZERO
-        } else {
-            t_numerator / t_denominator
-        },
-        T::ZERO,
-    );
+    // Once the ray is clamped, the closest point on the segment is
+    // the projection of the origin, not of the unconstrained line hit.
+    if t_numerator <= T::ZERO {
+        let hit = squared_distance_segment_point(s, r.origin);
+        return LineDistance::non_parallel(T::ZERO, hit.distance, hit.position);
+    }
+    let sc = s_numerator / s_denominator;
+    let tc = t_numerator / t_denominator;
 
     u *= sc;
     v *= tc;
@@ -264,14 +268,15 @@ pub fn squared_distance_ray_ray<T: Float, const S: usize>(
     let denominator = a * c - b * b;
 
     if scalar::is_zero(denominator, T::ALMOST_ZERO) {
-        let rhs_origin_on_lhs = lhs.distance_to_projected_point(rhs.origin);
-        let lhs_origin_on_rhs = rhs.distance_to_projected_point(lhs.origin);
-        let perpendicular = vec::squared_distance(lhs.project_point(rhs.origin), rhs.origin);
-        return LineDistance::parallel(
-            scalar::max(T::ZERO, rhs_origin_on_lhs),
-            perpendicular,
-            scalar::max(T::ZERO, lhs_origin_on_rhs),
-        );
+        // A closest pair includes at least one origin. This also handles
+        // opposite directions, whether the rays face each other or away.
+        let a = squared_distance_ray_point(lhs, rhs.origin);
+        let b = squared_distance_ray_point(rhs, lhs.origin);
+        return if a.distance <= b.distance {
+            LineDistance::parallel(a.position, a.distance, T::ZERO)
+        } else {
+            LineDistance::parallel(T::ZERO, b.distance, b.position)
+        };
     }
 
     let s_denominator = denominator;
@@ -286,19 +291,12 @@ pub fn squared_distance_ray_ray<T: Float, const S: usize>(
         t_denominator = c;
     }
 
-    let sc = if scalar::is_zero(s_numerator, T::ALMOST_ZERO) {
-        T::ZERO
-    } else {
-        s_numerator / s_denominator
-    };
-    let tc = scalar::max(
-        if scalar::is_zero(t_numerator, T::ALMOST_ZERO) {
-            T::ZERO
-        } else {
-            t_numerator / t_denominator
-        },
-        T::ZERO,
-    );
+    if t_numerator <= T::ZERO {
+        let hit = squared_distance_ray_point(rhs, lhs.origin);
+        return LineDistance::non_parallel(T::ZERO, hit.distance, hit.position);
+    }
+    let sc = s_numerator / s_denominator;
+    let tc = t_numerator / t_denominator;
 
     u *= sc;
     v *= tc;
@@ -338,7 +336,11 @@ pub fn squared_distance_ray_line<T: Float, const S: usize>(
     }
 
     // The ray is clamped at its origin; the line is not.
-    let sc = scalar::max((b * e - c * d) / denominator, T::ZERO);
+    let sc = (b * e - c * d) / denominator;
+    if sc <= T::ZERO {
+        let tc = e / c;
+        return LineDistance::non_parallel(T::ZERO, vec::squared_length(w0 - l.direction * tc), tc);
+    }
     let tc = (a * e - b * d) / denominator;
 
     let on_ray = r.origin + r.direction * sc;

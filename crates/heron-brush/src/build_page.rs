@@ -30,8 +30,13 @@ impl BuildPage {
         if let Some(job) = &self.job {
             let mut done = None;
             for _ in 0..64 {
-                let Ok(event) = job.events.try_recv() else {
-                    break;
+                let event = match job.events.try_recv() {
+                    Ok(event) => event,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        done = Some(Err(tr("Cancelled").to_owned()));
+                        break;
+                    }
                 };
                 match event {
                     editor_core::build_profiles::runner::Event::Log(text) => {
@@ -40,7 +45,10 @@ impl BuildPage {
                             self.log.pop_front();
                         }
                     }
-                    editor_core::build_profiles::runner::Event::Done(result) => done = Some(result),
+                    editor_core::build_profiles::runner::Event::Done(result) => {
+                        done = Some(result);
+                        break;
+                    }
                 }
             }
             if let Some(result) = done {

@@ -43,8 +43,8 @@ mod lights;
 pub mod present;
 mod probes;
 pub mod scene;
-mod shadows;
 mod shader_modules;
+mod shadows;
 mod taa;
 mod textures;
 mod timer;
@@ -1491,6 +1491,11 @@ impl Renderer {
         self.targets.as_ref().map(|t| &t.output_view)
     }
 
+    fn target_size(&self, (width, height): (u32, u32)) -> (u32, u32) {
+        let max = self.device.limits().max_texture_dimension_2d;
+        (width.clamp(1, max), height.clamp(1, max))
+    }
+
     fn ensure_targets(&mut self, size: (u32, u32)) {
         if self.targets.as_ref().is_some_and(|t| t.size == size) {
             return;
@@ -1752,8 +1757,8 @@ impl Renderer {
     /// should keep drawing frames until they are in.
     pub fn streaming(&self) -> bool {
         self.textures_changed
-            || self.scene.streaming()
-            || self.scene.any_missing(&self.used_materials)
+            || (!self.used_materials.is_empty()
+                && (self.scene.streaming() || self.scene.any_missing(&self.used_materials)))
     }
 
     /// Sets how much GPU memory material textures may take (bytes) before the least
@@ -1989,15 +1994,17 @@ impl Renderer {
         let started = Instant::now();
         // Textures for what the last frame drew: queued, uploaded within the budget,
         // evicted when over it. One frame late, which the placeholders cover.
-        let used = std::mem::take(&mut self.used_materials);
         self.textures_changed = view.mode == DisplayMode::Material
             && !view.settings.matcap.enabled()
-            && self.scene.stream(&used);
-        let size = (view.size.0.max(1), view.size.1.max(1));
+            && self
+                .scene
+                .stream(&self.used_materials, output == FrameOutput::HdrSample);
+        self.used_materials.clear();
+        let size = self.target_size(view.size);
         self.ensure_targets(size);
         let s = view.settings;
         let inspection_key = (s.section_plane.map(f32::to_bits), s.matcap.enabled());
-        if self.inspection_key != Some(inspection_key) {
+        if self.textures_changed || self.inspection_key != Some(inspection_key) {
             self.taa.reset();
             self.prepass_key = None;
             self.inspection_key = Some(inspection_key);
@@ -2165,7 +2172,7 @@ impl Renderer {
                         .map_or(s.procedural_sky, |environment| environment.show_background),
                 )),
                 (s.handle_radius + 2.0) * 2.0,
-                view.outline_width as f32,
+                view.outline_width.min(16) as f32,
             ],
             viewport: [
                 size.0 as f32,
@@ -2234,13 +2241,13 @@ impl Renderer {
                     shadows_on && s.contact_shadows && s.contact_shadow_distance > 0.0,
                 )),
                 s.contact_shadow_distance,
-                s.contact_shadow_samples.max(1.0),
+                s.contact_shadow_samples.clamp(1.0, 48.0),
                 0.0,
             ],
             reflection: [
                 if ssr_on { s.reflection_strength } else { 0.0 },
                 s.reflection_distance.max(1.0),
-                s.reflection_samples.max(1.0),
+                s.reflection_samples.clamp(1.0, 96.0),
                 f32::from(u8::from(taa_frame.is_some() || view.sample.is_some())),
             ],
             taa: match taa_frame {
@@ -2260,9 +2267,9 @@ impl Renderer {
             white_balance: v4(s.color_grading.white_balance()),
             lens_effects: [
                 s.lens_effects.vignette,
-                s.lens_effects.vignette_softness,
+                s.lens_effects.vignette_softness.max(0.0001),
                 s.lens_effects.grain,
-                s.lens_effects.grain_size,
+                s.lens_effects.grain_size.max(0.0001),
             ],
             lens_fringe: [
                 s.lens_effects.chromatic_aberration,
@@ -2652,8 +2659,9 @@ impl Renderer {
             })
             .collect();
         stats.chunks_drawn = visible.len() as u32;
-        if view.mode == DisplayMode::Material {
-            self.used_materials = self.scene.materials_of(visible.iter().copied());
+        if shaded {
+            self.scene
+                .materials_of(visible.iter().copied(), &mut self.used_materials);
         }
         // A selection click, a hover or a light edit with a still camera changes only
         // the shading: the prepass targets and the occlusion still hold, and are kept.
@@ -2713,6 +2721,17 @@ impl Renderer {
                           wire: bool,
                           depth_only: bool,
                           stats: &mut FrameStats| {
+            // Many painted instances of one material share a texture group;
+            // pending texture slots also share the white fallback. Keep the
+            // binding across chunks within this phase, preserving draw order.
+            let mut bound = None;
+            let mut bind = |pass: &mut wgpu::RenderPass<'static>, slot| {
+                let group = self.scene.texture_bind_group(slot);
+                if bound != Some(group) {
+                    pass.set_bind_group(1, group, &[]);
+                    bound = Some(group);
+                }
+            };
             for chunk in &visible {
                 let (Some(vb), Some(ib)) = (&chunk.vertex_buffer, &chunk.index_buffer) else {
                     continue;
@@ -2729,7 +2748,7 @@ impl Renderer {
                     let Some(wb) = &chunk.wire_buffer else {
                         continue;
                     };
-                    pass.set_bind_group(1, self.scene.texture_bind_group(0), &[]);
+                    bind(pass, 0);
                     pass.set_index_buffer(wb.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..chunk.wire_count, 0, 0..1);
                     stats.draws += 1;
@@ -2737,7 +2756,7 @@ impl Renderer {
                 }
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 if depth_only && !chunk.plain.is_empty() {
-                    pass.set_bind_group(1, self.scene.texture_bind_group(0), &[]);
+                    bind(pass, 0);
                     pass.draw_indexed(chunk.plain.clone(), 0, 0..1);
                     stats.draws += 1;
                 }
@@ -2750,7 +2769,7 @@ impl Renderer {
                     .filter(|d| phases.contains(&d.phase))
                     .filter(|d| !merged(d))
                 {
-                    pass.set_bind_group(1, self.scene.texture_bind_group(draw.material), &[]);
+                    bind(pass, draw.material);
                     pass.draw_indexed(draw.indices.clone(), 0, draw.material..draw.material + 1);
                     stats.draws += 1;
                 }
@@ -3165,7 +3184,7 @@ impl Renderer {
     /// radiance and coverage are averaged before exposure, tone mapping and dithering.
     pub fn accumulate(&mut self, view: &ViewParams<'_>) {
         let restart = view.sample.unwrap_or(0) == 0;
-        let size = (view.size.0.max(1), view.size.1.max(1));
+        let size = self.target_size(view.size);
         let index = if restart {
             0
         } else {
@@ -3350,52 +3369,69 @@ impl Renderer {
         bytes_per_pixel: u32,
         mut read_row: impl FnMut(&[u8]),
     ) -> Option<()> {
-        let row = (width * bytes_per_pixel).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let row_bytes = width.checked_mul(bytes_per_pixel)?;
+        let row = row_bytes.checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)?;
+        let rows = readback_rows(row, height, self.device.limits().max_buffer_size)?;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("render_wgpu readback"),
-            size: u64::from(row * height),
+            size: u64::from(row) * u64::from(rows),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("render_wgpu readback"),
-            });
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row),
-                    rows_per_image: Some(height),
+        for top in (0..height).step_by(rows as usize) {
+            let count = rows.min(height - top);
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("render_wgpu readback"),
+                });
+            let mut copy = texture.as_image_copy();
+            copy.origin.y = top;
+            encoder.copy_texture_to_buffer(
+                copy,
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row),
+                        rows_per_image: Some(count),
+                    },
                 },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue.submit([encoder.finish()]);
-        let slice = buffer.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        self.wait_idle();
-        let data = slice.get_mapped_range().ok()?;
-        for y in 0..height {
-            let start = (y * row) as usize;
-            read_row(&data[start..start + (width * bytes_per_pixel) as usize]);
+                wgpu::Extent3d {
+                    width,
+                    height: count,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.queue.submit([encoder.finish()]);
+            let slice = buffer.slice(..u64::from(row) * u64::from(count));
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            self.wait_idle();
+            let data = slice.get_mapped_range().ok()?;
+            for line in data.chunks_exact(row as usize) {
+                read_row(&line[..row_bytes as usize]);
+            }
+            drop(data);
+            buffer.unmap();
         }
-        drop(data);
-        buffer.unmap();
         Some(())
     }
+}
+
+/// One staging buffer can be much smaller than the full HDR output, especially
+/// on an adapter with a 256 MiB buffer limit. Read back complete aligned rows.
+fn readback_rows(row: u32, height: u32, limit: u64) -> Option<u32> {
+    let count = (limit.min(64 << 20).checked_div(u64::from(row))? as u32).min(height);
+    (count != 0).then_some(count)
+}
+
+#[test]
+fn hdr_readback_fits_the_adapter_and_a_short_last_strip() {
+    assert_eq!(readback_rows(8192 * 16, 8192, 256 << 20), Some(512));
+    assert_eq!(readback_rows(512, 5, 1024), Some(2));
+    assert_eq!(readback_rows(512, 1, 1024), Some(1));
+    assert_eq!(readback_rows(512, 1, 256), None);
+    assert_eq!(readback_rows(0, 5, 1024), None);
 }
 
 /// The `index`th value of the Halton sequence in the given base: a low-discrepancy

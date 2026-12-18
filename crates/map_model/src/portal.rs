@@ -91,7 +91,7 @@ pub fn read(text: &str) -> Result<Portals, PortalError> {
         }
     }
 
-    let mut polygons = Vec::with_capacity(portals);
+    let mut polygons = Vec::new();
     for at in 0..portals {
         let line = lines.next().ok_or(PortalError::ShortPortal(at))?;
         let numbers = fields(line);
@@ -102,13 +102,17 @@ pub fn read(text: &str) -> Result<Portals, PortalError> {
             .parse()
             .map_err(|_| PortalError::ShortPortal(at))?;
 
+        if points > numbers.len().saturating_sub(first_point) / 3 {
+            return Err(PortalError::ShortPortal(at));
+        }
         let mut polygon = Vec::with_capacity(points);
         let mut cursor = first_point;
         for _ in 0..points {
-            let number = |at: usize| -> Result<f64, PortalError> {
+            let number = |field: usize| -> Result<f64, PortalError> {
                 numbers
-                    .get(at)
-                    .and_then(|word| word.parse().ok())
+                    .get(field)
+                    .and_then(|word| word.parse::<f64>().ok())
+                    .filter(|value| value.is_finite())
                     .ok_or(PortalError::ShortPortal(at))
             };
             polygon.push(Vec3d::new(
@@ -165,6 +169,14 @@ mod tests {
         let portals = read(text).expect("it reads");
         assert_eq!(portals.polygons.len(), 1);
         assert_eq!(portals.polygons[0].len(), 3);
+    }
+
+    #[test]
+    fn a_bad_coordinate_reports_the_portal_index_not_the_field_number() {
+        for value in ["missing", "NaN"] {
+            let text = format!("PRT1\n4\n1\n3 1 2 (0 0 0 ) (0 {value} 0 ) (64 0 0 )\n");
+            assert!(matches!(read(&text), Err(PortalError::ShortPortal(0))));
+        }
     }
 
     #[test]

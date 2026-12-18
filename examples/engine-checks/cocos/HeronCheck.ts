@@ -18,11 +18,26 @@ director.once(Director.EVENT_AFTER_SCENE_LAUNCH, async () => {
     level.activators = [walker];
     const only = params.get('colliders');
     if (only) { const add = (level as any).addCollider.bind(level); (level as any).addCollider = (n: Node, e: any) => { if (only.split(',').includes(e.collision.sensor ? 'sensor' : e.collision.kind)) add(n, e); }; }
-    if (params.get('notriggers')) (level as any).triggers = { push() {} };
+    if (params.get('notriggers')) {
+        // The runtime iterates this array on each update, even during build.
+        const triggers = (level as any).triggers;
+        triggers.push = () => triggers.length;
+    }
     if (params.get('nomodels')) (level as any).attachModel = async () => {};
     if (params.get('noenv')) level.environment = false;
     level.ready = level.build(level.level);
-    try { await level.ready; } catch (e) { console.log('HERON build failed ' + e); }
+    try { await level.ready; } catch (e) {
+        console.error('HERON build failed ' + e);
+        node.destroy();
+        walker.destroy();
+        return;
+    }
+    if (!node.isValid || scene !== director.getScene()) return;
+    const trigger = params.get('trigger'), target = params.get('target');
+    if ((trigger || target) && (!trigger || !target || !level.entities.has(trigger) || !level.entities.has(target) || !level.animations.has(target))) {
+        console.error('HERON expected a trigger and an animated target');
+        return;
+    }
     const meshes = node.getComponentsInChildren(MeshRenderer).length;
     const colliders = node.getComponentsInChildren(MeshCollider);
     console.log(`HERON entities=${level.entities.size} meshes=${meshes} colliders=${colliders.length} triggers=${colliders.filter(c => c.isTrigger).length} kinematic=${node.getComponentsInChildren(RigidBody).length} animations=${level.animations.size}`);
@@ -42,15 +57,14 @@ director.once(Director.EVENT_AFTER_SCENE_LAUNCH, async () => {
         console.log(`HERON ourmesh verts=${pts.length / 3} sub=${m.renderingSubMeshes.length} geo=${m.renderingSubMeshes[0].geometricInfo.positions.length} idx=${m.renderingSubMeshes[0].geometricInfo.indices?.length} mode=${m.renderingSubMeshes[0].primitiveMode}`);
         mc.mesh = m;
     }
-    let frames = 0; const t0 = performance.now();
-    director.on(Director.EVENT_AFTER_UPDATE, () => { frames++; });
-    setInterval(() => console.log(`HERON fps=${(frames / ((performance.now() - t0) / 1000)).toFixed(1)}`), 2000);
+    const pending: Array<[number, () => void]> = [];
+    const later = (callback: () => void, delay: number) => pending.push([delay, callback]);
     probe('built');
-    setTimeout(() => probe('100ms'), 100);
-    setTimeout(() => probe('1s'), 1000);
+    later(() => probe('100ms'), 100);
+    later(() => probe('1s'), 1000);
     for (const [n, a] of level.animations) console.log(`HERON anim ${n} autoplay=${a.data.autoplay} playing=${a.playing}`);
     for (const c of colliders) console.log(`HERON collider ${c.node.name} convex=${c.convex} trigger=${c.isTrigger} verts=${c.mesh ? c.mesh.struct.vertexBundles[0].view.count : -1} rb=${!!c.node.getComponent(RigidBody)}`);
-    setTimeout(() => { for (const t of (level as any).triggers) console.log(`HERON trigger ${t.node.name} fired=${t.fired} inside=${t.inside.size}`); }, 1500);
+    later(() => { for (const t of (level as any).triggers) console.log(`HERON trigger ${t.node.name} fired=${t.fired} inside=${t.inside.size}`); }, 1500);
     const camera = scene.getComponentInChildren(Camera)!;
     const view = (params.get('view') || '0,16,24,-35,0').split(',').map(Number);
     camera.node.setWorldPosition(new Vec3(view[0], view[1], view[2]));
@@ -64,9 +78,8 @@ director.once(Director.EVENT_AFTER_SCENE_LAUNCH, async () => {
     ball.setWorldPosition(ballAt[0], ballAt[1], ballAt[2]);
     const sphere = ball.addComponent(SphereCollider); sphere.radius = 0.25;
     const body = ball.addComponent(RigidBody); body.type = ERigidBodyType.DYNAMIC; body.mass = 1;
-    const trigger = params.get('trigger'), target = params.get('target');
     let start: number[] = [];
-    setTimeout(() => {
+    later(() => {
         console.log(`HERON ball y=${ball.worldPosition.y.toFixed(3)}`);
         const ray = new geometry.Ray(ballAt[0] + 1, 5, ballAt[2], 0, -1, 0);
         if (PhysicsSystem.instance.raycastClosest(ray)) {
@@ -80,7 +93,7 @@ director.once(Director.EVENT_AFTER_SCENE_LAUNCH, async () => {
             walker.setWorldPosition(level.entities.get(trigger)!.worldPosition.clone().add3f(0, 0.05, 0));
         }
     }, 3000);
-    setTimeout(() => {
+    later(() => {
         if (trigger && target) {
             const m = level.entities.get(target)!, a = level.animations.get(target)!;
             const r = m.rotation;
@@ -88,4 +101,30 @@ director.once(Director.EVENT_AFTER_SCENE_LAUNCH, async () => {
         }
         console.log('HERON done');
     }, 7000);
+
+    // Check only while the scene is active. No timers survive a completed or
+    // interrupted probe, and no callback touches a destroyed node.
+    const startTime = performance.now();
+    let frames = 0, reportAt = 2000;
+    function tick() {
+        try {
+            if (!node.isValid || scene !== director.getScene()) {
+                pending.length = 0;
+                return;
+            }
+            const elapsed = performance.now() - startTime;
+            frames++;
+            if (elapsed >= reportAt) {
+                reportAt = elapsed + 2000;
+                console.log(`HERON fps=${(frames * 1000 / elapsed).toFixed(1)}`);
+            }
+            if (pending.length && elapsed >= pending[0][0]) pending.shift()![1]();
+        } catch (error) {
+            pending.length = 0;
+            throw error;
+        } finally {
+            if (!pending.length) director.off(Director.EVENT_AFTER_UPDATE, tick);
+        }
+    }
+    director.on(Director.EVENT_AFTER_UPDATE, tick);
 });

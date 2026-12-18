@@ -1282,6 +1282,17 @@ fn textures_stream_in_and_are_evicted_over_budget() {
         Tonemapper::Agx,
         (240, 160),
     );
+    let mut matcap = settings.clone();
+    matcap.matcap = render::matcap::MatCap::Clay;
+    let inspection = ViewParams {
+        settings: &matcap,
+        ..params
+    };
+    renderer.render(&inspection);
+    assert!(
+        renderer.converged(),
+        "MatCap does not need the material textures"
+    );
     renderer.render(&params);
     assert!(
         renderer.streaming(),
@@ -1323,6 +1334,21 @@ fn textures_stream_in_and_are_evicted_over_budget() {
         renderer.scene.texture_stats
     );
     assert_eq!(renderer.scene.texture_stats.resident_bytes, 0);
+    renderer.scene.load_textures_now();
+    assert_eq!(renderer.scene.texture_stats.resident, 3);
+    assert_eq!(renderer.scene.texture_stats.waiting, 0);
+    assert!(!renderer.scene.streaming());
+    renderer.render(&view(
+        &camera,
+        &settings,
+        DisplayMode::Material,
+        Tonemapper::Agx,
+        (240, 160),
+    ));
+    assert_eq!(
+        renderer.scene.texture_stats.resident, 3,
+        "the offline preview evicted textures before drawing"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2596,6 +2622,10 @@ fn hdr_panorama_controls_background_rotation_intensity_and_cache() {
     assert!(mean(&dim.2) < mean(&first.2) - 15.0);
     settings.environment.as_mut().unwrap().show_background = false;
     let hidden = draw(&mut renderer, &settings);
+    assert!(
+        !renderer.stats.environment_rebuilt,
+        "background visibility leaves lighting unchanged"
+    );
     settings.environment = None;
     settings.procedural_sky = false;
     let flat = draw(&mut renderer, &settings);
@@ -2657,7 +2687,9 @@ fn hidden_hdr_environment_still_lights_materials_and_offline_samples() {
     let blue = renderer.read_output().unwrap();
     let sum = |pixels: &[u8], channel: usize| {
         pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| u64::from(p[channel]))
             .sum::<u64>()
     };
@@ -3735,13 +3767,17 @@ fn imported_sheen_renders_in_viewport_and_offline() {
             assert_ne!(rough_hdr, hdr_on);
         }
         let changed = viewport_off
-            .chunks_exact(4)
-            .zip(viewport_on.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(viewport_on.as_chunks::<4>().0.iter())
             .filter(|(a, b)| a[1].abs_diff(b[1]) > 1)
             .count();
         let added_green = hdr_off
-            .chunks_exact(4)
-            .zip(hdr_on.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(hdr_on.as_chunks::<4>().0.iter())
             .filter(|(a, b)| b[1] > a[1] + 0.001)
             .count();
         assert!(hdr_on.iter().all(|v| v.is_finite()));
@@ -3845,7 +3881,7 @@ fn glass_refracts_grid_in_viewport_and_still() {
                 let mut pane = rear.clone();
                 for triangle in &mut pane {
                     for point in &mut triangle.positions {
-                        *point = *point + Vec3d::new(0., (key - 1) as f64 * 3., 0.);
+                        *point += Vec3d::new(0., (key - 1) as f64 * 3., 0.);
                     }
                 }
                 renderer.scene.upsert(key, &pane, Default::default());
@@ -4087,7 +4123,7 @@ fn sun_shadows_transmit_glass_tint() {
         .filter(|triangle| triangle.material == Some(0))
     {
         for point in &mut triangle.positions {
-            *point = *point + Vec3d::new(100., 0., 0.);
+            *point += Vec3d::new(100., 0., 0.);
         }
     }
     let shifted = draw([255, 45, 45], 1., "shadow-red-moved", Some(&moved));
@@ -4151,7 +4187,7 @@ fn shared_glb_benchmark() {
     settings.shadows = true;
     settings.sun_color = [1.; 3];
     settings.sun_intensity = 100000. / (1.2 * 16. * 16. * 125.);
-    settings.sun_elevation = 54.735610317;
+    settings.sun_elevation = 54.735_61;
     settings.sun_azimuth = -45.;
     settings.exposure = 1.;
     let size = std::env::var("RENDER_WGPU_SIZE").map_or((320, 240), |value| {
@@ -4568,8 +4604,10 @@ fn surface_grid_follows_world_planes_and_survives_distance() {
                     let grid = draw(&settings);
                     let changed = plain
                         .2
-                        .chunks_exact(4)
-                        .zip(grid.2.chunks_exact(4))
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(grid.2.as_chunks::<4>().0.iter())
                         .filter(|(a, b)| {
                             a[..3].iter().zip(&b[..3]).any(|(x, y)| x.abs_diff(*y) > 3)
                         })
@@ -4595,8 +4633,10 @@ fn surface_grid_follows_world_planes_and_survives_distance() {
             }
         }
     }
-    let mut camera = Camera3d::default();
-    camera.position = Vec3d::new(100., 100., 256.);
+    let mut camera = Camera3d {
+        position: Vec3d::new(100., 100., 256.),
+        ..Default::default()
+    };
     camera.look_along(-camera.position);
     settings.matcap = render::matcap::MatCap::Clay;
     settings.surface_grid = Default::default();

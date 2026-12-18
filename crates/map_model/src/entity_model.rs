@@ -69,6 +69,18 @@ pub struct Skin {
     pub pixels: Vec<u8>,
 }
 
+impl Skin {
+    /// Whether this image has one complete RGBA pixel for every texel.
+    pub fn has_rgba_pixels(&self) -> bool {
+        self.width != 0
+            && self.height != 0
+            && (self.width as usize)
+                .checked_mul(self.height as usize)
+                .and_then(|count| count.checked_mul(4))
+                == Some(self.pixels.len())
+    }
+}
+
 /// Why a model could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelError {

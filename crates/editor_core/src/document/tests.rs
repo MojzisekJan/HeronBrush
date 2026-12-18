@@ -705,7 +705,9 @@ fn removing_nested_material_source_restores_the_parent_image() {
     let root = material_dir("nested-priority");
     let child = root.join("child");
     std::fs::create_dir(&child).unwrap();
-    image::RgbaImage::new(8, 8).save(child.join("brick.png")).unwrap();
+    image::RgbaImage::new(8, 8)
+        .save(child.join("brick.png"))
+        .unwrap();
     let mut doc = one_box();
     doc.load_materials(&root).unwrap();
     doc.load_materials(&child).unwrap();
@@ -1975,6 +1977,74 @@ fn converting_a_face_to_a_patch_replaces_the_brush() {
 }
 
 #[test]
+fn patch_conversion_preserves_group_and_undo_redo_and_rejects_stale_faces() {
+    let mut document = one_box();
+    document.select_all();
+    let group = document.group_selection("inside").unwrap();
+    let top = face_facing(&document, Vec3d::new(0.0, 0.0, 1.0));
+    document.select_face_only(top);
+    let before = document.to_map_text();
+    document.face_selection.insert(FaceRef {
+        node: top.node,
+        face: usize::MAX,
+    });
+    assert_eq!(document.convert_selection_to_patches(3), 0);
+    assert_eq!(document.to_map_text(), before);
+    document.select_face_only(top);
+    assert_eq!(document.convert_selection_to_patches(3), 1);
+    let id = *document.selection_ids().iter().next().unwrap();
+    assert_eq!(node::contents_of(&document.tree.world, group), vec![id]);
+    let after = document.to_map_text();
+    document.undo();
+    assert_eq!(document.to_map_text(), before);
+    document.redo();
+    assert_eq!(document.to_map_text(), after);
+}
+
+#[test]
+fn shell_opens_the_picked_geometry_face() {
+    for axis in 0..3 {
+        for sign in [-1.0, 1.0] {
+            let mut document = one_box();
+            let mut normal = Vec3d::zero();
+            normal[axis] = sign;
+            let face = face_facing(&document, normal);
+            document.select_face_only(face);
+            document
+                .hollow_selection_options(2.0, map_model::hollow::Direction::Inward, &[face], false)
+                .unwrap();
+            let walls = node::brushes_with_ids(&document.tree.world);
+            assert!(!walls.iter().any(|(_, b)| b.contains_point(normal * 15.0)));
+            assert!(walls.iter().any(|(_, b)| b.contains_point(normal * -15.0)));
+        }
+    }
+}
+
+#[test]
+fn replacing_a_brush_with_parts_keeps_its_slot_and_undo_order() {
+    let mut document = two_boxes();
+    let roots = |d: &Document| {
+        d.tree.world.layers[0]
+            .children
+            .iter()
+            .map(|n| n.id)
+            .collect::<Vec<_>>()
+    };
+    let original = roots(&document);
+    let id = original[0];
+    let b = document.brush(id).unwrap().clone();
+    document.replace_geometry_in_place(HashMap::from([(id, vec![b.clone(), b])]));
+    let after = roots(&document);
+    assert_eq!(after.len(), 3);
+    assert_eq!((after[0], after[2]), (id, original[1]));
+    assert_eq!(document.selection_count(), 2);
+    document.undo();
+    assert_eq!(roots(&document), original);
+    document.redo();
+    assert_eq!(roots(&document), after);
+}
+
+#[test]
 fn converting_with_no_face_selection_does_nothing() {
     let mut document = one_box();
     assert_eq!(document.convert_selection_to_patches(3), 0);
@@ -2824,9 +2894,44 @@ fn box_with_face_picked(direction: Vec3d) -> Document {
         .expect("a face that way");
     document.select_face_only(FaceRef {
         node: id,
-        face: index,
+        face: brush.geometry_face_of(index).unwrap().0 as usize,
     });
     document
+}
+
+#[test]
+fn two_recesses_on_one_brush_are_both_empty_and_undo_once() {
+    let mut d = box_with_face_picked(Vec3d::new(0.0, 0.0, 1.0));
+    let first = d.selected_faces()[0];
+    let b = d.brush(first.node).unwrap();
+    let mut targets = Vec::new();
+    for face in 0..b.geometry().face_count() {
+        let r = FaceRef {
+            node: first.node,
+            face,
+        };
+        let surface = d.face_at(r).unwrap();
+        assert_eq!(d.face_points(r).unwrap(), surface.points);
+        if surface.normal().z().abs() > 0.99 {
+            targets.push(r);
+        }
+    }
+    let before = d.to_map_text();
+    targets.push(first);
+    assert_eq!(d.panel_on_faces(&targets, 4.0, -8.0), 2);
+    let after = d.to_map_text();
+    for z in [-12.0, 12.0] {
+        assert!(!node::brushes(d.tree_world())
+            .iter()
+            .any(|b| b.contains_point(Vec3d::new(0.0, 0.0, z))));
+    }
+    assert!(node::brushes(d.tree_world())
+        .iter()
+        .any(|b| b.contains_point(Vec3d::zero())));
+    d.undo();
+    assert_eq!(d.to_map_text(), before);
+    d.redo();
+    assert_eq!(d.to_map_text(), after);
 }
 
 #[test]
@@ -3029,7 +3134,7 @@ fn a_surfaceparm_tag_goes_by_what_the_shader_said() {
         pattern: "playerclip".to_string(),
         transparent: true,
     };
-    document.set_tags(Vec::new(), vec![tag.clone()]);
+    document.set_tags(Vec::new(), vec![tag]);
     document.set_tag_hidden("Clip", true);
 
     let node = map_model::node::brushes_with_ids(&document.tree.world)[0].0;
@@ -6413,7 +6518,11 @@ fn game_and_mod_materials_models_dependencies_shaders_and_reload_share_the_same_
     };
     assert_eq!(color(&doc), [0, 0, 255, 255]);
     assert_eq!(
-        doc.models["#definition/0/0/progs/thing.mdl"].skins().next().unwrap().pixels[..4],
+        doc.models["#definition/0/0/progs/thing.mdl"]
+            .skins()
+            .next()
+            .unwrap()
+            .pixels[..4],
         [0, 0, 255, 255],
         "MDL palette comes from the winning mod"
     );
@@ -6450,12 +6559,20 @@ fn game_and_mod_materials_models_dependencies_shaders_and_reload_share_the_same_
     doc.load_entity_models();
     assert_eq!(color(&doc), [0, 255, 0, 255]);
     assert_eq!(
-        doc.models["#definition/0/0/progs/thing.mdl"].skins().next().unwrap().pixels[..4],
+        doc.models["#definition/0/0/progs/thing.mdl"]
+            .skins()
+            .next()
+            .unwrap()
+            .pixels[..4],
         [0, 255, 0, 255],
         "palette and model caches change with mod order"
     );
     assert_eq!(
-        doc.models["#definition/0/0/models/marker.obj"].skins().next().unwrap().pixels[..4],
+        doc.models["#definition/0/0/models/marker.obj"]
+            .skins()
+            .next()
+            .unwrap()
+            .pixels[..4],
         [0, 255, 0, 255]
     );
     assert!(doc
@@ -6492,7 +6609,11 @@ fn game_and_mod_materials_models_dependencies_shaders_and_reload_share_the_same_
         "Reload sees newly added loose overrides"
     );
     assert_eq!(
-        doc.models["#definition/0/0/models/marker.obj"].skins().next().unwrap().pixels[..4],
+        doc.models["#definition/0/0/models/marker.obj"]
+            .skins()
+            .next()
+            .unwrap()
+            .pixels[..4],
         [255, 0, 0, 255]
     );
     assert!(
@@ -7890,23 +8011,34 @@ fn entity_properties_apply_defaults_to_selected_brush_owners() {
 
 #[test]
 fn used_face_palette_tracks_solids_gradient_stops_opacity_and_undo() {
-    use map_model::brush_face::{FaceColor,Rgb};
-    let mut doc=Document::new(Default::default());
-    let brush=map_model::shapes::create_cuboid(&doc.world_bounds(),&Bbox3d::from_scalars(-8.,8.),"stone").unwrap();
+    use map_model::brush_face::{FaceColor, Rgb};
+    let mut doc = Document::new(Default::default());
+    let brush = map_model::shapes::create_cuboid(
+        &doc.world_bounds(),
+        &Bbox3d::from_scalars(-8., 8.),
+        "stone",
+    )
+    .unwrap();
     doc.add_brushes(vec![brush]);
-    let id=map_model::node::brushes_with_ids(&doc.tree.world)[0].0;
-    let face=FaceRef{node:id,face:0};
-    let red=FaceColor::solid(Rgb::new(255,0,0)).with_alpha(128);
-    doc.set_face_color_on(&[face],Some(red));
-    assert_eq!(doc.used_face_colors(),vec![red]);
-    let gradient=FaceColor::Gradient{from:Rgb::new(255,0,0),to:Rgb::new(0,0,255),angle:0.,alpha:128};
-    doc.set_face_color_on(&[FaceRef{node:id,face:1}],Some(gradient));
-    assert_eq!(doc.used_face_colors().len(),2);
+    let id = map_model::node::brushes_with_ids(&doc.tree.world)[0].0;
+    let face = FaceRef { node: id, face: 0 };
+    let red = FaceColor::solid(Rgb::new(255, 0, 0)).with_alpha(128);
+    doc.set_face_color_on(&[face], Some(red));
+    assert_eq!(doc.used_face_colors(), vec![red]);
+    let gradient = FaceColor::Gradient {
+        from: Rgb::new(255, 0, 0),
+        to: Rgb::new(0, 0, 255),
+        angle: 0.,
+        alpha: 128,
+    };
+    doc.set_face_color_on(&[FaceRef { node: id, face: 1 }], Some(gradient));
+    assert_eq!(doc.used_face_colors().len(), 2);
     assert!(doc.used_face_colors().contains(&red));
-    doc.undo();assert_eq!(doc.used_face_colors(),vec![red]);
-    doc.undo();assert!(doc.used_face_colors().is_empty());
+    doc.undo();
+    assert_eq!(doc.used_face_colors(), vec![red]);
+    doc.undo();
+    assert!(doc.used_face_colors().is_empty());
 }
-
 
 #[test]
 fn entity_model_angles_update_preview_render_and_history() {

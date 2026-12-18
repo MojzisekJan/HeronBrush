@@ -593,3 +593,65 @@ fn a_ray_inside_a_box_can_leave_along_any_axis() {
         None
     );
 }
+
+#[test]
+fn a_horizontal_crossing_through_a_shared_vertex_counts_once() {
+    let diamond = [
+        Vec3d::new(-1., 0., 0.),
+        Vec3d::new(0., 1., 0.),
+        Vec3d::new(1., 0., 0.),
+        Vec3d::new(0., -1., 0.),
+    ];
+    assert!(contains(&diamond, Vec3d::zero()));
+    assert!(!contains(&diamond, Vec3d::new(-2., 0., 0.)));
+    assert!(!contains(&diamond, Vec3d::new(-2., 1., 0.)));
+}
+
+#[test]
+fn distance_to_a_collapsed_segment_is_distance_to_its_only_point() {
+    let p = Vec3d::new(3., 4., 0.);
+    let s = Segment3d::new(p, p);
+    let d = distance_segment_point(&s, Vec3d::zero());
+    assert_eq!((d.position, d.distance), (0., 5.));
+    let ray = Ray3d::new(Vec3d::zero(), Vec3d::new(0., 0., 1.));
+    let d = distance_ray_segment(&ray, &s);
+    assert_eq!((d.position1, d.position2, d.distance), (0., 0., 5.));
+}
+
+#[test]
+fn behind_the_ray_origin_the_other_position_is_projected_again() {
+    let r = Ray3d::new(Vec3d::zero(), Vec3d::new(1., 0., 0.));
+    let a = Vec3d::new(-4., 0., 0.);
+    let b = Vec3d::new(-1., 3., 0.);
+    let u = vec::normalize(b - a);
+    let other = Ray3d::new(a, u);
+    let line = geometry_math::line::Line3d::new(a, u);
+    let edge = Segment3d::new(a, b);
+    for d in [
+        distance_ray_line(&r, &line),
+        distance_ray_segment(&r, &edge),
+        distance_ray_ray(&r, &other),
+    ] {
+        assert_eq!(d.position1, 0.);
+        assert_approx_eq!(d.position2, 8.0_f64.sqrt());
+        assert_approx_eq!(d.distance, 8.0_f64.sqrt());
+    }
+}
+
+#[test]
+fn opposite_rays_respect_their_origins() {
+    let x = Vec3d::new(1., 0., 0.);
+    let a = Ray3d::new(Vec3d::zero(), x);
+    for offset in [-5., 5.] {
+        let b = Ray3d::new(x * offset, -x);
+        let d = distance_ray_ray(&a, &b);
+        assert_eq!(d.distance, if offset < 0. { 5. } else { 0. });
+        assert_eq!(
+            d.distance,
+            vec::distance(
+                a.point_at_distance(d.position1),
+                b.point_at_distance(d.position2)
+            )
+        );
+    }
+}

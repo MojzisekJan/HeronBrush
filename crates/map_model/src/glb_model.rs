@@ -99,17 +99,12 @@ fn transform(node: &Value) -> Result<Matrix, String> {
         1.,
     ])
 }
-fn accessor(
-    root: &Value,
-    bin: &[u8],
-    n: usize,
-    components: usize,
-) -> Result<Vec<Vec<f64>>, String> {
+fn accessor<const N: usize>(root: &Value, bin: &[u8], n: usize) -> Result<Vec<[f64; N]>, String> {
     let a = at(root, "accessors", n)?;
     if !a["sparse"].is_null() {
         return Err("Sparse GLB accessors are not supported".into());
     }
-    let kind = match components {
+    let kind = match N {
         1 => "SCALAR",
         2 => "VEC2",
         3 => "VEC3",
@@ -145,8 +140,8 @@ fn accessor(
         .get("byteStride")
         .map(index)
         .transpose()?
-        .unwrap_or(size * components);
-    if stride < size * components {
+        .unwrap_or(size * N);
+    if stride < size * N {
         return Err("Invalid GLB stride".into());
     }
     let end = if count == 0 {
@@ -155,7 +150,7 @@ fn accessor(
         (count - 1)
             .checked_mul(stride)
             .and_then(|bytes| bytes.checked_add(offset))
-            .and_then(|bytes| bytes.checked_add(size * components))
+            .and_then(|bytes| bytes.checked_add(size * N))
             .ok_or("GLB offset overflow")?
     };
     if end > viewbytes.len() {
@@ -169,16 +164,10 @@ fn accessor(
             .and_then(|n| n.checked_add(offset))
             .ok_or("GLB offset overflow")?;
         let row = viewbytes
-            .get(
-                start
-                    ..start
-                        .checked_add(size * components)
-                        .ok_or("GLB offset overflow")?,
-            )
+            .get(start..start.checked_add(size * N).ok_or("GLB offset overflow")?)
             .ok_or("GLB accessor is out of bounds")?;
-        let mut values = Vec::with_capacity(components);
-        for j in 0..components {
-            let b = &row[j * size..(j + 1) * size];
+        let mut values = [0.0; N];
+        for (slot, b) in values.iter_mut().zip(row.chunks_exact(size)) {
             let value = match component {
                 5120 => {
                     let v = b[0] as i8 as f64;
@@ -219,7 +208,7 @@ fn accessor(
             if !value.is_finite() {
                 return Err("Non-finite GLB vertex".into());
             }
-            values.push(value)
+            *slot = value;
         }
         out.push(values);
     }
@@ -337,8 +326,12 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
         root["scene"].as_u64().unwrap_or(0) as usize,
     )?;
     let nodes = scene["nodes"].as_array().ok_or("Missing GLB scene nodes")?;
-    let mut triangles = vec![];
-    let mut material = Vec::new();
+    #[derive(Default)]
+    struct MeshData {
+        triangles: Vec<ModelTriangle>,
+        materials: Vec<Option<usize>>,
+        material_indices: rustc_hash::FxHashMap<Option<usize>, usize>,
+    }
     fn visit(
         root: &Value,
         bin: &[u8],
@@ -346,8 +339,7 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
         parent: Matrix,
         path: &mut Vec<usize>,
         visited: &mut std::collections::HashSet<usize>,
-        triangles: &mut Vec<ModelTriangle>,
-        material: &mut Vec<Option<usize>>,
+        output: &mut MeshData,
     ) -> Result<(), String> {
         if path.len() >= 128 || path.contains(&n) {
             return Err("Cyclic or too deeply nested GLB nodes".into());
@@ -375,25 +367,27 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
                     return Err("GLB import requires static triangle primitives".into());
                 }
                 let mat = primitive["material"].as_u64().map(|n| n as usize);
-                let material_index = material.iter().position(|m| *m == mat).unwrap_or_else(|| {
-                    material.push(mat);
-                    material.len() - 1
+                let material_index = *output.material_indices.entry(mat).or_insert_with(|| {
+                    output.materials.push(mat);
+                    output.materials.len() - 1
                 });
                 let positions =
-                    accessor(root, bin, index(&primitive["attributes"]["POSITION"])?, 3)?;
+                    accessor::<3>(root, bin, index(&primitive["attributes"]["POSITION"])?)?;
                 let uv = if primitive["attributes"]["TEXCOORD_0"].is_null() {
-                    vec![vec![0.; 2]; positions.len()]
+                    None
                 } else {
-                    accessor(root, bin, index(&primitive["attributes"]["TEXCOORD_0"])?, 2)?
+                    let uv =
+                        accessor::<2>(root, bin, index(&primitive["attributes"]["TEXCOORD_0"])?)?;
+                    if uv.len() != positions.len() {
+                        return Err("GLB vertex and UV counts differ".into());
+                    }
+                    Some(uv)
                 };
-                if uv.len() != positions.len() {
-                    return Err("GLB vertex and UV counts differ".into());
-                }
                 let normals = if primitive["attributes"]["NORMAL"].is_null() {
                     None
                 } else {
                     let normals =
-                        accessor(root, bin, index(&primitive["attributes"]["NORMAL"])?, 3)?;
+                        accessor::<3>(root, bin, index(&primitive["attributes"]["NORMAL"])?)?;
                     if normals.len() != positions.len() {
                         return Err("GLB vertex and normal counts differ".into());
                     }
@@ -408,12 +402,13 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
                     {
                         return Err("Invalid GLB index component type".into());
                     }
-                    accessor(root, bin, index(&primitive["indices"])?, 1)?
+                    accessor::<1>(root, bin, index(&primitive["indices"])?)?
                         .iter()
                         .map(|row| row[0] as usize)
                         .collect()
                 };
-                if indices.len() % 3 != 0 || triangles.len() + indices.len() / 3 > 1_000_000 {
+                if indices.len() % 3 != 0 || output.triangles.len() + indices.len() / 3 > 1_000_000
+                {
                     return Err("Invalid or excessive GLB triangles".into());
                 }
                 let determinant = matrix[0] * (matrix[5] * matrix[10] - matrix[9] * matrix[6])
@@ -428,23 +423,18 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
                     if ids.iter().any(|i| *i >= positions.len()) {
                         return Err("GLB index is out of range".into());
                     }
-                    triangles.push(ModelTriangle {
+                    output.triangles.push(ModelTriangle {
                         material: material_index,
-                        normals: normals
-                            .as_ref()
-                            .map(|normals| {
-                                ids.map(|i| transform_normal(matrix, &normals[i]))
-                                    .into_iter()
-                                    .collect::<Result<Vec<_>, _>>()
-                                    .map(|n| [n[0], n[1], n[2]])
-                            })
-                            .transpose()?,
-                        positions: std::array::from_fn(|i| {
-                            let p = &positions[ids[i]];
-                            point(matrix, [p[0], p[1], p[2]])
-                        }),
-                        uv: std::array::from_fn(|i| {
-                            Vec2f::new(uv[ids[i]][0] as f32, uv[ids[i]][1] as f32)
+                        normals: if let Some(normals) = &normals {
+                            let [a, b, c] = ids.map(|i| transform_normal(matrix, &normals[i]));
+                            Some([a?, b?, c?])
+                        } else {
+                            None
+                        },
+                        positions: ids.map(|i| point(matrix, positions[i])),
+                        uv: ids.map(|i| {
+                            let [u, v] = uv.as_ref().map_or([0.; 2], |uv| uv[i]);
+                            Vec2f::new(u as f32, v as f32)
                         }),
                     });
                 }
@@ -452,34 +442,31 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
         }
         if let Some(children) = node["children"].as_array() {
             for child in children {
-                visit(
-                    root,
-                    bin,
-                    index(child)?,
-                    matrix,
-                    path,
-                    visited,
-                    triangles,
-                    material,
-                )?
+                visit(root, bin, index(child)?, matrix, path, visited, output)?
             }
         }
         path.pop();
         Ok(())
     }
+    let mut output = MeshData::default();
     let mut visited = std::collections::HashSet::new();
+    let mut path = Vec::new();
     for node in nodes {
         visit(
             &root,
             bin,
             index(node)?,
             identity(),
-            &mut vec![],
+            &mut path,
             &mut visited,
-            &mut triangles,
-            &mut material,
+            &mut output,
         )?
     }
+    let MeshData {
+        mut triangles,
+        materials,
+        ..
+    } = output;
     if triangles
         .iter()
         .flat_map(|t| t.positions)
@@ -490,9 +477,9 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
     if triangles.is_empty() {
         return Err("GLB scene has no triangles".into());
     }
-    let mut skins = Vec::new();
-    let mut pbr_materials = Vec::new();
-    for material in material {
+    let mut skins = Vec::with_capacity(materials.len());
+    let mut pbr_materials = Vec::with_capacity(materials.len());
+    for material in materials {
         let mut skin = Skin {
             width: 1,
             height: 1,
@@ -678,14 +665,19 @@ mod tests {
         }
     }
     #[test]
+    fn interleaved_normalized_uvs_skip_padding() {
+        let root = serde_json::json!({"bufferViews":[{"buffer":0,"byteLength":6,"byteStride":4}],
+            "accessors":[{"bufferView":0,"componentType":5121,"normalized":true,"type":"VEC2","count":2}]});
+        let uv = accessor::<2>(&root, &[0, 255, 1, 1, 255, 0], 0).unwrap();
+        assert_eq!(uv, [[0., 1.], [1., 0.]]);
+    }
+
+    #[test]
     fn interleaved_accessor_needs_only_the_last_elements_bytes() {
         let root = serde_json::json!({"bufferViews":[{"buffer":0,"byteLength":28,"byteStride":16}],
             "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":2}]});
-        assert_eq!(
-            accessor(&root, &[0; 28], 0, 3).unwrap(),
-            vec![vec![0.; 3]; 2]
-        );
-        assert!(accessor(&root, &[0; 27], 0, 3).is_err());
+        assert_eq!(accessor::<3>(&root, &[0; 28], 0).unwrap(), vec![[0.; 3]; 2]);
+        assert!(accessor::<3>(&root, &[0; 27], 0).is_err());
     }
 
     #[test]
@@ -693,13 +685,13 @@ mod tests {
         let mut root = serde_json::json!({"bufferViews":[{"buffer":0,"byteLength":4}],
             "accessors":[{"bufferView":0,"componentType":5126,"type":"SCALAR","count":3000000}]});
         assert_eq!(
-            accessor(&root, &[0; 4], 0, 1).unwrap_err(),
+            accessor::<1>(&root, &[0; 4], 0).unwrap_err(),
             "GLB accessor is out of bounds"
         );
         root["bufferViews"][0]["byteStride"] = serde_json::json!(u64::MAX);
-        assert!(accessor(&root, &[0; 4], 0, 1).is_err());
+        assert!(accessor::<1>(&root, &[0; 4], 0).is_err());
         root["bufferViews"][0]["byteOffset"] = serde_json::json!(-1);
-        assert!(accessor(&root, &[0; 4], 0, 1).is_err());
+        assert!(accessor::<1>(&root, &[0; 4], 0).is_err());
     }
     #[test]
     fn invalid_material_rules_are_rejected_without_restricting_valid_cutoffs() {

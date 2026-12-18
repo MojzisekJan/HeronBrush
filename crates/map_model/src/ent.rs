@@ -125,7 +125,8 @@ pub fn read_ent(source: &str) -> Result<EntityDefinitions, EntError> {
         return Ok(EntityDefinitions::new(Vec::new(), warnings));
     };
 
-    let mut definitions: Vec<EntityDefinition> = Vec::new();
+    let mut definitions = Vec::new();
+    let mut last = std::collections::HashMap::new();
     let mut declarations: Vec<PropertyDefinition> = Vec::new();
     if let Some(classes) = root.first_element("classes") {
         for element in classes.elements() {
@@ -134,14 +135,14 @@ pub fn read_ent(source: &str) -> Result<EntityDefinitions, EntError> {
                     let definition = read_class(element, &declarations, &mut warnings);
                     // `EntityDefinitionParser::parseDefinitions`: a class defined twice
                     // keeps the later one, with a word about it.
-                    if let Some(at) = definitions.iter().position(|d| d.name == definition.name) {
+                    if let Some(at) = last.insert(definition.name.clone(), definitions.len()) {
                         warnings.push(format!(
                             "line {}: \"{}\" is defined more than once; the later one is kept",
                             element.line, definition.name
                         ));
-                        definitions.remove(at);
+                        definitions[at] = None;
                     }
-                    definitions.push(definition);
+                    definitions.push(Some(definition));
                 }
                 "list" => {
                     if let Some(declaration) = read_list_declaration(element, &mut warnings) {
@@ -160,17 +161,32 @@ pub fn read_ent(source: &str) -> Result<EntityDefinitions, EntError> {
         }
     }
 
-    Ok(crate::fgd::resolve_inheritance(definitions, warnings))
+    drop(last);
+    Ok(crate::fgd::resolve_inheritance(
+        definitions.into_iter().flatten().collect(),
+        warnings,
+    ))
 }
 
 /// Builds the element tree, or nothing for a document with no element in it.
 fn parse_document(source: &str) -> Result<Option<Element>, EntError> {
     let mut reader = Reader::from_str(source);
-    let line_of = |position: u64| {
-        source[..(position as usize).min(source.len())]
-            .matches('\n')
-            .count()
-            + 1
+    // XML events are in input order. Count each newline just once, even
+    // for a file containing thousands of properties.
+    let mut previous = 0;
+    let mut line = 1;
+    let mut line_of = |position: u64| {
+        let end = (position as usize).min(source.len());
+        if end < previous {
+            previous = 0;
+            line = 1;
+        }
+        line += source.as_bytes()[previous..end]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count();
+        previous = end;
+        line
     };
 
     // The document itself is a nameless element holding the top-level ones.
@@ -958,6 +974,25 @@ Target this entity with a misc_model.
             .filter(|d| d.model.is_some())
             .count();
         assert!(with_models > 20, "{with_models} classes name a model");
+    }
+
+    #[test]
+    fn duplicate_classes_keep_the_last_definition_in_file_order() {
+        let definitions = read_ent(
+            r#"<classes>
+<group name="a" color="1 0 0"/>
+<group name="b" color="1 0 0"/>
+<group name="a" color="0 1 0"/>
+</classes>"#,
+        )
+        .unwrap();
+        assert_eq!(definitions.all().len(), 2);
+        assert_eq!(definitions.all()[0].name, "b");
+        assert_eq!(definitions.find("a").unwrap().color, Some([0, 255, 0]));
+        assert!(definitions
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("line 4:")));
     }
 
     #[test]

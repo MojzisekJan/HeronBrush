@@ -44,7 +44,8 @@ pub(super) fn call(collab: &mut Collab, name: &str, args: &Value) -> Result<Stri
         .settings_path
         .as_ref()
         .ok_or("Connect to the running editor's live MCP server to change its settings")?;
-    let mut draft = current.clone();
+    let original = (current.language, current.panel_opacity, current.show_axes);
+    let mut draft = current;
     if let Some(code) = args.get("language") {
         draft.language = code
             .as_str()
@@ -57,14 +58,12 @@ pub(super) fn call(collab: &mut Collab, name: &str, args: &Value) -> Result<Stri
     if let Some(value) = args.get("show_axes") {
         draft.show_axes = value.as_bool().ok_or("Invalid show_axes")?;
     }
-    let changed = draft.language != current.language
-        || draft.panel_opacity != current.panel_opacity
-        || draft.show_axes != current.show_axes;
+    let changed = (draft.language, draft.panel_opacity, draft.show_axes) != original;
     let dry_run = args["dry_run"].as_bool().unwrap_or(false);
     let mut result = snapshot(&draft, true);
     result["changed"] = json!(changed);
     result["saved"] = json!(changed && !dry_run);
-    result["restart_required"] = json!(draft.language != current.language);
+    result["restart_required"] = json!(draft.language != original.0);
     result["language_application"] = json!(
         "New windows use the chosen language. Restart the editor to translate the existing main window."
     );

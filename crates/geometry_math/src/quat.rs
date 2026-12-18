@@ -68,10 +68,16 @@ impl<T: Float> Quat<T> {
         let cos = vec::dot(from, to);
         let z_axis = Vector::<T, 3>::new(T::ZERO, T::ZERO, T::ONE);
 
-        if scalar::is_equal(cos, T::ONE, T::ALMOST_ZERO) {
+        // The dot product rounds to +/-1 well before the cross product
+        // vanishes, particularly for single-precision vectors.
+        let cross = vec::cross(from, to);
+        let sin = vec::length(cross);
+        if sin > T::ANGLE_EPSILON {
+            Self::from_axis_angle(cross / sin, sin.atan2(cos))
+        } else if cos >= T::ZERO {
             // The vectors are equal, so there is nothing to rotate.
             Self::from_axis_angle(z_axis, T::ZERO)
-        } else if scalar::is_equal(-cos, T::ONE, T::ALMOST_ZERO) {
+        } else {
             // The vectors are opposite, so any perpendicular axis will do. Crossing with
             // Z finds one unless `from` is itself parallel to Z, in which case X works.
             let mut axis = vec::cross(from, z_axis);
@@ -79,15 +85,13 @@ impl<T: Float> Quat<T> {
                 axis = vec::cross(from, Vector::<T, 3>::new(T::ONE, T::ZERO, T::ZERO));
             }
             Self::from_axis_angle(vec::normalize(axis), scalar::to_radians(T::from_i32(180)))
-        } else {
-            Self::from_axis_angle(vec::normalize(vec::cross(from, to)), cos.acos())
         }
     }
 
     /// Returns the rotation angle in radians.
     #[inline]
     pub fn angle(&self) -> T {
-        T::TWO * self.r.acos()
+        T::TWO * vec::length(self.v).atan2(self.r)
     }
 
     /// Returns the rotation axis.
@@ -95,10 +99,11 @@ impl<T: Float> Quat<T> {
     /// Returns the vector part unchanged when it is zero, i.e. when there is no rotation
     /// to take an axis from.
     pub fn axis(&self) -> Vector<T, 3> {
-        if vec::is_zero(self.v, T::ALMOST_ZERO) {
+        let length = vec::length(self.v);
+        if length == T::ZERO {
             self.v
         } else {
-            self.v / self.r.acos().sin()
+            self.v / length
         }
     }
 

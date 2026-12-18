@@ -134,6 +134,21 @@ impl State {
             .all(|(c, k)| c < 3 && (k.time - key.time).abs() < 1e-6)
             .then_some(key.time)
     }
+    // The position lane represents up to three tracks at the same time.
+    // Avoid allocating an ID set and looking up the known key for every diamond.
+    fn key_selected(&self, channel: usize, id: u64, time: f64) -> bool {
+        if self.selected.is_empty() || self.curves || channel >= 3 {
+            return self.selected.contains(&id);
+        }
+        self.clip.tracks[..3].iter().any(|track| {
+            let start = track.partition_point(|k| time - k.time >= 1e-6);
+            track[start..]
+                .iter()
+                .take_while(|k| (k.time - time).abs() < 1e-6)
+                .any(|k| self.selected.contains(&k.id))
+        })
+    }
+
     pub fn key_group(&self, channel: usize, id: u64) -> BTreeSet<u64> {
         if self.curves || channel >= 3 {
             return BTreeSet::from([id]);
@@ -186,6 +201,11 @@ impl State {
     pub fn fit_values(&mut self) {
         let mut low = 0.0_f64;
         let mut high = 0.0_f64;
+        // Include narrow peaks between samples, even on long clips.
+        for key in &self.clip.tracks[self.active] {
+            low = low.min(key.value);
+            high = high.max(key.value);
+        }
         for i in 0..=256 {
             let value = self
                 .clip
@@ -811,10 +831,7 @@ impl State {
                 let x = s.x_in(g, key.time, w);
                 let y = s.y_in(g, channel, key.value, h);
                 let (x, y) = if st.crisp { (px(x), px(y)) } else { (x, y) };
-                let selected = s
-                    .key_group(channel, key.id)
-                    .iter()
-                    .any(|id| s.selected.contains(id));
+                let selected = s.key_selected(channel, key.id, key.time);
                 if selected {
                     set(cr, st.key_selected);
                 } else if let Some(c) = st.position_key.filter(|_| !s.curves && channel < 3) {
@@ -1163,7 +1180,7 @@ impl State {
             .flatten()
             .map(|k| k.time)
             .fold(0.001, f64::max);
-        self.clip.duration = duration.max(last);
+        self.clip.duration = duration.min(100000.0).max(last);
         self.frame = self.frame.min(self.end_frame());
     }
     /// Selects every key, or every key of the active curve in the curve editor.
@@ -1201,6 +1218,8 @@ impl State {
     /// (`renamed`) or an emptied active track resets selection and framing.
     pub fn reload(&mut self, clip: Clip, mode: String, pivot: [f64; 3], renamed: bool) {
         let time = self.playhead_time();
+        // A drag started on the previous revision must never restore its draft.
+        self.drag = None;
         self.clip = clip;
         self.mode = mode;
         self.pivot = pivot;
@@ -1660,6 +1679,26 @@ mod tests {
         assert_eq!(state.clip.duration, 4.0);
     }
     #[test]
+    fn fitting_includes_short_peaks_and_reload_invalidates_drag_state() {
+        let mut state = two_second_clip("loop");
+        state.clip.insert(0, 0.0001, 90000.).unwrap();
+        state.clip.insert(0, 0.0002, 0.).unwrap();
+        state.fit_values();
+        assert!(state.high >= 90000.);
+        state.set_duration(200000.);
+        state.clip.validate().unwrap();
+        let old = state.clip.clone();
+        state.drag = Some(Drag::Keys {
+            before: old,
+            anchor: 0.0,
+        });
+        let new = two_second_clip("once").clip;
+        state.reload(new.clone(), "once".into(), [0.; 3], false);
+        assert!(!state.cancel());
+        assert_eq!(state.clip, new);
+    }
+
+    #[test]
     fn reload_keeps_zoom_selection_and_time() {
         let mut state = two_second_clip("loop");
         state.zoom(0.5);
@@ -1741,12 +1780,12 @@ mod tests {
         let pasted = s.clip.paste(&copy, 2.0).unwrap();
         assert_eq!(pasted.len(), 3);
         s.clip.retime(&pasted, 1.0, 0.0, 1.0, false).unwrap();
-        for axis in 0..3 {
-            assert!(s.clip.tracks[axis].iter().any(|k| k.time == 3.0));
+        for track in &s.clip.tracks[..3] {
+            assert!(track.iter().any(|k| k.time == 3.0));
         }
         s.clip.delete(&pasted);
-        for axis in 0..3 {
-            assert_eq!(s.clip.tracks[axis].len(), 2);
+        for track in &s.clip.tracks[..3] {
+            assert_eq!(track.len(), 2);
         }
         let id = s.clip.tracks[0][1].id;
         s.selected = BTreeSet::from([id]);

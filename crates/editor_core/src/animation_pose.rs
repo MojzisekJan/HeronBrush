@@ -20,18 +20,17 @@ impl Pose {
         Self::read(d, entity, time)
     }
     pub fn read(d: &Document, entity: NodeId, time: f64) -> Result<Self, String> {
-        let (_, e) = map_model::node::entities_with_ids(d.tree_world())
-            .into_iter()
-            .find(|(id, e)| *id == entity && e.is_brush_entity())
+        let e = crate::animation_editor::entity_by_id(d, entity)
+            .filter(|e| e.is_brush_entity())
             .ok_or(crate::i18n::translation_key("Expected a brush entity"))?;
-        let mode = e.property("animation_mode").unwrap_or("loop").to_owned();
+        let mode = e.property("animation_mode").unwrap_or("loop");
         let clip = if let Some(text) = e.property("animation_curves").filter(|s| !s.is_empty()) {
             Clip::parse(text)?
         } else {
             Clip::from_legacy(&crate::keyframe_animation::Track::parse(
                 e.property("animation_keys")
                     .ok_or(crate::i18n::translation_key("Add an animation key first."))?,
-                &mode,
+                mode,
             )?)
         };
         if !time.is_finite() || time < 0.0 || time > clip.duration {
@@ -142,12 +141,9 @@ mod tests {
             d.commit_entity_transaction();
         }
         let pose = Pose::read(&d, id, 2.0).unwrap();
-        for axis in 0..3 {
+        for track in &pose.clip.tracks[..3] {
             assert_eq!(
-                pose.clip.tracks[axis]
-                    .iter()
-                    .map(|k| k.time)
-                    .collect::<Vec<_>>(),
+                track.iter().map(|k| k.time).collect::<Vec<_>>(),
                 vec![0.0, 1.0, 2.0]
             );
         }

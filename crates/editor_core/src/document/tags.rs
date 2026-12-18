@@ -1,6 +1,6 @@
 //! Document operations for tags.
 
-use super::{flags_match, node, Document, HashSet, NodeId, TagFlagField, TagOutcome};
+use super::{flags_match, Document, HashSet, Node, NodeId, NodeKind, TagFlagField, TagOutcome};
 use geometry_math::vec::Vec2f;
 use map_model::brush::Brush;
 
@@ -89,10 +89,12 @@ impl Document {
             .materials
             .materials()
             .iter()
+            .filter(|material| tag.matches_name(&material.name))
             .map(|material| material.name.clone())
-            .filter(|name| tag.matches_name(name))
             .collect();
-        names.sort_unstable_by_key(|name| name.to_ascii_lowercase());
+        names.sort_unstable_by(|a, b| {
+            text_utils::string_compare::ci::str_compare(a, b).then_with(|| a.cmp(b))
+        });
         names.dedup();
         names
     }
@@ -121,7 +123,11 @@ impl Document {
     /// carries flags.
     pub fn can_enable_tag(&self, tag: &crate::games::Tag) -> bool {
         match tag.rule {
-            crate::games::TagRule::Material => !self.materials_matching_tag(tag).is_empty(),
+            crate::games::TagRule::Material => self
+                .materials
+                .materials()
+                .iter()
+                .any(|m| tag.matches_name(&m.name)),
             crate::games::TagRule::SurfaceFlag | crate::games::TagRule::ContentFlag => {
                 self.tag_flag_bits(tag).is_some()
             }
@@ -225,52 +231,53 @@ impl Document {
     /// entity a brush belongs to, and finding that entity means walking the tree, which is
     /// not something to do once per brush of a large map.
     fn brushes_tagged(&self, wanted: impl Fn(&crate::games::Tag) -> bool) -> HashSet<NodeId> {
-        let tags: Vec<&crate::games::Tag> =
-            self.brush_tags.iter().filter(|tag| wanted(tag)).collect();
-        if tags.is_empty() {
-            return HashSet::new();
+        use crate::games::{Tag, TagRule};
+        let mut classes = Vec::new();
+        let mut flags = Vec::new();
+        for tag in self.brush_tags.iter().filter(|tag| wanted(tag)) {
+            match tag.rule {
+                TagRule::Classname => classes.push(tag),
+                TagRule::ContentFlag => flags.push(tag),
+                _ => {}
+            }
         }
-
         let mut out = HashSet::new();
-
-        // The tags that go by the class of the entity a brush is in.
-        let by_class: Vec<&&crate::games::Tag> = tags
-            .iter()
-            .filter(|tag| tag.rule == crate::games::TagRule::Classname)
-            .collect();
-        if !by_class.is_empty() {
-            for (id, entity) in node::entities_with_ids(&self.tree.world) {
-                let Some(classname) = entity.classname() else {
-                    continue;
-                };
-                if !by_class.iter().any(|tag| tag.matches_name(classname)) {
-                    continue;
-                }
-                out.extend(
-                    node::contents_of(&self.tree.world, id)
-                        .into_iter()
-                        .filter(|member| self.brush(*member).is_some()),
-                );
-            }
+        if classes.is_empty() && flags.is_empty() {
+            return out;
         }
-
-        // The tags that go by a flag on one of the brush's faces.
-        let by_flag: Vec<&&crate::games::Tag> = tags
-            .iter()
-            .filter(|tag| tag.rule == crate::games::TagRule::ContentFlag)
-            .collect();
-        if !by_flag.is_empty() {
-            for (id, brush) in node::brushes_with_ids(&self.tree.world) {
-                if brush
-                    .faces()
-                    .iter()
-                    .any(|face| by_flag.iter().any(|tag| flags_match(tag, face)))
-                {
-                    out.insert(id);
+        fn walk(
+            nodes: &[Node],
+            class_match: bool,
+            classes: &[&Tag],
+            flags: &[&Tag],
+            out: &mut HashSet<NodeId>,
+        ) {
+            for node in nodes {
+                match &node.kind {
+                    NodeKind::Entity(e) => {
+                        let matches = class_match
+                            || e.classname()
+                                .is_some_and(|name| classes.iter().any(|t| t.matches_name(name)));
+                        walk(&e.children, matches, classes, flags, out);
+                    }
+                    NodeKind::Layer(l) => walk(&l.children, class_match, classes, flags, out),
+                    NodeKind::Group(g) => walk(&g.children, class_match, classes, flags, out),
+                    NodeKind::Brush(b)
+                        if class_match
+                            || (!flags.is_empty()
+                                && b.faces()
+                                    .iter()
+                                    .any(|f| flags.iter().any(|t| flags_match(t, f)))) =>
+                    {
+                        out.insert(node.id);
+                    }
+                    _ => {}
                 }
             }
         }
-
+        for layer in &self.tree.world.layers {
+            walk(&layer.children, false, &classes, &flags, &mut out);
+        }
         out
     }
 

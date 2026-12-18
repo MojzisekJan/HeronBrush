@@ -1,5 +1,22 @@
 use super::*;
 
+#[test]
+fn copied_files_never_pull_their_source_into_a_partial_commit() {
+    let changes = parse_status(b"C  new.map\0source.map\0 M source.map\0").unwrap();
+    let paths = [PathBuf::from("new.map")];
+    let (selected, stage) = reviewed_paths(Path::new("."), &changes, &paths).unwrap();
+    assert_eq!(selected, BTreeSet::from([Path::new("new.map")]));
+    assert!(stage.is_empty());
+}
+
+#[test]
+fn diff_preview_does_not_split_a_utf8_character() {
+    let text = format!("{}čaj", "a".repeat(1023));
+    let preview = preview_text(text.as_bytes(), 1024);
+    assert!(!preview.contains('\u{fffd}'));
+    assert!(preview.ends_with("committed.\n"));
+}
+
 struct Fixture {
     root: PathBuf,
     client: Client,
@@ -100,12 +117,10 @@ fn git_project_status_handles_unicode_spaces_renames_and_literal_pathspecs() {
         rename.previous_path.as_deref(),
         Some(Path::new("místnost [1].map"))
     );
-    assert!(
-        state
-            .changes
-            .iter()
-            .any(|c| c.path == Path::new("-notes.map"))
-    );
+    assert!(state
+        .changes
+        .iter()
+        .any(|c| c.path == Path::new("-notes.map")));
     assert_eq!(state.user_name, "Map Author");
     assert_eq!(state.maps.len(), 3);
 }
@@ -226,18 +241,14 @@ fn git_project_initialization_excludes_generated_files_but_keeps_model_assets() 
     f.file(&p, "autosave/a.map", "backup");
     f.file(&p, ".heron-brush/models/a.glb", "asset");
     let state = p.snapshot(&f.client, None).unwrap();
-    assert!(
-        state
-            .changes
-            .iter()
-            .any(|c| c.path == Path::new(".heron-brush/models/a.glb"))
-    );
-    assert!(
-        !state
-            .changes
-            .iter()
-            .any(|c| c.path.starts_with("target") || c.path.starts_with("autosave"))
-    );
+    assert!(state
+        .changes
+        .iter()
+        .any(|c| c.path == Path::new(".heron-brush/models/a.glb")));
+    assert!(!state
+        .changes
+        .iter()
+        .any(|c| c.path.starts_with("target") || c.path.starts_with("autosave")));
 }
 #[test]
 fn git_project_rejects_parent_paths_option_urls_and_external_helpers() {
@@ -270,11 +281,10 @@ fn git_project_existing_destination_is_never_overwritten() {
     let f = Fixture::new();
     let p = f.repo("project");
     f.file(&p, "important.map", "keep me");
-    assert!(
-        f.client
-            .clone_project("https://example.invalid/maps.git", &p.root)
-            .is_err()
-    );
+    assert!(f
+        .client
+        .clone_project("https://example.invalid/maps.git", &p.root)
+        .is_err());
     assert_eq!(
         fs::read_to_string(p.root.join("important.map")).unwrap(),
         "keep me"
@@ -309,31 +319,28 @@ fn git_project_commits_staged_renames_and_deletions_without_other_changes() {
         .unwrap(),
         "original"
     );
-    assert!(
-        p.file_at(
+    assert!(p
+        .file_at(
             &f.client,
             state.head.as_deref().unwrap(),
             Path::new("old.map")
         )
-        .is_err()
-    );
+        .is_err());
 }
 #[test]
 fn git_project_preview_includes_untracked_and_initial_staged_files() {
     let f = Fixture::new();
     let p = f.repo("project");
     f.file(&p, "first.map", "new map\n");
-    assert!(
-        p.diff(&f.client, Path::new("first.map"))
-            .unwrap()
-            .contains("+new map")
-    );
+    assert!(p
+        .diff(&f.client, Path::new("first.map"))
+        .unwrap()
+        .contains("+new map"));
     f.git(&p.root, &["add", "--", "first.map"]);
-    assert!(
-        p.diff(&f.client, Path::new("first.map"))
-            .unwrap()
-            .contains("+new map")
-    );
+    assert!(p
+        .diff(&f.client, Path::new("first.map"))
+        .unwrap()
+        .contains("+new map"));
 }
 #[test]
 fn git_project_connects_local_projects_to_a_remote_and_preserves_author_identity() {
@@ -410,10 +417,9 @@ fn git_project_publish_honors_user_hooks_and_keeps_local_commit() {
         p.snapshot(&f.client, None).unwrap().head.as_deref(),
         Some(id.as_str())
     );
-    assert!(
-        f.git(&remote, &["for-each-ref", "--format=%(refname)"])
-            .is_empty()
-    );
+    assert!(f
+        .git(&remote, &["for-each-ref", "--format=%(refname)"])
+        .is_empty());
 }
 
 #[test]
@@ -447,19 +453,15 @@ fn git_project_generated_files_are_ignored_beside_nested_maps() {
     f.file(&p, "levels/.heron-brush/cache/temp", "generated");
     f.file(&p, "levels/.heron-brush/models/part.glb", "model");
     let state = p.snapshot(&f.client, None).unwrap();
-    assert!(
-        state
-            .changes
-            .iter()
-            .all(|c| !c.path.to_string_lossy().contains("autosave")
-                && !c.path.to_string_lossy().contains("cache"))
-    );
-    assert!(
-        state
-            .changes
-            .iter()
-            .any(|c| c.path == Path::new("levels/.heron-brush/models/part.glb"))
-    );
+    assert!(state
+        .changes
+        .iter()
+        .all(|c| !c.path.to_string_lossy().contains("autosave")
+            && !c.path.to_string_lossy().contains("cache")));
+    assert!(state
+        .changes
+        .iter()
+        .any(|c| c.path == Path::new("levels/.heron-brush/models/part.glb")));
 }
 
 #[test]
@@ -604,10 +606,9 @@ fn git_rename_rejects_unselected_recreated_source() {
     eprintln!("before: {:?}", before.changes);
     let head = before.head;
     let index = f.git(&p.root, &["ls-files", "--stage"]);
-    assert!(
-        p.commit(&f.client, &[PathBuf::from("new.map")], "Rename only")
-            .is_err()
-    );
+    assert!(p
+        .commit(&f.client, &[PathBuf::from("new.map")], "Rename only")
+        .is_err());
     assert_eq!(p.snapshot(&f.client, None).unwrap().head, head);
     assert_eq!(f.git(&p.root, &["ls-files", "--stage"]), index);
     assert_eq!(
@@ -653,10 +654,9 @@ fn git_untrusted_project_cannot_execute_filters_or_write() {
     let untrusted = Client::default();
     assert_eq!(untrusted.discover(&p.root).unwrap().root, p.root);
     assert!(p.snapshot(&untrusted, None).is_err());
-    assert!(
-        p.configure_identity(&untrusted, "Other", "other@example.invalid")
-            .is_err()
-    );
+    assert!(p
+        .configure_identity(&untrusted, "Other", "other@example.invalid")
+        .is_err());
     assert_eq!(p.snapshot(&f.client, None).unwrap().user_name, "Map Author");
 }
 #[test]
@@ -862,11 +862,9 @@ fn git_branch_remote_creates_tracking_branch_without_using_remote_head_alias() {
     a.push(&f.client).unwrap();
     b.fetch(&f.client).unwrap();
     let branches = b.snapshot(&f.client, None).unwrap().branches;
-    assert!(
-        !branches
-            .iter()
-            .any(|branch| branch.reference == "refs/remotes/origin/HEAD")
-    );
+    assert!(!branches
+        .iter()
+        .any(|branch| branch.reference == "refs/remotes/origin/HEAD"));
     let target = f.branch(&b, "refs/remotes/origin/levels/test");
     assert!(b.switch_branch(&f.client, &target, None, None).is_err());
     b.switch_branch(
@@ -900,10 +898,9 @@ fn git_branch_switch_preserves_untracked_staged_and_unstaged_changes() {
         }
         let before = p.snapshot(&f.client, None).unwrap();
         let index = f.git(&p.root, &["ls-files", "--stage"]);
-        assert!(
-            p.switch_branch(&f.client, &target, Some("new"), None)
-                .is_err()
-        );
+        assert!(p
+            .switch_branch(&f.client, &target, Some("new"), None)
+            .is_err());
         let after = p.snapshot(&f.client, None).unwrap();
         assert_eq!(before.head, after.head);
         assert_eq!(before.branch, after.branch);
@@ -930,10 +927,9 @@ fn git_branch_switch_preserves_ignored_files_and_does_not_create_failed_branch()
         f.git(&p.root, &["switch", "main"]);
         f.file(&p, path, "PRIVATE LOCAL CONTENT");
         let target = f.branch(&p, "refs/heads/feature");
-        assert!(
-            p.switch_branch(&f.client, &target, Some("new"), None)
-                .is_err()
-        );
+        assert!(p
+            .switch_branch(&f.client, &target, Some("new"), None)
+            .is_err());
         let state = p.snapshot(&f.client, None).unwrap();
         assert_eq!(state.branch.as_deref(), Some("main"));
         assert!(!state.branches.iter().any(|b| b.name() == "new"));
@@ -958,10 +954,9 @@ fn git_branch_switch_rejects_invalid_or_missing_open_map_before_checkout() {
         f.commit(&p, &["room.map"], "Break map");
         f.git(&p.root, &["switch", "main"]);
         let target = f.branch(&p, "refs/heads/feature");
-        assert!(
-            p.switch_branch(&f.client, &target, Some("new"), Some(Path::new("room.map")))
-                .is_err()
-        );
+        assert!(p
+            .switch_branch(&f.client, &target, Some("new"), Some(Path::new("room.map")))
+            .is_err());
         let state = p.snapshot(&f.client, None).unwrap();
         assert_eq!(state.branch.as_deref(), Some("main"));
         assert!(!state.branches.iter().any(|b| b.name() == "new"));
@@ -1040,16 +1035,14 @@ fn git_branch_cancel_and_untrusted_client_never_switch_or_create() {
     let p = f.branch_project();
     let target = f.branch(&p, "refs/heads/feature");
     let untrusted = Client::default();
-    assert!(
-        p.switch_branch(&untrusted, &target, Some("new"), None)
-            .is_err()
-    );
+    assert!(p
+        .switch_branch(&untrusted, &target, Some("new"), None)
+        .is_err());
     let cancelled = Client::new(f.client.options.clone());
     cancelled.cancel();
-    assert!(
-        p.switch_branch(&cancelled, &target, Some("new"), None)
-            .is_err()
-    );
+    assert!(p
+        .switch_branch(&cancelled, &target, Some("new"), None)
+        .is_err());
     let state = p.snapshot(&f.client, None).unwrap();
     assert_eq!(state.branch.as_deref(), Some("main"));
     assert!(!state.branches.iter().any(|b| b.name() == "new"));

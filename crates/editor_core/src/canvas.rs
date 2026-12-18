@@ -191,23 +191,24 @@ pub fn arc_points(
     yc: f64,
     radius: f64,
     angle1: f64,
-    mut angle2: f64,
+    angle2: f64,
     positive: bool,
 ) -> Vec<(f64, f64)> {
     let tau = std::f64::consts::TAU;
-    if positive {
-        while angle2 < angle1 {
-            angle2 += tau;
-        }
-    } else {
-        while angle2 > angle1 {
-            angle2 -= tau;
-        }
+    let mut sweep = angle2 - angle1;
+    if ![xc, yc, radius, sweep].into_iter().all(f64::is_finite) {
+        return Vec::new();
     }
-    let count = arc_segments(radius, angle2 - angle1);
+    // Adding a turn to a very large angle can leave it unchanged forever.
+    if positive && sweep < 0.0 {
+        sweep = sweep.rem_euclid(tau);
+    } else if !positive && sweep > 0.0 {
+        sweep = -(-sweep).rem_euclid(tau);
+    }
+    let count = arc_segments(radius, sweep);
     (0..=count)
         .map(|i| {
-            let t = angle1 + (angle2 - angle1) * i as f64 / count as f64;
+            let t = angle1 + sweep * (i as f64 / count as f64);
             (xc + radius * t.cos(), yc + radius * t.sin())
         })
         .collect()
@@ -305,6 +306,9 @@ impl Raster {
         // Points are mapped here and the path is kept in device space, so the transform
         // at the time of each call is the one that applies, as in Cairo.
         let points = arc_points(xc, yc, radius, a1, a2, positive);
+        if points.is_empty() {
+            return;
+        }
         for (i, (x, y)) in points.into_iter().enumerate() {
             let (x, y) = self.user(x, y);
             if i == 0 && self.no_point {
@@ -505,6 +509,13 @@ impl Canvas for Raster {
         let Some(size) = tiny_skia::IntSize::from_wh(width, height) else {
             return;
         };
+        if (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            != Some(pixels.len())
+        {
+            return;
+        }
         let premultiplied: Vec<u8> = pixels
             .as_chunks::<4>()
             .0
@@ -579,6 +590,15 @@ impl Canvas for Raster {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arcs_wrap_in_constant_time_and_reject_nonfinite_angles() {
+        assert!(arc_points(0., 0., 3., 0., f64::INFINITY, false).is_empty());
+        assert!(arc_points(0., 0., 3., 1e30, -1e30, true).len() <= 257);
+        let arc = arc_points(0., 0., 3., 0., std::f64::consts::FRAC_PI_2, false);
+        assert!(arc[1].1 < 0.);
+        assert!((arc.last().unwrap().1 - 3.).abs() < 1e-8);
+    }
 
     #[test]
     fn a_filled_square_covers_its_pixels() {

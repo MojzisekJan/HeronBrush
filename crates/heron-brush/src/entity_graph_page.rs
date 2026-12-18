@@ -10,6 +10,7 @@
 //! from `Document::entity_graph` (document/links.rs).
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use editor_core::document::EntityGraph;
 use editor_core::i18n::{fill, tr};
@@ -35,9 +36,10 @@ pub struct EntityGraphPage {
     /// Boxes the person moved, by entity, in graph units.
     moved: HashMap<NodeId, Pos2>,
     /// The graph and the map state it was made from.
-    cache: Option<(u64, EntityGraph, Layout)>,
+    cache: Option<((u64, u64), Rc<(EntityGraph, Layout)>)>,
     /// The box a link is being dragged from.
     linking: Option<NodeId>,
+    dragging: Option<NodeId>,
     status: String,
 }
 
@@ -50,6 +52,7 @@ impl Default for EntityGraphPage {
             moved: HashMap::new(),
             cache: None,
             linking: None,
+            dragging: None,
             status: String::new(),
         }
     }
@@ -85,28 +88,29 @@ impl EntityGraphPage {
     }
 
     /// The graph, made again when the map or the selection changed.
-    fn graph(&mut self, editor: &Editor) -> (EntityGraph, Layout) {
+    fn graph(&mut self, editor: &Editor) -> Rc<(EntityGraph, Layout)> {
         let document = editor.document.borrow();
-        let key = {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            document.modification_count().hash(&mut hasher);
-            let mut ids: Vec<u64> = document.selection_ids().iter().map(|id| id.0).collect();
-            ids.sort_unstable();
-            ids.hash(&mut hasher);
-            hasher.finish()
-        };
-        if self.cache.as_ref().map(|(made, _, _)| *made) != Some(key) {
+        let key = (document.generation(), document.revision());
+        if self.cache.as_ref().map(|(made, _)| *made) != Some(key) {
+            if self.cache.as_ref().is_some_and(|(made, _)| made.0 != key.0) {
+                *self = Self {
+                    open: self.open,
+                    ..Self::default()
+                };
+            }
             let graph = document.entity_graph();
             let layout = graph.layout();
-            self.cache = Some((key, graph, layout));
+            self.moved.retain(|id, _| layout.contains_key(id));
+            self.linking = self.linking.filter(|id| layout.contains_key(id));
+            self.dragging = self.dragging.filter(|id| layout.contains_key(id));
+            self.cache = Some((key, Rc::new((graph, layout))));
         }
-        let (_, graph, layout) = self.cache.as_ref().expect("made above");
-        (graph.clone(), layout.clone())
+        self.cache.as_ref().expect("made above").1.clone()
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui, editor: &Editor) {
-        let (graph, layout) = self.graph(editor);
+        let snapshot = self.graph(editor);
+        let (graph, layout) = snapshot.as_ref();
         let (rect, background) =
             ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
@@ -143,26 +147,34 @@ impl EntityGraphPage {
                 Pos2::new(column as f32 * COLUMN, row as f32 * ROW)
             })
         };
-        let to_screen = |p: Pos2, offset: Vec2, zoom: f32| rect.min + offset + p.to_vec2() * zoom;
-        let boxes: HashMap<NodeId, Rect> = graph
-            .nodes
-            .iter()
-            .map(|node| {
-                let at = to_screen(place(node.id, &self.moved), self.offset, self.zoom);
-                (node.id, Rect::from_min_size(at, NODE * self.zoom))
-            })
-            .collect();
+        let origin = rect.min + self.offset;
+        let zoom = self.zoom;
+        let bounds = |id, moved: &HashMap<NodeId, Pos2>| {
+            let at = origin + place(id, moved).to_vec2() * zoom;
+            Rect::from_min_size(at, NODE * zoom)
+        };
+        let clip = painter.clip_rect();
 
         // The arrows first, under the boxes: from a box's right edge to the left edge of
         // the box it fires, with the key at the middle.
         for edge in &graph.edges {
-            let (Some(from), Some(to)) = (boxes.get(&edge.from), boxes.get(&edge.to)) else {
-                continue;
+            let start = bounds(edge.from, &self.moved).right_center();
+            let end = bounds(edge.to, &self.moved).left_center();
+            let bend = ((end.x - start.x).abs() * 0.5).max(40.0 * zoom);
+            // The curve stays in the hull of its control points. Leave room
+            // for the tip and for a key label at its midpoint.
+            let label = if edge.key == "target" {
+                0.0
+            } else {
+                edge.key.len() as f32 * 12.0 * zoom.max(0.8)
             };
-            let start = from.right_center();
-            let end = to.left_center();
+            if !clip.intersects(
+                Rect::from_two_pos(start, end)
+                    .expand2(Vec2::new(bend + label, 20.0 * zoom.max(1.0))),
+            ) {
+                continue;
+            }
             let colour = link_colour(&edge.key);
-            let bend = ((end.x - start.x).abs() * 0.5).max(40.0 * self.zoom);
             let curve = egui::epaint::CubicBezierShape::from_points_stroke(
                 [
                     start,
@@ -201,8 +213,15 @@ impl EntityGraphPage {
         // The boxes.
         let mut clicked = None;
         let mut released_on = None;
+        let dragging = self.dragging.take();
         for node in &graph.nodes {
-            let area = boxes[&node.id];
+            let area = bounds(node.id, &self.moved);
+            if dragging != Some(node.id)
+                && self.linking != Some(node.id)
+                && !clip.intersects(area.expand(8.0))
+            {
+                continue;
+            }
             let response = ui.interact(
                 area,
                 ui.scope_id().with(("graph-node", node.id.0)),
@@ -211,6 +230,7 @@ impl EntityGraphPage {
             if response.dragged() && self.linking.is_none() {
                 let moved = place(node.id, &self.moved) + response.drag_delta() / self.zoom;
                 self.moved.insert(node.id, moved);
+                self.dragging = Some(node.id);
             }
             if response.clicked() {
                 clicked = Some(node.id);
@@ -305,10 +325,8 @@ impl EntityGraphPage {
         // A link being dragged: a line from its dot to the pointer, made when it is let go
         // on another box.
         if let Some(from) = self.linking {
-            if let (Some(start), Some(pointer)) = (
-                boxes.get(&from).map(|b| b.right_center()),
-                ui.input(|i| i.pointer.latest_pos()),
-            ) {
+            if let Some(pointer) = ui.input(|i| i.pointer.latest_pos()) {
+                let start = bounds(from, &self.moved).right_center();
                 painter.line_segment([start, pointer], Stroke::new(1.5, theme::accent()));
             }
             if let Some(to) = released_on {

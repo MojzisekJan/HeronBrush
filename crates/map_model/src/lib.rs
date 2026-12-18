@@ -13,6 +13,8 @@
 //! along with the optional Quake 2 surface flags. See [`map_format::MapFormat`].
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
+mod archive_file;
 pub mod asset_fs;
 pub mod brush;
 pub mod brush_face;

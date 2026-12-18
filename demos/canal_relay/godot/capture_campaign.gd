@@ -3,6 +3,7 @@ func _initialize() -> void:
 	call_deferred("capture")
 func capture() -> void:
 	var game: Node3D = load("res://main.tscn").instantiate()
+	game.save_path = ""
 	root.add_child(game)
 	await process_frame
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE

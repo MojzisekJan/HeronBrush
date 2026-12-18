@@ -924,6 +924,8 @@ fn duplicating_mixed_group_preserves_entity_properties_patch_uvs_and_one_undo() 
         children: Vec::new(),
     }));
     let patch = Patch {
+        subdivisions: None,
+        parameters: [0.; 3],
         material_name: "patch_material".into(),
         rows: 3,
         columns: 3,
@@ -1101,6 +1103,8 @@ fn audit_combined_document_edit_undoes_once_at_history_capacity() {
 fn next_audit_patch() -> map_model::io::map_reader::Patch {
     use map_model::io::map_reader::{Patch, PatchControlPoint};
     Patch {
+        subdivisions: None,
+        parameters: [0.; 3],
         material_name: "stone".into(),
         rows: 3,
         columns: 3,

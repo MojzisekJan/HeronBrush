@@ -5,7 +5,10 @@ This does not prove GPU-driver, desktop-session or cross-distribution compatibil
 Use only with the editor binary you built: ldd may execute an ELF interpreter.
 """
 import argparse
-import hashlib
+if __package__:
+    from .package_hash import sha256_file
+else:
+    from package_hash import sha256_file
 import json
 from pathlib import Path
 import re
@@ -19,7 +22,7 @@ def audit(binary):
                     key=lambda version: tuple(map(int, version.split('.'))))
     return {
         'binary': str(binary),
-        'sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
+        'sha256': sha256_file(binary),
         'minimum_glibc_symbol_version': needed[-1] if needed else None,
         'missing_libraries': [line.strip() for line in dependencies.splitlines() if 'not found' in line],
         'ldd': dependencies.splitlines(),

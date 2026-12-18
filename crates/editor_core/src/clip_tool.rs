@@ -215,6 +215,9 @@ impl ClipTool {
     /// `PointClipStrategy::canAddPoint`: no more than three, no two the same, and the
     /// third not on the line through the first two.
     pub fn can_add_point(&self, point: Vec3d) -> bool {
+        if !point.v.iter().all(|v| v.is_finite()) {
+            return false;
+        }
         let Some(Strategy::Points(points)) = &self.strategy else {
             // With no strategy yet, or a face's plane, the first point starts one afresh.
             return true;
@@ -261,6 +264,13 @@ impl ClipTool {
         if points.pop().is_none() {
             return false;
         }
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|(index, _)| *index >= points.len())
+        {
+            self.drag = None;
+        }
         if points.is_empty() {
             self.strategy = None;
         }
@@ -271,6 +281,7 @@ impl ClipTool {
     ///
     /// `ClipTool::setFace`.
     pub fn set_face(&mut self, points: [Vec3d; 3]) {
+        self.drag = None;
         self.strategy = Some(Strategy::Face(points));
     }
 
@@ -314,13 +325,16 @@ impl ClipTool {
     /// `PointClipStrategy::dragPoint`: a point may not be dragged onto another, nor onto
     /// the line through the other two.
     pub fn drag_point(&mut self, new_position: Vec3d, help_vectors: Vec<Vec3d>) -> bool {
-        let Some((index, _)) = self.drag.clone() else {
+        let Some(&(index, _)) = self.drag.as_ref() else {
             return false;
         };
         let Some(Strategy::Points(points)) = &mut self.strategy else {
             return false;
         };
 
+        if index >= points.len() || !new_position.v.iter().all(|v| v.is_finite()) {
+            return false;
+        }
         for (i, other) in points.iter().enumerate() {
             if i != index && vec::is_equal(&other.point, &new_position, f64::ALMOST_ZERO) {
                 return false;
@@ -683,6 +697,27 @@ mod tests {
         assert!(!tool.has_points());
         assert!(!tool.remove_last_point());
         assert_eq!(tool.clip_brush(&world(), &cube()).len(), 1);
+    }
+
+    #[test]
+    fn removing_or_replacing_a_dragged_point_does_not_move_its_successor() {
+        let mut tool = ClipTool::new();
+        let a = Vec3d::zero();
+        let b = Vec3d::new(32.0, 0.0, 0.0);
+        let c = Vec3d::new(0.0, 32.0, 0.0);
+        assert!(!tool.add_point(Vec3d::fill(f64::NAN), looking_down()));
+        assert!(tool.add_point(a, looking_down()));
+        assert!(tool.add_point(b, looking_down()));
+        assert_eq!(tool.begin_drag_point(b, 1.0), Some(b));
+        assert!(!tool.drag_point(Vec3d::fill(f64::INFINITY), looking_down()));
+        assert!(tool.remove_last_point());
+        assert!(!tool.drag_point(c, looking_down()));
+        assert!(tool.add_point(c, looking_down()));
+        tool.cancel_drag_point();
+        assert_eq!(tool.points(), vec![a, c]);
+        assert_eq!(tool.begin_drag_point(a, 1.0), Some(a));
+        tool.set_face([a, b, c]);
+        assert!(!tool.is_dragging());
     }
 
     #[test]

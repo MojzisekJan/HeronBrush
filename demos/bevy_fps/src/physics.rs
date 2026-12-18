@@ -90,23 +90,34 @@ fn trimesh_from_triangles(mesh: &Mesh) -> Option<Collider> {
     else {
         return None;
     };
-    let indices: Vec<u32> = match mesh.indices() {
-        Some(indices) => indices.iter().map(|i| i as u32).collect(),
-        None => (0..points.len() as u32).collect(),
-    };
-    if indices.is_empty()
-        || indices.len() % 3 != 0
-        || indices.iter().any(|i| *i as usize >= points.len())
-    {
-        return None;
-    }
+    let triangles = match mesh.indices() {
+        Some(indices) => triangle_indices(points.len(), indices.iter()),
+        None => triangle_indices(points.len(), 0..points.len()),
+    }?;
     Some(Collider::trimesh(
         points.iter().copied().map(Vec3::from).collect(),
-        indices
-            .chunks_exact(3)
-            .map(|i| [i[0], i[1], i[2]])
-            .collect(),
+        triangles,
     ))
+}
+
+fn triangle_indices(
+    point_count: usize,
+    mut indices: impl Iterator<Item = usize>,
+) -> Option<Vec<[u32; 3]>> {
+    let mut triangles = Vec::with_capacity(indices.size_hint().0 / 3);
+    while let Some(a) = indices.next() {
+        let b = indices.next()?;
+        let c = indices.next()?;
+        if a >= point_count || b >= point_count || c >= point_count {
+            return None;
+        }
+        triangles.push([
+            u32::try_from(a).ok()?,
+            u32::try_from(b).ok()?,
+            u32::try_from(c).ok()?,
+        ]);
+    }
+    (!triangles.is_empty()).then_some(triangles)
 }
 
 fn load_colliders(
@@ -275,14 +286,14 @@ fn controls(
     };
     velocity.x = direction.x * speed;
     velocity.z = direction.z * speed;
-    let filter = SpatialQueryFilter::from_excluded_entities(sensors.iter().chain([entity]));
-    if keys.just_pressed(KeyCode::Space)
-        && velocity.y <= 0.1
-        && spatial
+    if keys.just_pressed(KeyCode::Space) && velocity.y <= 0.1 {
+        let filter = SpatialQueryFilter::from_excluded_entities(sensors.iter().chain([entity]));
+        if spatial
             .cast_ray(position.0, Dir3::NEG_Y, 1.08, true, &filter)
             .is_some()
-    {
-        velocity.y = 7.0;
+        {
+            velocity.y = 7.0;
+        }
     }
 }
 
@@ -299,7 +310,11 @@ fn follow_player(
 }
 
 #[derive(Resource, Default)]
-struct PlatformPoses(std::collections::HashMap<Entity, Affine3A>);
+struct PlatformPoses {
+    previous: std::collections::HashMap<Entity, Affine3A>,
+    current: std::collections::HashMap<Entity, Affine3A>,
+    players: Vec<(Entity, Vec3, f32)>,
+}
 
 /// Apply the support's complete pose delta before Avian simulates the player.
 /// The ray query still describes the previous physics frame, matching the saved
@@ -308,7 +323,7 @@ fn carry_player(
     platforms: Query<(Entity, &Transform), With<crate::heron_animation::HeronAnimation>>,
     parents: Query<&ChildOf>,
     sensors: Query<Entity, With<Sensor>>,
-    mut previous: ResMut<PlatformPoses>,
+    mut poses: ResMut<PlatformPoses>,
     mut queries: ParamSet<(
         SpatialQuery,
         Query<
@@ -320,16 +335,29 @@ fn carry_player(
         >,
     )>,
 ) {
-    let current: std::collections::HashMap<_, _> = platforms
-        .iter()
-        .map(|(entity, transform)| (entity, transform.compute_affine()))
-        .collect();
-    let players: Vec<_> = queries
-        .p1()
-        .iter()
-        .map(|(entity, position, _, velocity)| (entity, position.0, velocity.y))
-        .collect();
-    for (player, position, vertical_velocity) in players {
+    let PlatformPoses {
+        previous,
+        current,
+        players,
+    } = &mut *poses;
+    current.clear();
+    current.extend(
+        platforms
+            .iter()
+            .map(|(entity, transform)| (entity, transform.compute_affine())),
+    );
+    if previous.is_empty() || current.is_empty() {
+        std::mem::swap(previous, current);
+        return;
+    }
+    players.clear();
+    players.extend(
+        queries
+            .p1()
+            .iter()
+            .map(|(entity, position, _, velocity)| (entity, position.0, velocity.y)),
+    );
+    for &(player, position, vertical_velocity) in players.iter() {
         // An upward velocity means the player has jumped and must detach.
         if vertical_velocity > 0.1 {
             continue;
@@ -348,7 +376,7 @@ fn carry_player(
             };
             support = parent.parent();
         }
-        if let (Some(old), Some(new)) = (previous.0.get(&support), current.get(&support)) {
+        if let (Some(old), Some(new)) = (previous.get(&support), current.get(&support)) {
             let carried = new.transform_point3(old.inverse().transform_point3(position));
             let mut players = queries.p1();
             if let Ok((_, mut position, mut transform, _)) = players.get_mut(player) {
@@ -357,7 +385,7 @@ fn carry_player(
             }
         }
     }
-    previous.0 = current;
+    std::mem::swap(previous, current);
 }
 
 #[derive(Resource, Default)]
@@ -616,6 +644,17 @@ mod tests {
         );
         assert!(mesh.indices().is_none());
         assert!(convex_from_points(&mesh).is_some());
+    }
+
+    #[test]
+    fn triangle_indexing_rejects_partial_and_missing_vertices() {
+        assert_eq!(
+            triangle_indices(4, [0, 1, 2, 2, 3, 0].into_iter()),
+            Some(vec![[0, 1, 2], [2, 3, 0]])
+        );
+        assert!(triangle_indices(3, 0..2).is_none());
+        assert!(triangle_indices(2, 0..3).is_none());
+        assert!(triangle_indices(0, 0..0).is_none());
     }
 
     #[test]

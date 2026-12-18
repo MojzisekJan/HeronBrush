@@ -48,60 +48,89 @@ impl EntityGraph {
     /// aims at sit, so the arrows cross as little as one sweep can manage. Cycles are cut
     /// where they close.
     pub fn layout(&self) -> HashMap<NodeId, (usize, usize)> {
-        let ids: Vec<NodeId> = self.nodes.iter().map(|n| n.id).collect();
-        let mut column: HashMap<NodeId, usize> = ids.iter().map(|id| (*id, 0)).collect();
-        // Longest path by relaxing the edges at most once per node: enough for a DAG, and
-        // a cycle simply stops growing then.
-        for _ in 0..ids.len() {
-            let mut changed = false;
-            for edge in &self.edges {
-                if edge.from == edge.to {
-                    continue;
-                }
-                let next = column[&edge.from] + 1;
-                if next > column[&edge.to] && next < ids.len() {
-                    column.insert(edge.to, next);
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
+        let n = self.nodes.len();
+        let indices: HashMap<_, _> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, node)| (node.id, i))
+            .collect();
+        let mut outgoing = vec![Vec::new(); n];
+        for edge in &self.edges {
+            if let (Some(&from), Some(&to)) = (indices.get(&edge.from), indices.get(&edge.to)) {
+                outgoing[from].push(to);
             }
         }
-        let mut by_column: Vec<Vec<&GraphNode>> = Vec::new();
-        for node in &self.nodes {
-            let c = column[&node.id];
-            if by_column.len() <= c {
-                by_column.resize(c + 1, Vec::new());
+
+        // Iterative DFS keeps long chains off the call stack. In reverse finish
+        // order all arcs except those closing cycles point forward.
+        let mut seen = vec![false; n];
+        let mut order = Vec::with_capacity(n);
+        let mut stack = Vec::new();
+        for root in 0..n {
+            if seen[root] {
+                continue;
             }
-            by_column[c].push(node);
-        }
-        let mut placed: HashMap<NodeId, (usize, usize)> = HashMap::new();
-        for c in (0..by_column.len()).rev() {
-            // The mean row of what each node aims at in later columns, where those are
-            // placed already; nodes aiming at nothing placed go last, by name.
-            let target_row = |node: &GraphNode| -> f64 {
-                let rows: Vec<f64> = self
-                    .edges
-                    .iter()
-                    .filter(|e| e.from == node.id)
-                    .filter_map(|e| placed.get(&e.to).map(|(_, row)| *row as f64))
-                    .collect();
-                if rows.is_empty() {
-                    f64::INFINITY
+            seen[root] = true;
+            stack.push((root, 0));
+            while let Some((from, next)) = stack.last_mut() {
+                if let Some(&to) = outgoing[*from].get(*next) {
+                    *next += 1;
+                    if !seen[to] {
+                        seen[to] = true;
+                        stack.push((to, 0));
+                    }
                 } else {
-                    rows.iter().sum::<f64>() / rows.len() as f64
+                    order.push(*from);
+                    stack.pop();
                 }
-            };
-            let mut nodes = by_column[c].clone();
-            nodes.sort_by(|a, b| {
-                target_row(a)
-                    .partial_cmp(&target_row(b))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| (&a.classname, &a.name).cmp(&(&b.classname, &b.name)))
+            }
+        }
+        let mut column = vec![0; n];
+        for &from in order.iter().rev() {
+            seen[from] = false;
+            for &to in &outgoing[from] {
+                if seen[to] {
+                    column[to] = column[to].max(column[from] + 1);
+                }
+            }
+        }
+
+        // Form columns in document order so equal names and means keep their
+        // order. Compute each mean just once, using only already placed targets.
+        let mut columns: Vec<Vec<usize>> = Vec::new();
+        for (i, &c) in column.iter().enumerate() {
+            if columns.len() <= c {
+                columns.resize_with(c + 1, Vec::new);
+            }
+            columns[c].push(i);
+        }
+        let mut placed = HashMap::with_capacity(n);
+        let mut rows = vec![None; n];
+        let mut means = vec![f64::INFINITY; n];
+        for (c, nodes) in columns.iter_mut().enumerate().rev() {
+            for &i in nodes.iter() {
+                let mut sum = 0.0;
+                let mut count = 0usize;
+                for &to in &outgoing[i] {
+                    if let Some(row) = rows[to] {
+                        sum += row as f64;
+                        count += 1;
+                    }
+                }
+                if count != 0 {
+                    means[i] = sum / count as f64;
+                }
+            }
+            nodes.sort_by(|&a, &b| {
+                means[a].total_cmp(&means[b]).then_with(|| {
+                    let (a, b) = (&self.nodes[a], &self.nodes[b]);
+                    (&a.classname, &a.name).cmp(&(&b.classname, &b.name))
+                })
             });
-            for (row, node) in nodes.iter().enumerate() {
-                placed.insert(node.id, (c, row));
+            for (row, &i) in nodes.iter().enumerate() {
+                rows[i] = Some(row);
+                placed.insert(self.nodes[i].id, (c, row));
             }
         }
         placed
@@ -114,23 +143,34 @@ impl Document {
         let entities = node::entities_with_ids(&self.tree.world);
         let keys = self.link_keys();
         let mut graph = EntityGraph::default();
-        let mut answers: HashMap<NodeId, Vec<&str>> = HashMap::new();
+        // A name can fire several entities. Append in map order, with just one
+        // entry per entity even if several source properties carry the same name.
+        let mut answers: HashMap<&str, Vec<NodeId>> = HashMap::new();
+        let mut targets = Vec::new();
         for (id, entity) in &entities {
             let classname = entity.classname().unwrap_or("");
             if classname.eq_ignore_ascii_case("worldspawn") {
                 continue;
             }
-            let names: Vec<&str> = entity
-                .properties
-                .iter()
-                .filter(|(k, v)| keys.is_source(k) && !v.is_empty())
-                .map(|(_, v)| v.as_str())
-                .collect();
-            let aims = entity
-                .properties
-                .iter()
-                .any(|(k, v)| keys.is_target(k) && !v.is_empty());
-            if names.is_empty() && !aims {
+            let mut first_name = None;
+            let mut aims = false;
+            for (key, value) in &entity.properties {
+                if value.is_empty() {
+                    continue;
+                }
+                if keys.is_source(key) {
+                    first_name.get_or_insert(value);
+                    let ids = answers.entry(value).or_default();
+                    if ids.last() != Some(id) {
+                        ids.push(*id);
+                    }
+                }
+                if keys.is_target(key) {
+                    targets.push((*id, key, value));
+                    aims = true;
+                }
+            }
+            if first_name.is_none() && !aims {
                 continue;
             }
             let position = entity.origin().or_else(|| {
@@ -141,25 +181,18 @@ impl Document {
             graph.nodes.push(GraphNode {
                 id: *id,
                 classname: classname.to_string(),
-                name: names.first().map(|n| n.to_string()),
+                name: first_name.cloned(),
                 position,
                 selected: entity_touched(*id, &entity.children, &self.selection),
             });
-            answers.insert(*id, names);
         }
-        for (id, entity) in &entities {
-            if !answers.contains_key(id) {
-                continue;
-            }
-            for (key, value) in &entity.properties {
-                if !keys.is_target(key) || value.is_empty() {
-                    continue;
-                }
-                for node in &graph.nodes {
-                    if node.id != *id && answers[&node.id].iter().any(|name| name == value) {
+        for (from, key, value) in targets {
+            if let Some(ids) = answers.get(value.as_str()) {
+                for &to in ids {
+                    if from != to {
                         graph.edges.push(GraphEdge {
-                            from: *id,
-                            to: node.id,
+                            from,
+                            to,
                             key: key.clone(),
                             value: value.clone(),
                         });
@@ -264,6 +297,65 @@ mod tests {
     use super::*;
     use crate::document::WorldBounds;
     use map_model::io::map_reader::read_map;
+
+    #[test]
+    fn repeated_names_keep_document_order_and_do_not_create_self_edges() {
+        let mut d = Document::new(Default::default());
+        let mut ids = Vec::new();
+        for _ in 0..4 {
+            let id = d.create_point_entity("light", Vec3d::zero());
+            d.set_entity_property(id, "targetname", "lamp");
+            ids.push(id);
+        }
+        for key in ["target", "killtarget"] {
+            d.set_entity_property(ids[0], key, "lamp");
+        }
+        let graph = d.entity_graph();
+        let edges: Vec<_> = graph.edges.iter().map(|e| (e.key.as_str(), e.to)).collect();
+        let expected: Vec<_> = ["target", "killtarget"]
+            .into_iter()
+            .flat_map(|key| ids[1..].iter().map(move |&id| (key, id)))
+            .collect();
+        assert_eq!(edges, expected);
+        let layout = graph.layout();
+        for (row, &id) in ids[1..].iter().enumerate() {
+            assert_eq!(layout[&id], (1, row));
+        }
+    }
+
+    #[test]
+    fn long_reversed_chain_and_cycle_have_a_stable_layout() {
+        let mut graph = EntityGraph::default();
+        for i in 0..10_000 {
+            graph.nodes.push(GraphNode {
+                id: NodeId(i),
+                classname: String::new(),
+                name: None,
+                position: None,
+                selected: false,
+            });
+            if i != 0 {
+                graph.edges.push(GraphEdge {
+                    from: NodeId(i - 1),
+                    to: NodeId(i),
+                    key: String::new(),
+                    value: String::new(),
+                });
+            }
+        }
+        graph.edges.reverse();
+        assert_eq!(graph.layout()[&NodeId(9999)], (9999, 0));
+        graph.edges.push(GraphEdge {
+            from: NodeId(9999),
+            to: NodeId(0),
+            key: String::new(),
+            value: String::new(),
+        });
+        let layout = graph.layout();
+        assert_eq!(layout[&NodeId(0)], (0, 0));
+        assert_eq!(layout[&NodeId(9999)], (9999, 0));
+        assert_eq!(graph.layout(), layout);
+    }
 
     fn sample() -> Document {
         let source = r#"

@@ -52,38 +52,45 @@ pub fn str_replace_every(haystack: &str, needle: &str, replacement: &str) -> Str
 /// Nested pairs are skipped, so the result spans the outermost pair. A delimiter preceded
 /// by `escape_char` is treated as an ordinary character. If an opening delimiter is found
 /// but never closed, the result's [`DelimitedString::length`] is `None`.
+/// Empty delimiters never match. Identical delimiters form non-nesting pairs.
 pub fn str_find_next_delimited_string(
     s: &str,
     start_delim: &str,
     end_delim: &str,
     escape_char: Option<char>,
 ) -> Option<DelimitedString> {
-    let mut start: Option<usize> = None;
+    if start_delim.is_empty() || end_delim.is_empty() {
+        return None;
+    }
+    let mut start = None;
     let mut depth = 0usize;
-    let mut escaped = false;
-
-    for (i, c) in s.char_indices() {
-        if Some(c) == escape_char && !escaped {
-            escaped = true;
-            continue;
-        }
-
-        if !escaped && s[i..].starts_with(start_delim) {
-            match start {
-                None => start = Some(i),
-                Some(_) => depth += 1,
-            }
-        } else if !escaped && start.is_some() && s[i..].starts_with(end_delim) {
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        let offset = s.len() - rest.len();
+        if Some(c) == escape_char {
+            let mut chars = rest.chars();
+            chars.next();
+            chars.next();
+            rest = chars.as_str();
+        } else if depth > 0
+            && rest.starts_with(end_delim)
+            && (end_delim.len() >= start_delim.len() || !rest.starts_with(start_delim))
+        {
+            rest = &rest[end_delim.len()..];
+            depth -= 1;
             if depth == 0 {
-                let start = start.expect("checked just above");
-                return Some(DelimitedString {
+                return start.map(|start| DelimitedString {
                     start,
-                    length: Some(i + end_delim.len() - start),
+                    length: Some(s.len() - rest.len() - start),
                 });
             }
-            depth -= 1;
+        } else if let Some(after) = rest.strip_prefix(start_delim) {
+            start.get_or_insert(offset);
+            depth += 1;
+            rest = after;
+        } else {
+            rest = &rest[c.len_utf8()..];
         }
-        escaped = false;
     }
 
     // An opening delimiter with no match: report where it was, but not a length.
@@ -163,4 +170,22 @@ mod tests {
         let found = str_find_next_delimited_string("{a \\} b}", "{", "}", Some('\\')).unwrap();
         assert_eq!(found.length, Some(8));
     }
+}
+
+#[test]
+fn delimited_strings_consume_whole_markers() {
+    for (s, open, close, start, len) in [
+        ("č[[[x]]", "[[", "]]", 2, 6),
+        ("a|č|", "|", "|", 1, 4),
+        ("<a</", "<", "</", 0, 4),
+    ] {
+        assert_eq!(
+            str_find_next_delimited_string(s, open, close, None),
+            Some(DelimitedString {
+                start,
+                length: Some(len)
+            })
+        );
+    }
+    assert!(str_find_next_delimited_string("x", "", "x", None).is_none());
 }

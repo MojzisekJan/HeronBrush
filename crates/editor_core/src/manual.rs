@@ -318,10 +318,36 @@ fn word_matches(term: &str, word: &str) -> bool {
     };
     // The whole word, or its start as long as the term, so a slip in a partial word
     // still counts.
-    let start: String = word.chars().take(length).collect();
-    edit_distance(term, word) <= slips || edit_distance(term, &start) <= slips
+    if within_edits(term, word, slips) {
+        return true;
+    }
+    word.char_indices()
+        .nth(length)
+        .is_some_and(|(end, _)| within_edits(term, &word[..end], slips))
 }
 
+// Only one or two errors are allowed. Skip equal runs without allocating
+// a character buffer, and branch at a mismatch at most twice per path.
+fn within_edits(mut a: &str, mut b: &str, mut remaining: usize) -> bool {
+    while remaining > 0 {
+        let (Some(left), Some(right)) = (a.chars().next(), b.chars().next()) else {
+            return a.chars().chain(b.chars()).take(remaining + 1).count() <= remaining;
+        };
+        let next_a = &a[left.len_utf8()..];
+        let next_b = &b[right.len_utf8()..];
+        if left != right {
+            remaining -= 1;
+            if within_edits(next_a, b, remaining) || within_edits(a, next_b, remaining) {
+                return true;
+            }
+        }
+        a = next_a;
+        b = next_b;
+    }
+    a == b
+}
+
+#[cfg(test)]
 /// How many single-character insertions, deletions or substitutions turn `a` into `b`.
 fn edit_distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
@@ -426,6 +452,39 @@ mod tests {
                 .iter()
                 .any(|c| matches(c, "not-a-manual-phrase-917")));
         }
+    }
+
+    #[test]
+    fn bounded_typos_agree_with_full_edit_distance_for_unicode() {
+        let words = [
+            "",
+            "a",
+            "š",
+            "šálek",
+            "šál",
+            "šálek!",
+            "čálek",
+            "ab",
+            "ba",
+            "abc",
+            "cab",
+            "日本語",
+            "日本",
+            "日語",
+        ];
+        for a in words {
+            for b in words {
+                for limit in 0..=2 {
+                    assert_eq!(
+                        within_edits(a, b, limit),
+                        edit_distance(a, b) <= limit,
+                        "{a} / {b} ({limit})"
+                    );
+                }
+            }
+        }
+        assert!(word_matches("šálek", "šálexovi"));
+        assert!(!word_matches("šálek", "šáxxxovi"));
     }
 
     #[test]

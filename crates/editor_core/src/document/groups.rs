@@ -774,7 +774,7 @@ impl Document {
         // The copy: the same group with a fresh subtree, shifted, and its transformation
         // composed with the source instance's existing placement.
         let mut copy_group = source_group.clone();
-        copy_group.id = n.clone();
+        copy_group.id = n;
         copy_group.linked_group_id = Some(link_id.clone());
         let source_matrix = match source_group.transformation.as_deref() {
             Some(value) => parse_transformation(value)?,
@@ -1175,13 +1175,26 @@ impl Document {
         pre: Option<&HashMap<NodeId, HashSet<NodeId>>>,
         previous: Option<&HashMap<NodeId, &Node>>,
     ) -> Option<Edit> {
+        self.linked_sync_plan(signal, pre, previous).1
+    }
+
+    /// The menu counts synced groups, even if a copy is already up to date.
+    /// Automatic propagation only needs the actual edit.
+    fn linked_sync_plan(
+        &self,
+        signal: &HashSet<NodeId>,
+        pre: Option<&HashMap<NodeId, HashSet<NodeId>>>,
+        previous: Option<&HashMap<NodeId, &Node>>,
+    ) -> (usize, Option<Edit>) {
+        let manual = pre.is_none() && previous.is_none();
+        let mut synced = 0;
         let world_bounds = self.world_bounds;
         let mut before = Vec::new();
         let mut after = Vec::new();
 
         let sets = self.linked_sets();
         if !sets.iter().any(|(_, ids)| ids.len() >= 2) {
-            return None;
+            return (0, None);
         }
         // Every linked member's node and contents from one walk of the tree; looking
         // each up on its own walked the tree twice per member.
@@ -1225,7 +1238,7 @@ impl Document {
                 continue;
             };
 
-            let Some(source_node) = members.get(&source_id).map(|(node, _)| (*node).clone()) else {
+            let Some(source_node) = members.get(&source_id).map(|(node, _)| *node) else {
                 continue;
             };
             let NodeKind::Group(source_group) = &source_node.kind else {
@@ -1245,40 +1258,42 @@ impl Document {
             // Each sibling's copy of the source is built on its own, so they are built
             // side by side: five hundred linked copies are five hundred independent
             // rebuilds. Turning entity facings needs the definitions and stays serial.
-            let work: Vec<(NodeId, &Node, &Group, Mat4x4d)> = ids
-                .iter()
-                .filter(|id| **id != source_id)
-                .filter_map(|id| {
-                    let sibling_node = members.get(id).map(|(node, _)| *node)?;
-                    let NodeKind::Group(sibling_group) = &sibling_node.kind else {
-                        return None;
-                    };
-                    let sibling_matrix = sibling_group
-                        .transformation
-                        .as_deref()
-                        .and_then(parse_transformation)?;
-                    Some((
-                        *id,
-                        sibling_node,
-                        sibling_group,
-                        sibling_matrix * source_inverse,
-                    ))
-                })
-                .collect();
+            let work = ids.iter().filter(|id| **id != source_id).filter_map(|id| {
+                let sibling_node = members.get(id).map(|(node, _)| *node)?;
+                let NodeKind::Group(sibling_group) = &sibling_node.kind else {
+                    return None;
+                };
+                let sibling_matrix = sibling_group
+                    .transformation
+                    .as_deref()
+                    .and_then(parse_transformation)?;
+                Some((
+                    *id,
+                    sibling_node,
+                    sibling_group,
+                    sibling_matrix * source_inverse,
+                ))
+            });
 
             // An edit that changed only some brushes or patches directly in the source
             // (not a nested group or entity, not the set of children) is carried to each
             // sibling's matching child alone: the children were built in the source's
             // order, so child i is the copy of source child i. Each copy keeps its id, and
             // the edit names only those children, so the rest of every sibling -- and
-            // its 3D surfaces -- is left alone. The menu action (no `pre`) and anything
-            // structural rebuild every child, as before.
+            // its 3D surfaces -- is left alone. The menu has no reliable change
+            // signal, so it checks every matching child instead.
             let leaf = |node: &Node| matches!(node.kind, NodeKind::Brush(_) | NodeKind::Patch(_));
             let changed: Vec<usize> = source_group
                 .children
                 .iter()
                 .enumerate()
                 .filter(|(_, child)| {
+                    if manual {
+                        return false;
+                    }
+                    if leaf(child) {
+                        return signal.contains(&child.id);
+                    }
                     let mut under = HashSet::new();
                     super::add_ids_under(child, &mut under);
                     under.iter().any(|id| signal.contains(id))
@@ -1333,10 +1348,32 @@ impl Document {
                         .zip(was)
                         .all(|(&at, was)| same_place(&sibling.children[at], was, relative))
             };
-            let (piecewise, work): (Vec<_>, Vec<_>) = work
-                .into_iter()
-                .partition(|(_, _, sibling, relative)| incremental && matches(sibling, relative));
+            let (piecewise, work): (Vec<_>, Vec<_>) =
+                work.partition(|(_, _, sibling, relative)| {
+                    if manual {
+                        // Child order is authoritative. Entities (including protected
+                        // properties), nesting and structural changes use the full path.
+                        sibling.children.len() == source_group.children.len()
+                            && source_group
+                                .children
+                                .iter()
+                                .zip(&sibling.children)
+                                .all(|(a, b)| {
+                                    matches!(
+                                        (&a.kind, &b.kind),
+                                        (NodeKind::Brush(_), NodeKind::Brush(_))
+                                            | (NodeKind::Patch(_), NodeKind::Patch(_))
+                                    )
+                                })
+                    } else {
+                        incremental && matches(sibling, relative)
+                    }
+                });
+            synced += piecewise.len() + work.len();
             let copy = |(_, _, sibling, relative): &(NodeId, &Node, &Group, Mat4x4d)| -> Vec<(Node, Node)> {
+                if manual {
+                    return linked_leaf_changes(source_group, sibling, relative, &world_bounds);
+                }
                 changed
                     .iter()
                     .map(|&at| {
@@ -1388,8 +1425,13 @@ impl Document {
             for ((sibling_id, sibling_node, sibling_group, relative), children) in
                 work.into_iter().zip(built)
             {
-                let mut rebuilt = sibling_group.clone();
-                rebuilt.children = children;
+                let mut rebuilt = Group {
+                    id: sibling_group.id.clone(),
+                    name: sibling_group.name.clone(),
+                    linked_group_id: sibling_group.linked_group_id.clone(),
+                    transformation: sibling_group.transformation.clone(),
+                    children,
+                };
                 // Geometry moves with `relative`; a point entity's facing has to be
                 // turned in its own property, and only when there is a turn to make.
                 let turn = mat_ext::strip_translation(&relative);
@@ -1424,29 +1466,27 @@ impl Document {
             }
         }
 
-        if before.is_empty() {
-            None
-        } else {
-            Some(Edit::Changed { before, after })
-        }
+        let edit = (!before.is_empty()).then_some(Edit::Changed { before, after });
+        (synced, edit)
     }
 
-    /// Rebuilds every linked group from the one being edited, in one undo step.
+    /// Synchronizes the linked copies of the edited group in one undo step.
     ///
     /// `updateLinkedGroups`. Every ordinary edit now carries this out on its own; the
     /// menu action is the way to run it deliberately -- from the member holding the
     /// selection -- after something the automatic pass does not see, such as a manual
     /// regroup. Returns how many groups were brought into line.
     pub fn sync_linked_groups(&mut self) -> usize {
-        let signal = self.selection.clone();
-        let Some(edit) = self.linked_sync_edit(&signal, None, None) else {
+        let (count, edit) = self.linked_sync_plan(&self.selection, None, None);
+        let Some(edit) = edit else {
+            // An already synchronized set needs neither a history entry nor
+            // invalidation of the selection or draw caches.
+            return count;
+        };
+        if !self.fits_session(&edit) {
             return 0;
-        };
-        let count = match &edit {
-            Edit::Changed { after, .. } => after.len(),
-            _ => 0,
-        };
-        // The rebuilt groups have fresh child ids, so the old selection is stale.
+        }
+        // A structural rebuild may still replace selected nodes.
         self.selection.clear();
         self.face_selection.clear();
         // Recorded directly: the sync is itself the linked-group machinery.
@@ -1454,6 +1494,33 @@ impl Document {
         self.record_edit(edit);
         count
     }
+}
+
+/// Compare authored faces in order, including their UVs, paint, export flags
+/// and PBR overrides. Patch equality covers the grid, UVs and subdivisions.
+/// Each instance has its own persistent node IDs and diagnostic line numbers.
+fn linked_leaf_changes(
+    source: &Group,
+    sibling: &Group,
+    relative: &Mat4x4d,
+    world_bounds: &geometry_math::bbox::Bbox3d,
+) -> Vec<(Node, Node)> {
+    source
+        .children
+        .iter()
+        .zip(&sibling.children)
+        .filter_map(|(child, old)| {
+            let mut copy = child.clone();
+            copy.id = old.id;
+            transform_node(&mut copy, relative, world_bounds);
+            let same = match (&copy.kind, &old.kind) {
+                (NodeKind::Brush(a), NodeKind::Brush(b)) => a.faces() == b.faces(),
+                (NodeKind::Patch(a), NodeKind::Patch(b)) => a == b,
+                _ => unreachable!("only matching geometric children are compared"),
+            };
+            (!same).then(|| (old.clone(), copy))
+        })
+        .collect()
 }
 
 /// A selected brush entity or closed group is a whole object only when all its
@@ -1482,4 +1549,60 @@ pub(super) fn contains_node(node: &Node, id: NodeId) -> bool {
         _ => return false,
     };
     children.iter().any(|n| contains_node(n, id))
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    use geometry_math::bbox::Bbox3d;
+
+    #[test]
+    fn manual_linked_sync_fixes_only_the_different_copy_and_keeps_ids() {
+        let mut d = Document::new(Default::default());
+        let bounds = d.world_bounds();
+        let brushes = [0., 64.].map(|x| {
+            map_model::shapes::create_cuboid(
+                &bounds,
+                &Bbox3d::new(Vec3d::new(x, 0., 0.), Vec3d::new(x + 32., 32., 32.)),
+                "stone",
+            )
+            .unwrap()
+        });
+        d.add_brushes(brushes.into());
+        d.select_all();
+        let source = d.group_selection("source").unwrap();
+        let copy = d.create_linked_duplicate(256.).unwrap();
+        let ids = node::contents_of(d.tree_world(), copy);
+        let source_ids = node::contents_of(d.tree_world(), source);
+        d.select_only(source_ids[0]);
+        let revision = d.revision();
+        assert_eq!(d.sync_linked_groups(), 1);
+        assert_eq!(d.revision(), revision);
+        assert_eq!(node::contents_of(d.tree_world(), copy), ids);
+
+        // Simulate a map with stale per-face flags on an unselected child.
+        let brush = d.brush(ids[1]).unwrap();
+        let mut faces = brush.faces().to_vec();
+        faces[0].export_hidden = true;
+        let stale = brush.with_exact_face_attributes(&faces).unwrap();
+        node::replace_nodes_owned(
+            &mut d.tree.world,
+            vec![Node::with_id(ids[1], NodeKind::Brush(stale))],
+        );
+        let (count, Some(Edit::Changed { before, after })) =
+            d.linked_sync_plan(&d.selection, None, None)
+        else {
+            panic!("expected a targeted face repair");
+        };
+        assert_eq!(count, 1);
+        assert_eq!((before.len(), after.len()), (1, 1));
+        assert_eq!((before[0].id, after[0].id), (ids[1], ids[1]));
+        assert_eq!(d.sync_linked_groups(), 1);
+        assert_eq!(node::contents_of(d.tree_world(), copy), ids);
+        assert!(!d.brush(ids[1]).unwrap().faces()[0].export_hidden);
+        d.undo().unwrap();
+        assert!(d.brush(ids[1]).unwrap().faces()[0].export_hidden);
+        d.redo().unwrap();
+        assert!(!d.brush(ids[1]).unwrap().faces()[0].export_hidden);
+    }
 }

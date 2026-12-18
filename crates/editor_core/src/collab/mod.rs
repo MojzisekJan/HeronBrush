@@ -62,7 +62,7 @@ pub fn clear_peer_colors() {
 /// The colour this editor's user chose for themselves, from the `collab_color`
 /// preference (`#RRGGBB`), or `None` to be drawn in the palette colour of their place.
 pub fn own_color() -> Option<[u8; 3]> {
-    parse_color(&crate::preferences::pref(|p| p.collab_color.clone()))
+    crate::preferences::pref(|p| parse_color(&p.collab_color))
 }
 
 /// `#RRGGBB` as bytes.

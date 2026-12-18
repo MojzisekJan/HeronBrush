@@ -8,7 +8,7 @@ use geometry_math::ray::Ray3d;
 use geometry_math::vec::Vec3d;
 
 use crate::brush::Brush;
-use crate::node::{brushes_with_ids, NodeId, World};
+use crate::node::{visit_brushes, NodeId, World};
 
 /// Something a ray hit.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -72,10 +72,12 @@ pub fn pick_brush(node: NodeId, brush: &Brush, ray: &Ray3d) -> Option<Hit> {
 /// The ray is tested against each brush's bounding box before its faces, since most
 /// brushes in a map are nowhere near any given ray.
 pub fn pick(world: &World, ray: &Ray3d) -> Vec<Hit> {
-    let mut hits: Vec<Hit> = brushes_with_ids(world)
-        .into_iter()
-        .filter_map(|(node, brush)| pick_brush(node, brush, ray))
-        .collect();
+    let mut hits = Vec::new();
+    visit_brushes(world, |node, brush, _| {
+        if let Some(hit) = pick_brush(node, brush, ray) {
+            hits.push(hit);
+        }
+    });
 
     hits.sort_by(|a, b| {
         a.distance
@@ -88,5 +90,14 @@ pub fn pick(world: &World, ray: &Ray3d) -> Vec<Hit> {
 /// Returns the nearest thing the given ray hits.
 #[inline]
 pub fn pick_nearest(world: &World, ray: &Ray3d) -> Option<Hit> {
-    pick(world, ray).into_iter().next()
+    let mut nearest: Option<Hit> = None;
+    visit_brushes(world, |node, brush, _| {
+        if let Some(hit) = pick_brush(node, brush, ray) {
+            // As in the stable sort above, equal hits retain traversal order.
+            if nearest.is_none_or(|best| hit.distance < best.distance) {
+                nearest = Some(hit);
+            }
+        }
+    });
+    nearest
 }

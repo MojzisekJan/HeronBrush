@@ -6,6 +6,9 @@ if (!/^[a-zA-Z0-9-]{1,64}$/.test(id)) {
 } else {
   const channel = new BroadcastChannel('heron-playtest-' + id);
   let current, pending, state, mapKey, latestHtml, handshake, exported, revision;
+  // Protocol revisions also advance for empty patches. Only a changed
+  // payload invalidates an in-flight update of the visible frame.
+  let updateTicket = 0, failed = false;
   const frames = new WeakMap();
   channel.onmessage = async event => {
     let message = event.data, noChange = false;
@@ -18,19 +21,22 @@ if (!/^[a-zA-Z0-9-]{1,64}$/.test(id)) {
     } else return;
     revision=message.revision;
     clearInterval(handshake);
-    if(noChange) return;
-    if (typeof message.html === 'string' && message.html === latestHtml && message.mapKey === mapKey) return;
+    if(!failed && noChange) return;
+    if (!failed && typeof message.html === 'string' && message.html === latestHtml && message.mapKey === mapKey) return;
+    failed = false;
+    pending?.remove(); pending = undefined;
     latestHtml = message.html;
     if (message.mapKey !== mapKey) { state = undefined; mapKey = message.mapKey; }
-    const active=current, version=revision;
+    const active=current, ticket=++updateTicket;
     if(active && frames.get(active.contentWindow)?.mapKey===mapKey && frames.get(active.contentWindow)?.template===exported.template && active.contentWindow.heronPlaytestUpdate) {
       status.hidden=false;status.textContent='Updating the level…';
       try {
         const updated=await active.contentWindow.heronPlaytestUpdate(exported.data);
-        if(version!==revision || active!==current) return;
+        if(ticket!==updateTicket || active!==current) return;
         if(updated) {status.hidden=true;return;}
       } catch(error) {
-        if(version!==revision || active!==current) return;
+        if(ticket!==updateTicket || active!==current) return;
+        failed = true;
         status.hidden=false;status.textContent='Could not update the level: '+error.message;return;
       }
     }
@@ -38,7 +44,6 @@ if (!/^[a-zA-Z0-9-]{1,64}$/.test(id)) {
     // document only when a new frame is actually needed.
     const html = message.html ?? pack(exported.template,exported.data);
     latestHtml = html;
-    pending?.remove();
     const frame = document.createElement('iframe');
     frame.title = 'Level playtest';
     frame.allow = 'fullscreen';
@@ -57,7 +62,7 @@ if (!/^[a-zA-Z0-9-]{1,64}$/.test(id)) {
     if (!entry || entry.mapKey !== mapKey) return;
     if (event.data?.type === 'heron-state' && entry.frame === current) state = event.data.state;
     if (event.data?.type === 'heron-error' && entry.frame === pending) {
-      pending.remove(); pending = undefined;
+      pending.remove(); pending = undefined; failed = true;
       status.hidden = false; status.textContent = 'Could not update the level: ' + event.data.message;
     }
     if (event.data?.type === 'heron-ready' && entry.frame === pending) {

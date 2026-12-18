@@ -6,7 +6,17 @@ export function collisionTree(THREE, Octree, group) {
   let root = null, order;
   tree.build = function() {
     const triangles = this.triangles;
-    order = Uint32Array.from({length:triangles.length}, (_,index)=>index);
+    order = new Uint32Array(triangles.length);
+    // Each triangle participates in several levels. Compute its centroid
+    // once, keeping the temporary coordinates out of the retained tree.
+    const centers = new Float64Array(triangles.length * 3);
+    for(let i=0;i<triangles.length;i++) {
+      const t=triangles[i];
+      order[i]=i;
+      centers[3*i]=(t.a.x+t.b.x+t.c.x)/3;
+      centers[3*i+1]=(t.a.y+t.b.y+t.c.y)/3;
+      centers[3*i+2]=(t.a.z+t.b.z+t.c.z)/3;
+    }
     let nodes = 0, leaves = 0, maxDepth = 0;
     function build(start,end,depth) {
       const box = new THREE.Box3();
@@ -14,8 +24,11 @@ export function collisionTree(THREE, Octree, group) {
       for(let i=start;i<end;i++) {
         const t=triangles[order[i]];
         box.expandByPoint(t.a);box.expandByPoint(t.b);box.expandByPoint(t.c);
-        const center=[(t.a.x+t.b.x+t.c.x)/3,(t.a.y+t.b.y+t.c.y)/3,(t.a.z+t.b.z+t.c.z)/3];
-        for(let axis=0;axis<3;axis++){low[axis]=Math.min(low[axis],center[axis]);high[axis]=Math.max(high[axis],center[axis]);}
+        const offset=3*order[i];
+        for(let axis=0;axis<3;axis++) {
+          const value=centers[offset+axis];
+          low[axis]=Math.min(low[axis],value); high[axis]=Math.max(high[axis],value);
+        }
       }
       // Pad both sides so a transformed top face cannot round out of the tree.
       box.expandByScalar(1e-5);
@@ -23,10 +36,10 @@ export function collisionTree(THREE, Octree, group) {
       const spans=high.map((value,axis)=>value-low[axis]);
       const axis=spans[1]>spans[0] ? (spans[2]>spans[1]?2:1) : (spans[2]>spans[0]?2:0);
       if(end-start<=16 || depth>=32 || !(spans[axis]>0)) {leaves++;return node;}
-      const key=['x','y','z'][axis],middle=low[axis]+spans[axis]/2;
+      const middle=low[axis]+spans[axis]/2;
       let left=start,right=end-1;
       while(left<=right) {
-        const t=triangles[order[left]],center=(t.a[key]+t.b[key]+t.c[key])/3;
+        const center=centers[3*order[left]+axis];
         if(center<middle) left++;
         else {const swap=order[left];order[left]=order[right];order[right--]=swap;}
       }
@@ -55,4 +68,19 @@ export function collisionTree(THREE, Octree, group) {
   const clear=tree.clear;
   tree.clear=function(){root=null;order=undefined;return clear.call(this);};
   return tree.fromGraphNode(group);
+}
+
+// Static collider groups contain clones of immutable cached shapes. Only
+// their root transforms vary. Compare in order to preserve contact ordering.
+export function sameStaticColliders(before, after) {
+  if(before.children.length !== after.children.length) return false;
+  for(let i=0;i<before.children.length;i++) {
+    const a=before.children[i], b=after.children[i];
+    if(!a.position.equals(b.position) || !a.quaternion.equals(b.quaternion) || !a.scale.equals(b.scale)
+      || a.children.length!==b.children.length) return false;
+    for(let j=0;j<a.children.length;j++) {
+      if(a.children[j].geometry !== b.children[j].geometry) return false;
+    }
+  }
+  return true;
 }

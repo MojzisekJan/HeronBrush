@@ -30,8 +30,8 @@ fn load_from(store: &Path) -> Vec<PathBuf> {
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .map(PathBuf::from)
-        .take(MAX)
         .filter(|path| crate::files::is_file(path))
+        .take(MAX)
         .collect()
 }
 
@@ -48,7 +48,8 @@ fn forget_in(store: &Path, path: &Path) {
     };
     // The raw lines, not `load_from`, so a line for a file that is now gone (the delete
     // case) is what this removes.
-    let kept: Vec<&str> = text
+    let mut body = String::new();
+    for line in text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
@@ -56,9 +57,11 @@ fn forget_in(store: &Path, path: &Path) {
             let p = Path::new(line);
             p != canonical && p != path
         })
-        .collect();
-    let body: String = kept.iter().map(|line| format!("{line}\n")).collect();
-    let _ = crate::files::write(store, body);
+    {
+        body.push_str(line);
+        body.push('\n');
+    }
+    let _ = crate::files::write_atomic(store, body);
 }
 
 /// Moves `path` to the front of the list and writes it back.
@@ -76,7 +79,7 @@ pub fn record(path: &Path) {
 /// temporary directory is reached through the `/var` -> `/private/var` symlink, so the
 /// recorded (canonical) line and the naive fallback would name the same file two ways
 /// and the forget would miss.
-fn normalized(path: &Path) -> PathBuf {
+pub(crate) fn normalized(path: &Path) -> PathBuf {
     if let Ok(canonical) = std::fs::canonicalize(path) {
         return canonical;
     }
@@ -98,8 +101,12 @@ fn record_in(store: &Path, path: &Path) {
     if let Some(directory) = store.parent() {
         let _ = crate::files::create_dir_all(directory);
     }
-    let body: String = paths.iter().map(|p| format!("{}\n", p.display())).collect();
-    let _ = crate::files::write(store, body);
+    let mut body = String::new();
+    for path in paths {
+        body.push_str(&path.to_string_lossy());
+        body.push('\n');
+    }
+    let _ = crate::files::write_atomic(store, body);
 }
 
 #[cfg(test)]

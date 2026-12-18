@@ -86,7 +86,7 @@ struct Grid {
 impl Grid {
     /// The number of cells in the grid.
     fn len(&self) -> usize {
-        self.counts[0] * self.counts[1] * self.counts[2]
+        self.counts.iter().copied().fold(1, usize::saturating_mul)
     }
 
     /// The index of the cell at the given coordinates.
@@ -225,7 +225,7 @@ pub fn find_leak(solids: &[Brush], starts: &[Vec3d], cell_size: f64, cell_budget
     };
 
     let cells = grid.len();
-    if cells > cell_budget {
+    if cells > cell_budget || cells == usize::MAX {
         return Leak::TooLarge {
             cells,
             budget: cell_budget,
@@ -525,6 +525,16 @@ mod tests {
         let far = room(None);
         let outcome = find_leak(&far, &[Vec3d::zero()], 0.01, 1000);
         assert!(matches!(outcome, Leak::TooLarge { .. }), "{outcome:?}");
+    }
+
+    #[test]
+    fn grid_counts_above_the_native_index_range_exceed_the_budget() {
+        let grid = Grid {
+            origin: Vec3d::zero(),
+            cell_size: 1.0,
+            counts: [usize::MAX / 2, 4, 4],
+        };
+        assert_eq!(grid.len(), usize::MAX);
     }
 
     #[test]

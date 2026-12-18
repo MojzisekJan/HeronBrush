@@ -8,7 +8,7 @@ import numpy as np
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'assets'))
 import prefabs_gen
-from asset_skip import FACE,area,subtract,face_boundary,opaque,shared_face_hidden,body_groups
+from asset_skip import FACE,area,hidden_faces,body_groups
 prefabs_gen.BIN=str(ROOT/'target/release/heron-brush')
 
 def describe(ed,path):
@@ -23,28 +23,10 @@ def stats(brushes):
         rendered_area=float(sum(area([np.array(p) for p in f['vertices']]) for f in visible)))
 
 def hidden_target_faces(brushes):
-    prepared=[]
-    for b in brushes:
-        planes=[(np.array(f['normal']),float(np.array(f['normal'])@np.array(f['vertices'][0]))-1e-6) for f in b['faces']]
-        prepared.append((np.array(b['min']),np.array(b['max']),planes,opaque(b),[face_boundary(f) for f in b['faces']]))
-    lo=np.array([b['min'] for b in brushes]);hi=np.array([b['max'] for b in brushes]);hidden=set()
-    for i,b in enumerate(brushes):
-        neighbours=np.flatnonzero(np.all(hi>=lo[i]-1e-4,axis=1)&np.all(lo<=hi[i]+1e-4,axis=1))
-        local=[prepared[i]]+[prepared[j] for j in neighbours if j!=i]
-        for f in b['faces']:
-            if f['material'].rsplit('/',1)[-1] in ('skip','clip','origin'):continue
-            key=(b['id'],f.get('source_face',f['face']))
-            if shared_face_hidden(0,f,local):hidden.add(key);continue
-            normal=np.array(f['normal']);poly=[np.array(p)+normal*1e-4 for p in f['vertices']]
-            if area(poly)<1e-10:continue
-            flo=np.min(poly,axis=0);fhi=np.max(poly,axis=0);pieces=[poly]
-            for blo,bhi,planes,is_opaque,_ in local[1:]:
-                if not is_opaque or np.any(fhi<blo-1e-8) or np.any(flo>bhi+1e-8):continue
-                pieces=[part for piece in pieces for part in subtract(piece,planes)]
-                if not pieces:hidden.add(key);break
-                if len(pieces)>256:break
-        if i%250==0:print('coverage',i,'/',len(brushes),'hidden',len(hidden),flush=True)
-    return hidden
+    def progress(i, count):
+        if i % 250 == 0:
+            print('coverage', i, '/', len(brushes), 'hidden', count, flush=True)
+    return set(hidden_faces(brushes, progress=progress))
 
 def main():
     source,mitered,output=map(lambda p:Path(p).resolve(),sys.argv[1:])
@@ -58,7 +40,7 @@ def main():
         for group in body_groups(text,after):hidden.update(hidden_target_faces(group))
         lines=text.splitlines(keepends=True);bid=None;face=0;written=0
         for i,line in enumerate(lines):
-            if line.startswith('// heron_brush id '):bid=str(int(line.split()[-1],16));face=0
+            if line.lstrip().startswith('// heron_brush id '):bid=str(int(line.split()[-1],16));face=0
             m=FACE.match(line.rstrip('\n'))
             if m:
                 if (bid,face) in hidden:lines[i]=m[1]+'skip'+m[3]+'\n';written+=1

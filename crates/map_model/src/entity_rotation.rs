@@ -326,14 +326,18 @@ pub fn apply_rotation(
     match info.kind {
         RotationType::None => None,
         RotationType::Angle => {
-            let direction = vec::normalize(*transformation * rotation * Vec3d::new(1.0, 0.0, 0.0));
+            let direction = vec::normalize(
+                mat_ext::strip_translation(transformation) * rotation * Vec3d::new(1.0, 0.0, 0.0),
+            );
             Some((
                 info.property_key.clone(),
                 write_number(direction_angle(direction)),
             ))
         }
         RotationType::AngleUpDown => {
-            let direction = vec::normalize(*transformation * rotation * Vec3d::new(1.0, 0.0, 0.0));
+            let direction = vec::normalize(
+                mat_ext::strip_translation(transformation) * rotation * Vec3d::new(1.0, 0.0, 0.0),
+            );
             if direction.z() > 0.9 {
                 return Some((info.property_key.clone(), "-1".to_string()));
             }
@@ -469,6 +473,19 @@ mod tests {
             apply_rotation(&props, &info, &turn),
             Some(("angle".to_string(), "45".to_string()))
         );
+    }
+
+    #[test]
+    fn translated_rotations_do_not_change_the_direction_of_an_angle() {
+        let props = properties(&[("angle", "90")]);
+        let transform = mat_ext::translation_matrix(Vec3d::new(128.0, 0.0, -32.0));
+        for class in ["light", "monster_army"] {
+            let info = rotation_info(&props, &facts(class, true, &[]));
+            assert_eq!(
+                apply_rotation(&props, &info, &transform),
+                Some(("angle".into(), "90".into()))
+            );
+        }
     }
 
     #[test]

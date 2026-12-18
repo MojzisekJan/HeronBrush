@@ -70,6 +70,8 @@ enum Item {
 
 /// A map in the list.
 struct Listed {
+    starred: bool,
+    modified: SystemTime,
     path: PathBuf,
     example: bool,
 }
@@ -84,6 +86,7 @@ pub struct WelcomePage {
     pub open: bool,
     /// The recent maps, starred first, then the examples not among them.
     maps: Vec<Listed>,
+    last_opened: Option<PathBuf>,
     games: Vec<editor_core::games::Game>,
     focus: Option<Focus>,
     last_button: usize,
@@ -118,6 +121,7 @@ impl Default for WelcomePage {
         Self {
             open: false,
             maps: vec![],
+            last_opened: None,
             games: vec![],
             focus: None,
             last_button: 0,
@@ -163,8 +167,13 @@ pub fn middle_ellipsis(text: &str, fits: impl Fn(&str) -> bool) -> String {
         return text.to_string();
     }
     let chars: Vec<char> = text.chars().collect();
-    let mut keep = chars.len().saturating_sub(1);
-    while keep > 2 {
+    // Search the number of characters kept, rather than shaping each possible
+    // length of the path in turn.
+    let mut lower = 3;
+    let mut upper = chars.len();
+    let mut best = "…".to_string();
+    while lower < upper {
+        let keep = lower + (upper - lower) / 2;
         let head = keep / 2;
         let tail = keep - head;
         let shortened: String = chars[..head]
@@ -173,40 +182,52 @@ pub fn middle_ellipsis(text: &str, fits: impl Fn(&str) -> bool) -> String {
             .chain(chars[chars.len() - tail..].iter())
             .collect();
         if fits(&shortened) {
-            return shortened;
+            best = shortened;
+            lower = keep + 1;
+        } else {
+            upper = keep;
         }
-        keep -= 1;
     }
-    "…".into()
+    best
 }
 
 impl WelcomePage {
     fn refresh(&mut self) {
-        let recent = ordered_recent(recent_documents::load(), favourite_maps::is_favourite);
-        let known: std::collections::HashSet<PathBuf> = recent
-            .iter()
-            .filter_map(|p| std::fs::canonicalize(p).ok())
-            .collect();
+        let recent = recent_documents::load();
+        self.last_opened = recent.first().cloned();
+        let favourites = favourite_maps::load();
+        let mut known = std::collections::HashSet::new();
+        let mut starred = std::collections::HashSet::new();
+        let mut include = |path: &Path, example: bool| {
+            let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+            if favourites.contains(&canonical) {
+                starred.insert(path.to_owned());
+            }
+            if example {
+                !known.contains(&canonical)
+            } else {
+                known.insert(canonical);
+                true
+            }
+        };
+        for path in &recent {
+            include(path, false);
+        }
         let examples = editor_core::samples::ensure()
             .into_iter()
-            .filter(|p| {
-                std::fs::canonicalize(p)
-                    .map(|c| !known.contains(&c))
-                    .unwrap_or(true)
-            })
+            .filter(|path| include(path, true))
             .collect();
-        let examples = ordered_recent(examples, favourite_maps::is_favourite);
-        self.maps = recent
-            .into_iter()
-            .map(|path| Listed {
+        let mut list = Vec::new();
+        for (paths, example) in [(recent, false), (examples, true)] {
+            let ordered = ordered_recent(paths, |path| starred.contains(path));
+            list.extend(ordered.into_iter().map(|path| Listed {
+                modified: assets::modified(&path),
+                starred: starred.contains(&path),
                 path,
-                example: false,
-            })
-            .chain(examples.into_iter().map(|path| Listed {
-                path,
-                example: true,
-            }))
-            .collect();
+                example,
+            }));
+        }
+        self.maps = list;
         self.games = editor_core::games::all();
         self.thumbnails
             .retain(|path, _| self.maps.iter().any(|m| &m.path == path));
@@ -290,7 +311,7 @@ impl WelcomePage {
         let area = ui.available_rect_before_wrap();
         ui.allocate_rect(area, Sense::hover());
         ui.painter().rect_filled(area, 0.0, theme::bg());
-        let last = recent_documents::load().into_iter().next();
+        let last = self.last_opened.clone();
         let recent = self.maps.iter().filter(|m| !m.example).count();
         let examples = self.examples || recent == 0;
         let shown: Vec<usize> = (0..self.maps.len())
@@ -850,7 +871,7 @@ impl WelcomePage {
                     for (column, &index) in chunk.iter().enumerate() {
                         let card = row * columns + column;
                         let path = self.maps[index].path.clone();
-                        let modified = assets::modified(&path);
+                        let modified = self.maps[index].modified;
                         if self
                             .thumbnails
                             .get(&path)
@@ -874,7 +895,7 @@ impl WelcomePage {
                             thumb_height,
                             &path,
                             image.as_ref(),
-                            favourite_maps::is_favourite(&path),
+                            self.maps[index].starred,
                             focused,
                         );
                         if focused {
@@ -1470,6 +1491,18 @@ mod tests {
                 .map(PathBuf::from)
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn long_unicode_paths_take_logarithmically_many_layouts() {
+        let text = "ž".repeat(4096);
+        let calls = std::cell::Cell::new(0);
+        let short = middle_ellipsis(&text, |s| {
+            calls.set(calls.get() + 1);
+            s.chars().count() <= 19
+        });
+        assert_eq!(short.chars().count(), 19);
+        assert!(calls.get() <= 14);
     }
 
     #[test]

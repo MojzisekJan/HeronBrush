@@ -11,7 +11,7 @@
 //! reconcile optimistic changes in the same host-defined order.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use geometry_math::bbox::Bbox3d;
 use map_model::node::{NodeId, World};
@@ -165,6 +165,32 @@ fn without_iroh() -> std::io::Error {
     )
 }
 
+/// Retain the layer names from the moment of the edit, not from the
+/// host's potentially reordered world received on reconnect.
+pub(crate) struct PendingEdit {
+    edit: Edit,
+    layers: Vec<Option<String>>,
+}
+
+impl PendingEdit {
+    pub(crate) fn capture(edit: &Edit, layers: &[Option<String>]) -> Self {
+        let layers = match edit {
+            Edit::Added { .. } | Edit::Reordered { .. } | Edit::Batch(_) => layers.to_vec(),
+            _ => Vec::new(),
+        };
+        Self {
+            edit: edit.clone(),
+            layers,
+        }
+    }
+
+    fn apply(&self, document: &mut crate::document::Document) -> WireEdit {
+        let wire = WireEdit::from_edit_in(&self.edit, &self.layers);
+        document.apply_remote_to(&self.edit, &wire.layer_targets());
+        wire
+    }
+}
+
 /// A live session: this editor's links to the others.
 ///
 /// A guest holds one link, to the host. A host holds one per guest, added by
@@ -182,7 +208,7 @@ pub struct Session {
     /// Set once `ConnectionLost` has been reported, so it is reported only once.
     lost: Cell<bool>,
     cameras: RefCell<HashMap<u32, WireMessage>>,
-    pending_edits: RefCell<Vec<(String, Edit)>>,
+    pending_edits: RefCell<VecDeque<(String, PendingEdit)>>,
 }
 
 impl Session {
@@ -383,7 +409,7 @@ impl Session {
             colours: RefCell::new(HashMap::new()),
             lost: Cell::new(false),
             cameras: RefCell::new(HashMap::new()),
-            pending_edits: RefCell::new(Vec::new()),
+            pending_edits: RefCell::new(VecDeque::new()),
         }
     }
 
@@ -523,23 +549,37 @@ impl Session {
     /// Sends one edit made in a world whose layers have the ids `layers`, so the others
     /// find the layer it went to even after one before it was removed.
     pub fn send_edit_in(&self, edit: &Edit, layers: &[Option<String>]) {
-        let message = if self.is_host() {
-            WireMessage::Edit(WireEdit::from_edit_in(edit, layers))
+        let wire = WireEdit::from_edit_in(edit, layers);
+        if self.is_host() {
+            self.broadcast(&WireMessage::Edit(wire).to_json());
         } else {
-            let id = format!(
-                "{:08x}-{}",
-                map_model::ids::session_prefix(),
-                NEXT_EDIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            );
-            self.pending_edits
-                .borrow_mut()
-                .push((id.clone(), edit.clone()));
-            WireMessage::TrackedEdit {
-                id,
-                edit: WireEdit::from_edit_in(edit, layers),
-            }
-        };
-        self.broadcast(&message.to_json());
+            self.submit(PendingEdit::capture(edit, layers), wire);
+        }
+    }
+
+    fn submit(&self, pending: PendingEdit, edit: WireEdit) {
+        let id = format!(
+            "{:08x}-{}",
+            map_model::ids::session_prefix(),
+            NEXT_EDIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        self.pending_edits
+            .borrow_mut()
+            .push_back((id.clone(), pending));
+        self.broadcast(&WireMessage::TrackedEdit { id, edit }.to_json());
+    }
+
+    pub(crate) fn replay(&self, document: &mut crate::document::Document, pending: PendingEdit) {
+        let wire = pending.apply(document);
+        self.submit(pending, wire);
+    }
+
+    pub(crate) fn take_pending(&self) -> Vec<PendingEdit> {
+        self.pending_edits
+            .borrow_mut()
+            .drain(..)
+            .map(|(_, pending)| pending)
+            .collect()
     }
 
     /// Edits the host has not acknowledged, to replay after adopting its world
@@ -548,7 +588,7 @@ impl Session {
         self.pending_edits
             .borrow_mut()
             .drain(..)
-            .map(|(_, edit)| edit)
+            .map(|(_, pending)| pending.edit)
             .collect()
     }
 
@@ -588,35 +628,37 @@ impl Session {
                 for line in peer_link.link.drain() {
                     match WireMessage::from_json(&line) {
                         Ok(message) => {
-                            if self.role == Role::Host {
-                                // Only the host may announce worlds, peer departures
-                                // or relay envelopes. Validate edits before forwarding.
-                                let valid = match &message {
-                                    WireMessage::Edit(edit)
-                                    | WireMessage::TrackedEdit { edit, .. } => {
-                                        edit.clone().into_edit(bounds).is_ok()
-                                    }
-                                    WireMessage::Hello(_)
-                                    | WireMessage::Colour(_)
-                                    | WireMessage::Selection(_)
-                                    | WireMessage::Camera { .. } => true,
-                                    _ => false,
-                                };
-                                if !valid {
+                            drop(line);
+                            if self.role != Role::Host {
+                                self.absorb(HOST_PEER, message, bounds, &mut events);
+                                continue;
+                            }
+                            let echo_edit = match message {
+                                WireMessage::Edit(_) | WireMessage::TrackedEdit { .. } => true,
+                                WireMessage::Hello(_)
+                                | WireMessage::Colour(_)
+                                | WireMessage::Selection(_)
+                                | WireMessage::Camera { .. } => false,
+                                _ => {
                                     events.push(SessionEvent::Undecodable(
                                         "invalid guest message".into(),
                                     ));
                                     continue;
                                 }
-                                let echo_edit = matches!(
-                                    &message,
-                                    WireMessage::Edit(_) | WireMessage::TrackedEdit { .. }
-                                );
-                                let relayed = WireMessage::Relayed {
-                                    from: peer_link.id,
-                                    message: Box::new(message.clone()),
-                                }
-                                .to_json();
+                            };
+                            // Borrow for serialization, then consume the message exactly
+                            // once. Only a successfully decoded event can be forwarded.
+                            let relayed = (echo_edit || links.len() > 1)
+                                .then(|| message.relayed_json(peer_link.id));
+                            let index = events.len();
+                            self.absorb(peer_link.id, message, bounds, &mut events);
+                            if matches!(
+                                events.get(index),
+                                None | Some(SessionEvent::Undecodable(_))
+                            ) {
+                                continue;
+                            }
+                            if let Some(relayed) = relayed {
                                 for other in links
                                     .iter()
                                     .filter(|other| echo_edit || other.id != peer_link.id)
@@ -624,13 +666,6 @@ impl Session {
                                     other.link.send(&relayed);
                                 }
                             }
-                            // A guest's unwrapped messages come straight from the host.
-                            let from = if self.role == Role::Host {
-                                peer_link.id
-                            } else {
-                                HOST_PEER
-                            };
-                            self.absorb(from, message, bounds, &mut events);
                         }
                         Err(e) => events.push(SessionEvent::Undecodable(e.to_string())),
                     }
@@ -698,9 +733,12 @@ impl Session {
                 let targets = edit.layer_targets();
                 match edit.into_edit(bounds) {
                     Ok(edit) => {
-                        self.pending_edits
-                            .borrow_mut()
-                            .retain(|(pending, _)| pending != &id);
+                        let mut pending = self.pending_edits.borrow_mut();
+                        if pending.front().is_some_and(|(key, _)| key == &id) {
+                            pending.pop_front();
+                        } else {
+                            pending.retain(|(key, _)| key != &id);
+                        }
                         events.push(SessionEvent::ApplyEdit(edit, targets));
                     }
                     Err(e) => events.push(SessionEvent::Undecodable(e.to_string())),
@@ -774,6 +812,36 @@ mod tests {
     use map_model::node::{build_tree, flatten_tree};
     use std::net::TcpListener;
     use web_time::{Duration, Instant};
+
+    #[test]
+    fn replay_uses_original_layer_ids_for_local_and_wire_edits() {
+        let mut document = crate::document::Document::new(Default::default());
+        document.add_layer("first");
+        let index = document.add_layer("surviving");
+        let ids = document.layer_ids();
+        let brush = map_model::shapes::create_cuboid(
+            &document.world_bounds(),
+            &Bbox3d::from_scalars(-8., 8.),
+            "stone",
+        )
+        .unwrap();
+        document.set_current_layer(index);
+        let recorded = std::rc::Rc::new(RefCell::new(None));
+        let capture = recorded.clone();
+        document.set_on_edit(std::rc::Rc::new(move |edit, layers| {
+            *capture.borrow_mut() = Some(PendingEdit::capture(edit, layers));
+        }));
+        document.add_brushes(vec![brush]);
+        document.clear_on_edit();
+        let pending = recorded.borrow_mut().take().unwrap();
+        document.undo();
+        assert!(document.remove_layer(1));
+        let wire = pending.apply(&mut document);
+        assert_eq!(wire.layer_targets(), vec![ids[index].clone()]);
+        let brushes = map_model::node::brushes_by_layer(document.tree_world());
+        assert_eq!(brushes.len(), 1);
+        assert_eq!(document.tree_world().layers[brushes[0].2].name, "surviving");
+    }
 
     fn bounds() -> Bbox3d {
         Bbox3d::from_scalars(-16384.0, 16384.0)

@@ -166,7 +166,7 @@ pub fn discover() -> Vec<Plugin> {
             mine.push(Plugin {
                 enabled: disabled.as_ref().is_ok_and(|set| !set.contains(&id)),
                 id,
-                path: Some(script.clone()),
+                path: Some(script),
                 name: manifest.name.clone().unwrap_or(stem),
                 summary: manifest
                     .description
@@ -204,7 +204,7 @@ pub fn install(chosen: &Path) -> Result<String, String> {
         if chosen.extension().is_none_or(|e| e != "rhai") {
             return Err(tr("a plugin is a .rhai file or a folder holding one").to_string());
         }
-        crate::files::write(
+        crate::files::write_atomic(
             &landing,
             crate::files::read(chosen).map_err(|error| error.to_string())?,
         )
@@ -216,6 +216,20 @@ pub fn install(chosen: &Path) -> Result<String, String> {
 /// Copies a directory and everything under it, the way a plugin folder wants copying.
 pub fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     crate::files::create_dir_all(to)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let source = from.canonicalize()?;
+        let target = to.canonicalize()?;
+        if target == source {
+            return Ok(());
+        }
+        if target.starts_with(source) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "The plugin destination must be outside the chosen folder",
+            ));
+        }
+    }
     for source in crate::files::read_dir(from)? {
         let Some(name) = source.file_name() else {
             continue;
@@ -224,7 +238,7 @@ pub fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         if crate::files::is_dir(&source) {
             copy_tree(&source, &target)?;
         } else {
-            crate::files::write(&target, crate::files::read(&source)?)?;
+            crate::files::write_atomic(&target, crate::files::read(&source)?)?;
         }
     }
     Ok(())
@@ -261,6 +275,22 @@ pub fn check_path_enabled(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod summary_tests {
     use super::summarise;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn copying_an_installed_plugin_onto_itself_leaves_its_files_intact() {
+        let dir = std::env::temp_dir().join(format!("heron-plugin-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("main.rhai");
+        std::fs::write(&script, "example").unwrap();
+        super::copy_tree(&dir, &dir).unwrap();
+        assert_eq!(std::fs::read_to_string(script).unwrap(), "example");
+        assert_eq!(
+            super::copy_tree(&dir, &dir.join("sub")).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_wrapped_first_comment_is_kept_whole() {

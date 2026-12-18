@@ -389,7 +389,7 @@ impl Construction {
                 egui::Frame::new().fill(theme::bg().gamma_multiply(0.94)).corner_radius(3.0).show(ui,|ui| {
                     ui.horizontal(|ui| {
                         if ui.selectable_label(self.measuring,tr("Measure")).on_hover_text(tr("Click two points for distance; a third measures the angle at the second point. Escape clears.")).clicked() {
-                            self.cancel(); self.measuring=!self.measuring; self.measurement=Measurement::default();
+                            self.cancel(); self.measuring = !self.measuring; self.measurement=Measurement::default();
                         }
                         ui.menu_button(if self.plane.is_some(){tr("Plane active")}else{tr("Working plane")},|ui| {
                             let selected=scene.document.borrow().single_selected_face();
@@ -599,7 +599,7 @@ impl FlatMeasure {
             .fixed_pos(Self::toolbar(rect).min).movable(false).order(egui::Order::Foreground).show(ui.ctx(),|ui| {
                 egui::Frame::new().fill(theme::bg().gamma_multiply(0.94)).corner_radius(3.0).show(ui,|ui| {
                     if ui.selectable_label(self.active,tr("Measure")).on_hover_text(tr("Measure projected distance and angle in this view. Click three points; Escape clears.")).clicked() {
-                        self.active=!self.active;self.measurement=Measurement::default();
+                        self.active = !self.active;self.measurement=Measurement::default();
                     }
                 });
             });

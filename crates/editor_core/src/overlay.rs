@@ -72,11 +72,14 @@ pub fn build(
 
     match tool {
         Tool::Vertex | Tool::Edge | Tool::Face | Tool::ControlPoint | Tool::Fillet => {
+            let selected = selected_color();
+            let plain = handle_color();
+            points.reserve(handles.handles().len());
             for handle in handles.handles() {
                 let mut color = if handles.is_selected(handle.position) {
-                    selected_color()
+                    selected
                 } else {
-                    handle_color()
+                    plain
                 };
                 // A handle that would add a corner rather than move one is drawn faint:
                 // the 3D view draws every point at one size, so the colour is what says

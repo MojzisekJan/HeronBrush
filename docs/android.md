@@ -81,7 +81,7 @@ scripts/build-android.sh --abi x86_64             # an x86_64 emulator image (In
 scripts/build-android.sh                          # both ABIs in one APK
 scripts/build-android.sh --abi arm64-v8a --run    # build, adb install -r, start
 scripts/build-android.sh --release                # optimised; still signed with the debug key
-scripts/build-android.sh --check                  # type-check only: needs no SDK or NDK
+scripts/build-android.sh --check                  # type-check with the NDK, without packaging
 ```
 
 The APK is `target/android/heron-brush-debug.apk` (package
@@ -238,7 +238,9 @@ cargo test -p heron-brush touch:: file_dialog::   # gestures, browser
 `check_portable_core.py` resolves the target-specific dependency graph, rejects desktop UI
 libraries reachable from the core crates and runs `cargo check --lib` for them.
 `.github/workflows/portable-core.yml` runs it and the app's Android type-check on pushes.
-These need neither the SDK nor the NDK, and they do not link anything.
+The app check uses cargo-ndk and the NDK to compile native dependencies such
+as ring. If you have configured a cross-compiler yourself, the script can also
+run plain cargo check. Neither check packages or installs an APK.
 
 ## Remaining work
 

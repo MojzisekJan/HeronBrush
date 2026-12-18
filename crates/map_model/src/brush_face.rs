@@ -1108,13 +1108,13 @@ impl BrushFace {
         self.reset_uv();
 
         // How far the face reaches across its own UV axes.
-        let coords: Vec<Vec2f> = polygon.iter().map(|p| self.uv_coords(*p)).collect();
-        let min = coords
-            .iter()
-            .fold(coords[0], |acc, c| geometry_math::vec::min(acc, *c));
-        let max = coords
-            .iter()
-            .fold(coords[0], |acc, c| geometry_math::vec::max(acc, *c));
+        let mut min = self.uv_coords(polygon[0]);
+        let mut max = min;
+        for &point in &polygon[1..] {
+            let uv = self.uv_coords(point);
+            min = geometry_math::vec::min(min, uv);
+            max = geometry_math::vec::max(max, uv);
+        }
         let extent = max - min;
 
         // Scale so the face's extent becomes the material's, then shift its corner to the

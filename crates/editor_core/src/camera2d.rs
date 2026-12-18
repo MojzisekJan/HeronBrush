@@ -217,7 +217,10 @@ impl Camera2d {
         let upper = vec::max(min, max);
 
         let size = upper - lower;
-        if size.x() <= 0.0 || size.y() <= 0.0 {
+        if ![size.x(), size.y(), viewport.0, viewport.1]
+            .into_iter()
+            .all(|v| v.is_finite() && v > 0.)
+        {
             return;
         }
 
@@ -225,12 +228,19 @@ impl Camera2d {
         let (w, h) = viewport;
         let zoom = (w / size.x()).min(h / size.y()) * MARGIN;
 
-        self.set_center((lower + upper) / 2.0);
+        self.set_center(lower + size / 2.0);
         self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
     }
 
     /// Zooms by the given factor, keeping the world point under `anchor` fixed.
     pub fn zoom_at(&mut self, factor: f64, anchor: Vec2d, viewport: (f64, f64)) {
+        if !factor.is_finite()
+            || ![anchor.x(), anchor.y(), viewport.0, viewport.1]
+                .into_iter()
+                .all(f64::is_finite)
+        {
+            return;
+        }
         let before = self.screen_to_plane(anchor, viewport);
         self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
         let after = self.screen_to_plane(anchor, viewport);
@@ -379,6 +389,9 @@ mod tests {
         let mut camera = camera(ViewPlane::Top);
         let anchor = Vec2d::new(400.0, 300.0);
 
+        let before = (camera.zoom, camera.center());
+        camera.zoom_at(f64::NAN, anchor, VIEWPORT);
+        assert_eq!((camera.zoom, camera.center()), before);
         camera.zoom_at(1e9, anchor, VIEWPORT);
         assert_eq!(camera.zoom, MAX_ZOOM);
 

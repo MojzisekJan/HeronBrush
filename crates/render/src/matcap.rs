@@ -112,7 +112,7 @@ mod tests {
     fn builtins_are_opaque_distinct_and_have_directional_detail() {
         let (w, h, p) = atlas();
         assert_eq!(p.len(), (w * h * 4) as usize);
-        assert!(p.chunks_exact(4).all(|c| c[3] == 255));
+        assert!(p.as_chunks::<4>().0.iter().all(|c| c[3] == 255));
         let pixel = |x: u32, y: u32| &p[((y * w + x) * 4) as usize..((y * w + x) * 4 + 3) as usize];
         assert_ne!(pixel(64, 64), pixel(192, 64));
         assert_ne!(pixel(192, 64), pixel(320, 64));

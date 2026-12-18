@@ -16,10 +16,7 @@ pub use batch::write_batch_atomic;
 /// Virtual exports replace their in-memory snapshots without fallible I/O.
 #[cfg(target_arch = "wasm32")]
 pub fn write_batch_atomic(_directory: &Path, files: &[(PathBuf, &[u8])]) -> io::Result<()> {
-    for (path, bytes) in files {
-        web::write(path, bytes)?;
-    }
-    Ok(())
+    web::write_batch(files)
 }
 
 use std::io;
@@ -140,8 +137,8 @@ pub fn read_dir(path: &Path) -> io::Result<Vec<PathBuf>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(path)?
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .collect();
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<io::Result<_>>()?;
         entries.sort();
         Ok(entries)
     }
@@ -224,11 +221,7 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
 /// Renames a file, replacing whatever was at `to`.
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(target_arch = "wasm32")]
-    {
-        let contents = web::read(from)?;
-        web::write(to, &contents)?;
-        web::remove(from)
-    }
+    return web::rename(from, to);
     #[cfg(not(target_arch = "wasm32"))]
     std::fs::rename(from, to)
 }
@@ -245,7 +238,9 @@ pub fn create_dir_all(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use web::{changes_since, preload, set_fallback, set_write_hook, store, visit_changes_since};
+pub use web::{
+    changed_since, changes_since, preload, set_fallback, set_write_hook, store, visit_changes_since,
+};
 
 #[cfg(any(target_arch = "wasm32", test))]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -311,6 +306,11 @@ mod web {
         CHANGED.with(|files| files.borrow_mut().insert(path.to_path_buf(), revision));
     }
 
+    /// Whether this path was written or removed since the given revision.
+    pub fn changed_since(path: &Path, since: u64) -> bool {
+        CHANGED.with(|files| files.borrow().get(path).is_some_and(|&v| v > since))
+    }
+
     /// A coalesced snapshot of files changed after `since`, including deletions.
     /// Revision zero sends all current files; unchanged large images are not copied.
     pub fn changes_since(since: u64) -> (u64, Changes) {
@@ -325,6 +325,9 @@ mod web {
     /// not mutate the virtual file store while its files are borrowed.
     pub fn visit_changes_since(since: u64, mut visit: impl FnMut(&Path, Option<&[u8]>)) -> u64 {
         let revision = REVISION.with(std::cell::Cell::get);
+        if since >= revision {
+            return revision;
+        }
         CHANGED.with(|changed| {
             FILES.with(|all| {
                 let all = all.borrow();
@@ -356,13 +359,65 @@ mod web {
     }
 
     pub fn read(path: &Path) -> io::Result<Vec<u8>> {
-        read_shared(path).map(|bytes| bytes.as_ref().clone())
+        if let Some(contents) = FILES.with(|all| all.borrow().get(path).map(|b| b.as_ref().clone()))
+        {
+            return Ok(contents);
+        }
+        fallback(path)
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
 
     pub fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
         store(path.to_path_buf(), contents.to_vec());
         if let Some(hook) = HOOK.with(|slot| *slot.borrow()) {
             hook(path, Some(contents));
+        }
+        Ok(())
+    }
+
+    pub fn write_batch(files: &[(PathBuf, &[u8])]) -> io::Result<()> {
+        let mut paths = std::collections::BTreeSet::new();
+        for (path, _) in files {
+            if !paths.insert(path) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Duplicate export target",
+                ));
+            }
+        }
+        // Publish the full in-memory snapshot before notifying any observer.
+        for (path, bytes) in files {
+            store(path.clone(), bytes.to_vec());
+        }
+        if let Some(hook) = HOOK.with(|slot| *slot.borrow()) {
+            for (path, bytes) in files {
+                hook(path, Some(bytes));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+        // Only stored files can be moved. A bundled fallback has no removable source.
+        let bytes = FILES
+            .with(|all| {
+                let mut files = all.borrow_mut();
+                if from == to {
+                    return files.get(from).cloned();
+                }
+                let bytes = files.remove(from)?;
+                files.insert(to.to_owned(), bytes.clone());
+                Some(bytes)
+            })
+            .ok_or(io::ErrorKind::NotFound)?;
+        if from != to {
+            changed(to);
+            changed(from);
+            if let Some(hook) = HOOK.with(|slot| *slot.borrow()) {
+                hook(to, Some(&bytes));
+                hook(from, None);
+            }
         }
         Ok(())
     }
@@ -394,27 +449,85 @@ mod web {
     /// The files and folders right inside `path`: every file below it, cut down to the
     /// part one level in.
     pub fn read_dir(path: &Path) -> io::Result<Vec<PathBuf>> {
-        let entries: std::collections::BTreeSet<PathBuf> = FILES.with(|all| {
-            all.borrow()
-                .range(path.to_path_buf()..)
+        // BTreeMap groups all descendants of one child together. Avoid allocating
+        // a joined path per grandchild and inserting it into a second tree.
+        FILES.with(|all| {
+            let files = all.borrow();
+            let mut entries = Vec::new();
+            let mut previous = None;
+            for (file, _) in files
+                .range(path.to_owned()..)
                 .take_while(|(file, _)| file.starts_with(path))
-                .filter_map(|(file, _)| {
-                    file.strip_prefix(path)
-                        .ok()?
-                        .components()
-                        .next()
-                        .map(|first| path.join(first))
-                })
-                .collect()
-        });
-        if entries.is_empty() && !is_dir(path) {
-            return Err(io::Error::from(io::ErrorKind::NotFound));
-        }
-        Ok(entries.into_iter().collect())
+            {
+                if let Some(first) = file
+                    .strip_prefix(path)
+                    .ok()
+                    .and_then(|p| p.components().next())
+                {
+                    if previous != Some(first) {
+                        entries.push(path.join(first));
+                        previous = Some(first);
+                    }
+                }
+            }
+            if entries.is_empty() {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            Ok(entries)
+        })
     }
+
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn rename_moves_the_snapshot_once_and_same_path_is_a_noop() {
+            let a = Path::new("/backups/x.map");
+            let b = Path::new("/backups/y.map");
+            store(a.to_owned(), vec![7; 4096]);
+            let snapshot = read_shared(a).unwrap();
+            let before = REVISION.with(std::cell::Cell::get);
+            rename(a, a).unwrap();
+            assert!(!changed_since(a, before));
+            assert_eq!(visit_changes_since(before, |_, _| panic!()), before);
+            assert!(is_file(a));
+            rename(a, b).unwrap();
+            assert!(changed_since(a, before) && changed_since(b, before));
+            assert!(!is_file(a));
+            assert!(std::sync::Arc::ptr_eq(&snapshot, &read_shared(b).unwrap()));
+            set_fallback(|p| (p == Path::new("/bundle")).then_some(b"old"));
+            assert!(rename(Path::new("/bundle"), b).is_err());
+            assert!(std::sync::Arc::ptr_eq(&snapshot, &read_shared(b).unwrap()));
+        }
+
+        #[test]
+        fn virtual_batches_are_visible_together_and_reject_duplicate_paths() {
+            let a = PathBuf::from("/bundle/a");
+            let b = PathBuf::from("/bundle/b");
+            assert!(write_batch(&[(a.clone(), b"1"), (a.clone(), b"2")]).is_err());
+            assert!(!is_file(&a));
+            set_write_hook(|_, _| {
+                assert_eq!(read(Path::new("/bundle/a")).unwrap(), b"1");
+                assert_eq!(read(Path::new("/bundle/b")).unwrap(), b"2");
+            });
+            write_batch(&[(a, b"1"), (b, b"2")]).unwrap();
+        }
+
+        #[test]
+        fn directories_list_each_child_once_in_path_order() {
+            for path in ["/art/b/1", "/art/a", "/art/b/2", "/art/c/d/3", "/artwork/4"] {
+                store(path.into(), vec![]);
+            }
+            assert_eq!(
+                read_dir(Path::new("/art")).unwrap(),
+                [
+                    PathBuf::from("/art/a"),
+                    PathBuf::from("/art/b"),
+                    PathBuf::from("/art/c")
+                ]
+            );
+        }
+
         #[test]
         fn shared_snapshots_preserve_payload_and_survive_replacement_and_removal() {
             let path = Path::new("/shared-archive.pak");

@@ -2,7 +2,7 @@
 //!
 //! Handles the Standard (Quake) and Valve 220 texture formats, the extra
 //! Quake II / III face attributes, and the `_tb_` layer and group entities.
-//! `patchDef` and `brushDef` blocks are recognised and skipped, with a warning.
+//! Reads patchDef2/3 surfaces and skips brushDef blocks with a warning.
 
 use crate::math::{Plane, Vec2, Vec3};
 use indexmap::IndexMap;
@@ -116,9 +116,12 @@ impl Entity {
     }
 
     pub fn get_i64(&self, key: &str) -> Option<i64> {
-        self.get(key)
-            .and_then(|v| v.trim().parse::<f64>().ok())
-            .map(|v| v as i64)
+        self.get(key).and_then(parse_integer)
+    }
+
+    pub(crate) fn group_id(&self) -> Option<i64> {
+        self.get_i64("_tb_group")
+            .or_else(|| self.get_i64("_tb_layer"))
     }
 
     /// Parses a whitespace separated vector property such as `origin`.
@@ -127,6 +130,16 @@ impl Entity {
         let mut it = v.split_whitespace().filter_map(|t| t.parse::<f64>().ok());
         Some(Vec3::new(it.next()?, it.next()?, it.next()?))
     }
+}
+
+/// Keep the entire integer range, also accepting decimal notation from editors
+/// where a float can still distinguish adjacent integers.
+pub(crate) fn parse_integer(raw: &str) -> Option<i64> {
+    let text = raw.trim();
+    text.parse().ok().or_else(|| {
+        let n = text.parse::<f64>().ok()?;
+        (n.abs() < (1u64 << 53) as f64).then_some(n as i64)
+    })
 }
 
 /// A map layer or group. Their brushes are merged into worldspawn;
@@ -160,9 +173,7 @@ impl MapFile {
 
     /// Layer or group an entity belongs to, from `_tb_layer` / `_tb_group`.
     pub fn group_of(&self, entity: &Entity) -> Option<&Group> {
-        let id = entity
-            .get_i64("_tb_group")
-            .or_else(|| entity.get_i64("_tb_layer"))?;
+        let id = entity.group_id()?;
         self.groups.iter().find(|g| g.id == id)
     }
 }
@@ -419,6 +430,7 @@ impl<'a> Parser<'a> {
     fn run(mut self) -> Result<MapFile, MapError> {
         let mut map = MapFile::default();
         let mut source_index = 0usize;
+        let mut contents = Vec::new();
 
         while self.peek().is_some() {
             if !self.eat_punct('{') {
@@ -429,23 +441,53 @@ impl<'a> Parser<'a> {
             }
             let entity = self.parse_entity(source_index)?;
             source_index += 1;
-            self.classify_entity(&mut map, entity);
+            if entity.classname() == "func_group" && entity.properties.contains_key("_tb_type") {
+                map.groups.push(Self::read_group(&entity));
+                contents.push((entity.brushes, entity.patches));
+            } else {
+                map.entities.push(entity);
+            }
+        }
+
+        // A child can precede its layer in the file. Propagate omissions before
+        // committing any structural geometry to worldspawn.
+        let mut omitted: Vec<_> = map
+            .groups
+            .iter()
+            .filter(|g| g.omit_from_export)
+            .map(|g| g.id)
+            .collect();
+        if !omitted.is_empty() {
+            let mut children = IndexMap::<i64, Vec<usize>>::new();
+            for (i, group) in map.groups.iter().enumerate() {
+                if let Some(parent) = group.parent_id {
+                    children.entry(parent).or_default().push(i);
+                }
+            }
+            while let Some(id) = omitted.pop() {
+                if let Some(indices) = children.swap_remove(&id) {
+                    for i in indices {
+                        map.groups[i].omit_from_export = true;
+                        omitted.push(map.groups[i].id);
+                    }
+                }
+            }
+        }
+        if let Some(world) = map.entities.first_mut() {
+            for (group, (mut brushes, mut patches)) in map.groups.iter().zip(contents) {
+                if !group.omit_from_export {
+                    world.brushes.append(&mut brushes);
+                    world.patches.append(&mut patches);
+                }
+            }
         }
 
         map.warnings = self.warnings;
         Ok(map)
     }
 
-    /// Sorts a finished entity into either the group table or the entity list.
-    fn classify_entity(&mut self, map: &mut MapFile, mut entity: Entity) {
-        let is_container =
-            entity.classname() == "func_group" && entity.properties.contains_key("_tb_type");
-        if !is_container {
-            map.entities.push(entity);
-            return;
-        }
-
-        let tb_type = entity.get("_tb_type").unwrap_or_default().to_string();
+    fn read_group(entity: &Entity) -> Group {
+        let tb_type = entity.get("_tb_type").unwrap_or_default();
         let id = entity.get_i64("_tb_id").unwrap_or(-1);
         let kind = if tb_type == "_tb_layer" {
             GroupKind::Layer
@@ -463,31 +505,18 @@ impl<'a> Parser<'a> {
             name.push_str(&sanitize_node_name(raw_name));
         }
 
-        let parent_id = entity
-            .get_i64("_tb_group")
-            .or_else(|| entity.get_i64("_tb_layer"));
-
         let omit = entity
             .get("_tb_layer_omit_from_export")
             .map(|v| v != "0")
             .unwrap_or(false);
 
-        // Structural brushes inside a layer or group belong to worldspawn,
-        // unless the layer is marked as not for export.
-        if !omit {
-            if let Some(world) = map.entities.first_mut() {
-                world.brushes.append(&mut entity.brushes);
-                world.patches.append(&mut entity.patches);
-            }
-        }
-
-        map.groups.push(Group {
+        Group {
             id,
-            parent_id,
+            parent_id: entity.group_id(),
             name,
             kind,
             omit_from_export: omit,
-        });
+        }
     }
 
     fn parse_entity(&mut self, source_index: usize) -> Result<Entity, MapError> {
@@ -540,7 +569,7 @@ impl<'a> Parser<'a> {
         self.expect_punct('{')?;
         let texture = match self.next() {
             Some(Tok::Bare(t)) => t.to_string(),
-            Some(Tok::Quoted(t)) => t.to_string(),
+            Some(Tok::Quoted(t)) => unescape(t),
             Some(t) => return self.err(format!("expected a patch texture, found {t}")),
             None => return self.err("expected a patch texture"),
         };
@@ -670,8 +699,8 @@ impl<'a> Parser<'a> {
         let p2 = self.point()?;
 
         let texture = match self.next() {
-            Some(Tok::Bare(s)) => s,
-            Some(Tok::Quoted(s)) => s,
+            Some(Tok::Bare(s)) => s.to_string(),
+            Some(Tok::Quoted(s)) => unescape(s),
             Some(t) => return self.err(format!("expected a texture name, found {t}")),
             None => return self.err("expected a texture name"),
         };
@@ -682,7 +711,7 @@ impl<'a> Parser<'a> {
                 d: 0.0,
             },
             points: [p0, p1, p2],
-            texture: texture.to_string(),
+            texture,
             format: UvFormat::Standard,
             uv_axes: [Vec3::ZERO; 2],
             offset: Vec2::ZERO,
@@ -828,6 +857,29 @@ mod tests {
 "light_energy" "2.5"
 }
 "#;
+
+    #[test]
+    fn quoted_face_and_patch_materials_decode_the_same_escapes_as_properties() {
+        let patch = r#"{"classname" "worldspawn" { patchDef3 {
+            stone ( 3 3 2 4 0 0 0 )
+            (
+            ( ( 0 0 0 0 0 ) ( 0 1 0 0 1 ) ( 0 2 0 0 2 ) )
+            ( ( 1 0 0 1 0 ) ( 1 1 0 1 1 ) ( 1 2 0 1 2 ) )
+            ( ( 2 0 0 2 0 ) ( 2 1 0 2 1 ) ( 2 2 0 2 2 ) )
+            )
+        } } }"#;
+        for (encoded, expected) in [
+            (r#""123""#, "123"),
+            (r#""a // b /*""#, "a // b /*"),
+            (r#""foo \"bar\" \\""#, "foo \"bar\" \\"),
+        ] {
+            let faces = parse(&VALVE.replace("stone", encoded), "test.map").unwrap();
+            assert_eq!(faces.entities[0].brushes[0].faces[0].texture, expected);
+            let patches = parse(&patch.replace("stone", encoded), "test.map").unwrap();
+            assert_eq!(patches.entities[0].patches[0].texture, expected);
+            assert_eq!(patches.entities[0].patches[0].subdivisions, Some((2, 4)));
+        }
+    }
 
     #[test]
     fn reads_escaped_json_and_preserves_unknown_path_escapes() {

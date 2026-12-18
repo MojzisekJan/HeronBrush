@@ -26,14 +26,22 @@ pub fn write_map(map: &MapFile) -> String {
 }
 
 /// Appends a map to its already prepared material header in the same buffer.
-pub fn write_map_with_prefix(map: &MapFile, mut out: String) -> String {
+pub fn write_map_with_prefix(map: &MapFile, out: String) -> String {
+    write_map_with_faces(map, out, |brush| &brush.faces)
+}
+
+pub(crate) fn write_map_with_faces<'a>(
+    map: &'a MapFile,
+    mut out: String,
+    faces_of: impl Fn(&'a Brush) -> &'a [BrushFace] + Copy,
+) -> String {
     // Estimate a face line plus a share of the brush header. Reserve once,
     // with a cap so a large map does not demand a second huge buffer up front.
     let faces = map
         .entities
         .iter()
         .flat_map(|entity| &entity.brushes)
-        .map(|brush| brush.faces.len())
+        .map(|brush| faces_of(brush).len())
         .sum::<usize>();
     out.reserve(faces.saturating_mul(160).min(16 * 1024 * 1024));
 
@@ -44,41 +52,44 @@ pub fn write_map_with_prefix(map: &MapFile, mut out: String) -> String {
     // What version of the editor's own notes -- the ids and the colours -- are written
     // beside the dialect. A reader that meets a higher number knows the file holds
     // something it does not understand.
-    let has_multicolor = map
-        .entities
-        .iter()
-        .flat_map(|e| &e.brushes)
-        .flat_map(|b| &b.faces)
-        .any(|face| matches!(face.paint(), Some(FaceColor::MultiGradient { .. })));
-    let has_pending_uv = map
-        .entities
-        .iter()
-        .flat_map(|e| &e.brushes)
-        .flat_map(|b| &b.faces)
-        .any(|face| face.primitive_uv.is_some());
-    let required_version = if has_pending_uv {
-        3
-    } else if has_multicolor {
-        2
-    } else {
-        0
-    };
-    let version = if required_version != 0 {
-        Some(map.notes_version.unwrap_or(0).max(required_version))
-    } else {
-        map.notes_version
-    };
+    // A snapshot of the editor tree already declares version 3 or newer.
+    // Older maps may need a higher version after a face edit.
+    let mut version = map.notes_version;
+    if version.unwrap_or(0) < 3 {
+        for face in map
+            .entities
+            .iter()
+            .flat_map(|e| &e.brushes)
+            .flat_map(faces_of)
+        {
+            if face.primitive_uv.is_some() {
+                version = Some(3);
+                break;
+            }
+            if version.unwrap_or(0) < 2
+                && matches!(face.paint(), Some(FaceColor::MultiGradient { .. }))
+            {
+                version = Some(2);
+            }
+        }
+    }
     if let Some(version) = version {
         let _ = writeln!(out, "// {METADATA_MARKER} format {version}");
     }
 
     for (index, entity) in map.entities.iter().enumerate() {
-        write_entity(&mut out, entity, map.format, index);
+        write_entity(&mut out, entity, map.format, index, faces_of);
     }
     out
 }
 
-fn write_entity(out: &mut String, entity: &Entity, format: MapFormat, index: usize) {
+fn write_entity<'a>(
+    out: &mut String,
+    entity: &'a Entity,
+    format: MapFormat,
+    index: usize,
+    faces_of: impl Fn(&'a Brush) -> &'a [BrushFace],
+) {
     write_node_id(out, entity.id);
     let _ = writeln!(out, "// entity {index}");
     let _ = writeln!(out, "{{");
@@ -108,7 +119,7 @@ fn write_entity(out: &mut String, entity: &Entity, format: MapFormat, index: usi
     }
 
     for (brush_index, brush) in entity.brushes.iter().enumerate() {
-        write_brush(out, brush, format, brush_index);
+        write_brush(out, brush.id, faces_of(brush), format, brush_index);
     }
     for patch in &entity.patches {
         write_patch(out, patch);
@@ -131,11 +142,17 @@ fn write_node_id(out: &mut String, id: Option<u64>) {
     }
 }
 
-fn write_brush(out: &mut String, brush: &Brush, format: MapFormat, index: usize) {
-    write_node_id(out, brush.id);
+fn write_brush(
+    out: &mut String,
+    id: Option<u64>,
+    faces: &[BrushFace],
+    format: MapFormat,
+    index: usize,
+) {
+    write_node_id(out, id);
     // One colour for the whole brush goes on a line of its own before it, and the faces
     // then say nothing. A brush whose faces disagree keeps a comment per face.
-    let shared = uniform_color(brush);
+    let shared = uniform_color(faces);
     if let Some(color) = shared {
         let _ = write!(out, "// ");
         write_color(out, color);
@@ -143,7 +160,7 @@ fn write_brush(out: &mut String, brush: &Brush, format: MapFormat, index: usize)
     }
     let _ = writeln!(out, "// brush {index}");
     let _ = writeln!(out, "{{");
-    for face in &brush.faces {
+    for face in faces {
         write_face(out, face, format, shared.is_none());
     }
     let _ = writeln!(out, "}}");
@@ -269,7 +286,11 @@ pub(super) fn write_face_notes(
         );
         if surface.sheen_color != [0; 3] || surface.sheen_roughness != 0 {
             let [r, g, b] = surface.sheen_color;
-            let _ = write!(out, " sheen {r} {g} {b} {}", surface.sheen_roughness.min(100));
+            let _ = write!(
+                out,
+                " sheen {r} {g} {b} {}",
+                surface.sheen_roughness.min(100)
+            );
         }
     }
     if face.export_hidden {
@@ -309,10 +330,9 @@ fn write_face_color(out: &mut String, face: &BrushFace) {
 /// `assets/`, every one of its ninety-nine brushes is uniform, and none is mixed. Writing
 /// the colour once rather than on every face is what makes recolouring a brush a one-line
 /// change in the file instead of one line per face.
-fn uniform_color(brush: &Brush) -> Option<FaceColor> {
-    let first = brush.faces.first()?.paint()?;
-    brush
-        .faces
+fn uniform_color(faces: &[BrushFace]) -> Option<FaceColor> {
+    let first = faces.first()?.paint()?;
+    faces
         .iter()
         .all(|face| face.paint() == Some(first))
         .then_some(first)
@@ -378,16 +398,26 @@ fn write_color(out: &mut String, color: FaceColor) {
 }
 
 fn write_patch(out: &mut String, patch: &Patch) {
-    write_patch_material(out, patch, &MaterialWord(&patch.material_name).to_string());
+    write_patch_material(out, patch, MaterialWord(&patch.material_name));
 }
 
-fn write_patch_material(out: &mut String, patch: &Patch, material: &str) {
+fn write_patch_material(out: &mut String, patch: &Patch, material: impl std::fmt::Display) {
     write_node_id(out, patch.id);
     let _ = writeln!(out, "{{");
-    let _ = writeln!(out, "patchDef2");
+    let kind = if patch.subdivisions.is_some() {
+        "patchDef3"
+    } else {
+        "patchDef2"
+    };
+    let _ = writeln!(out, "{kind}");
     let _ = writeln!(out, "{{");
     let _ = writeln!(out, "{}", material);
-    let _ = writeln!(out, "( {} {} 0 0 0 )", patch.columns, patch.rows);
+    let _ = write!(out, "( {} {} ", patch.columns, patch.rows);
+    if let Some([horizontal, vertical]) = patch.subdivisions {
+        let _ = write!(out, "{horizontal} {vertical} ");
+    }
+    let [contents, flags, value] = patch.parameters.map(Scalar);
+    let _ = writeln!(out, "{contents} {flags} {value} )");
 
     // The file lays the grid out column by column, the transpose of how it is stored.
     let _ = write!(out, "(");
@@ -537,11 +567,13 @@ impl std::fmt::Display for MaterialWord<'_> {
                 .0
                 .chars()
                 .any(|c| c.is_whitespace() || matches!(c, '"' | '(' | ')' | '[' | ']' | '{' | '}'))
-            && !self.0.starts_with("//");
+            && !self.0.contains("//")
+            && !self.0.contains("/*")
+            && self.0.parse::<f64>().is_err();
         if bare {
             f.write_str(self.0)
         } else {
-            write!(f, "\"{}\"", escape(self.0, false))
+            write!(f, "\"{}\"", escape(self.0, true))
         }
     }
 }

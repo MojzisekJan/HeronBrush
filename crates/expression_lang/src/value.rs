@@ -118,9 +118,13 @@ impl Value {
 
     /// The string behind this value; `null` reads as `""`.
     pub fn string_value(&self, ctx: &EvaluationContext) -> Result<String, ElError> {
+        self.string_ref(ctx).map(str::to_owned)
+    }
+
+    pub(crate) fn string_ref(&self, ctx: &EvaluationContext) -> Result<&str, ElError> {
         match &*self.0 {
-            ValueData::String(s) => Ok(s.clone()),
-            ValueData::Null => Ok(String::new()),
+            ValueData::String(s) => Ok(s),
+            ValueData::Null => Ok(""),
             _ => Err(self.dereference_error(ctx, ValueType::String)),
         }
     }
@@ -141,9 +145,12 @@ impl Value {
 
     /// The array behind this value; `null` reads as `[]`.
     pub fn array_value(&self, ctx: &EvaluationContext) -> Result<Vec<Value>, ElError> {
+        self.array_ref(ctx).map(<[Value]>::to_vec)
+    }
+    pub(crate) fn array_ref(&self, ctx: &EvaluationContext) -> Result<&[Value], ElError> {
         match &*self.0 {
-            ValueData::Array(a) => Ok(a.clone()),
-            ValueData::Null => Ok(Vec::new()),
+            ValueData::Array(a) => Ok(a),
+            ValueData::Null => Ok(&[]),
             _ => Err(self.dereference_error(ctx, ValueType::Array)),
         }
     }
@@ -153,6 +160,17 @@ impl Value {
         match &*self.0 {
             ValueData::Map(m) => Ok(m.clone()),
             ValueData::Null => Ok(BTreeMap::new()),
+            _ => Err(self.dereference_error(ctx, ValueType::Map)),
+        }
+    }
+
+    // Null is handled by the public accessors, where it reads as an empty map.
+    pub(crate) fn map_ref(
+        &self,
+        ctx: &EvaluationContext,
+    ) -> Result<&BTreeMap<String, Value>, ElError> {
+        match &*self.0 {
+            ValueData::Map(m) => Ok(m),
             _ => Err(self.dereference_error(ctx, ValueType::Map)),
         }
     }
@@ -167,7 +185,7 @@ impl Value {
 
     /// This value's array, with every element read as a string.
     pub fn as_string_list(&self, ctx: &EvaluationContext) -> Result<Vec<String>, ElError> {
-        self.array_value(ctx)?
+        self.array_ref(ctx)?
             .iter()
             .map(|entry| entry.string_value(ctx))
             .collect()
@@ -392,12 +410,15 @@ impl Value {
 
     /// Whether this map holds `key`. `null` reads as an empty map.
     pub fn contains_key(&self, ctx: &EvaluationContext, key: &str) -> Result<bool, ElError> {
-        Ok(self.map_value(ctx)?.contains_key(key))
+        Ok(self.value_type() != ValueType::Null && self.map_ref(ctx)?.contains_key(key))
     }
 
     /// This map's keys, sorted. `null` reads as an empty map.
     pub fn keys(&self, ctx: &EvaluationContext) -> Result<Vec<String>, ElError> {
-        Ok(self.map_value(ctx)?.keys().cloned().collect())
+        if self.value_type() == ValueType::Null {
+            return Ok(Vec::new());
+        }
+        Ok(self.map_ref(ctx)?.keys().cloned().collect())
     }
 
     /// The element at `index`.

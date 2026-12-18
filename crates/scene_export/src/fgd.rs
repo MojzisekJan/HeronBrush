@@ -189,11 +189,9 @@ impl FgdFile {
             resolved.directives.merge_under(&base.directives);
             resolved.size = resolved.size.or(base.size);
             resolved.color = resolved.color.or(base.color);
-            resolved.model = resolved.model.clone().or(base.model);
+            resolved.model = resolved.model.or(base.model);
         }
-        for (k, v) in &class.properties {
-            merged.insert(k.clone(), v.clone());
-        }
+        merged.extend(resolved.properties);
         resolved.properties = merged;
         seen.remove(&class.classname);
         resolved

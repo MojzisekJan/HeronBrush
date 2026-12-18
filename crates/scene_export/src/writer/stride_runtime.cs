@@ -89,11 +89,11 @@ namespace __NAMESPACE__ {
             if(!posed){Entity.Transform.Position=restPosition;Entity.Transform.Rotation=restRotation;return;}
             double t=clip.mode=="once"?Math.Min(time,clip.duration):time%(clip.duration*(clip.mode=="pingpong"?2:1));
             if(t>clip.duration)t=2*clip.duration-t;
-            var v=clip.channels.Select(channel=>Sample(channel,t)).ToArray();
+            var channels=clip.channels;
             const double radians=Math.PI/180;
             // Y, then X, then Z applied first: the YXZ order every Heron Brush runtime uses.
-            var q=Then(Then(Quaternion.RotationY((float)(v[5]*radians)),Quaternion.RotationX((float)(v[4]*radians))),Quaternion.RotationZ((float)(v[3]*radians)));
-            Entity.Transform.Position=Vector3.Transform(restPosition-pivot,q)+pivot+new Vector3((float)(v[1]/data.scale),(float)(v[2]/data.scale),(float)(v[0]/data.scale));
+            var q=Then(Then(Quaternion.RotationY((float)(Sample(channels[5],t)*radians)),Quaternion.RotationX((float)(Sample(channels[4],t)*radians))),Quaternion.RotationZ((float)(Sample(channels[3],t)*radians)));
+            Entity.Transform.Position=Vector3.Transform(restPosition-pivot,q)+pivot+new Vector3((float)(Sample(channels[1],t)/data.scale),(float)(Sample(channels[2],t)/data.scale),(float)(Sample(channels[0],t)/data.scale));
             Entity.Transform.Rotation=Then(q,restRotation);
         }
     }

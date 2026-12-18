@@ -5,6 +5,7 @@
 //! the listener it sets with [`set_listener`].
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 
 /// The maximum number of retained output lines.
 pub const KEPT: usize = 500;
@@ -20,7 +21,7 @@ type Listener = Box<dyn Fn(Kind, &str)>;
 /// What has been said, and who is listening.
 struct Log {
     /// The lines, oldest first.
-    lines: Vec<(Kind, String)>,
+    lines: VecDeque<(Kind, String)>,
     /// The frontend's pane, once there is one.
     listener: Option<Listener>,
 }
@@ -28,7 +29,7 @@ struct Log {
 impl Log {
     const fn new() -> Self {
         Self {
-            lines: Vec::new(),
+            lines: VecDeque::new(),
             listener: None,
         }
     }
@@ -81,12 +82,17 @@ fn record(kind: Kind, line: String) {
     let listener = LOG.with(|log| {
         let mut log = log.borrow_mut();
         if log.lines.len() >= KEPT {
-            log.lines.remove(0);
+            log.lines.pop_front();
         }
-        log.lines.push((kind, line.clone()));
-        log.listener.take()
+        if let Some(listener) = log.listener.take() {
+            log.lines.push_back((kind, line.clone()));
+            Some((listener, line))
+        } else {
+            log.lines.push_back((kind, line));
+            None
+        }
     });
-    if let Some(listener) = listener {
+    if let Some((listener, line)) = listener {
         listener(kind, &line);
         LOG.with(|log| {
             let mut log = log.borrow_mut();
@@ -99,7 +105,12 @@ fn record(kind: Kind, line: String) {
 
 /// Every line kept so far, oldest first.
 pub fn lines() -> Vec<(Kind, String)> {
-    LOG.with(|log| log.borrow().lines.clone())
+    LOG.with(|log| log.borrow().lines.iter().cloned().collect())
+}
+
+/// Only the line in the status strip, without copying the entire history.
+pub fn last_line() -> Option<(Kind, String)> {
+    LOG.with(|log| log.borrow().lines.back().cloned())
 }
 
 /// Hands each new line to `listener` as well as keeping it.
@@ -124,7 +135,10 @@ mod tests {
         for line in 0..(KEPT + 50) {
             record_said(format!("line {line}"));
         }
-        assert!(lines().len() <= KEPT);
+        let kept = lines();
+        assert_eq!(kept.len(), KEPT);
+        assert_eq!(kept[0], (Kind::Said, "line 50".into()));
+        assert_eq!(last_line(), kept.last().cloned());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Face selection by appearance, plane or edge connectivity.
-use super::{Document, FaceRef, HashSet, Vec3d, node};
+use super::{node, Document, FaceRef, HashSet, Vec3d};
 use geometry_math::bbox::Bbox3d;
 use geometry_math::vec;
 use map_model::polyhedron::FaceId;
@@ -32,11 +32,44 @@ impl Document {
     /// Extends the selected surfaces, respecting hidden/locked layers and open groups.
     /// Angle traversal admits at most 30 degrees between adjacent faces.
     pub fn select_similar_faces(&mut self, mode: FaceSelection) -> usize {
-        let seeds = self.selected_edit_faces();
+        let seeds: HashSet<_> = self.selected_edit_faces().into_iter().collect();
         if seeds.is_empty() {
             return 0;
         }
         let open = self.open_group_contents();
+        if mode == FaceSelection::Material {
+            use text_utils::string_compare::ci::str_compare;
+            let mut candidates = Vec::new();
+            let mut names = Vec::new();
+            node::visit_brushes(&self.tree.world, |id, brush, layer| {
+                if !self.is_editable_on(id, layer, &open) {
+                    return;
+                }
+                for face in 0..brush.geometry().face_count() {
+                    let Some(source) = brush.source_face_index(face) else {
+                        continue;
+                    };
+                    let reference = FaceRef { node: id, face };
+                    let name = brush.faces()[source].material_name.as_str();
+                    if seeds.contains(&reference) {
+                        names.push(name);
+                    }
+                    candidates.push((reference, name));
+                }
+            });
+            names.sort_unstable_by(|a, b| str_compare(a, b));
+            names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+            let faces = candidates
+                .into_iter()
+                .filter_map(|(reference, name)| {
+                    names
+                        .binary_search_by(|seed| str_compare(seed, name))
+                        .ok()
+                        .map(|_| reference)
+                })
+                .collect();
+            return self.replace_face_selection(faces);
+        }
         let mut surfaces = Vec::new();
         for (id, brush, layer) in node::brushes_by_layer(&self.tree.world) {
             if !self.is_editable_on(id, layer, &open) {
@@ -47,7 +80,7 @@ impl Document {
                     node: id,
                     face: index,
                 };
-                let Some(face) = self.face_at(reference) else {
+                let Some(face) = brush.source_face_index(index).map(|i| &brush.faces()[i]) else {
                     continue;
                 };
                 let polygon = brush.geometry().face_positions(FaceId(index as u32));
@@ -72,24 +105,14 @@ impl Document {
             .collect();
         let starts: Vec<_> = chosen.iter().copied().collect();
         match mode {
-            FaceSelection::Material | FaceSelection::Coplanar => {
+            FaceSelection::Material => unreachable!(),
+            FaceSelection::Coplanar => {
                 for (i, candidate) in surfaces.iter().enumerate() {
                     if starts.iter().any(|&j| {
                         let seed = &surfaces[j];
-                        match mode {
-                            FaceSelection::Material => {
-                                candidate.material.eq_ignore_ascii_case(seed.material)
-                            }
-                            _ => {
-                                vec::length(candidate.normal - seed.normal) < 0.001
-                                    && (vec::dot(
-                                        seed.normal,
-                                        candidate.polygon[0] - seed.polygon[0],
-                                    ))
-                                    .abs()
-                                        < 0.01
-                            }
-                        }
+                        vec::length(candidate.normal - seed.normal) < 0.001
+                            && vec::dot(seed.normal, candidate.polygon[0] - seed.polygon[0]).abs()
+                                < 0.01
                     }) {
                         chosen.insert(i);
                     }
@@ -99,13 +122,17 @@ impl Document {
                 if surfaces.is_empty() {
                     return 0;
                 }
-                let index = SurfaceIndex::build((0..surfaces.len()).collect(), &surfaces);
+                let index =
+                    super::bounds_index::BoundsIndex::build((0..surfaces.len()).collect(), &|i| {
+                        surfaces[i].bounds
+                    });
                 let mut queue = starts;
+                let mut neighbors = Vec::new();
                 while let Some(at) = queue.pop() {
                     let source = &surfaces[at];
-                    let mut neighbors = Vec::new();
-                    index.query(&source.bounds, &mut neighbors);
-                    for i in neighbors {
+                    neighbors.clear();
+                    index.query(&source.bounds.expand(EDGE_TOLERANCE), &mut neighbors);
+                    for &i in &neighbors {
                         if chosen.contains(&i) {
                             continue;
                         }
@@ -128,6 +155,9 @@ impl Document {
             }
         }
         let faces: HashSet<_> = chosen.into_iter().map(|i| surfaces[i].reference).collect();
+        self.replace_face_selection(faces)
+    }
+    fn replace_face_selection(&mut self, faces: HashSet<FaceRef>) -> usize {
         let count = faces.len();
         if !faces.is_empty() {
             self.selection.clear();
@@ -147,59 +177,4 @@ fn shares_edge(a: &[Vec3d], b: &[Vec3d]) -> bool {
             )
         })
     })
-}
-
-/// A local bounding-volume index keeps flood selection from comparing every pair
-/// of faces in a large map. Exact overlapping-edge tests decide connectivity.
-struct SurfaceIndex {
-    bounds: Bbox3d,
-    indices: Vec<usize>,
-    children: Option<Box<[SurfaceIndex; 2]>>,
-}
-impl SurfaceIndex {
-    fn build(mut indices: Vec<usize>, surfaces: &[Surface<'_>]) -> Self {
-        let bounds = indices
-            .iter()
-            .map(|&i| surfaces[i].bounds)
-            .reduce(|a, b| a.merged(&b))
-            .expect("surface index is built from at least one face");
-        if indices.len() <= 8 {
-            return Self {
-                bounds,
-                indices,
-                children: None,
-            };
-        }
-        let size = bounds.size();
-        let axis = (0..3)
-            .max_by(|&a, &b| size[a].total_cmp(&size[b]))
-            .expect("three coordinate axes");
-        indices.sort_unstable_by(|&a, &b| {
-            surfaces[a].bounds.center()[axis].total_cmp(&surfaces[b].bounds.center()[axis])
-        });
-        let right = indices.split_off(indices.len() / 2);
-        Self {
-            bounds,
-            indices: Vec::new(),
-            children: Some(Box::new([
-                Self::build(indices, surfaces),
-                Self::build(right, surfaces),
-            ])),
-        }
-    }
-    fn query(&self, bounds: &Bbox3d, out: &mut Vec<usize>) {
-        if (0..3).any(|k| {
-            self.bounds.min[k] > bounds.max[k] + EDGE_TOLERANCE
-                || self.bounds.max[k] < bounds.min[k] - EDGE_TOLERANCE
-        }) {
-            return;
-        }
-        if let Some(children) = &self.children {
-            for child in children.iter() {
-                child.query(bounds, out);
-            }
-        } else {
-            out.extend(&self.indices);
-        }
-    }
 }

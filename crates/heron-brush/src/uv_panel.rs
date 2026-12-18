@@ -1179,13 +1179,11 @@ mod tests {
         let output = window_frame(&ctx, &mut panel, &d, vec![]);
         click(&ctx, &mut panel, &d, text_at(&output, tr("Redo")));
         assert_eq!(d.borrow().to_map_text(), after);
-        let ids: Vec<_> = map_model::node::brushes_with_ids(d.borrow().tree_world())
+        let current = d.borrow().face_to_edit().map(|(id, _)| id.node);
+        let other = map_model::node::brushes_with_ids(d.borrow().tree_world())
             .into_iter()
             .map(|(id, _)| id)
-            .collect();
-        let other = ids
-            .into_iter()
-            .find(|id| Some(*id) != d.borrow().face_to_edit().map(|(id, _)| id.node))
+            .find(|id| Some(*id) != current)
             .unwrap();
         d.borrow_mut()
             .select_face_only(editor_core::document::FaceRef {
@@ -1683,10 +1681,11 @@ mod tests {
     #[test]
     fn browser_heights_reject_invalid_saved_values() {
         use editor_core::preferences::{self, Preferences};
-        let mut settings = Preferences::default();
-        settings.material_browser_face_height = f32::NAN;
-        settings.material_browser_window_height = f32::INFINITY;
-        preferences::set_current(settings);
+        preferences::set_current(Preferences {
+            material_browser_face_height: f32::NAN,
+            material_browser_window_height: f32::INFINITY,
+            ..Default::default()
+        });
         assert_eq!(UvPanel::browser_height(false), 360.0);
         assert_eq!(UvPanel::browser_height(true), 300.0);
         preferences::edit(|p| {

@@ -328,7 +328,7 @@ fn color_map(
                 "        {key}: !ComputeBinaryColor\n            Operator: Multiply\n            LeftChild: !ComputeTextureColor\n"
             );
         } else {
-            let _ = write!(text, "        {key}: !ComputeTextureColor\n");
+            let _ = writeln!(text, "        {key}: !ComputeTextureColor");
         }
         let u = if image.clamp_u { "Clamp" } else { "Wrap" };
         let v = if image.clamp_v { "Clamp" } else { "Wrap" };
@@ -381,7 +381,7 @@ fn scalar_map(
             );
         }
     }
-    let _ = write!(text, "        {key}: {}\n", node.lines().next().unwrap());
+    let _ = writeln!(text, "        {key}: {}", node.lines().next().unwrap());
     for line in node.lines().skip(1) {
         let _ = writeln!(text, "        {line}");
     }

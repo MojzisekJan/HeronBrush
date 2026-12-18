@@ -347,7 +347,7 @@ mod tests {
         let mut palette = Palette::default();
         palette.open();
         let menus = vec![(0..30u8)
-            .map(|i| Entry::item(&format!("Command {i}"), i))
+            .map(|i| Entry::item(format!("Command {i}"), i))
             .collect()];
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 700.0));
         let run = |palette: &mut Palette, key: Option<egui::Key>| {
@@ -603,7 +603,7 @@ mod tests {
         palette.query = "Fillet".into();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 700.0));
         let mut entries: Vec<_> = (0..30u8)
-            .map(|i| Entry::item(&format!("Tool {i}"), i))
+            .map(|i| Entry::item(format!("Tool {i}"), i))
             .collect();
         entries.push(Entry::item("Fillet", 30u8));
         let menus = vec![entries];

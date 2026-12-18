@@ -107,7 +107,6 @@ const fs = require('node:fs'), http = require('node:http'), path = require('node
     console.log(failed ? 'FEATURE_LAB Babylon.js FAIL' : 'FEATURE_LAB Babylon.js PASS', output);
     process.exitCode = failed ? 1 : 0;
   } finally {
-    if (browser) await browser.close();
-    server.close();
+    try { await browser?.close(); } finally { server.close(); }
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

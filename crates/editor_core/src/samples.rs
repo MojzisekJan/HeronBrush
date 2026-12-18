@@ -4,8 +4,10 @@
 //! needed. Their generator scripts use the MCP document API.
 
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "motion_sample_resources.rs"]
 mod motion_resources;
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "sample_resources.rs"]
 mod resources;
 
@@ -94,18 +96,15 @@ pub fn directory() -> PathBuf {
     crate::preferences::config_dir().join("examples")
 }
 
-/// Writes any example that is not already on disk (or whose text has changed) and
-/// returns every example's path, in listing order. A path that could not be written is
-/// left out rather than handed back broken.
+/// Install missing examples and refresh previously installed originals.
+/// Files changed by the user, and the editable Motion Lab project, stay intact.
 pub fn ensure() -> Vec<PathBuf> {
-    // The web build has no disk to write them to: their paths are handed out as they are,
-    // and opening one reads the bundled text ([`bundled`]).
-    if cfg!(target_arch = "wasm32") {
-        return SAMPLES
-            .iter()
-            .map(|sample| directory().join(sample.file))
-            .collect();
-    }
+    #[cfg(target_arch = "wasm32")]
+    return SAMPLES
+        .iter()
+        .map(|sample| directory().join(sample.file))
+        .collect();
+    #[cfg(not(target_arch = "wasm32"))]
     ensure_in(&directory())
 }
 
@@ -118,45 +117,108 @@ pub fn bundled(path: &Path) -> Option<&'static str> {
         .map(|sample| sample.map)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+type Installed = std::collections::BTreeMap<String, [u8; 32]>;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).into()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn install_sample(
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+    bundled: [u8; 32],
+    installed: &mut Installed,
+) -> std::io::Result<PathBuf> {
+    let path = dir.join(name);
+    let editable = name.starts_with("motion_lab/");
+    if path.is_file() {
+        // When the bundle hasn't changed we needn't even read the user file.
+        if editable || installed.get(name) == Some(&bundled) {
+            return Ok(path);
+        }
+        let current = digest(&std::fs::read(&path)?);
+        if current == bundled {
+            // Adopt an unchanged example from an installation predating this index.
+            installed.insert(name.to_owned(), bundled);
+            return Ok(path);
+        }
+        if installed.get(name) != Some(&current) {
+            // Local edits or unknown history. Never replace either on an upgrade.
+            return Ok(path);
+        }
+    } else if path.try_exists()? {
+        return Err(std::io::Error::other("Expected an example file"));
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    crate::files::write_atomic(&path, bytes)?;
+    if !editable {
+        installed.insert(name.to_owned(), bundled);
+    }
+    Ok(path)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn ensure_in(dir: &Path) -> Vec<PathBuf> {
-    let _ = std::fs::create_dir_all(dir);
-    for (name, bytes) in resources::FILES.iter().chain(motion_resources::FILES) {
-        let path = dir.join(name);
-        // Motion lab is a working project: preserve any edits in the user copy.
-        if name.starts_with("motion_lab/") && path.exists() {
-            continue;
-        }
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if std::fs::read(&path).ok().as_deref() != Some(*bytes) {
-            let _ = std::fs::write(&path, bytes);
+    // All bundled bytes are immutable, so hash them just once per editor process.
+    static DIGESTS: std::sync::OnceLock<Vec<[u8; 32]>> = std::sync::OnceLock::new();
+    let files = resources::FILES
+        .iter()
+        .chain(motion_resources::FILES)
+        .map(|&(name, bytes)| (name, bytes, false))
+        .chain(SAMPLES.iter().map(|s| (s.file, s.map.as_bytes(), true)));
+    let hashes = DIGESTS.get_or_init(|| files.clone().map(|(_, bytes, _)| digest(bytes)).collect());
+    let index = dir.join(".heron-samples.json");
+    let previous = std::fs::read(&index).ok();
+    let mut installed = previous
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice::<Installed>(bytes).ok())
+        .unwrap_or_default();
+    let mut paths = Vec::with_capacity(SAMPLES.len());
+    for ((name, bytes, is_map), &hash) in files.zip(hashes) {
+        if let Ok(path) = install_sample(dir, name, bytes, hash, &mut installed) {
+            if is_map {
+                paths.push(path);
+            }
         }
     }
-    let mut paths = Vec::with_capacity(SAMPLES.len());
-    for sample in SAMPLES {
-        let path = dir.join(sample.file);
-        if sample.file.starts_with("motion_lab/") && path.is_file() {
-            paths.push(path);
-            continue;
+    if let Ok(bytes) = serde_json::to_vec(&installed) {
+        if previous.as_deref() != Some(&bytes) {
+            let _ = crate::files::write_atomic(&index, bytes);
         }
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let up_to_date = std::fs::read_to_string(&path)
-            .map(|on_disk| on_disk == sample.map)
-            .unwrap_or(false);
-        if !up_to_date && std::fs::write(&path, sample.map).is_err() {
-            continue;
-        }
-        paths.push(path);
     }
     paths
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrades_refresh_original_files_but_preserve_user_edits_and_unknown_history() {
+        let dir =
+            std::env::temp_dir().join(format!("heron-samples-upgrade-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut installed = Installed::new();
+        for name in ["example.map", "textures/stone.png"] {
+            let path = install_sample(&dir, name, b"one", digest(b"one"), &mut installed).unwrap();
+            install_sample(&dir, name, b"two", digest(b"two"), &mut installed).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"two");
+            std::fs::write(&path, b"my edits").unwrap();
+            install_sample(&dir, name, b"three", digest(b"three"), &mut installed).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"my edits");
+            installed.clear();
+            install_sample(&dir, name, b"four", digest(b"four"), &mut installed).unwrap();
+            assert_eq!(std::fs::read(path).unwrap(), b"my edits");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn every_bundled_map_parses() {
@@ -259,6 +321,8 @@ mod tests {
             assert!(path.is_file());
         }
 
+        let edited = dir.join("crate.map");
+        std::fs::write(&edited, "user edits").unwrap();
         // A second call rewrites nothing: the mtimes stay put.
         let before: Vec<_> = first
             .iter()
@@ -271,6 +335,7 @@ mod tests {
             .map(|p| std::fs::metadata(p).unwrap().modified().unwrap())
             .collect();
         assert_eq!(before, after);
+        assert_eq!(std::fs::read_to_string(edited).unwrap(), "user edits");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

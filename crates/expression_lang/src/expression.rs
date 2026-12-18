@@ -204,6 +204,7 @@ impl ExpressionNode {
                     match value.value_type() {
                         ValueType::Range => {
                             if let Range::Bounded(range) = value.range_value(ctx)? {
+                                reserve_range(&mut array, range.length())?;
                                 range.for_each(|i| array.push(Value::integer(i)));
                             } else {
                                 array.push(value);
@@ -852,7 +853,7 @@ fn evaluate_addition(
     }
     if lhs.value_type() == Array && rhs.value_type() == Array {
         let mut a = lhs.array_value(ctx)?;
-        a.extend(rhs.array_value(ctx)?);
+        a.extend_from_slice(rhs.array_ref(ctx)?);
         return Ok(Value::array(a));
     }
     if lhs.value_type() == Map && rhs.value_type() == Map {
@@ -1040,8 +1041,8 @@ fn evaluate_compare_inner(
             Boolean => compare_as_booleans(ctx, lhs, rhs),
             Number => compare_as_numbers(ctx, lhs, rhs),
             String => {
-                let a = lhs.string_value(ctx)?;
-                let b = rhs.convert_to(ctx, String)?.string_value(ctx)?;
+                let a = lhs.string_ref(ctx)?;
+                let b = rhs.string_ref(ctx)?;
                 Ok(cmp_i32(a.as_bytes().cmp(b.as_bytes())))
             }
             Null | Undefined => Ok(1),
@@ -1050,22 +1051,12 @@ fn evaluate_compare_inner(
         Null => Ok(if rhs.value_type() == Null { 0 } else { -1 }),
         Undefined => Ok(if rhs.value_type() == Undefined { 0 } else { -1 }),
         Array => match rhs.value_type() {
-            Array => {
-                let a = lhs.array_value(ctx)?;
-                let b = rhs.array_value(ctx)?;
-                range_lex_compare_values(ctx, node, &a, &b)
-            }
+            Array => range_lex_compare_values(ctx, node, lhs.array_ref(ctx)?, rhs.array_ref(ctx)?),
             Null | Undefined => Ok(1),
             _ => Err(invalid_operand_types(node, lhs, rhs)),
         },
         Map => match rhs.value_type() {
-            Map => {
-                let a: Vec<(std::string::String, Value)> =
-                    lhs.map_value(ctx)?.into_iter().collect();
-                let b: Vec<(std::string::String, Value)> =
-                    rhs.map_value(ctx)?.into_iter().collect();
-                range_lex_compare_pairs(ctx, node, &a, &b)
-            }
+            Map => range_lex_compare_pairs(ctx, node, lhs.map_ref(ctx)?, rhs.map_ref(ctx)?),
             Null | Undefined => Ok(1),
             _ => Err(invalid_operand_types(node, lhs, rhs)),
         },
@@ -1105,38 +1096,23 @@ fn range_lex_compare_values(
 fn range_lex_compare_pairs(
     ctx: &mut EvaluationContext,
     node: &ExpressionNode,
-    a: &[(String, Value)],
-    b: &[(String, Value)],
+    a: &BTreeMap<String, Value>,
+    b: &BTreeMap<String, Value>,
 ) -> Result<i32, ElError> {
-    let pair_less = |ctx: &mut EvaluationContext,
-                     l: &(String, Value),
-                     r: &(String, Value)|
-     -> Result<bool, ElError> {
-        if l.0 < r.0 {
-            Ok(true)
-        } else if r.0 < l.0 {
-            Ok(false)
-        } else {
-            Ok(evaluate_compare_inner(ctx, &l.1, &r.1, node)? < 0)
+    for ((ka, va), (kb, vb)) in a.iter().zip(b) {
+        let cmp = ka.cmp(kb);
+        if !cmp.is_eq() {
+            return Ok(cmp_i32(cmp));
         }
-    };
-    let mut i = 0;
-    while i < a.len() && i < b.len() {
-        if pair_less(ctx, &a[i], &b[i])? {
+        // Keep the language's two directional comparisons for mixed types.
+        if evaluate_compare_inner(ctx, va, vb, node)? < 0 {
             return Ok(-1);
         }
-        if pair_less(ctx, &b[i], &a[i])? {
+        if evaluate_compare_inner(ctx, vb, va, node)? < 0 {
             return Ok(1);
         }
-        i += 1;
     }
-    Ok(if i < a.len() {
-        1
-    } else if i < b.len() {
-        -1
-    } else {
-        0
-    })
+    Ok(cmp_i32(a.len().cmp(&b.len())))
 }
 
 fn evaluate_bounded_range(
@@ -1180,6 +1156,19 @@ fn compute_index_from_value(
     Ok(compute_index(n, size))
 }
 
+// Range expressions are compact, but each expanded array member can own
+// a separate allocation. Bound a single expansion result on desktop and wasm.
+fn reserve_range<T>(out: &mut Vec<T>, count: usize) -> Result<(), ElError> {
+    const MAX_EXPANDED_ITEMS: usize = 1 << 20;
+    if count > MAX_EXPANDED_ITEMS.saturating_sub(out.len()) {
+        return Err(ElError::Evaluation(format!(
+            "Expanded range exceeds {MAX_EXPANDED_ITEMS} items"
+        )));
+    }
+    out.try_reserve(count)
+        .map_err(|_| ElError::Evaluation("Cannot allocate expanded range".into()))
+}
+
 fn compute_index_array(
     ctx: &mut EvaluationContext,
     index_value: &Value,
@@ -1188,15 +1177,25 @@ fn compute_index_array(
 ) -> Result<(), ElError> {
     match index_value.value_type() {
         ValueType::Array => {
-            for entry in index_value.array_value(ctx)? {
-                compute_index_array(ctx, &entry, size, out)?;
+            for entry in index_value.array_ref(ctx)? {
+                compute_index_array(ctx, entry, size, out)?;
             }
         }
-        ValueType::Range => match index_value.range_value(ctx)? {
-            Range::Left(r) => r.for_each(|i| out.push(compute_index(i, size)), size),
-            Range::Right(r) => r.for_each(|i| out.push(compute_index(i, size)), size),
-            Range::Bounded(r) => r.for_each(|i| out.push(compute_index(i, size))),
-        },
+        ValueType::Range => {
+            let range = index_value.range_value(ctx)?;
+            let count = match range {
+                Range::Left(r) => r.length(size),
+                Range::Right(r) => r.length(size),
+                Range::Bounded(r) => r.length(),
+            };
+            reserve_range(out, count)?;
+            let add = |i| out.push(compute_index(i, size));
+            match range {
+                Range::Left(r) => r.for_each(add, size),
+                Range::Right(r) => r.for_each(add, size),
+                Range::Bounded(r) => r.for_each(add),
+            }
+        }
         _ => out.push(compute_index_from_value(ctx, index_value, size)?),
     }
     Ok(())
@@ -1221,16 +1220,19 @@ fn evaluate_subscript(
     use ValueType::*;
     match lhs.value_type() {
         String => {
-            let s = lhs.string_value(ctx)?;
-            let chars: Vec<char> = s.chars().collect();
+            let s = lhs.string_ref(ctx)?;
             match rhs.value_type() {
                 Boolean | Number => {
-                    let index = compute_index_from_value(ctx, rhs, chars.len())?;
+                    let index = compute_index_from_value(ctx, rhs, s.chars().count())?;
                     Ok(Value::string(
-                        chars.get(index).map(|c| c.to_string()).unwrap_or_default(),
+                        s.chars()
+                            .nth(index)
+                            .map(|c| c.to_string())
+                            .unwrap_or_default(),
                     ))
                 }
                 Array | Range => {
+                    let chars: Vec<char> = s.chars().collect();
                     let indices = compute_index_array_vec(ctx, rhs, chars.len())?;
                     let mut result = std::string::String::new();
                     for idx in indices {
@@ -1244,7 +1246,7 @@ fn evaluate_subscript(
             }
         }
         Array => {
-            let array = lhs.array_value(ctx)?;
+            let array = lhs.array_ref(ctx)?;
             match rhs.value_type() {
                 Boolean | Number => {
                     let index = compute_index_from_value(ctx, rhs, array.len())?;
@@ -1268,16 +1270,16 @@ fn evaluate_subscript(
             }
         }
         Map => {
-            let map = lhs.map_value(ctx)?;
+            let map = lhs.map_ref(ctx)?;
             match rhs.value_type() {
                 String => {
-                    let key = rhs.string_value(ctx)?;
-                    Ok(map.get(&key).cloned().unwrap_or_else(Value::undefined))
+                    let key = rhs.string_ref(ctx)?;
+                    Ok(map.get(key).cloned().unwrap_or_else(Value::undefined))
                 }
                 Array => {
-                    let keys = rhs.array_value(ctx)?;
+                    let keys = rhs.array_ref(ctx)?;
                     let mut result = BTreeMap::new();
-                    for key_value in &keys {
+                    for key_value in keys {
                         if key_value.value_type() != String {
                             return Err(conversion_error(
                                 ctx.location(key_value),

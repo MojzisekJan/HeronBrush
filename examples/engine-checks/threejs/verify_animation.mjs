@@ -19,6 +19,7 @@ assert.equal(animation.playing, false);
 function near(actual, expected, label) {
   assert.ok(actual.distanceTo(new THREE.Vector3(...expected)) < 1e-6, `${label}: ${actual.toArray()} versus ${expected}`);
 }
+assert.ok(Array.isArray(expected) && expected.length > 0, "Missing reference poses");
 for (const pose of expected) {
   assert.ok(animation.play(pose.mode));
   animation.seek(pose.time);

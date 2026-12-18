@@ -252,16 +252,35 @@ impl Node {
 
     /// Renames children so no two siblings collide, the way the editor would.
     pub fn make_names_unique(&mut self) {
-        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut seen = indexmap::IndexMap::new();
         for child in &mut self.children {
-            let count = seen.entry(child.name.clone()).or_insert(0);
-            if *count > 0 {
-                child.name = format!("{}{}", child.name, *count + 1);
-            }
-            *count += 1;
+            child.name = unique_name(std::mem::take(&mut child.name), &mut seen, "", 2);
             child.make_names_unique();
         }
     }
+}
+
+/// Reserve both original and generated names. An explicit "wall2" can
+/// otherwise collide with the second occurrence of "wall" in either order.
+pub(crate) fn unique_name(
+    base: String,
+    used: &mut indexmap::IndexMap<String, usize>,
+    separator: &str,
+    first: usize,
+) -> String {
+    if let Some(mut suffix) = used.get(&base).copied() {
+        loop {
+            let candidate = format!("{base}{separator}{suffix}");
+            suffix += 1;
+            if !used.contains_key(&candidate) {
+                used.insert(base, suffix);
+                used.insert(candidate.clone(), first);
+                return candidate;
+            }
+        }
+    }
+    used.insert(base.clone(), first);
+    base
 }
 
 /// One `[connection]` line: a signal on `from` wired to a method on `to`.
@@ -396,6 +415,17 @@ mod tests {
         for (a, e) in b.iter().zip(IDENTITY_BASIS.iter()) {
             assert!((a - e).abs() < 1e-15);
         }
+    }
+
+    #[test]
+    fn explicit_suffixes_do_not_collide_with_generated_names() {
+        let mut root = Node::new("root", "Node3D");
+        for name in ["wall", "wall2", "wall", "wall3"] {
+            root.add_child(Node::new(name, "StaticBody3D"));
+        }
+        root.make_names_unique();
+        let names: Vec<_> = root.children.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["wall", "wall2", "wall3", "wall32"]);
     }
 
     #[test]

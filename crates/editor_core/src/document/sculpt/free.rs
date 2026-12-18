@@ -298,20 +298,8 @@ impl Document {
         if replacements.is_empty() {
             return;
         }
-        let selected = self.selection.clone();
-        let replaced: HashSet<NodeId> = replacements.keys().copied().collect();
         self.history.begin_group();
-        self.replace_geometry_in_place(replacements);
-        if everything {
-            self.selection.clear();
-        } else {
-            let made = std::mem::take(&mut self.selection);
-            self.selection = selected
-                .difference(&replaced)
-                .copied()
-                .chain(made)
-                .collect();
-        }
+        self.replace_sculpt_geometry(replacements);
         self.history.end_group(stroke.mark);
         stroke.revision = self.revision();
     }
@@ -729,23 +717,21 @@ impl Document {
         // A face against another piece is left out of exports; one on the outside shows.
         {
             // With whether the dab may change each, as it may the brushes it reshapes.
-            let others: Vec<(NodeId, Brush, bool)> = node::brushes_by_layer(&self.tree.world)
-                .iter()
-                .filter(|(id, brush, _)| {
-                    brush.bounds().intersects(&region.expand(step))
-                        && !replacements.iter().any(|(r, _)| r == id)
-                })
-                .map(|(id, brush, layer)| {
-                    let may = (everything || self.selection.contains(id))
-                        && self.is_editable_on(*id, *layer, &open);
-                    (*id, (*brush).clone(), may)
-                })
-                .collect();
+            let mut others = Vec::new();
+            let replaced: HashSet<_> = replacements.iter().map(|(id, _)| *id).collect();
+            let extent = region.expand(step);
+            node::visit_brushes(&self.tree.world, |id, brush, layer| {
+                if brush.bounds().intersects(&extent) && !replaced.contains(&id) {
+                    let may = (everything || self.selection.contains(&id))
+                        && self.is_editable_on(id, layer, &open);
+                    others.push((id, brush, may));
+                }
+            });
             let around = Around::new(
                 replacements
                     .iter()
                     .flat_map(|(_, brushes)| brushes)
-                    .chain(others.iter().map(|(_, brush, _)| brush)),
+                    .chain(others.iter().map(|(_, brush, _)| *brush)),
                 step.max(8.0),
             );
             // A brush beside the dab that it uncovered shows those faces again; left
@@ -761,43 +747,25 @@ impl Document {
                     .map(|brush| (*id, brush))
                 })
                 .collect();
-            let marked: Vec<Vec<Brush>> = replacements
-                .iter()
-                .map(|(_, brushes)| {
-                    brushes
-                        .iter()
-                        .map(|brush| {
-                            with_hidden_faces(brush, |face| {
-                                covered(&face.plane, &corners_in(brush, &face.plane), &around)
-                            })
-                            .unwrap_or_else(|| brush.clone())
-                        })
-                        .collect()
-                })
-                .collect();
+            let mut marked = Vec::new();
+            for (i, (_, brushes)) in replacements.iter().enumerate() {
+                for (j, brush) in brushes.iter().enumerate() {
+                    if let Some(changed) = with_hidden_faces(brush, |face| {
+                        covered(&face.plane, &corners_in(brush, &face.plane), &around)
+                    }) {
+                        marked.push((i, j, changed));
+                    }
+                }
+            }
             drop(around);
-            for ((_, brushes), marked) in replacements.iter_mut().zip(marked) {
-                *brushes = marked;
+            for (i, j, brush) in marked {
+                replacements[i].1[j] = brush;
             }
             replacements.extend(uncovered.into_iter().map(|(id, brush)| (id, vec![brush])));
         }
 
-        let selected = self.selection.clone();
-        let replaced: HashSet<NodeId> = replacements.iter().map(|(id, _)| *id).collect();
         self.history.begin_group();
-        self.replace_geometry_in_place(replacements.into_iter().collect());
-        // The selection stays what it was: nothing, so the next dab reaches every brush
-        // again, or the same brushes with the pieces in place of those they replaced.
-        if everything {
-            self.selection.clear();
-        } else {
-            let made = std::mem::take(&mut self.selection);
-            self.selection = selected
-                .difference(&replaced)
-                .copied()
-                .chain(made)
-                .collect();
-        }
+        self.replace_sculpt_geometry(replacements.into_iter().collect());
         self.history.end_group(stroke.mark);
         stroke.revision = self.revision();
         true
@@ -837,6 +805,33 @@ mod tests {
             .count();
         d.end_free_stroke(&mut stroke);
         made
+    }
+
+    #[test]
+    fn each_free_dab_notifies_once_and_keeps_the_selection_scope() {
+        use std::{cell::Cell, rc::Rc};
+        for selected in [true, false] {
+            let mut d = slab();
+            if !selected {
+                d.clear_selection();
+            }
+            let notifications = Rc::new(Cell::new(0));
+            let count = Rc::clone(&notifications);
+            d.set_on_changed(Rc::new(move || count.set(count.get() + 1)));
+            let mut stroke = d.begin_free_stroke(16., Vec3d::new(0., 0., 1.));
+            let params = SculptParameters {
+                radius: 40.,
+                strength: 1.,
+                ..Default::default()
+            };
+            assert!(d.sculpt_dab(Vec3d::new(64., 64., 32.), &params, &mut stroke));
+            assert_eq!(notifications.get(), 1);
+            let expected = if selected { d.brush_count() } else { 0 };
+            assert_eq!(d.selection_count(), expected);
+            d.end_free_stroke(&mut stroke);
+            let expected = if selected { d.brush_count() } else { 0 };
+            assert_eq!(d.selection_count(), expected);
+        }
     }
 
     #[test]

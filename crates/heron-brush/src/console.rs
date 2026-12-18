@@ -43,7 +43,7 @@ pub fn strip(ui: &mut egui::Ui, rect: egui::Rect, open: bool) -> bool {
         egui::Stroke::new(1.0, theme::border()),
     );
     let font = egui::FontId::proportional(theme::text_size() - 1.5);
-    if let Some((kind, line)) = editor_core::console::lines().into_iter().last() {
+    if let Some((kind, line)) = editor_core::console::last_line() {
         let clip = rect
             .shrink2(egui::vec2(10.0, 0.0))
             .with_max_x(rect.right() - 32.0);

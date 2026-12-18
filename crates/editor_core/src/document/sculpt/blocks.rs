@@ -116,6 +116,7 @@ impl Document {
 
         // Each top rounded to a step, never thinner than one.
         let mut changed: HashMap<NodeId, Brush> = HashMap::new();
+        let mut reach = Vec::new();
         for ((id, brush, _), h) in columns.iter().zip(heights) {
             blocks.heights.insert(*id, h);
             let bounds = brush.bounds();
@@ -133,6 +134,9 @@ impl Document {
             }) else {
                 continue;
             };
+            let padding = step.max(1.0);
+            reach.push(bounds.expand(padding));
+            reach.push(moved.bounds().expand(padding));
             changed.insert(*id, moved);
         }
         if changed.is_empty() {
@@ -141,27 +145,24 @@ impl Document {
 
         // A side is left out of exports while a neighbour covers it, so a column that
         // rose shows the side it lifted out, and one beside a column that sank does too.
-        let grown = |bounds: &Bbox3d| bounds.expand(step.max(1.0));
-        let reach: Vec<Bbox3d> = changed
-            .values()
-            .map(|brush| grown(&brush.bounds()))
-            .chain(
-                changed
-                    .keys()
-                    .filter_map(|id| self.brush(*id))
-                    .map(|b| grown(&b.bounds())),
-            )
-            .collect();
-        let near = |bounds: &Bbox3d| reach.iter().any(|r| r.intersects(bounds));
-        let current = |id: &NodeId, brush: &'_ Brush| -> Brush {
-            changed.get(id).cloned().unwrap_or_else(|| brush.clone())
-        };
-        let nearby: Vec<(NodeId, Brush, bool)> = world
+        let index =
+            super::super::bounds_index::BoundsIndex::build((0..reach.len()).collect(), &|i| {
+                reach[i]
+            });
+        let mut candidates = Vec::new();
+        let nearby: Vec<_> = world
             .iter()
-            .filter(|(_, brush, _)| near(&brush.bounds()))
-            .map(|(id, brush, layer)| (*id, current(id, brush), editable(*id, *layer)))
+            .filter_map(|&(id, brush, layer)| {
+                let bounds = brush.bounds();
+                candidates.clear();
+                index.query(&bounds, &mut candidates);
+                if !candidates.iter().any(|&i| reach[i].intersects(&bounds)) {
+                    return None;
+                }
+                Some((id, changed.get(&id).unwrap_or(brush), editable(id, layer)))
+            })
             .collect();
-        let around = Around::new(nearby.iter().map(|(_, brush, _)| brush), step.max(8.0));
+        let around = Around::new(nearby.iter().map(|(_, brush, _)| *brush), step.max(8.0));
         let mut marked: Vec<(NodeId, Brush)> = Vec::new();
         for (id, brush, can_edit) in &nearby {
             if !can_edit || !upright_box(brush) {
@@ -183,15 +184,14 @@ impl Document {
             changed.insert(id, brush);
         }
 
-        let before = changed
-            .keys()
-            .filter_map(|id| Some(brush_node(*id, self.brush(*id)?.clone())))
-            .collect();
-        drop(world);
-        let after = changed
-            .into_iter()
-            .map(|(id, brush)| brush_node(id, brush))
-            .collect();
+        let mut before = Vec::with_capacity(changed.len());
+        let mut after = Vec::with_capacity(changed.len());
+        for (id, brush, _) in world {
+            if let Some(new) = changed.remove(&id) {
+                before.push(brush_node(id, brush.clone()));
+                after.push(brush_node(id, new));
+            }
+        }
         self.record_dab(stroke, before, after);
         true
     }

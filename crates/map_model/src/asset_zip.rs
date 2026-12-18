@@ -11,9 +11,8 @@ enum Data {
     Memory(file_store::SharedBytes),
     #[cfg(not(target_arch = "wasm32"))]
     File {
-        file: std::sync::Mutex<std::fs::File>,
+        file: crate::archive_file::ArchiveFile,
         len: usize,
-        stamp: (u64, Option<std::time::SystemTime>),
     },
 }
 
@@ -33,24 +32,7 @@ impl Data {
         match self {
             Self::Memory(bytes) => Ok(Cow::Borrowed(&bytes[at..end])),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::File { file, stamp, .. } => {
-                use std::io::{Seek, SeekFrom};
-                let mut file = file.lock().map_err(|_| "ZIP read lock is poisoned")?;
-                let unchanged = |file: &std::fs::File| -> Result<(), String> {
-                    let metadata = file.metadata().map_err(|e| e.to_string())?;
-                    if (metadata.len(), metadata.modified().ok()) != *stamp {
-                        return Err("ZIP/PK3 changed since mounting; reload game assets".into());
-                    }
-                    Ok(())
-                };
-                unchanged(&file)?;
-                file.seek(SeekFrom::Start(at as u64))
-                    .map_err(|e| e.to_string())?;
-                let mut bytes = vec![0; length];
-                file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
-                unchanged(&file)?;
-                Ok(Cow::Owned(bytes))
-            }
+            Self::File { file, .. } => file.read(at, length).map(Cow::Owned),
         }
     }
 }
@@ -93,9 +75,12 @@ impl Zip {
         let len =
             usize::try_from(metadata.len()).map_err(|_| "ZIP is too large for this platform")?;
         Self::parse_data(Data::File {
-            file: std::sync::Mutex::new(file),
+            file: crate::archive_file::ArchiveFile::new(
+                file,
+                (metadata.len(), metadata.modified().ok()),
+                "ZIP/PK3",
+            ),
             len,
-            stamp: (metadata.len(), metadata.modified().ok()),
         })
     }
 
@@ -194,7 +179,18 @@ impl Zip {
         if at.checked_add(30).is_none_or(|end| end > self.directory) {
             return Err("invalid ZIP local header".into());
         }
-        let header = self.data.range(at, 30)?;
+        // For small members without local extra fields the directory already
+        // tells us the exact range. Read it once, but still verify every local
+        // field before interpreting the payload. Limit speculative reads for
+        // entries with different local headers or large bodies.
+        const TINY_MEMBER: usize = 8 << 10;
+        let predicted = 30 + entry.name.len() + entry.packed;
+        let first = if predicted <= TINY_MEMBER && predicted <= self.directory - at {
+            predicted
+        } else {
+            30
+        };
+        let header = self.data.range(at, first)?;
         if u32_at(&header, 0) != Some(0x0403_4b50) {
             return Err("invalid ZIP local header".into());
         }
@@ -214,14 +210,17 @@ impl Zip {
             .checked_add(entry.packed)
             .filter(|&end| end <= self.directory)
             .ok_or("truncated ZIP entry")?;
-        // Name, local extra fields and payload are contiguous. Native storage
-        // reads them together, avoiding a separate seek/read and stamp checks
-        // for the name. Memory storage still borrows the original buffer.
-        let body = self.data.range(at + 30, end - (at + 30))?;
-        if &body[..n] != entry.name.as_bytes() {
+        let (body, name_at) = if end - at == first {
+            (header, 30)
+        } else {
+            // Large entries and local extras use one body read as before.
+            drop(header);
+            (self.data.range(at + 30, end - (at + 30))?, 0)
+        };
+        if &body[name_at..name_at + n] != entry.name.as_bytes() {
             return Err("ZIP local name differs from directory".into());
         }
-        let prefix = n + extra;
+        let prefix = name_at + n + extra;
         let result = match entry.method {
             0 => match body {
                 Cow::Borrowed(bytes) => bytes[prefix..].to_vec(),
@@ -263,6 +262,31 @@ impl Zip {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    #[test]
+    fn single_read_threshold_keeps_adjacent_members_and_crc_checks_separate() {
+        let path = fixture("threshold", b"");
+        let exact = vec![0x31; (8 << 10) - 30 - "first".len()];
+        let large = vec![0x42; exact.len() + 1];
+        let mut bytes = super::super::tests::zip(
+            &[("first", &exact), ("other", &large), ("empty", b"")],
+            false,
+        );
+        verify_storage_parity(&path, bytes.clone());
+        {
+            let file = Zip::open(&path).unwrap();
+            assert_eq!(file.read(1).unwrap(), large);
+            assert_eq!(file.read(0).unwrap(), exact);
+            assert!(file.read(2).unwrap().is_empty());
+        }
+        bytes[(8 << 10) - 1] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+        let file = Zip::open(&path).unwrap();
+        assert!(file.read(0).unwrap_err().contains("CRC"));
+        assert_eq!(file.read(1).unwrap(), large);
+        drop(file);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn shared_archives_keep_the_original_payload_for_stored_and_deflate() {
         for deflate in [false, true] {

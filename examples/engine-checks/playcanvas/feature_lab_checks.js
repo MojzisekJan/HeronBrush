@@ -28,7 +28,8 @@ async function sourcePixels(url) {
 }
 // A texture's level 0 as RGBA bytes, read back from the GPU, rows in the image's order.
 async function texturePixels(texture) {
-  return new Uint8Array((await texture.read(0, 0, texture.width, texture.height)).buffer);
+  const data = await texture.read(0, 0, texture.width, texture.height);
+  return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
 }
 function surfaces(record) {
   return record.meshes.filter(instance => instance.mesh.vertexBuffer.numVertices > 0).map(instance => ({instance, mesh: instance.mesh, material: instance.material}));
@@ -76,31 +77,49 @@ function middle(app, half = 4) {
 }
 
 export async function checkPlayCanvas(base, poses, canvas, ammo) {
-  globalThis.Ammo = await window.Ammo({locateFile: file => ammo + file});
+  const ammoFactory = window.Ammo;
+  const module = await ammoFactory({locateFile: file => ammo + file});
   // No multisampling, so the check can read the canvas back.
-  const app = new pc.Application(canvas, {graphicsDeviceOptions: {preserveDrawingBuffer: true, antialias: false}});
-  // The check steps physics itself.
-  app.systems.rigidbody.timeScale = 0;
-  const camera = new pc.Entity('check');
-  camera.addComponent('camera', {fov: 55, nearClip: 0.05, farClip: 2000, toneMapping: pc.TONEMAP_ACES, clearColor: new pc.Color(0, 0, 0)});
-  app.root.addChild(camera);
-  const view = (from, to, fov = 55) => { camera.setPosition(...from); camera.lookAt(...to); camera.camera.fov = fov; };
-  view([-20, 16, -8], [2, 0, -9]);
-  const {loadLevel, rotationYXZ} = await import(base + 'heron_playcanvas.js');
-  const level = await loadLevel(pc, app, base + 'feature_lab.json');
-  app.start();
-  app.render();
-  const physics = app.systems.rigidbody;
+  let app;
+  let level;
+  try {
+    // The physics system expects the initialized module while the test runs.
+    globalThis.Ammo = module;
+    app = new pc.Application(canvas, {graphicsDeviceOptions: {preserveDrawingBuffer: true, antialias: false}});
+    // The check steps physics itself.
+    app.systems.rigidbody.timeScale = 0;
+    const camera = new pc.Entity('check');
+    camera.addComponent('camera', {fov: 55, nearClip: 0.05, farClip: 2000, toneMapping: pc.TONEMAP_ACES, clearColor: new pc.Color(0, 0, 0)});
+    app.root.addChild(camera);
+    const view = (from, to, fov = 55) => { camera.setPosition(...from); camera.lookAt(...to); camera.camera.fov = fov; };
+    view([-20, 16, -8], [2, 0, -9]);
+    const {loadLevel, rotationYXZ} = await import(base + 'heron_playcanvas.js');
+    level = await loadLevel(pc, app, base + 'feature_lab.json');
+    app.start();
+    app.render();
+    const physics = app.systems.rigidbody;
+    return await checkLoaded(app, canvas, level, base, poses, physics, camera, view, rotationYXZ);
+  } finally {
+    try {
+      level?.dispose();
+    } finally {
+      try { app?.destroy(); } finally { globalThis.Ammo = ammoFactory; }
+    }
+  }
+}
+
+async function checkLoaded(app, canvas, level, base, poses, physics, camera, view, rotationYXZ) {
   const results = {};
   const at = name => level.entities.find(record => record.targetname === name);
 
   // Textures: the GLB's own images, repeating, sRGB, with the face's UV span.
   {
     const problems = [];
-    let checked = 0;
+    const missing = new Set(Object.keys(TEXTURE_SPANS));
     for (const {mesh, material} of surfaces(at('fl_textures'))) {
       const span = TEXTURE_SPANS[material.name];
-      if (!span) continue;
+      if (!Object.hasOwn(TEXTURE_SPANS, material.name)) continue;
+      if (!missing.delete(material.name)) problems.push(`duplicate texture ${material.name}`);
       const map = material.diffuseMap;
       if (!map) { problems.push(`${material.name} has no diffuseMap`); continue; }
       if (map.addressU !== pc.ADDRESS_REPEAT || map.addressV !== pc.ADDRESS_REPEAT) problems.push(`${material.name} does not repeat`);
@@ -109,9 +128,9 @@ export async function checkPlayCanvas(base, poses, canvas, ammo) {
       if (!near(got[0], span[0], 1e-3) || !near(got[1], span[1], 1e-3)) problems.push(`${material.name} UV span ${got.map(v => v.toFixed(3))}, want ${span.map(v => v.toFixed(3))}`);
       const source = await sourcePixels(base + `textures/${material.name}.png`), loaded = await texturePixels(map);
       if (source.length !== loaded.length || source.some((v, i) => v !== loaded[i])) problems.push(`${material.name} pixels differ from textures/${material.name}.png`);
-      checked++;
     }
-    results.textures = problems.length || checked !== 6 ? FAIL(problems.join('; ') || `${checked} of 6 faces`)
+    for (const name of missing) problems.push(`missing texture ${name}`);
+    results.textures = problems.length ? FAIL(problems.join('; '))
       : PASS('6 container-asset diffuse maps repeat, are sRGB textures, keep the source pixels (read back from the GPU) and the face UV spans (1, 2 by 1/2, sqrt 2 at 45 degrees, 1/2)');
   }
 
@@ -239,8 +258,15 @@ export async function checkPlayCanvas(base, poses, canvas, ammo) {
   const posedProbe = (name, point) => at(name).node.getWorldTransform().transformPoint(rest.get(name).transformPoint(new pc.Vec3(...point), new pc.Vec3()), new pc.Vec3());
   const compare = (name, clip) => {
     const animation = at(name).animation;
+    // feature_lab_poses.py emits a pivot and three axis probes per sample.
+    if (!poses[name]?.length) throw Error(`No reference poses for ${name}`);
     let worst = 0;
     for (const sample of poses[name]) {
+      if (!Number.isFinite(sample.time) || ![sample.rest, sample.posed].every(points =>
+        Array.isArray(points) && points.length === 4 && points.every(p =>
+          Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)))) {
+        throw Error(`Invalid reference pose for ${name}`);
+      }
       if (clip) animation.play(clip);
       animation.seek(sample.time); animation.update(0);
       sample.rest.forEach((point, i) => { worst = Math.max(worst, posedProbe(name, point).sub(new pc.Vec3(...sample.posed[i])).length()); });

@@ -255,3 +255,23 @@ fn intersects_agrees_with_intersect() {
     assert!(a.intersects(&overlapping));
     assert!(!a.intersects(&apart));
 }
+
+#[test]
+fn multiple_cuts_keep_piece_order_across_disjoint_tools() {
+    let slab = |x| boxed(Vec3d::new(x, -1., -1.), Vec3d::new(x + 2., 11., 11.));
+    let target = boxed(Vec3d::zero(), Vec3d::new(10., 10., 10.));
+    let tools = [slab(-5.), slab(2.), slab(15.), slab(6.)];
+    let actual = csg::subtract_all(&target, &tools);
+    let expected = tools.iter().fold(vec![target], |pieces, tool| {
+        pieces
+            .iter()
+            .flat_map(|p| csg::subtract(p, tool))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(actual.len(), 3);
+    geometry_math::assert_approx_eq!(total_volume(&actual), 600.0, 1e-8);
+    for (a, b) in actual.iter().zip(&expected) {
+        assert_eq!(a.bounds(), b.bounds());
+        assert_eq!(a.faces(), b.faces());
+    }
+}

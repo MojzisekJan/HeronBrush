@@ -72,12 +72,8 @@ impl Value {
                     .and_then(convert)
                     .unwrap_or_else(|| Value::String(raw.into()))
             }
-            "integer" => raw
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|value| value.is_finite())
-                .map(|v| Value::Int(v as i64))
+            "integer" => crate::map::parse_integer(raw)
+                .map(Value::Int)
                 .unwrap_or_else(|| Value::String(raw.into())),
             "float" => raw
                 .trim()
@@ -86,11 +82,7 @@ impl Value {
                 .filter(|value| value.is_finite())
                 .map(Value::Float)
                 .unwrap_or_else(|| Value::String(raw.into())),
-            "flags" => raw
-                .trim()
-                .parse::<f64>()
-                .map(|v| Value::Int(v as i64))
-                .unwrap_or(Value::Int(0)),
+            "flags" => Value::Int(crate::map::parse_integer(raw).unwrap_or_default()),
             "choices" => {
                 let numeric = def
                     .choices
@@ -304,6 +296,19 @@ mod tests {
             default: None,
             choices: Vec::new(),
             flags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn integer_properties_and_flag_masks_keep_their_low_bits() {
+        for ty in ["integer", "flags"] {
+            for n in [i64::MAX, (1 << 60) + 1, i64::MIN + 1] {
+                assert_eq!(
+                    Value::from_fgd(Some(&property(ty)), &n.to_string()),
+                    Value::Int(n)
+                );
+            }
+            assert_eq!(Value::from_fgd(Some(&property(ty)), "7.0"), Value::Int(7));
         }
     }
 

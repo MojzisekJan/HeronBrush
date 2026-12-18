@@ -609,7 +609,7 @@ fn selection_contract_restoring_multiple_defaults_is_one_undo_step() {
         .map(|(id, _)| *id)
         .collect();
     d.load_definitions(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../gamedata/Halflife/HalfLife.fgd"),
     )
     .unwrap();
@@ -756,7 +756,7 @@ fn selection_contract_restore_defaults_skips_unchanged_values_and_missing_mode_k
         .map(|(id, _)| *id)
         .collect();
     d.load_definitions(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../gamedata/Halflife/HalfLife.fgd"),
     )
     .unwrap();

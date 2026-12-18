@@ -160,10 +160,9 @@ impl ModelStore {
                     spec.frame_index,
                 )
             } else {
-                let palette = self.palette.clone();
                 map_model::entity_model::read_variant(
                     &bytes,
-                    palette.as_deref(),
+                    self.palette.as_deref(),
                     spec.skin_index,
                     spec.frame_index,
                 )
@@ -193,7 +192,7 @@ impl ModelStore {
         }
 
         self.mount();
-        let bytes = if Path::new(named).is_absolute() {
+        let bytes = if crate::files::is_absolute(Path::new(named)) {
             crate::files::read(Path::new(named)).ok()
         } else {
             self.read(named)

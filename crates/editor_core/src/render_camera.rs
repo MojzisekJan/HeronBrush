@@ -67,21 +67,27 @@ impl Settings {
         self.lighting = self.lighting.map(Lighting::validated);
         self.imaging = self.imaging.validated();
         self.lens_effects = self.lens_effects.validated().into();
-        self.focus_distance = self.focus_distance.clamp(1., 1000000.);
-        self.focus_range = self.focus_range.clamp(0., 1000000.);
-        self.blur_radius = self.blur_radius.clamp(0., 24.);
+        let finite = |v: f32, fallback| if v.is_finite() { v } else { fallback };
+        self.focus_distance = finite(self.focus_distance, 512.).clamp(1., 1000000.);
+        self.focus_range = finite(self.focus_range, 128.).clamp(0., 1000000.);
+        self.blur_radius = finite(self.blur_radius, 10.).clamp(0., 24.);
         self.width = self.width.clamp(16, 4096);
         self.height = self.height.clamp(16, 4096);
-        self.far = self.far.clamp(64., 1000000.);
+        self.far = (if self.far.is_finite() {
+            self.far
+        } else {
+            32768.
+        })
+        .clamp(64., 1000000.);
         self.samples = self.samples.clamp(1, 4096);
-        self.fov = self.fov.clamp(10., 120.);
+        self.fov = (if self.fov.is_finite() { self.fov } else { 55. }).clamp(10., 120.);
         self.exposure = if self.exposure.is_finite() {
             self.exposure.clamp(0.1, 5.)
         } else {
             1.0
         };
-        self.sun_elevation = self.sun_elevation.clamp(0., 90.);
-        self.sun_azimuth = self.sun_azimuth.rem_euclid(360.);
+        self.sun_elevation = finite(self.sun_elevation, 45.).clamp(0., 90.);
+        self.sun_azimuth = finite(self.sun_azimuth, 135.).rem_euclid(360.);
         self.video_seconds = if self.video_seconds.is_finite() {
             self.video_seconds.clamp(0.1, 120.)
         } else {
@@ -233,6 +239,14 @@ impl Imaging {
         }
     }
 }
+fn rgba_matches(width: u32, height: u32, len: usize) -> bool {
+    len != 0
+        && (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            == Some(len)
+}
+
 /// Writes top-first, unassociated scene-linear RGBA pixels to a floating-point OpenEXR.
 pub fn write_exr(
     path: &std::path::Path,
@@ -240,15 +254,14 @@ pub fn write_exr(
     height: u32,
     pixels: &[f32],
 ) -> Result<(), String> {
-    if width == 0 || height == 0 || pixels.len() as u64 != u64::from(width) * u64::from(height) * 4
-    {
+    use image::EncodableLayout as _;
+    if !rgba_matches(width, height, pixels.len()) {
         return Err("Invalid HDR image dimensions".into());
     }
     let mut encoded = std::io::Cursor::new(Vec::new());
-    let bytes: Vec<u8> = pixels.iter().flat_map(|v| v.to_ne_bytes()).collect();
     image::write_buffer_with_format(
         &mut encoded,
-        &bytes,
+        pixels.as_bytes(),
         width,
         height,
         image::ColorType::Rgba32F,
@@ -361,8 +374,13 @@ impl Lighting {
     }
 }
 // Frame state belongs to a particular viewport, so separate map windows stay independent.
+struct Frame {
+    // Keep the address unique until this entry is pruned, even after the viewport closes.
+    view: std::rc::Weak<RefCell<Camera3d>>,
+    settings: Settings,
+}
 thread_local! {
-    static FRAMES: RefCell<std::collections::HashMap<usize,Settings>> = RefCell::new(Default::default());
+    static FRAMES: RefCell<std::collections::HashMap<usize,Frame>> = RefCell::new(Default::default());
 }
 pub fn view_key(view: &Rc<RefCell<Camera3d>>) -> usize {
     Rc::as_ptr(view) as usize
@@ -370,14 +388,23 @@ pub fn view_key(view: &Rc<RefCell<Camera3d>>) -> usize {
 pub fn set_frame(view: &Rc<RefCell<Camera3d>>, settings: Option<&Settings>) -> bool {
     FRAMES.with(|frames| {
         let mut frames = frames.borrow_mut();
-        let old = frames.get(&view_key(view)).cloned();
-        let next = settings.cloned();
-        if let Some(next) = &next {
-            frames.insert(view_key(view), next.clone());
-        } else {
-            frames.remove(&view_key(view));
+        let key = view_key(view);
+        frames.retain(|_, frame| frame.view.strong_count() != 0);
+        if frames.get(&key).map(|frame| &frame.settings) == settings {
+            return false;
         }
-        old != next
+        if let Some(settings) = settings {
+            frames.insert(
+                key,
+                Frame {
+                    view: Rc::downgrade(view),
+                    settings: settings.clone(),
+                },
+            );
+        } else {
+            frames.remove(&key);
+        }
+        true
     })
 }
 /// Output aspect ratio requested for this editor viewport.
@@ -385,26 +412,34 @@ pub fn view_aspect(view: &Rc<RefCell<Camera3d>>) -> Option<f64> {
     FRAMES.with(|f| {
         f.borrow()
             .get(&view_key(view))
+            .map(|frame| &frame.settings)
             .map(|s| f64::from(s.width) / f64::from(s.height))
     })
 }
 /// Fit the camera's vertical FOV inside a viewport of any shape without changing framing.
 pub fn view_fov(view: &Rc<RefCell<Camera3d>>, width: f64, height: f64) -> Option<f64> {
     FRAMES.with(|f| {
-        f.borrow().get(&view_key(view)).map(|s| {
-            frame_fov(
-                s.fov,
-                f64::from(s.width) / f64::from(s.height),
-                width,
-                height,
-            )
-        })
+        f.borrow()
+            .get(&view_key(view))
+            .map(|frame| &frame.settings)
+            .map(|s| {
+                frame_fov(
+                    s.fov,
+                    f64::from(s.width) / f64::from(s.height),
+                    width,
+                    height,
+                )
+            })
     })
 }
 /// Applies the selected render camera's image settings while its frame is enabled.
 pub fn apply_frame_settings(view: &Rc<RefCell<Camera3d>>, target: &mut render::RenderSettings) {
     FRAMES.with(|frames| {
-        if let Some(settings) = frames.borrow().get(&view_key(view)) {
+        if let Some(settings) = frames
+            .borrow()
+            .get(&view_key(view))
+            .map(|frame| &frame.settings)
+        {
             let environment = target.environment.clone();
             let probes = target.probes.clone();
             let axes = target.show_axes;
@@ -474,67 +509,89 @@ pub fn pose(c: Camera3d) -> [f64; 5] {
         c.pitch,
     ]
 }
-pub fn exists(doc: &Document, id: NodeId) -> bool {
-    cameras(doc).iter().any(|v| v.0 == id)
+type CameraEntry = (NodeId, Camera3d, Settings);
+struct CameraCache {
+    key: (u64, u64),
+    entries: Vec<(CameraEntry, usize)>,
 }
-pub fn cameras(doc: &Document) -> Vec<(NodeId, Camera3d, Settings)> {
-    node::point_entities_by_layer(doc.tree_world())
-        .into_iter()
-        .filter_map(|(id, e, _)| {
+
+// The guide pass runs on every redraw, including camera motion. Reuse entity parsing
+// while the document is unchanged and consult visibility and selection separately.
+fn camera_cache(doc: &Document) -> Rc<CameraCache> {
+    thread_local! {
+        static CACHE: RefCell<Option<Rc<CameraCache>>> = const { RefCell::new(None) };
+    }
+    let key = (doc.generation(), doc.content_revision());
+    CACHE.with(|cache| {
+        if let Some(cached) = cache.borrow().as_ref().filter(|c| c.key == key) {
+            return Rc::clone(cached);
+        }
+        let mut entries = Vec::new();
+        node::visit_point_entities(doc.tree_world(), |id, e, layer| {
             if e.classname() != Some(CLASS) {
-                return None;
+                return;
             }
-            let p = e.origin()?;
+            let Some(p) = e.origin() else { return };
             if ![p.x(), p.y(), p.z()].iter().all(|v| v.is_finite()) {
-                return None;
+                return;
             }
-            let angles: Vec<f64> = e
+            let mut angles = e
                 .property("angles")
-                .unwrap_or("0 0 0")
+                .unwrap_or_default()
                 .split_whitespace()
-                .filter_map(|v| v.parse().ok())
-                .collect();
+                .map(|v| {
+                    v.parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .unwrap_or_default()
+                });
+            let pitch = -angles
+                .next()
+                .unwrap_or_default()
+                .clamp(-89., 89.)
+                .to_radians();
+            let yaw = angles.next().unwrap_or_default().to_radians();
             let settings = serde_json::from_str::<Settings>(e.property(KEY).unwrap_or("{}"))
                 .unwrap_or_default()
                 .validated();
-            let yaw = angles
-                .get(1)
-                .copied()
-                .filter(|v| v.is_finite())
-                .unwrap_or(0.)
-                .to_radians();
-            let pitch = -angles
-                .first()
-                .copied()
-                .filter(|v| v.is_finite())
-                .unwrap_or(0.)
-                .clamp(-89., 89.)
-                .to_radians();
-            Some((
-                id,
-                Camera3d {
-                    position: p,
-                    yaw,
-                    pitch,
-                    fov_degrees: settings.fov,
-                    far: settings.far,
-                    ..Camera3d::default()
-                },
-                settings,
-            ))
-        })
+            let camera = Camera3d {
+                position: p,
+                yaw,
+                pitch,
+                fov_degrees: settings.fov,
+                far: settings.far,
+                ..Camera3d::default()
+            };
+            entries.push(((id, camera, settings), layer));
+        });
+        let value = Rc::new(CameraCache { key, entries });
+        cache.replace(Some(Rc::clone(&value)));
+        value
+    })
+}
+pub fn exists(doc: &Document, id: NodeId) -> bool {
+    camera_cache(doc)
+        .entries
+        .iter()
+        .any(|(entry, _)| entry.0 == id)
+}
+pub fn cameras(doc: &Document) -> Vec<(NodeId, Camera3d, Settings)> {
+    camera_cache(doc)
+        .entries
+        .iter()
+        .map(|(entry, _)| entry.clone())
         .collect()
 }
 pub fn active(doc: &Document) -> Option<(NodeId, Camera3d, Settings)> {
     chosen(doc, None)
 }
 pub fn chosen(doc: &Document, preferred: Option<NodeId>) -> Option<(NodeId, Camera3d, Settings)> {
-    let list = cameras(doc);
+    let list = &camera_cache(doc).entries;
     list.iter()
-        .find(|(id, _, _)| doc.selection_ids().contains(id))
-        .or_else(|| list.iter().find(|v| Some(v.0) == preferred))
+        .find(|((id, _, _), _)| doc.selection_ids().contains(id))
+        .or_else(|| list.iter().find(|(entry, _)| Some(entry.0) == preferred))
         .or(list.first())
-        .cloned()
+        .map(|(entry, _)| entry.clone())
 }
 /// Set the selected (or first) render camera from the perspective view, creating it if needed.
 /// Render output and lighting settings survive; a visible render frame keeps its lens FOV.
@@ -543,7 +600,13 @@ pub fn align_to_view(doc: &mut Document, view: &Rc<RefCell<Camera3d>>) -> NodeId
     let previous = active(doc);
     let mut settings = previous.as_ref().map(|v| v.2.clone()).unwrap_or_default();
     settings.fov = FRAMES
-        .with(|frames| frames.borrow().get(&view_key(view)).map(|s| s.fov))
+        .with(|frames| {
+            frames
+                .borrow()
+                .get(&view_key(view))
+                .map(|frame| &frame.settings)
+                .map(|s| s.fov)
+        })
         .unwrap_or(camera.fov_degrees);
     settings.far = camera.far;
     let settings = settings.validated();
@@ -608,9 +671,9 @@ pub fn save_target(
 /// Camera frusta drawn only as editing guides, never included in a render.
 pub fn guides(doc: &Document, viewer: &Camera3d) -> Vec<(geometry_math::vec::Vec3d, [f32; 4])> {
     let mut lines = Vec::new();
-    let visible: std::collections::HashSet<_> = doc.entity_boxes().iter().map(|e| e.node).collect();
-    for (id, c, s) in cameras(doc) {
-        if !visible.contains(&id) || geometry_math::vec::length(c.position - viewer.position) < 24.
+    for ((id, c, s), layer) in &camera_cache(doc).entries {
+        if !doc.node_is_drawn(*id, *layer)
+            || geometry_math::vec::length(c.position - viewer.position) < 24.
         {
             continue;
         }
@@ -632,21 +695,27 @@ pub fn guides(doc: &Document, viewer: &Camera3d) -> Vec<(geometry_math::vec::Vec
     }
     lines
 }
+// OpenGL supplies RGBA bottom row first. PNG and GIF output is top-first and opaque.
+fn opaque_rgb(width: usize, pixels: &[u8]) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity(pixels.len() / 4 * 3);
+    for row in pixels.chunks_exact(width * 4).rev() {
+        for p in row.as_chunks::<4>().0 {
+            rgb.extend_from_slice(&p[..3]);
+        }
+    }
+    rgb
+}
+
 pub fn write_png(
     path: &std::path::Path,
     width: i32,
     height: i32,
     pixels: &[u8],
 ) -> Result<(), String> {
-    // The pixels come bottom row first, as OpenGL reads them, and are written opaque.
-    let (width, height) = (width as usize, height as usize);
-    let mut rgb = Vec::with_capacity(width * height * 3);
-    for y in 0..height {
-        let row = (height - 1 - y) * width;
-        for x in 0..width {
-            rgb.extend_from_slice(&pixels[(row + x) * 4..(row + x) * 4 + 3]);
-        }
+    if width <= 0 || height <= 0 || !rgba_matches(width as u32, height as u32, pixels.len()) {
+        return Err("Invalid image dimensions".into());
     }
+    let rgb = opaque_rgb(width as usize, pixels);
     // Encoded in memory and written through `files`, so the web build saves it to the
     // file the user picked or downloads it.
     let mut png = Vec::new();
@@ -688,6 +757,13 @@ pub struct Video {
 impl Video {
     /// An empty GIF for `settings`' output size, length and frame rate, looping forever.
     pub fn new(settings: &Settings) -> Result<Self, String> {
+        if !(1..=4096).contains(&settings.width)
+            || !(1..=4096).contains(&settings.height)
+            || !(1..=MAX_VIDEO_FPS).contains(&settings.video_fps)
+            || !(settings.video_seconds > 0. && settings.video_seconds <= 120.)
+        {
+            return Err("Invalid video dimensions, duration or frame rate".into());
+        }
         let size = (settings.width as u16, settings.height as u16);
         let mut encoder =
             gif::Encoder::new(Vec::new(), size.0, size.1, &[]).map_err(|e| e.to_string())?;
@@ -721,16 +797,10 @@ impl Video {
                 pixels.len()
             ));
         }
-        let rgb: Vec<u8> = pixels
-            .chunks_exact(width * 4)
-            .rev()
-            .flat_map(|row| {
-                row.as_chunks::<4>()
-                    .0
-                    .iter()
-                    .flat_map(|p| [p[0], p[1], p[2]])
-            })
-            .collect();
+        if self.frame >= self.frames {
+            return Err("Video is already complete".into());
+        }
+        let rgb = opaque_rgb(width, pixels);
         // The palette is chosen per frame; speed 10 is the quantiser's usual trade-off.
         let mut frame = gif::Frame::from_rgb_speed(self.size.0, self.size.1, &rgb, 10);
         // Each frame ends where the frame rate says, so rounding errors do not add up.
@@ -753,6 +823,53 @@ impl Video {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_frames_are_refused_and_rgba_rows_are_flipped() {
+        let path = std::path::Path::new("");
+        assert!(write_exr(path, u32::MAX, u32::MAX, &[]).is_err());
+        assert!(write_png(path, -1, 2, &[]).is_err());
+        assert!(write_png(path, 2, 1, &[0; 7]).is_err());
+        assert_eq!(opaque_rgb(1, &[1, 2, 3, 4, 5, 6, 7, 8]), [5, 6, 7, 1, 2, 3]);
+        assert!(Video::new(&Settings {
+            width: 0,
+            ..Default::default()
+        })
+        .is_err());
+        assert!(Video::new(&Settings {
+            video_fps: 0,
+            ..Default::default()
+        })
+        .is_err());
+        let bad = Settings {
+            focus_distance: f32::NAN,
+            blur_radius: f32::NAN,
+            far: f64::INFINITY,
+            fov: f64::NAN,
+            sun_azimuth: f32::INFINITY,
+            ..Default::default()
+        }
+        .validated();
+        assert_eq!(bad, Settings::default().validated());
+    }
+
+    #[test]
+    fn camera_guides_follow_edits_visibility_and_document_changes() {
+        let mut doc = Document::new(Default::default());
+        let viewer = Camera3d::default();
+        assert!(guides(&doc, &viewer).is_empty());
+        let mut camera = viewer;
+        camera.position = viewer.position + viewer.direction() * 64.;
+        let id = save(&mut doc, camera, &Settings::default());
+        let first = camera_cache(&doc);
+        assert_eq!(guides(&doc, &viewer).len(), 16);
+        assert!(Rc::ptr_eq(&first, &camera_cache(&doc)));
+        doc.select_only(id);
+        assert_eq!(doc.hide_selection(), 1);
+        assert!(guides(&doc, &viewer).is_empty());
+        assert!(exists(&doc, id));
+        assert!(active(&Document::new(Default::default())).is_none());
+    }
 
     /// An animation render has as many frames as its length and rate say, each shown for
     /// its share of the length, and loops.

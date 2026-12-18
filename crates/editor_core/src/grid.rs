@@ -340,17 +340,14 @@ impl Grid {
         let move_direction = geometry.face_plane(face).normal;
 
         // The face's own edges are not followed: they lie in the face and move with it.
-        let face_edges: Vec<_> = geometry
-            .face_half_edges(face)
-            .into_iter()
-            .map(|half_edge| geometry.half_edge(half_edge).edge)
-            .collect();
-
         let mut snapped = f64::MAX;
-        for vertex in geometry.face_vertices(face) {
-            for half_edge_id in geometry.vertex_half_edges(vertex) {
+        for edge in geometry.iter_face_half_edges(face) {
+            let vertex = geometry.half_edge(edge).origin;
+            for half_edge_id in geometry.iter_vertex_half_edges(vertex) {
                 let half_edge = geometry.half_edge(half_edge_id);
-                if face_edges.contains(&half_edge.edge) {
+                if half_edge.face == face
+                    || geometry.half_edge(geometry.twin(half_edge_id)).face == face
+                {
                     continue;
                 }
 

@@ -29,6 +29,15 @@ enum Thumbnail {
     None,
 }
 
+type PreviewPool = crate::pool::Pool<(u64, PathBuf, egui::Context), (u64, PathBuf, Option<Rgba>)>;
+const MAX_PENDING: usize = 48;
+
+struct Filtered {
+    filter: String,
+    favourites: Option<(String, u64)>,
+    indices: Rc<Vec<usize>>,
+}
+
 /// The Assets tab's own state.
 pub struct AssetsPage {
     filter: String,
@@ -48,7 +57,10 @@ pub struct AssetsPage {
     thumbnails: HashMap<PathBuf, Thumbnail>,
     /// Paths to decode, with the context to wake once each is ready, and the decoded
     /// thumbnails coming back.
-    previews: crate::pool::Pool<(PathBuf, egui::Context), (PathBuf, Option<Rgba>)>,
+    previews: PreviewPool,
+    pending: usize,
+    generation: u64,
+    filtered: Option<Filtered>,
 }
 
 /// How often the asset folders are looked at again while the tab shows.
@@ -65,10 +77,10 @@ impl Default for AssetsPage {
         let previews = crate::pool::Pool::new(
             "prefab previews",
             workers,
-            move |(path, ctx): (PathBuf, egui::Context)| {
+            move |(generation, path, ctx): (u64, PathBuf, egui::Context)| {
                 let image = assets::thumbnail_cached(&path, &cache);
                 ctx.request_repaint();
-                (path, image)
+                (generation, path, image)
             },
         );
         Self {
@@ -84,6 +96,9 @@ impl Default for AssetsPage {
             scanned: None,
             thumbnails: HashMap::new(),
             previews,
+            pending: 0,
+            generation: 0,
+            filtered: None,
         }
     }
 }
@@ -103,7 +118,11 @@ impl AssetsPage {
         // every few seconds while the tab shows.
         ui.ctx()
             .request_repaint_after(web_time::Duration::from_secs(RESCAN_SECS));
-        while let Some((path, image)) = self.previews.try_recv() {
+        while let Some((generation, path, image)) = self.previews.try_recv() {
+            self.pending -= 1;
+            if generation != self.generation {
+                continue;
+            }
             let thumbnail = match image {
                 Some(image) => {
                     let pixels = egui::ColorImage::from_rgba_unmultiplied(
@@ -172,7 +191,7 @@ impl AssetsPage {
         });
 
         // Typing only filters what is there: no scans, decoding or map parsing.
-        let shown = self.shown();
+        let shown = self.filtered();
         let mut insert = false;
         let mut scroll_to_selected = false;
         let status = (!library.is_empty()).then(|| {
@@ -197,7 +216,7 @@ impl AssetsPage {
                 .auto_shrink([false, false])
                 .max_height(viewport_height)
                 .min_scrolled_height(viewport_height)
-                .show(ui, |ui| {
+                .show_viewport(ui, |ui, viewport| {
                     if shown.is_empty() {
                         let text = if library.is_empty() {
                             tr("No folders yet. Add one above.")
@@ -244,135 +263,147 @@ impl AssetsPage {
                             insert = true;
                         }
                     }
-                    for line in shown.chunks(per_line) {
-                        // A line scrolled out of sight takes its room and nothing else: no layout,
-                        // no painting and no thumbnail asked for.
-                        let line_rect = egui::Rect::from_min_size(
-                            ui.cursor().min,
-                            egui::vec2(ui.available_width(), cell.y),
-                        );
-                        if !ui.clip_rect().intersects(line_rect) {
-                            if scroll_to_selected
-                                && line.iter().any(|&index| {
-                                    self.selected.as_ref() == Some(&self.prefabs[index].path)
-                                })
-                            {
-                                ui.scroll_to_rect(line_rect, None);
-                            }
-                            ui.allocate_space(egui::vec2(ui.available_width(), cell.y));
-                            continue;
+                    let stride = cell.y + gap;
+                    let lines = shown.len().div_ceil(per_line);
+                    ui.set_min_height((lines as f32 * stride - gap).max(0.0));
+                    if scroll_to_selected {
+                        if let Some(at) = shown
+                            .iter()
+                            .position(|&i| self.selected.as_ref() == Some(&self.prefabs[i].path))
+                        {
+                            let min =
+                                ui.cursor().min + egui::vec2(0.0, (at / per_line) as f32 * stride);
+                            ui.scroll_to_rect(egui::Rect::from_min_size(min, cell), None);
                         }
-                        ui.horizontal(|ui| {
-                            for &index in line {
-                                let prefab = &self.prefabs[index];
-                                let picked = self.selected.as_ref() == Some(&prefab.path);
-                                let (rect, response) = ui.allocate_exact_size(
-                                    cell,
-                                    widgets::drag_source_sense(ui.ctx()),
-                                );
-                                widgets::paint_list_row(ui, rect, picked, response.hovered());
-                                if picked && scroll_to_selected {
-                                    ui.scroll_to_rect(rect, None);
-                                }
-                                let image = egui::Rect::from_min_size(
-                                    egui::pos2(
-                                        rect.center().x - THUMBNAIL as f32 / 2.0,
-                                        rect.top() + 4.0,
-                                    ),
-                                    egui::Vec2::splat(THUMBNAIL as f32),
-                                );
-                                match self.thumbnails.get(&prefab.path) {
-                                    Some(Thumbnail::Ready(texture)) => {
-                                        paint_thumbnail(ui.painter(), texture, image)
-                                    }
-                                    Some(_) => {
-                                        ui.painter().rect_filled(
-                                            image,
-                                            egui::CornerRadius::same(4),
-                                            theme::entry(),
-                                        );
-                                    }
-                                    None => {
-                                        ui.painter().rect_filled(
-                                            image,
-                                            egui::CornerRadius::same(4),
-                                            theme::entry(),
-                                        );
-                                        self.thumbnails
-                                            .insert(prefab.path.clone(), Thumbnail::Loading);
-                                        self.previews.send((prefab.path.clone(), ui.ctx().clone()));
-                                    }
-                                }
-                                let name = egui::Rect::from_min_max(
-                                    egui::pos2(rect.left() + 3.0, image.bottom() + 2.0),
-                                    egui::pos2(rect.right() - 3.0, rect.bottom()),
-                                );
-                                let (galley, _) = widgets::truncated(
-                                    ui,
-                                    &prefab.name,
-                                    theme::body(),
-                                    theme::fg(),
-                                    name.width(),
-                                );
-                                ui.painter().galley(
-                                    egui::pos2(
-                                        name.center().x - galley.size().x / 2.0,
-                                        crate::theme::galley_top(
-                                            ui.ctx(),
-                                            &galley,
-                                            name.center().y,
+                    }
+                    let first = ((viewport.min.y / stride).floor() as usize).min(lines);
+                    let end = ((viewport.max.y / stride).ceil() as usize).min(lines);
+                    if first > 0 {
+                        ui.add_space(first as f32 * stride);
+                    }
+                    for row in first..end {
+                        let line = &shown[row * per_line..((row + 1) * per_line).min(shown.len())];
+                        ui.push_id(row, |ui| {
+                            ui.horizontal(|ui| {
+                                for &index in line {
+                                    let prefab = &self.prefabs[index];
+                                    let picked = self.selected.as_ref() == Some(&prefab.path);
+                                    let (rect, response) = ui.allocate_exact_size(
+                                        cell,
+                                        widgets::drag_source_sense(ui.ctx()),
+                                    );
+                                    widgets::paint_list_row(ui, rect, picked, response.hovered());
+                                    let image = egui::Rect::from_min_size(
+                                        egui::pos2(
+                                            rect.center().x - THUMBNAIL as f32 / 2.0,
+                                            rect.top() + 4.0,
                                         ),
-                                    ),
-                                    galley,
-                                    theme::fg(),
-                                );
-                                let key = prefab.path.to_string_lossy().into_owned();
-                                let star = crate::workflow_widgets::star(
-                                    ui,
-                                    rect,
-                                    &key,
-                                    self.favourites.items.assets.contains(&key),
-                                );
-                                if star.clicked() {
-                                    self.favourites.toggle(key, true);
-                                    crate::workflow_widgets::save();
-                                }
-                                let response =
-                                    response.on_hover_text(prefab.path.display().to_string());
-                                // Drag the cell onto a view to drop the prefab there; its thumbnail
-                                // follows the pointer as the drag icon.
-                                response.dnd_set_drag_payload(Dragged::Prefab(prefab.path.clone()));
-                                if response.dragged() {
-                                    if let (Some(Thumbnail::Ready(texture)), Some(at)) = (
-                                        self.thumbnails.get(&prefab.path),
-                                        ui.ctx().pointer_interact_pos(),
-                                    ) {
-                                        let layer = egui::LayerId::new(
-                                            egui::Order::Tooltip,
-                                            egui::Id::unique("asset-drag-icon"),
-                                        );
-                                        let half = THUMBNAIL as f32 / 2.0;
-                                        paint_thumbnail(
-                                            &ui.ctx().layer_painter(layer),
-                                            texture,
-                                            egui::Rect::from_center_size(
-                                                at,
-                                                egui::Vec2::splat(half * 2.0),
+                                        egui::Vec2::splat(THUMBNAIL as f32),
+                                    );
+                                    match self.thumbnails.get(&prefab.path) {
+                                        Some(Thumbnail::Ready(texture)) => {
+                                            paint_thumbnail(ui.painter(), texture, image)
+                                        }
+                                        Some(_) => {
+                                            ui.painter().rect_filled(
+                                                image,
+                                                egui::CornerRadius::same(4),
+                                                theme::entry(),
+                                            );
+                                        }
+                                        None => {
+                                            ui.painter().rect_filled(
+                                                image,
+                                                egui::CornerRadius::same(4),
+                                                theme::entry(),
+                                            );
+                                            if self.pending < MAX_PENDING {
+                                                self.pending += 1;
+                                                self.thumbnails.insert(
+                                                    prefab.path.clone(),
+                                                    Thumbnail::Loading,
+                                                );
+                                                self.previews.send((
+                                                    self.generation,
+                                                    prefab.path.clone(),
+                                                    ui.ctx().clone(),
+                                                ));
+                                                ui.ctx().request_repaint();
+                                            }
+                                        }
+                                    }
+                                    let name = egui::Rect::from_min_max(
+                                        egui::pos2(rect.left() + 3.0, image.bottom() + 2.0),
+                                        egui::pos2(rect.right() - 3.0, rect.bottom()),
+                                    );
+                                    let (galley, _) = widgets::truncated(
+                                        ui,
+                                        &prefab.name,
+                                        theme::body(),
+                                        theme::fg(),
+                                        name.width(),
+                                    );
+                                    ui.painter().galley(
+                                        egui::pos2(
+                                            name.center().x - galley.size().x / 2.0,
+                                            crate::theme::galley_top(
+                                                ui.ctx(),
+                                                &galley,
+                                                name.center().y,
                                             ),
-                                        );
+                                        ),
+                                        galley,
+                                        theme::fg(),
+                                    );
+                                    let key = prefab.path.to_string_lossy().into_owned();
+                                    let star = crate::workflow_widgets::star(
+                                        ui,
+                                        rect,
+                                        &key,
+                                        self.favourites.items.assets.contains(&key),
+                                    );
+                                    if star.clicked() {
+                                        self.favourites.toggle(key, true);
+                                        crate::workflow_widgets::save();
+                                    }
+                                    let response =
+                                        response.on_hover_text(prefab.path.display().to_string());
+                                    // Drag the cell onto a view to drop the prefab there; its thumbnail
+                                    // follows the pointer as the drag icon.
+                                    response
+                                        .dnd_set_drag_payload(Dragged::Prefab(prefab.path.clone()));
+                                    if response.dragged() {
+                                        if let (Some(Thumbnail::Ready(texture)), Some(at)) = (
+                                            self.thumbnails.get(&prefab.path),
+                                            ui.ctx().pointer_interact_pos(),
+                                        ) {
+                                            let layer = egui::LayerId::new(
+                                                egui::Order::Tooltip,
+                                                egui::Id::unique("asset-drag-icon"),
+                                            );
+                                            let half = THUMBNAIL as f32 / 2.0;
+                                            paint_thumbnail(
+                                                &ui.ctx().layer_painter(layer),
+                                                texture,
+                                                egui::Rect::from_center_size(
+                                                    at,
+                                                    egui::Vec2::splat(half * 2.0),
+                                                ),
+                                            );
+                                        }
+                                    }
+                                    if (response.clicked() || response.drag_started())
+                                        && !star.clicked()
+                                    {
+                                        self.selected = Some(prefab.path.clone());
+                                        self.grid_focused = true;
+                                    }
+                                    if response.double_clicked() && !star.clicked() {
+                                        self.selected = Some(prefab.path.clone());
+                                        insert = true;
                                     }
                                 }
-                                if (response.clicked() || response.drag_started())
-                                    && !star.clicked()
-                                {
-                                    self.selected = Some(prefab.path.clone());
-                                    self.grid_focused = true;
-                                }
-                                if response.double_clicked() && !star.clicked() {
-                                    self.selected = Some(prefab.path.clone());
-                                    insert = true;
-                                }
-                            }
+                            })
                         });
                     }
                 });
@@ -412,6 +443,25 @@ impl AssetsPage {
         self.save_selection(document, save);
     }
 
+    fn filtered(&mut self) -> Rc<Vec<usize>> {
+        let version = self.favourites_only.then(editor_core::preferences::version);
+        if let Some(cache) = &self.filtered {
+            let favourites = cache.favourites.as_ref().map(|(project, v)| (project, *v));
+            if cache.filter == self.filter
+                && favourites == version.map(|v| (&self.favourites.project, v))
+            {
+                return Rc::clone(&cache.indices);
+            }
+        }
+        let indices = Rc::new(self.shown());
+        self.filtered = Some(Filtered {
+            filter: self.filter.clone(),
+            favourites: version.map(|v| (self.favourites.project.clone(), v)),
+            indices: Rc::clone(&indices),
+        });
+        indices
+    }
+
     /// The prefabs the filter lets through, as indices. A pick the filter hides is
     /// dropped, so nothing hidden stays selected.
     fn shown(&mut self) -> Vec<usize> {
@@ -425,7 +475,7 @@ impl AssetsPage {
                         .assets
                         .contains(self.prefabs[i].path.to_string_lossy().as_ref())
             })
-            .filter(|&i| self.prefabs[i].name.to_lowercase().contains(&query))
+            .filter(|&i| query.is_empty() || self.prefabs[i].name.to_lowercase().contains(&query))
             .collect();
         if self
             .selected
@@ -485,10 +535,11 @@ impl AssetsPage {
                         let when = assets::modified(&path);
                         (path, when)
                     })
-                    .collect::<Vec<_>>()
             })
             .collect();
         if signature != self.signature {
+            self.generation = self.generation.wrapping_add(1);
+            self.filtered = None;
             self.signature = signature;
             self.prefabs = all;
             self.thumbnails.clear();
@@ -583,6 +634,22 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn unchanged_filters_reuse_indices_and_project_switches_refresh_favourites() {
+        let mut page = page(&["a", "b"]);
+        let full = page.filtered();
+        assert!(Rc::ptr_eq(&full, &page.filtered()));
+        page.favourites_only = true;
+        page.favourites.items.assets.insert("/lib/b.map".into());
+        assert_eq!(*page.filtered(), [1]);
+        page.favourites.project = "another".into();
+        page.favourites.items.assets.clear();
+        assert!(page.filtered().is_empty());
+        page.favourites_only = false;
+        page.filter = "a".into();
+        assert_eq!(*page.filtered(), [0]);
     }
 
     #[test]

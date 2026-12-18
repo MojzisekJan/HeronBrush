@@ -13,10 +13,14 @@ pub struct Track {
     pub curves: Option<crate::animation_curves::Clip>,
 }
 impl Track {
-    pub fn parse(text: &str, mode: &str) -> Result<Self, String> {
+    fn check_mode(mode: &str) -> Result<(), String> {
         if !["once", "loop", "pingpong"].contains(&mode) {
             return Err("Use once, loop or pingpong.".into());
         }
+        Ok(())
+    }
+    pub fn parse(text: &str, mode: &str) -> Result<Self, String> {
+        Self::check_mode(mode)?;
         let mut keys = Vec::new();
         for row in text.split(';').map(str::trim).filter(|row| !row.is_empty()) {
             let values: Vec<f64> = row
@@ -48,17 +52,37 @@ impl Track {
     pub fn from_properties(text: &str, mode: &str, curves: Option<&str>) -> Result<Self, String> {
         if let Some(curves) = curves.filter(|s| !s.is_empty()) {
             let clip = crate::animation_curves::Clip::parse(curves)?;
-            let mut track = Self::parse(&clip.legacy_text(), mode)?;
-            track.curves = Some(clip);
-            Ok(track)
+            Self::check_mode(mode)?;
+            let keys = [0., clip.duration]
+                .into_iter()
+                .map(|time| {
+                    let (position, rotation) = clip.pose(time);
+                    Key {
+                        time,
+                        position,
+                        rotation,
+                    }
+                })
+                .collect();
+            Ok(Self {
+                keys,
+                mode: mode.into(),
+                curves: Some(clip),
+            })
         } else {
             Self::parse(text, mode)
+        }
+    }
+    pub(crate) fn into_clip(self) -> crate::animation_curves::Clip {
+        match self.curves {
+            Some(clip) => clip,
+            None => crate::animation_curves::Clip::from_legacy(&self),
         }
     }
     pub fn pose(&self, time: f64) -> (Vec3d, Vec3d) {
         self.pose_time(time, true)
     }
-    fn pose_time(&self, time: f64, wrap: bool) -> (Vec3d, Vec3d) {
+    pub(crate) fn pose_time(&self, time: f64, wrap: bool) -> (Vec3d, Vec3d) {
         let duration = self.keys.last().unwrap().time;
         let time = time.max(0.0);
         let t = match if wrap { self.mode.as_str() } else { "once" } {
@@ -74,18 +98,7 @@ impl Track {
             _ => time.min(duration),
         };
         if let Some(curves) = &self.curves {
-            return (
-                Vec3d::new(
-                    curves.sample(0, t),
-                    curves.sample(1, t),
-                    curves.sample(2, t),
-                ),
-                Vec3d::new(
-                    curves.sample(3, t),
-                    curves.sample(4, t),
-                    curves.sample(5, t),
-                ),
-            );
+            return curves.pose(t);
         }
         let i = self
             .keys
@@ -108,9 +121,27 @@ impl Track {
     }
     fn transform_time(&self, p: Vec3d, pivot: Vec3d, time: f64, normal: bool, wrap: bool) -> Vec3d {
         let (offset, r) = self.pose_time(time, wrap);
-        let mut v = if normal { p } else { p - pivot };
-        for (axis, angle) in r.v.iter().enumerate() {
-            let (s, c) = angle.to_radians().sin_cos();
+        PoseTransform::new(pivot, offset, r).apply(p, normal)
+    }
+}
+
+/// A pose shared by every vertex of an animated brush at the same time.
+pub(crate) struct PoseTransform {
+    pivot: Vec3d,
+    offset: Vec3d,
+    rotation: [(f64, f64); 3],
+}
+impl PoseTransform {
+    pub(crate) fn new(pivot: Vec3d, offset: Vec3d, degrees: Vec3d) -> Self {
+        Self {
+            pivot,
+            offset,
+            rotation: degrees.v.map(|angle| angle.to_radians().sin_cos()),
+        }
+    }
+    pub(crate) fn apply(&self, p: Vec3d, normal: bool) -> Vec3d {
+        let mut v = if normal { p } else { p - self.pivot };
+        for (axis, (s, c)) in self.rotation.into_iter().enumerate() {
             v = match axis {
                 0 => Vec3d::new(v.x(), c * v.y() - s * v.z(), s * v.y() + c * v.z()),
                 1 => Vec3d::new(c * v.x() + s * v.z(), v.y(), -s * v.x() + c * v.z()),
@@ -120,7 +151,7 @@ impl Track {
         if normal {
             v
         } else {
-            v + pivot + offset
+            v + self.pivot + self.offset
         }
     }
 }

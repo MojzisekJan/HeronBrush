@@ -5,7 +5,7 @@ use crate::classdb::{self, PropType};
 use crate::fgd::{ClassKind, EntityClass, Property};
 use crate::geometry::{self, SolidGeometry, SolidOptions};
 use crate::level::{self, Level};
-use crate::map::{Entity, GroupKind, MapFile};
+use crate::map::{Entity, Group, GroupKind, MapFile};
 use crate::materials::{self, Material, MaterialLibrary};
 use crate::math::{self, Vec3};
 use crate::scene::{self, Connection, GdValue, Node, Scene, SubResource};
@@ -90,6 +90,8 @@ fn resolve_recipe(entity: &Entity, class: Option<&EntityClass>, settings: &Setti
     let classname = entity.classname();
     let external = !entity.external_surfaces.is_empty();
     let is_solid = external
+        || (classname == "worldspawn"
+            && (!entity.brushes.is_empty() || !entity.patches.is_empty()))
         || match class {
             Some(c) => c.kind == ClassKind::Solid,
             None => !entity.brushes.is_empty() || !entity.patches.is_empty(),
@@ -253,7 +255,7 @@ fn prepare(
     let mut stats = Stats::default();
 
     // Entities from layers marked "omit from export" never reach the scene.
-    let omitted: Vec<i64> = map
+    let omitted: IndexSet<i64> = map
         .groups
         .iter()
         .filter(|g| g.omit_from_export)
@@ -265,10 +267,8 @@ fn prepare(
     let mut missing_classes: IndexSet<String> = IndexSet::new();
 
     for entity in &map.entities {
-        if let Some(group) = map.group_of(entity) {
-            if omitted.contains(&group.id) {
-                continue;
-            }
+        if !omitted.is_empty() && entity.group_id().is_some_and(|id| omitted.contains(&id)) {
+            continue;
         }
         let class = classes.get(entity.classname());
         if class.is_none() && !entity.classname().is_empty() {
@@ -284,20 +284,45 @@ fn prepare(
         ));
     }
 
-    // Solid classes asking to merge hand their brushes to worldspawn.
-    let mut merged_indices: Vec<usize> = Vec::new();
-    for i in (1..entities.len()).rev() {
-        if recipes[i].spawn == SpawnKind::MergeWorldspawn {
-            let brushes = std::mem::take(&mut entities[i].brushes);
-            if let Some(world) = entities.first_mut() {
-                world.brushes.extend(brushes);
+    // A group can contain patches as well as brushes. Keep unsupported
+    // external model instances independent so their transforms are not lost.
+    if entities
+        .first()
+        .is_some_and(|e| e.classname() == "worldspawn")
+        && recipes
+            .iter()
+            .skip(1)
+            .any(|r| r.spawn == SpawnKind::MergeWorldspawn)
+    {
+        let world = &mut entities[0];
+        let mut merged_brushes = std::mem::take(&mut world.brushes);
+        let mut merged_patches = std::mem::take(&mut world.patches);
+        // Keep the old merge order. Compact each vector once, retaining the
+        // correspondence between the surviving entities and their recipes.
+        for i in (1..entities.len()).rev() {
+            if recipes[i].spawn != SpawnKind::MergeWorldspawn {
+                continue;
             }
-            merged_indices.push(i);
+            let source = &mut entities[i];
+            if source.external_asset.is_some() || !source.external_surfaces.is_empty() {
+                warnings.push(format!(
+                    "{}: keeping the imported model separate from worldspawn",
+                    source.classname()
+                ));
+                recipes[i].spawn = SpawnKind::Entity;
+                continue;
+            }
+            merged_brushes.append(&mut source.brushes);
+            merged_patches.append(&mut source.patches);
         }
-    }
-    for i in merged_indices {
-        entities.remove(i);
-        recipes.remove(i);
+        let world = &mut entities[0];
+        world.brushes = merged_brushes;
+        world.patches = merged_patches;
+        recipes[0] = resolve_recipe(world, classes.get(world.classname()), settings);
+        recipes[0].spawn = SpawnKind::Entity;
+        let mut keep = recipes.iter();
+        entities.retain(|_| keep.next().unwrap().spawn != SpawnKind::MergeWorldspawn);
+        recipes.retain(|recipe| recipe.spawn != SpawnKind::MergeWorldspawn);
     }
 
     // Geometry buried inside a solid, thrown away rather than reported: two
@@ -306,9 +331,21 @@ fn prepare(
     let mut buried_brushes = 0usize;
     if settings.cull_hidden {
         for entity in entities.iter_mut() {
-            for index in crate::hidden::swallowed(&entity.brushes).into_iter().rev() {
-                entity.brushes.remove(index);
-                buried_brushes += 1;
+            let gone = crate::hidden::swallowed_where(&entity.brushes, |brush| {
+                brush
+                    .faces
+                    .iter()
+                    .all(|face| !settings.is_tool_texture(&face.texture))
+            });
+            if !gone.is_empty() {
+                buried_brushes += gone.len();
+                let mut gone = gone.into_iter().peekable();
+                let mut index = 0;
+                entity.brushes.retain(|_| {
+                    let keep = gone.next_if_eq(&index).is_none();
+                    index += 1;
+                    keep
+                });
             }
             let gone = crate::hidden::within(&entity.brushes, |t| settings.is_tool_texture(t));
             for (brush, face) in gone {
@@ -370,9 +407,14 @@ fn prepare(
             entities[0].brushes = cells.into_values().flatten().collect();
         } else {
             for (cell, brushes) in cells {
-                let mut entity = entities[0].clone();
-                entity.brushes = brushes;
-                entity.patches.clear();
+                // Cells own only world brushes. Copying patches or imported
+                // meshes here duplicates the world geometry in every cell.
+                let mut entity = Entity {
+                    properties: entities[0].properties.clone(),
+                    source_index: entities[0].source_index,
+                    brushes,
+                    ..Default::default()
+                };
                 entity.properties.retain(|k, _| {
                     k == "classname"
                         || k == &settings.smoothing_property
@@ -401,22 +443,27 @@ fn prepare(
     }
 
     // Every texture the map actually uses, tool textures aside.
-    let mut texture_names: IndexSet<String> = IndexSet::new();
+    let mut texture_names: IndexSet<&str> = IndexSet::new();
     for entity in &entities {
         for brush in &entity.brushes {
             stats.brushes += 1;
             for face in &brush.faces {
                 if !settings.is_tool_texture(&face.texture) {
-                    texture_names.insert(face.texture.clone());
+                    texture_names.insert(&face.texture);
                 }
             }
         }
         for surface in &entity.external_surfaces {
-            texture_names.insert(surface.texture.clone());
+            texture_names.insert(&surface.texture);
         }
         for patch in &entity.patches {
-            if !settings.is_tool_texture(&patch.texture) {
-                texture_names.insert(patch.texture.clone());
+            if settings.is_origin(&patch.texture) {
+                warnings.push(format!(
+                    "{}: ignoring an origin patch, use a solid origin brush to set the pivot",
+                    entity.classname()
+                ));
+            } else if !settings.is_tool_texture(&patch.texture) {
+                texture_names.insert(&patch.texture);
             }
         }
     }
@@ -432,7 +479,7 @@ fn prepare(
         _ => Vec::new(),
     };
 
-    let texture_list: Vec<String> = texture_names.iter().cloned().collect();
+    let texture_list: Vec<String> = texture_names.into_iter().map(str::to_owned).collect();
     let library = materials::build(&texture_list, settings, &wads);
     warnings.extend(library.warnings.iter().cloned());
 
@@ -466,22 +513,19 @@ pub fn build(
     let mut meshes: Vec<MeshFile> = Vec::new();
 
     // Layers and groups become Node3D parents, when asked for.
-    let mut group_nodes: IndexMap<i64, Node> = IndexMap::new();
-    if settings.group_hierarchy {
-        for group in &map.groups {
-            if group.omit_from_export {
-                continue;
-            }
-            let mut node = Node::new(group.name.clone(), "Node3D");
-            if group.kind == GroupKind::Layer {
-                node.meta
-                    .push(("heron_brush_layer".into(), GdValue::Int(group.id)));
-            }
-            group_nodes.insert(group.id, node);
+    let groups = visible_groups(map, settings);
+    let mut group_nodes = IndexMap::with_capacity(groups.len());
+    for group in groups.values() {
+        let mut node = Node::new(group.name.clone(), "Node3D");
+        if group.kind == GroupKind::Layer {
+            node.meta
+                .push(("heron_brush_layer".into(), GdValue::Int(group.id)));
         }
+        group_nodes.insert(group.id, node);
     }
 
-    let mut used_names: IndexMap<String, usize> = IndexMap::new();
+    let mut used_names: IndexMap<String, usize> =
+        groups.values().map(|g| (g.name.clone(), 1)).collect();
     let mut placements: Vec<(Option<i64>, Node)> = Vec::new();
     // Scene path of each entity's node, so targets can be turned into NodePaths.
     let mut node_paths: Vec<String> = Vec::with_capacity(entities.len());
@@ -514,13 +558,9 @@ pub fn build(
         }
         stats.entities += 1;
 
-        let group_id = if settings.group_hierarchy {
-            map.group_of(entity).map(|g| g.id)
-        } else {
-            None
-        };
+        let group_id = entity.group_id().filter(|id| groups.contains_key(id));
         node_paths.push(match group_id {
-            Some(id) => format!("{}/{}", group_path(map, id), node.name),
+            Some(id) => format!("{}/{}", group_names(&groups, id).join("/"), node.name),
             None => node.name.clone(),
         });
         placements.push((group_id, node));
@@ -530,7 +570,6 @@ pub fn build(
     let connections = link_entities(&entities, &recipes, &node_paths, &mut placements);
 
     // Groups first, so entity nodes can be dropped into them.
-    let group_order: Vec<i64> = group_nodes.keys().copied().collect();
     for (group_id, node) in placements {
         match group_id.and_then(|id| group_nodes.get_mut(&id)) {
             Some(parent) => {
@@ -542,27 +581,7 @@ pub fn build(
         }
     }
 
-    // Nest groups inside their parents, deepest last so parents already exist.
-    let mut remaining: IndexMap<i64, Node> = group_nodes;
-    let mut roots: Vec<Node> = Vec::new();
-    for id in group_order.iter().rev() {
-        let Some(node) = remaining.shift_remove(id) else {
-            continue;
-        };
-        let parent_id = map
-            .groups
-            .iter()
-            .find(|g| g.id == *id)
-            .and_then(|g| g.parent_id);
-        match parent_id.and_then(|p| remaining.get_mut(&p)) {
-            Some(parent) => parent.children.insert(0, node),
-            None => roots.push(node),
-        }
-    }
-    for node in roots.into_iter().rev() {
-        root.add_child(node);
-    }
-
+    nest_groups(&mut root, group_nodes, &groups);
     root.make_names_unique();
 
     let aliases = crate::instancing::aliases(
@@ -605,24 +624,55 @@ pub fn build(
     }
 }
 
-/// Path of a layer or group node, relative to the scene root.
-fn group_path(map: &MapFile, id: i64) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    let mut current = Some(id);
-    let mut guard = 0;
-    while let Some(gid) = current {
-        guard += 1;
-        if guard > 64 {
-            break;
-        }
-        let Some(group) = map.groups.iter().find(|g| g.id == gid) else {
-            break;
-        };
-        parts.push(group.name.clone());
-        current = group.parent_id;
+fn visible_groups<'a>(map: &'a MapFile, settings: &Settings) -> IndexMap<i64, &'a Group> {
+    if !settings.group_hierarchy {
+        return IndexMap::new();
     }
-    parts.reverse();
-    parts.join("/")
+    map.groups
+        .iter()
+        .filter(|g| !g.omit_from_export)
+        .map(|g| (g.id, g))
+        .collect()
+}
+
+/// Build child lists in file order, then assemble nodes bottom-up. A child
+/// may occur before its parent, and every sibling must retain its position.
+fn nest_groups(root: &mut Node, mut nodes: IndexMap<i64, Node>, groups: &IndexMap<i64, &Group>) {
+    let mut children = IndexMap::<i64, Vec<i64>>::new();
+    let mut order = Vec::with_capacity(groups.len());
+    for (&id, group) in groups {
+        if let Some(parent) = group.parent_id.filter(|p| groups.contains_key(p)) {
+            children.entry(parent).or_default().push(id);
+        } else {
+            order.push(id);
+        }
+    }
+    let roots = order.len();
+    let mut i = 0;
+    while i < order.len() {
+        if let Some(ids) = children.get(&order[i]) {
+            order.extend_from_slice(ids);
+        }
+        i += 1;
+    }
+    for id in order.iter().rev() {
+        if let Some(ids) = children.get(id) {
+            let mut nested: Vec<_> = ids
+                .iter()
+                .filter_map(|child| nodes.swap_remove(child))
+                .collect();
+            let parent = &mut nodes[id];
+            nested.append(&mut parent.children);
+            parent.children = nested;
+        }
+    }
+    for id in &order[..roots] {
+        if let Some(node) = nodes.swap_remove(id) {
+            root.add_child(node);
+        }
+    }
+    // Preserve entities even if the group graph contains a cycle.
+    root.children.extend(nodes.into_values());
 }
 
 /// Path from one node to another, both given relative to the scene root.
@@ -734,14 +784,7 @@ fn entity_node_name(
             crate::map::sanitize_node_name(classname)
         });
     }
-    let base = base.unwrap();
-    let count = used.entry(base.clone()).or_insert(0);
-    *count += 1;
-    if *count == 1 {
-        base
-    } else {
-        format!("{base}_{}", *count - 1)
-    }
+    crate::scene::unique_name(base.unwrap(), used, "_", 1)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1257,7 +1300,7 @@ fn coerce(ty: PropType, definition: Option<&Property>, raw: &str) -> Option<GdVa
             trimmed.to_ascii_lowercase().as_str(),
             "" | "0" | "false" | "no" | "off"
         ))),
-        PropType::Int => trimmed.parse::<f64>().ok().map(|v| GdValue::Int(v as i64)),
+        PropType::Int => crate::map::parse_integer(trimmed).map(GdValue::Int),
         PropType::Float => trimmed.parse::<f64>().ok().map(GdValue::Float),
         PropType::String => Some(GdValue::Str(trimmed.to_string())),
         PropType::NodePath => Some(GdValue::NodePath(trimmed.to_string())),
@@ -1389,9 +1432,8 @@ fn build_material_resources(
                         if anisotropy > 0.0 {
                             // Godot decodes direction from RG and multiplies strength by alpha.
                             let (y, x) = rotation.sin_cos();
-                            let encode = |component: f32| {
-                                ((component * 0.5 + 0.5) * 255.0).round() as u8
-                            };
+                            let encode =
+                                |component: f32| ((component * 0.5 + 0.5) * 255.0).round() as u8;
                             let (r, g) = (encode(x), encode(y));
                             let image_id = format!("{id}_AnisotropyImage");
                             let texture_id = format!("{id}_AnisotropyFlow");
@@ -1411,7 +1453,8 @@ fn build_material_resources(
                                 properties: vec![("image".into(), GdValue::SubResource(image_id))],
                             });
                             properties.push(("anisotropy_enabled".into(), GdValue::Bool(true)));
-                            properties.push(("anisotropy".into(), GdValue::Float(anisotropy as f64)));
+                            properties
+                                .push(("anisotropy".into(), GdValue::Float(anisotropy as f64)));
                             properties.push((
                                 "anisotropy_flowmap".into(),
                                 GdValue::SubResource(texture_id),
@@ -1433,7 +1476,8 @@ fn build_material_resources(
                                 "emission_enabled".into(),
                                 GdValue::Bool(e.iter().any(|v| *v > 0.)),
                             ));
-                            properties.push(("emission".into(), GdValue::Color(e[0], e[1], e[2], 1.)));
+                            properties
+                                .push(("emission".into(), GdValue::Color(e[0], e[1], e[2], 1.)));
                             properties.push(("emission_operator".into(), GdValue::Int(1)));
                         }
                         for image in &pbr.images {
@@ -1527,6 +1571,78 @@ fn build_material_resources(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groups_can_precede_their_layer_and_inherit_its_omission() {
+        let text = r#"
+        { "classname" "worldspawn" }
+        { "classname" "func_group" "_tb_type" "_tb_group" "_tb_id" "2" "_tb_group" "3"
+            { ( 0 0 0 ) ( 1 0 0 ) ( 0 1 0 ) stone 0 0 0 1 1 }
+        }
+        { "classname" "light" "_tb_group" "2" }
+        { "classname" "func_group" "_tb_type" "_tb_group" "_tb_id" "3" "_tb_layer" "9007199254740993" }
+        { "classname" "func_group" "_tb_type" "_tb_layer" "_tb_id" "9007199254740993" "_tb_layer_omit_from_export" "1" }
+        "#;
+        let map = crate::map::parse(text, "layers.map").unwrap();
+        assert!(map.groups.iter().all(|g| g.omit_from_export));
+        assert!(map.entities[0].brushes.is_empty());
+        let classes = IndexMap::new();
+        let settings = Settings::default();
+        let built = build_level(&map, &classes, &settings, &LevelOptions::default());
+        assert_eq!(built.level.entities.len(), 1);
+        let visible = text.replace(r#""_tb_layer_omit_from_export" "1""#, "");
+        let map = crate::map::parse(&visible, "layers.map").unwrap();
+        assert_eq!(map.entities[0].brushes.len(), 1);
+        let built = build_level(&map, &classes, &settings, &LevelOptions::default());
+        assert_eq!(
+            built.level.entities[1].group,
+            ["layer_9007199254740993", "group_3", "group_2"]
+        );
+        let godot = build(
+            &map,
+            &classes,
+            &settings,
+            &BuildOptions {
+                scene_name: "layers".into(),
+                mesh_dir: "res://layers".into(),
+            },
+        );
+        let layer = godot
+            .scene
+            .root
+            .children
+            .iter()
+            .find(|n| n.name == "layer_9007199254740993")
+            .unwrap();
+        assert_eq!(layer.children[0].children[0].children[0].name, "light");
+    }
+
+    #[test]
+    fn generated_entity_names_respect_explicit_suffixes() {
+        let map = crate::map::parse(
+            r#"
+        { "classname" "worldspawn" }
+        { "classname" "wall" }
+        { "classname" "wall_1" }
+        { "classname" "wall" }
+        "#,
+            "names.map",
+        )
+        .unwrap();
+        let built = build_level(
+            &map,
+            &IndexMap::new(),
+            &Settings::default(),
+            &LevelOptions::default(),
+        );
+        let names: Vec<_> = built
+            .level
+            .entities
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(names, ["worldspawn", "wall", "wall_1", "wall_2"]);
+    }
 
     #[test]
     fn baked_paint_is_marked_clamped_in_the_level_textures() {
@@ -2082,6 +2198,7 @@ pub fn build_level(
     };
     warnings.extend(image_warnings);
 
+    let groups = visible_groups(map, settings);
     let mut used_names: IndexMap<String, usize> = IndexMap::new();
     let mut names: Vec<String> = Vec::with_capacity(entities.len());
     let mut built: Vec<level::Entity> = Vec::with_capacity(entities.len());
@@ -2099,13 +2216,10 @@ pub fn build_level(
         let mut out = level::Entity {
             name: name.clone(),
             classname: entity.classname().to_string(),
-            group: if settings.group_hierarchy {
-                map.group_of(entity)
-                    .map(|g| group_names(map, g.id))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            },
+            group: entity
+                .group_id()
+                .map(|id| group_names(&groups, id))
+                .unwrap_or_default(),
             solid: recipe.is_solid,
             scene: recipe.instance.clone(),
             tags: recipe.groups.clone(),
@@ -2448,18 +2562,14 @@ pub fn build_level(
 }
 
 /// Layer and group names for one group, outermost first.
-fn group_names(map: &MapFile, id: i64) -> Vec<String> {
-    let mut parts: Vec<String> = Vec::new();
+fn group_names(groups: &IndexMap<i64, &Group>, id: i64) -> Vec<String> {
+    let mut parts = Vec::new();
     let mut current = Some(id);
-    let mut guard = 0;
-    while let Some(gid) = current {
-        guard += 1;
-        if guard > 64 {
-            break;
+    while let Some(group) = current.and_then(|id| groups.get(&id)) {
+        if parts.len() >= groups.len() {
+            // Cyclic groups are emitted as separate top-level nodes.
+            return vec![groups[&id].name.clone()];
         }
-        let Some(group) = map.groups.iter().find(|g| g.id == gid) else {
-            break;
-        };
         parts.push(group.name.clone());
         current = group.parent_id;
     }

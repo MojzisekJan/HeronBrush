@@ -281,8 +281,9 @@ fn matches_tool(texture: &str, pattern: &str) -> bool {
     if texture.eq_ignore_ascii_case(pattern) {
         return true;
     }
-    let leaf = |s: &str| s.rsplit('/').next().unwrap_or(s).to_string();
-    leaf(texture).eq_ignore_ascii_case(&leaf(pattern))
+    let texture = texture.rsplit('/').next().unwrap_or(texture);
+    let pattern = pattern.rsplit('/').next().unwrap_or(pattern);
+    texture.eq_ignore_ascii_case(pattern)
 }
 
 #[cfg(test)]

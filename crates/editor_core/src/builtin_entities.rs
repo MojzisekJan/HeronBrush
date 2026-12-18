@@ -4,22 +4,37 @@ use map_model::fgd::EntityDefinitions;
 /// The same FGD is used by the editor and the export builder.
 pub const SOURCE: &str = include_str!("../../../gamedata/heron_brush/heron_brush.fgd");
 
-/// Parse the bundled, tested definitions without depending on a working directory.
+// Expressions in the FGD use Rc; keep the parsed template on its own thread.
+thread_local! {
+    static BUNDLED: EntityDefinitions =
+        map_model::fgd::read_fgd(SOURCE).expect("bundled HERON_BRUSH FGD must be valid");
+}
+
+/// Each document receives its own copy of the parsed built-in classes.
 pub fn definitions() -> EntityDefinitions {
-    map_model::fgd::read_fgd(SOURCE).expect("bundled HERON_BRUSH FGD must be valid")
+    BUNDLED.with(Clone::clone)
 }
 
 /// Explicit project definitions win on a classname collision. Unrelated built-ins remain.
 pub fn with_project(project: EntityDefinitions) -> EntityDefinitions {
-    let mut merged = definitions().all().to_vec();
-    for definition in project.all() {
-        if let Some(existing) = merged.iter_mut().find(|d| d.name == definition.name) {
-            *existing = definition.clone();
-        } else {
-            merged.push(definition.clone());
+    BUNDLED.with(|template| {
+        let builtin = template.all();
+        let mut merged = builtin.to_vec();
+        let mut positions = rustc_hash::FxHashMap::default();
+        positions.reserve(builtin.len() + project.all().len());
+        for (index, definition) in builtin.iter().enumerate() {
+            positions.entry(definition.name.as_str()).or_insert(index);
         }
-    }
-    EntityDefinitions::new(merged, project.warnings)
+        for definition in project.all() {
+            if let Some(&index) = positions.get(definition.name.as_str()) {
+                merged[index] = definition.clone();
+            } else {
+                positions.insert(definition.name.as_str(), merged.len());
+                merged.push(definition.clone());
+            }
+        }
+        EntityDefinitions::new(merged, project.warnings)
+    })
 }
 
 #[cfg(test)]

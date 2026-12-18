@@ -235,6 +235,8 @@ struct Batch {
     /// What the material's alpha channel means, so the draw knows whether to mask, blend,
     /// or neither. Batches are ordered so the blended ones come last.
     alpha: map_model::material::Alpha,
+    /// Per-face opacity can require blending even with a cut-out texture.
+    blended: bool,
 }
 
 /// Screen-space depth of field, in camera-space map units.
@@ -431,6 +433,8 @@ pub struct Renderer {
     fxaa: Program,
 
     geometry: Mesh,
+    /// Last packed triangles, bounded to keep large uploads on the streaming path.
+    uploaded_vertices: Vec<f32>,
     /// The geometry's triangles as lines, on GLES only, which has no polygon line mode
     /// for [`Renderer::draw_wireframe`].
     wire: Mesh,
@@ -438,7 +442,7 @@ pub struct Renderer {
     batches: Vec<Batch>,
     /// One texture per material, in the collection's own order; the white one until the
     /// material is first drawn.
-    material_textures: Vec<glow::Texture>,
+    material_textures: Vec<Option<glow::Texture>>,
     /// The materials not made into textures yet. Their images are decoded the first time
     /// geometry or a sprite uses them, so a collection of thousands costs only what the
     /// map shows.
@@ -515,6 +519,11 @@ pub struct Renderer {
     scene_bounds: Option<Bbox3d>,
 }
 
+struct CaptureOutput {
+    preview: Option<(i32, i32)>,
+    read_pixels: bool,
+}
+
 impl Renderer {
     /// Sets up everything in the current GL context, drawing by `settings` until
     /// [`Renderer::set_settings`] hands over fresher ones.
@@ -538,50 +547,80 @@ impl Renderer {
                 gl.get_parameter_string(glow::RENDERER)
             );
 
+            let mut pending = GlAllocations::new(&gl);
             let scene = Program::new(
-                &gl,
+                &mut pending,
                 shaders::SCENE_VERTEX,
                 &shaders::normal_mapping(shaders::SCENE_FRAGMENT),
             )?;
-            let depth = Program::new(&gl, shaders::DEPTH_VERTEX, shaders::DEPTH_FRAGMENT)?;
+            let depth = Program::new(&mut pending, shaders::DEPTH_VERTEX, shaders::DEPTH_FRAGMENT)?;
             let material_depth = Program::new(
-                &gl,
+                &mut pending,
                 shaders::MATERIAL_DEPTH_VERTEX,
                 shaders::MATERIAL_DEPTH_FRAGMENT,
             )?;
             let normals = Program::new(
-                &gl,
+                &mut pending,
                 shaders::NORMAL_VERTEX,
                 &shaders::normal_mapping(shaders::NORMAL_FRAGMENT),
             )?;
-            let ssao = Program::new(&gl, shaders::FULLSCREEN_VERTEX, shaders::SSAO_FRAGMENT)?;
-            let blur = Program::new(&gl, shaders::FULLSCREEN_VERTEX, shaders::BLUR_FRAGMENT)?;
-            let bright = Program::new(&gl, shaders::FULLSCREEN_VERTEX, shaders::BRIGHT_FRAGMENT)?;
-            let gaussian =
-                Program::new(&gl, shaders::FULLSCREEN_VERTEX, shaders::GAUSSIAN_FRAGMENT)?;
+            let ssao = Program::new(
+                &mut pending,
+                shaders::FULLSCREEN_VERTEX,
+                shaders::SSAO_FRAGMENT,
+            )?;
+            let blur = Program::new(
+                &mut pending,
+                shaders::FULLSCREEN_VERTEX,
+                shaders::BLUR_FRAGMENT,
+            )?;
+            let bright = Program::new(
+                &mut pending,
+                shaders::FULLSCREEN_VERTEX,
+                shaders::BRIGHT_FRAGMENT,
+            )?;
+            let gaussian = Program::new(
+                &mut pending,
+                shaders::FULLSCREEN_VERTEX,
+                shaders::GAUSSIAN_FRAGMENT,
+            )?;
             let composite = Program::new(
-                &gl,
+                &mut pending,
                 shaders::FULLSCREEN_VERTEX,
                 &shaders::normal_mapping(shaders::COMPOSITE_FRAGMENT),
             )?;
             let accumulate = Program::new(
-                &gl,
+                &mut pending,
                 shaders::FULLSCREEN_VERTEX,
                 shaders::ACCUMULATE_FRAGMENT,
             )?;
-            let ssr = Program::new(&gl, shaders::FULLSCREEN_VERTEX, shaders::SSR_FRAGMENT)?;
-            let fxaa = Program::new(&gl, shaders::FULLSCREEN_VERTEX, shaders::FXAA_FRAGMENT)?;
-            let sprite_program =
-                Program::new(&gl, shaders::SPRITE_VERTEX, shaders::SPRITE_FRAGMENT)?;
+            let ssr = Program::new(
+                &mut pending,
+                shaders::FULLSCREEN_VERTEX,
+                shaders::SSR_FRAGMENT,
+            )?;
+            let fxaa = Program::new(
+                &mut pending,
+                shaders::FULLSCREEN_VERTEX,
+                shaders::FXAA_FRAGMENT,
+            )?;
+            let sprite_program = Program::new(
+                &mut pending,
+                shaders::SPRITE_VERTEX,
+                shaders::SPRITE_FRAGMENT,
+            )?;
 
-            let sky_background =
-                Program::new(&gl, shaders::FULLSCREEN_VERTEX, shaders::SKY_FRAGMENT)?;
-            let geometry = Mesh::new(&gl)?;
-            let wire = Mesh::new(&gl)?;
-            let lines = Mesh::new(&gl)?;
-            let handles = Mesh::new(&gl)?;
-            let guides = Mesh::new(&gl)?;
-            let sprite_mesh = Mesh::new(&gl)?;
+            let sky_background = Program::new(
+                &mut pending,
+                shaders::FULLSCREEN_VERTEX,
+                shaders::SKY_FRAGMENT,
+            )?;
+            let geometry = Mesh::new(&mut pending)?;
+            let wire = Mesh::new(&mut pending)?;
+            let lines = Mesh::new(&mut pending)?;
+            let handles = Mesh::new(&mut pending)?;
+            let guides = Mesh::new(&mut pending)?;
+            let sprite_mesh = Mesh::new(&mut pending)?;
             let fullscreen = gl
                 .create_vertex_array()
                 .map_err(|e| format!("could not create a vertex array: {e}"))?;
@@ -608,6 +647,7 @@ impl Renderer {
                     glow::LINEAR as i32,
                 );
             }
+            pending.commit();
             Ok(Self {
                 gl: std::rc::Rc::new(gl),
                 settings,
@@ -624,6 +664,7 @@ impl Renderer {
                 accumulate,
                 fxaa,
                 geometry,
+                uploaded_vertices: Vec::new(),
                 wire,
                 batches: Vec::new(),
                 material_textures: Vec::new(),
@@ -668,11 +709,7 @@ impl Renderer {
                 }
             }
             self.make_pending_textures(
-                used.iter()
-                    .enumerate()
-                    .filter(|(_, u)| **u)
-                    .map(|(i, _)| i)
-                    .collect::<Vec<_>>(),
+                used.iter().enumerate().filter(|(_, u)| **u).map(|(i, _)| i),
             );
         }
         let mut data: Vec<f32> = Vec::with_capacity(triangles.len() * 3 * FLOATS_PER_VERTEX);
@@ -694,17 +731,6 @@ impl Renderer {
         };
         // What state a batch of this triangle needs: a cut-out mask still wins over
         // blending, since a masked material with a see-through paint on it makes no sense.
-        let batch_alpha = |triangle: &Triangle| match alpha_of(triangle) {
-            map_model::material::Alpha::Masked => map_model::material::Alpha::Masked,
-            _ if blended(triangle) => map_model::material::Alpha::Blended,
-            other => other,
-        };
-
-        // Grouped by material, so the whole scene is drawn in one pass per material
-        // rather than one per surface. A level uses a few dozen materials and has
-        // thousands of faces, so which of those two it is matters. Blended surfaces sort
-        // to the end, so everything solid is already in the depth buffer to be seen
-        // through when they are drawn.
         let mut order: Vec<usize> = (0..triangles.len()).collect();
         order.sort_by_key(|index| {
             (
@@ -734,11 +760,13 @@ impl Renderer {
             };
             let color = tinted(triangle.color, tint);
 
-            let this_alpha = batch_alpha(triangle);
+            let this_alpha = alpha_of(triangle);
+            let this_blended = blended(triangle);
             match &mut batch {
                 Some(open)
                     if open.material == triangle.material
                         && open.alpha == this_alpha
+                        && open.blended == this_blended
                         && open.surface_material == triangle.surface_material =>
                 {
                     open.count += 3
@@ -753,6 +781,7 @@ impl Renderer {
                         first: (data.len() / FLOATS_PER_VERTEX) as i32,
                         count: 3,
                         alpha: this_alpha,
+                        blended: this_blended,
                     });
                 }
             }
@@ -789,21 +818,30 @@ impl Renderer {
         }
 
         self.scene_bounds = bounds;
-        self.geometry.upload(&self.gl, &data, glow::DYNAMIC_DRAW);
-        if embedded(&self.gl) {
-            // Each triangle's three sides as lines: the corners `ab`, `bc` and `ca`.
-            let mut lines: Vec<f32> = Vec::with_capacity(data.len() * 2);
-            for triangle in data.as_chunks::<{ 3 * FLOATS_PER_VERTEX }>().0 {
-                let corner = |index: usize| {
-                    &triangle[index * FLOATS_PER_VERTEX..(index + 1) * FLOATS_PER_VERTEX]
-                };
-                for (from, to) in [(0, 1), (1, 2), (2, 0)] {
-                    lines.extend_from_slice(corner(from));
-                    lines.extend_from_slice(corner(to));
+        let es = embedded(&self.gl);
+        if let Some(changes) = changed_vertices(&self.uploaded_vertices, &data) {
+            for range in changes {
+                self.geometry
+                    .update(&self.gl, range.start, &data[range.clone()]);
+                if es {
+                    self.wire
+                        .update(&self.gl, range.start * 2, &wire_lines(&data[range]));
                 }
             }
-            self.wire.upload(&self.gl, &lines, glow::DYNAMIC_DRAW);
+        } else {
+            self.geometry.upload(&self.gl, &data, glow::DYNAMIC_DRAW);
+            if es {
+                self.wire
+                    .upload(&self.gl, &wire_lines(&data), glow::DYNAMIC_DRAW);
+            }
         }
+        let limit = if es { 24 } else { 96 };
+        self.uploaded_vertices =
+            if data.capacity() <= (limit * 1024 * 1024) / std::mem::size_of::<f32>() {
+                data
+            } else {
+                Vec::new()
+            };
     }
 
     /// Replaces the materials the scene can be drawn with.
@@ -815,7 +853,7 @@ impl Renderer {
         // textures were made by it, the shared white one is skipped, and draining the lists
         // means none is deleted twice or used again.
         unsafe {
-            for texture in self.material_textures.drain(..) {
+            for texture in self.material_textures.drain(..).flatten() {
                 if Some(texture) != self.white {
                     self.gl.delete_texture(texture);
                 }
@@ -830,18 +868,15 @@ impl Renderer {
         }
         self.material_sizes = materials
             .iter()
-            .map(|m| (m.width as f32, m.height as f32))
+            .map(|m| (m.width.max(1) as f32, m.height.max(1) as f32))
             .collect();
         self.material_alpha = materials.iter().map(|m| m.alpha()).collect();
         self.normal_textures = vec![None; materials.len()];
         self.pbr_textures = vec![None; materials.len()];
         self.model_pbrs = materials.iter().map(|m| m.model_pbr.clone()).collect();
-        // Every slot holds something from the start, or a material after a missing one
+        // Keep every slot even if the fallback texture failed, or one after a missing one
         // would be drawn with the wrong texture.
-        self.material_textures = self
-            .white
-            .map(|white| vec![white; materials.len()])
-            .unwrap_or_default();
+        self.material_textures = vec![self.white; materials.len()];
         self.pending_materials = materials.iter().cloned().map(Some).collect();
     }
 
@@ -858,14 +893,9 @@ impl Renderer {
             unsafe {
                 let normal = material.normal_map.as_ref().and_then(|map| {
                     let pixels = map.pixels()?;
-                    make_rgba_texture(
-                        &self.gl,
-                        map.width,
-                        map.height,
-                        &pixels[..(map.width * map.height * 4) as usize],
-                    )
-                    .ok()
-                    .map(|texture| (texture, map.flip_y))
+                    make_rgba_texture(&self.gl, map.width, map.height, &pixels)
+                        .ok()
+                        .map(|texture| (texture, map.flip_y))
                 });
                 self.normal_textures[index] = normal;
                 if let Some(pbr) = &material.model_pbr {
@@ -890,7 +920,7 @@ impl Renderer {
                     }
                 }
                 match make_material_texture(&self.gl, &material) {
-                    Ok(texture) => self.material_textures[index] = texture,
+                    Ok(texture) => self.material_textures[index] = Some(texture),
                     Err(error) => eprintln!("3D view: {}: {error}", material.name),
                 }
             }
@@ -972,13 +1002,10 @@ impl Renderer {
     /// Replaces the point-entity sprites the view draws. Camera-independent, so this is
     /// only called when the map changes; the billboard is built from the camera each
     /// frame in `Self::render_sprites`.
-    pub fn upload_sprites(&mut self, sprites: Vec<SpriteInstance>) {
-        self.make_pending_textures(
-            sprites
-                .iter()
-                .map(|sprite| sprite.material)
-                .collect::<Vec<_>>(),
-        );
+    pub fn upload_sprites(&mut self, mut sprites: Vec<SpriteInstance>) {
+        // Sort once per map change. Stable order within each material matters for blending.
+        sprites.sort_by_key(|sprite| sprite.material);
+        self.make_pending_textures(sprites.iter().map(|sprite| sprite.material));
         self.sprite_instances = sprites;
     }
 
@@ -999,17 +1026,6 @@ impl Renderer {
         let up = camera.up();
         let view_projection = self.projection(camera, width, height) * camera.view_matrix();
 
-        let materials: Vec<usize> = {
-            let mut seen: Vec<usize> = self
-                .sprite_instances
-                .iter()
-                .map(|instance| instance.material)
-                .collect();
-            seen.sort_unstable();
-            seen.dedup();
-            seen
-        };
-
         // SAFETY: The context is current (see `Renderer::new`), and `into` and the sprite program
         // belong to it.
         unsafe {
@@ -1029,18 +1045,18 @@ impl Renderer {
             .set_matrix(&self.gl, "view_projection", &view_projection);
         self.sprite_program.set_i32(&self.gl, "sprite", 2);
 
-        for material in materials {
-            let Some(&texture) = self.material_textures.get(material) else {
+        let mut data = Vec::new();
+        for group in self
+            .sprite_instances
+            .chunk_by(|a, b| a.material == b.material)
+        {
+            let Some(&Some(texture)) = self.material_textures.get(group[0].material) else {
                 continue;
             };
             bind_texture(&self.gl, 2, texture);
 
-            let mut data: Vec<f32> = Vec::new();
-            for instance in self
-                .sprite_instances
-                .iter()
-                .filter(|instance| instance.material == material)
-            {
+            data.clear();
+            for instance in group {
                 let plane = self.settings.section_plane;
                 if instance.position.x() * f64::from(plane[0])
                     + instance.position.y() * f64::from(plane[1])
@@ -1235,10 +1251,10 @@ impl Renderer {
             && !self.probed_settled
             && self.checked_first_frame
             && self.settings.accumulate
-            && self.sample + 1 >= self.settings.accumulation_samples.max(1)
+            && self.sample >= self.settings.accumulation_samples.max(1)
         {
             self.probed_settled = true;
-            eprintln!("3D view: settled after {} samples", self.sample + 1);
+            eprintln!("3D view: settled after {} samples", self.sample);
             self.probe_frame(width, height);
         }
 
@@ -1345,7 +1361,17 @@ impl Renderer {
         height: i32,
         samples: u32,
     ) -> Result<Vec<u8>, String> {
-        let result = self.capture_batch(camera, width, height, samples, true, None);
+        let result = self.capture_batch(
+            camera,
+            width,
+            height,
+            samples,
+            true,
+            CaptureOutput {
+                preview: None,
+                read_pixels: true,
+            },
+        );
         self.restart_accumulating();
         result
     }
@@ -1360,7 +1386,41 @@ impl Renderer {
         first: bool,
         preview: (i32, i32),
     ) -> Result<Vec<u8>, String> {
-        self.capture_batch(camera, width, height, 1, first, Some(preview))
+        self.capture_batch(
+            camera,
+            width,
+            height,
+            1,
+            first,
+            CaptureOutput {
+                preview: Some(preview),
+                read_pixels: true,
+            },
+        )
+    }
+
+    /// As [`Self::capture_step`], but for an intermediate sample which is only
+    /// shown in the preview. Keep its pixels on the GPU.
+    pub fn preview_capture_step(
+        &mut self,
+        camera: &Camera3d,
+        width: i32,
+        height: i32,
+        first: bool,
+        preview: (i32, i32),
+    ) -> Result<(), String> {
+        self.capture_batch(
+            camera,
+            width,
+            height,
+            1,
+            first,
+            CaptureOutput {
+                preview: Some(preview),
+                read_pixels: false,
+            },
+        )
+        .map(drop)
     }
 
     fn capture_batch(
@@ -1370,7 +1430,7 @@ impl Renderer {
         height: i32,
         samples: u32,
         first: bool,
-        preview: Option<(i32, i32)>,
+        output: CaptureOutput,
     ) -> Result<Vec<u8>, String> {
         if !(16..=4096).contains(&width) || !(16..=4096).contains(&height) {
             return Err("Render dimensions must be between 16 and 4096 pixels".into());
@@ -1430,19 +1490,22 @@ impl Renderer {
                 for _ in 0..samples.clamp(1, 64) {
                     self.draw(camera, width, height);
                 }
-                let mut pixels = vec![0; width as usize * height as usize * 4];
                 self.gl
                     .bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target));
-                self.gl.read_pixels(
-                    0,
-                    0,
-                    width,
-                    height,
-                    glow::RGBA,
-                    glow::UNSIGNED_BYTE,
-                    glow::PixelPackData::Slice(Some(&mut pixels)),
-                );
-                if let Some((pw, ph)) = preview {
+                let mut pixels = Vec::new();
+                if output.read_pixels {
+                    pixels.resize(width as usize * height as usize * 4, 0);
+                    self.gl.read_pixels(
+                        0,
+                        0,
+                        width,
+                        height,
+                        glow::RGBA,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelPackData::Slice(Some(&mut pixels)),
+                    );
+                }
+                if let Some((pw, ph)) = output.preview {
                     self.gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, old_draw);
                     self.gl.blit_framebuffer(
                         0,
@@ -1493,7 +1556,7 @@ impl Renderer {
             self.fxaa.destroy(&self.gl);
             self.geometry.destroy(&self.gl);
             self.wire.destroy(&self.gl);
-            for texture in &self.material_textures {
+            for texture in self.material_textures.iter().flatten() {
                 // The white fallback is deleted with the rest below, not here.
                 if Some(*texture) != self.white {
                     self.gl.delete_texture(*texture);
@@ -1613,7 +1676,8 @@ impl Renderer {
                 .set_matrix(&self.gl, "view_projection", light_matrix);
 
             let ordinary_opaque = self.batches.iter().all(|batch| {
-                batch.alpha == map_model::material::Alpha::Opaque
+                !batch.blended
+                    && batch.alpha == map_model::material::Alpha::Opaque
                     && batch.material != Some(SKIP_PREVIEW_MATERIAL)
                     && batch
                         .material
@@ -1629,9 +1693,7 @@ impl Renderer {
                 self.material_depth.set_i32(&self.gl, "material", 2);
                 self.gl.bind_vertex_array(Some(self.geometry.array));
                 for batch in &self.batches {
-                    if batch.alpha == map_model::material::Alpha::Blended
-                        || batch.material == Some(SKIP_PREVIEW_MATERIAL)
-                    {
+                    if batch.blended || batch.material == Some(SKIP_PREVIEW_MATERIAL) {
                         continue;
                     }
                     let pbr = batch
@@ -1680,6 +1742,7 @@ impl Renderer {
                         .material
                         .and_then(|m| self.material_textures.get(m))
                         .copied()
+                        .flatten()
                         .or(self.white)
                     {
                         bind_texture(&self.gl, 2, texture);
@@ -1696,7 +1759,7 @@ impl Renderer {
 
     fn render_occlusion(&mut self, camera: &Camera3d, width: i32, height: i32) {
         self.ensure_screen_targets(width, height);
-        let (Some(screen), Some(noise)) = (&self.screen, self.noise) else {
+        let Some(screen) = &self.screen else {
             return;
         };
 
@@ -1733,14 +1796,46 @@ impl Renderer {
             );
             self.normals.set_matrix(&self.gl, "view", &view);
             self.normals.set_matrix(&self.gl, "projection", &projection);
+            self.normals.set_i32(&self.gl, "material", 2);
             self.gl.bind_vertex_array(Some(self.geometry.array));
+            let matcap = self.settings.matcap.enabled();
             for batch in &self.batches {
+                if !matcap && (batch.blended || batch.material == Some(SKIP_PREVIEW_MATERIAL)) {
+                    continue;
+                }
+                // Alpha-cutout holes must agree with the colour pass. MatCap
+                // deliberately displays the full geometric surface.
+                let masked = !matcap && batch.alpha == map_model::material::Alpha::Masked;
+                let cutoff = if masked {
+                    batch
+                        .material
+                        .and_then(|m| self.model_pbrs.get(m))
+                        .and_then(Option::as_ref)
+                        .map_or(0.5, |p| p.alpha_cutoff)
+                } else {
+                    -1.0
+                };
+                self.normals.set_f32(&self.gl, "mask_cutoff", cutoff);
+                if let Some(texture) = batch
+                    .material
+                    .and_then(|m| self.material_textures.get(m))
+                    .copied()
+                    .flatten()
+                    .or(self.white)
+                {
+                    bind_texture(&self.gl, 2, texture);
+                }
                 self.bind_normal_map(&self.normals, batch.material);
                 self.gl
                     .draw_arrays(glow::TRIANGLES, batch.first, batch.count);
             }
             self.gl.bind_vertex_array(None);
 
+            // Other passes need the depth and normals even when AO is off.
+            let Some(noise) = self.noise.filter(|_| self.settings.ambient_occlusion) else {
+                self.gl.bind_framebuffer(glow::FRAMEBUFFER, self.target);
+                return;
+            };
             // The occlusion itself.
             self.gl
                 .bind_framebuffer(glow::FRAMEBUFFER, Some(screen.ao_framebuffer));
@@ -1990,7 +2085,7 @@ impl Renderer {
             self.scene.set_f32(
                 &self.gl,
                 "contact_shadow_samples",
-                self.settings.contact_shadow_samples,
+                self.settings.contact_shadow_samples.clamp(1.0, 48.0),
             );
             // A quarter of a unit off the surface: enough that a flat wall does not
             // shadow itself, small enough that the line where two surfaces meet is not
@@ -2017,7 +2112,8 @@ impl Renderer {
             self.scene.set_f32(
                 &self.gl,
                 "occlusion_strength",
-                if self.settings.ambient_occlusion {
+                if self.settings.ambient_occlusion && self.noise.is_some() && self.screen.is_some()
+                {
                     self.settings.ao_strength
                 } else {
                     0.0
@@ -2042,6 +2138,7 @@ impl Renderer {
             let occlusion_texture = self
                 .screen
                 .as_ref()
+                .filter(|_| self.noise.is_some() && self.settings.ambient_occlusion)
                 .map(|screen| screen.blur_texture)
                 .or(self.white);
             if let Some(texture) = shadow_texture {
@@ -2145,8 +2242,11 @@ impl Renderer {
 
             self.ssr
                 .set_f32(&self.gl, "ssr_distance", self.settings.reflection_distance);
-            self.ssr
-                .set_f32(&self.gl, "ssr_samples", self.settings.reflection_samples);
+            self.ssr.set_f32(
+                &self.gl,
+                "ssr_samples",
+                self.settings.reflection_samples.clamp(1.0, 96.0),
+            );
             self.ssr.set_f32(&self.gl, "ssr_thickness", 0.5);
             self.ssr.set_f32(
                 &self.gl,
@@ -2259,14 +2359,7 @@ impl Renderer {
             "has_normal_map",
             if normal.is_some() { 1.0 } else { 0.0 },
         );
-        program.set_f32(
-            &self.gl,
-            "normal_scale",
-            material
-                .and_then(|i| self.model_pbrs.get(i))
-                .and_then(|p| p.as_ref())
-                .map_or(1., |p| p.normal_scale),
-        );
+        program.set_f32(&self.gl, "normal_scale", pbr.map_or(1., |p| p.normal_scale));
         program.set_f32(
             &self.gl,
             "normal_y_sign",
@@ -2276,7 +2369,7 @@ impl Renderer {
                 1.0
             },
         );
-        if let Some((texture, _)) = normal {
+        if let Some(texture) = normal.map(|(texture, _)| texture).or(self.white) {
             bind_texture(&self.gl, 4, texture);
         }
         let (width, height) = material
@@ -2343,7 +2436,7 @@ impl Renderer {
                 self.scene.set_f32(&self.gl, "emission_value", emission);
                 let texture = batch
                     .material
-                    .and_then(|index| self.material_textures.get(index).copied())
+                    .and_then(|index| self.material_textures.get(index).copied().flatten())
                     .or(self.white);
                 let Some(texture) = texture else {
                     continue;
@@ -2376,7 +2469,7 @@ impl Renderer {
                 // once the first one comes round: a pane of glass should not hide what is
                 // behind another pane, and two panes read better unsorted this way than
                 // with one punching a hole in the other.
-                if batch.alpha == map_model::material::Alpha::Blended && !blending {
+                if batch.blended && !blending {
                     self.gl.enable(glow::BLEND);
                     self.gl
                         .blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
@@ -2643,6 +2736,8 @@ impl Renderer {
             return;
         }
 
+        // The new ping-pong textures have no previous samples to read.
+        self.restart_accumulating();
         if let Some(old) = self.post.take() {
             // SAFETY: The context is current (see `Renderer::new`), and `old` was taken out, so
             // nothing uses it again.
@@ -2676,6 +2771,59 @@ impl Renderer {
     }
 }
 
+/// Tracks ownership only while a group of GL resources is being constructed.
+/// On success the renderer or render target takes over. A failed allocation,
+/// compilation or framebuffer check unwinds everything created up to that point.
+struct GlAllocations<'a> {
+    gl: &'a glow::Context,
+    objects: Vec<GlObject>,
+}
+
+enum GlObject {
+    Program(glow::Program),
+    Shader(glow::Shader),
+    VertexArray(glow::VertexArray),
+    Buffer(glow::Buffer),
+    Texture(glow::Texture),
+    Framebuffer(glow::Framebuffer),
+    Renderbuffer(glow::Renderbuffer),
+}
+
+impl<'a> GlAllocations<'a> {
+    /// # Safety
+    /// The caller must keep this context current until this guard is dropped.
+    unsafe fn new(gl: &'a glow::Context) -> Self {
+        Self {
+            gl,
+            objects: Vec::new(),
+        }
+    }
+
+    fn commit(mut self) {
+        self.objects.clear();
+    }
+}
+
+impl Drop for GlAllocations<'_> {
+    fn drop(&mut self) {
+        // SAFETY: Each successful allocation is recorded once, with its creating
+        // context still current by the constructor contract. Commit disarms cleanup.
+        unsafe {
+            for object in self.objects.drain(..).rev() {
+                match object {
+                    GlObject::Program(id) => self.gl.delete_program(id),
+                    GlObject::Shader(id) => self.gl.delete_shader(id),
+                    GlObject::VertexArray(id) => self.gl.delete_vertex_array(id),
+                    GlObject::Buffer(id) => self.gl.delete_buffer(id),
+                    GlObject::Texture(id) => self.gl.delete_texture(id),
+                    GlObject::Framebuffer(id) => self.gl.delete_framebuffer(id),
+                    GlObject::Renderbuffer(id) => self.gl.delete_renderbuffer(id),
+                }
+            }
+        }
+    }
+}
+
 /* ========== a shader program ========== */
 
 struct Program {
@@ -2689,18 +2837,20 @@ impl Program {
     /// # Safety
     /// `gl`'s context must be current on this thread.
     unsafe fn new(
-        gl: &glow::Context,
+        pending: &mut GlAllocations<'_>,
         vertex_source: &str,
         fragment_source: &str,
     ) -> Result<Self, String> {
         // SAFETY: The caller keeps `gl`'s context current, and every object used here was made
         // in it just above.
         unsafe {
+            let gl = pending.gl;
             let program = gl
                 .create_program()
                 .map_err(|e| format!("could not create a shader program: {e}"))?;
+            pending.objects.push(GlObject::Program(program));
 
-            let mut shaders = Vec::new();
+            let mut shaders = GlAllocations::new(gl);
             for (kind, source) in [
                 (glow::VERTEX_SHADER, vertex_source),
                 (glow::FRAGMENT_SHADER, fragment_source),
@@ -2708,16 +2858,14 @@ impl Program {
                 let shader = gl
                     .create_shader(kind)
                     .map_err(|e| format!("could not create a shader: {e}"))?;
+                shaders.objects.push(GlObject::Shader(shader));
                 gl.shader_source(shader, &for_context(gl, source));
                 gl.compile_shader(shader);
                 if !gl.get_shader_compile_status(shader) {
-                    return Err(format!(
-                        "the shader did not compile: {}",
-                        gl.get_shader_info_log(shader)
-                    ));
+                    let log = gl.get_shader_info_log(shader);
+                    return Err(format!("the shader did not compile: {log}"));
                 }
                 gl.attach_shader(program, shader);
-                shaders.push(shader);
             }
 
             // Fixing the attribute indices before linking is what lets one vertex array
@@ -2747,9 +2895,10 @@ impl Program {
                 ));
             }
 
-            for shader in shaders {
-                gl.detach_shader(program, shader);
-                gl.delete_shader(shader);
+            for object in &shaders.objects {
+                if let GlObject::Shader(shader) = object {
+                    gl.detach_shader(program, *shader);
+                }
             }
 
             // The program is asked what uniforms it has rather than being told: a name
@@ -2855,6 +3004,48 @@ impl Program {
 
 /* ========== geometry ========== */
 
+/// Ranges of complete triangles, in floats. A size change, large edit or
+/// fragmented scatter is cheaper as one replacement. Compare bytes so the
+/// result remains exact for signed zeros and unusual floats as well.
+fn changed_vertices(old: &[f32], new: &[f32]) -> Option<Vec<std::ops::Range<usize>>> {
+    const BLOCK: usize = 128 * 3 * FLOATS_PER_VERTEX;
+    if old.len() != new.len() || new.is_empty() {
+        return None;
+    }
+    let mut changes: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut total = 0;
+    for (i, (a, b)) in old.chunks(BLOCK).zip(new.chunks(BLOCK)).enumerate() {
+        if bytes_of(a) == bytes_of(b) {
+            continue;
+        }
+        total += b.len();
+        if total > new.len() / 2 {
+            return None;
+        }
+        let start = i * BLOCK;
+        if let Some(last) = changes.last_mut().filter(|r| r.end == start) {
+            last.end += b.len();
+        } else {
+            if changes.len() >= 32 {
+                return None;
+            }
+            changes.push(start..start + b.len());
+        }
+    }
+    Some(changes)
+}
+
+/// GLES uses line endpoints ab, bc, ca for each triangle.
+fn wire_lines(data: &[f32]) -> Vec<f32> {
+    let mut lines = Vec::with_capacity(data.len() * 2);
+    for triangle in data.as_chunks::<{ 3 * FLOATS_PER_VERTEX }>().0 {
+        for i in [0, 1, 1, 2, 2, 0] {
+            lines.extend_from_slice(&triangle[i * FLOATS_PER_VERTEX..(i + 1) * FLOATS_PER_VERTEX]);
+        }
+    }
+    lines
+}
+
 struct Mesh {
     array: glow::VertexArray,
     buffer: glow::Buffer,
@@ -2866,17 +3057,20 @@ impl Mesh {
     ///
     /// # Safety
     /// `gl`'s context must be current on this thread.
-    unsafe fn new(gl: &glow::Context) -> Result<Self, String> {
+    unsafe fn new(pending: &mut GlAllocations<'_>) -> Result<Self, String> {
         // SAFETY: The caller keeps `gl`'s context current. The attribute offsets are into the
         // bound buffer, not into memory of ours, and stay inside one vertex (the vertex layout
         // test checks that they add up).
         unsafe {
+            let gl = pending.gl;
             let array = gl
                 .create_vertex_array()
                 .map_err(|e| format!("could not create a vertex array: {e}"))?;
+            pending.objects.push(GlObject::VertexArray(array));
             let buffer = gl
                 .create_buffer()
                 .map_err(|e| format!("could not create a buffer: {e}"))?;
+            pending.objects.push(GlObject::Buffer(buffer));
 
             gl.bind_vertex_array(Some(array));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
@@ -2911,6 +3105,21 @@ impl Mesh {
         unsafe {
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.buffer));
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes_of(data), usage);
+        }
+    }
+
+    fn update(&self, gl: &glow::Context, start: usize, data: &[f32]) {
+        debug_assert!(start + data.len() <= self.count as usize * FLOATS_PER_VERTEX);
+        // SAFETY: changed_vertices only returns in-bounds slices for an
+        // equal-sized buffer. Its retained copy is capped below i32::MAX
+        // bytes even for the doubled line buffer.
+        unsafe {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.buffer));
+            gl.buffer_sub_data_u8_slice(
+                glow::ARRAY_BUFFER,
+                (start * std::mem::size_of::<f32>()) as i32,
+                bytes_of(data),
+            );
         }
     }
 
@@ -2963,8 +3172,9 @@ impl ShadowTarget {
         // SAFETY: The caller keeps `gl`'s context current, and every object used here was made
         // in it just above. No call reads memory of ours except the four-float border colour.
         unsafe {
+            let mut pending = GlAllocations::new(gl);
             let depth_texture = make_texture(
-                gl,
+                &mut pending,
                 glow::DEPTH_COMPONENT24 as i32,
                 size,
                 size,
@@ -2995,6 +3205,7 @@ impl ShadowTarget {
             let framebuffer = gl
                 .create_framebuffer()
                 .map_err(|e| format!("could not create a framebuffer: {e}"))?;
+            pending.objects.push(GlObject::Framebuffer(framebuffer));
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             gl.framebuffer_texture_2d(
                 glow::FRAMEBUFFER,
@@ -3015,6 +3226,7 @@ impl ShadowTarget {
                 ));
             }
 
+            pending.commit();
             Ok(Self {
                 framebuffer,
                 depth_texture,
@@ -3058,8 +3270,9 @@ impl ScreenTargets {
         // SAFETY: The caller keeps `gl`'s context current, and every object used here was made
         // in it just above.
         unsafe {
+            let mut pending = GlAllocations::new(gl);
             let normal_texture = make_texture(
-                gl,
+                &mut pending,
                 glow::RGBA8 as i32,
                 width,
                 height,
@@ -3068,7 +3281,7 @@ impl ScreenTargets {
                 glow::NEAREST,
             )?;
             let depth_texture = make_texture(
-                gl,
+                &mut pending,
                 glow::DEPTH_COMPONENT24 as i32,
                 width,
                 height,
@@ -3081,6 +3294,9 @@ impl ScreenTargets {
             let normal_framebuffer = gl
                 .create_framebuffer()
                 .map_err(|e| format!("could not create a framebuffer: {e}"))?;
+            pending
+                .objects
+                .push(GlObject::Framebuffer(normal_framebuffer));
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(normal_framebuffer));
             gl.framebuffer_texture_2d(
                 glow::FRAMEBUFFER,
@@ -3099,11 +3315,14 @@ impl ScreenTargets {
             gl.draw_buffers(&[glow::COLOR_ATTACHMENT0]);
             check_framebuffer(gl, "the normal framebuffer")?;
 
-            let (ao_framebuffer, ao_texture) = make_single_channel_target(gl, width, height)?;
-            let (blur_framebuffer, blur_texture) = make_single_channel_target(gl, width, height)?;
+            let (ao_framebuffer, ao_texture) =
+                make_single_channel_target(&mut pending, width, height)?;
+            let (blur_framebuffer, blur_texture) =
+                make_single_channel_target(&mut pending, width, height)?;
 
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
 
+            pending.commit();
             Ok(Self {
                 width,
                 height,
@@ -3181,8 +3400,9 @@ impl PostTargets {
         // SAFETY: The caller keeps `gl`'s context current, and every object used here was made
         // in it just above.
         unsafe {
+            let mut pending = GlAllocations::new(gl);
             let hdr_texture = make_texture(
-                gl,
+                &mut pending,
                 glow::RGBA16F as i32,
                 width,
                 height,
@@ -3193,12 +3413,14 @@ impl PostTargets {
             let depth = gl
                 .create_renderbuffer()
                 .map_err(|e| format!("could not create a renderbuffer: {e}"))?;
+            pending.objects.push(GlObject::Renderbuffer(depth));
             gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
             gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH_COMPONENT24, width, height);
 
             let hdr_framebuffer = gl
                 .create_framebuffer()
                 .map_err(|e| format!("could not create a framebuffer: {e}"))?;
+            pending.objects.push(GlObject::Framebuffer(hdr_framebuffer));
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(hdr_framebuffer));
             gl.framebuffer_texture_2d(
                 glow::FRAMEBUFFER,
@@ -3214,7 +3436,7 @@ impl PostTargets {
                 Some(depth),
             );
             let reflect_texture = make_texture(
-                gl,
+                &mut pending,
                 glow::RGBA16F as i32,
                 width,
                 height,
@@ -3233,12 +3455,14 @@ impl PostTargets {
             check_framebuffer(gl, "the scene framebuffer")?;
 
             let (ssr_framebuffer, ssr_texture) =
-                make_color_target(gl, glow::RGBA16F as i32, width, height)?;
-            let first_accumulation = make_color_target(gl, glow::RGBA8 as i32, width, height)?;
-            let second_accumulation = make_color_target(gl, glow::RGBA8 as i32, width, height)?;
+                make_color_target(&mut pending, glow::RGBA16F as i32, width, height)?;
+            let first_accumulation =
+                make_color_target(&mut pending, glow::RGBA8 as i32, width, height)?;
+            let second_accumulation =
+                make_color_target(&mut pending, glow::RGBA8 as i32, width, height)?;
 
             let (ldr_framebuffer, ldr_texture) =
-                make_color_target(gl, glow::RGBA8 as i32, width, height)?;
+                make_color_target(&mut pending, glow::RGBA8 as i32, width, height)?;
             // The same depth the scene was drawn with, so the overlay drawn into this
             // framebuffer afterwards is occluded by the geometry the same way.
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(ldr_framebuffer));
@@ -3252,11 +3476,22 @@ impl PostTargets {
 
             let bloom_width = (width / 2).max(1);
             let bloom_height = (height / 2).max(1);
-            let first = make_color_target(gl, glow::RGBA16F as i32, bloom_width, bloom_height)?;
-            let second = make_color_target(gl, glow::RGBA16F as i32, bloom_width, bloom_height)?;
+            let first = make_color_target(
+                &mut pending,
+                glow::RGBA16F as i32,
+                bloom_width,
+                bloom_height,
+            )?;
+            let second = make_color_target(
+                &mut pending,
+                glow::RGBA16F as i32,
+                bloom_width,
+                bloom_height,
+            )?;
 
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
 
+            pending.commit();
             Ok(Self {
                 width,
                 height,
@@ -3315,7 +3550,7 @@ impl PostTargets {
 /// # Safety
 /// `gl`'s context must be current on this thread.
 unsafe fn make_color_target(
-    gl: &glow::Context,
+    pending: &mut GlAllocations<'_>,
     internal_format: i32,
     width: i32,
     height: i32,
@@ -3323,6 +3558,7 @@ unsafe fn make_color_target(
     // SAFETY: The caller keeps `gl`'s context current, and the texture attached is the one
     // made just above.
     unsafe {
+        let gl = pending.gl;
         // The type has to suit the internal format on GLES: bytes for RGBA8, floats for the
         // half-float targets. The desktop accepts either.
         let kind = if internal_format == glow::RGBA8 as i32 {
@@ -3331,7 +3567,7 @@ unsafe fn make_color_target(
             glow::FLOAT
         };
         let texture = make_texture(
-            gl,
+            pending,
             internal_format,
             width,
             height,
@@ -3342,6 +3578,7 @@ unsafe fn make_color_target(
         let framebuffer = gl
             .create_framebuffer()
             .map_err(|e| format!("could not create a framebuffer: {e}"))?;
+        pending.objects.push(GlObject::Framebuffer(framebuffer));
         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
         gl.framebuffer_texture_2d(
             glow::FRAMEBUFFER,
@@ -3363,7 +3600,7 @@ unsafe fn make_color_target(
 /// # Safety
 /// `gl`'s context must be current on this thread.
 unsafe fn make_texture(
-    gl: &glow::Context,
+    pending: &mut GlAllocations<'_>,
     internal_format: i32,
     width: i32,
     height: i32,
@@ -3374,9 +3611,11 @@ unsafe fn make_texture(
     // SAFETY: The caller keeps `gl`'s context current. `tex_image_2d` gets no pixels, so it
     // only allocates the storage and reads no memory of ours.
     unsafe {
+        let gl = pending.gl;
         let texture = gl
             .create_texture()
             .map_err(|e| format!("could not create a texture: {e}"))?;
+        pending.objects.push(GlObject::Texture(texture));
         gl.bind_texture(glow::TEXTURE_2D, Some(texture));
         gl.tex_image_2d(
             glow::TEXTURE_2D,
@@ -3410,15 +3649,16 @@ unsafe fn make_texture(
 /// # Safety
 /// `gl`'s context must be current on this thread.
 unsafe fn make_single_channel_target(
-    gl: &glow::Context,
+    pending: &mut GlAllocations<'_>,
     width: i32,
     height: i32,
 ) -> Result<(glow::Framebuffer, glow::Texture), String> {
     // SAFETY: The caller keeps `gl`'s context current, and the texture attached is the one
     // made just above.
     unsafe {
+        let gl = pending.gl;
         let texture = make_texture(
-            gl,
+            pending,
             glow::R8 as i32,
             width,
             height,
@@ -3429,6 +3669,7 @@ unsafe fn make_single_channel_target(
         let framebuffer = gl
             .create_framebuffer()
             .map_err(|e| format!("could not create a framebuffer: {e}"))?;
+        pending.objects.push(GlObject::Framebuffer(framebuffer));
         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
         gl.framebuffer_texture_2d(
             glow::FRAMEBUFFER,
@@ -3510,16 +3751,26 @@ unsafe fn make_material_texture(
     let pixels = material
         .pixels()
         .ok_or_else(|| "the image did not decode".to_string())?;
-    // SAFETY: The caller keeps `gl`'s context current. The slice is bounds-checked here, and
-    // `make_rgba_texture` checks its length against the size again.
-    unsafe {
-        make_rgba_texture(
-            gl,
-            material.width,
-            material.height,
-            &pixels[..(material.width * material.height * 4) as usize],
-        )
+    // SAFETY: The caller keeps `gl`'s context current. `make_rgba_texture` checks the slice length.
+    unsafe { make_rgba_texture(gl, material.width, material.height, &pixels) }
+}
+
+fn rgba_image(width: u32, height: u32, pixels: &[u8]) -> Option<&[u8]> {
+    if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
+        return None;
     }
+    let len = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    pixels.get(..len)
+}
+
+#[test]
+fn rgba_image_checks_dimensions_before_slicing() {
+    assert_eq!(rgba_image(1, 1, &[1, 2, 3, 4, 5]), Some(&[1, 2, 3, 4][..]));
+    assert_eq!(rgba_image(2, 1, &[0; 7]), None);
+    assert_eq!(rgba_image(1, 0, &[]), None);
+    assert_eq!(rgba_image(u32::MAX, u32::MAX, &[]), None);
 }
 
 /// A mipmapped, repeating RGBA texture from `width * height` pixels of four bytes.
@@ -3532,10 +3783,8 @@ unsafe fn make_rgba_texture(
     height: u32,
     pixels: &[u8],
 ) -> Result<glow::Texture, String> {
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) * 4 != pixels.len() as u64
-    {
-        return Err("the image has no pixels".to_string());
-    }
+    let pixels = rgba_image(width, height, pixels)
+        .ok_or_else(|| "the image has no complete RGBA pixels".to_string())?;
 
     // SAFETY: The caller keeps `gl`'s context current. `pixels` holds exactly
     // `width * height` RGBA bytes, checked above, and RGBA rows need no padding at any
@@ -3792,6 +4041,29 @@ mod tests {
             let value = random.next_f32();
             assert!((0.0..1.0).contains(&value), "{value}");
         }
+    }
+
+    #[test]
+    fn partial_geometry_and_wire_uploads_match_a_full_rebuild() {
+        let n = 3 * FLOATS_PER_VERTEX;
+        let old = vec![0.0; 1025 * n];
+        assert!(changed_vertices(&old, &old).unwrap().is_empty());
+        assert!(changed_vertices(&old, &old[n..]).is_none());
+        assert!(changed_vertices(&old, &vec![1.0; old.len()]).is_none());
+        let mut new = old.clone();
+        new[0] = -0.0;
+        new[128 * n + 1] = 1.0;
+        new[1025 * n - 1] = 2.0;
+        let changed = changed_vertices(&old, &new).unwrap();
+        assert_eq!(changed, vec![0..256 * n, 1024 * n..1025 * n]);
+        let mut wire = wire_lines(&old);
+        let mut patched = old;
+        for r in changed {
+            patched[r.clone()].copy_from_slice(&new[r.clone()]);
+            wire[2 * r.start..2 * r.end].copy_from_slice(&wire_lines(&new[r]));
+        }
+        assert_eq!(bytes_of(&patched), bytes_of(&new));
+        assert_eq!(bytes_of(&wire), bytes_of(&wire_lines(&new)));
     }
 
     #[test]

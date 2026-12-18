@@ -71,53 +71,55 @@ impl Motion {
         (seconds.is_finite() && seconds > 0.0).then_some(seconds)
     }
     pub fn transform(&self, point: Vec3d, time: f64, normal: bool) -> Vec3d {
-        match self.clone() {
+        self.prepare(time, false).apply(point, normal)
+    }
+
+    /// The time, pivot and rotation are shared by every vertex and normal in this batch.
+    pub(crate) fn prepare(&self, time: f64, scrubbed: bool) -> Prepared {
+        let keyframes = |track: &crate::keyframe_animation::Track, pivot, at| {
+            let (offset, rotation) = track.pose_time(at, !scrubbed);
+            Prepared::Keys(crate::keyframe_animation::PoseTransform::new(
+                pivot, offset, rotation,
+            ))
+        };
+        match *self {
             Self::Playback {
                 pivot,
-                track,
+                ref authored,
+                ..
+            } if scrubbed => keyframes(authored, pivot, time),
+            Self::Playback {
+                pivot,
+                ref track,
                 offset,
                 epoch,
                 playing,
-                posed,
+                posed: true,
                 ..
             } => {
-                if posed {
-                    track.transform(
-                        point,
-                        pivot,
-                        offset
-                            + if playing {
-                                (time - epoch).max(0.0)
-                            } else {
-                                0.0
-                            },
-                        normal,
-                    )
+                let elapsed = if playing {
+                    (time - epoch).max(0.0)
                 } else {
-                    point
-                }
+                    0.0
+                };
+                keyframes(track, pivot, offset + elapsed)
             }
             Self::Keyframes {
                 pivot,
-                track,
+                ref track,
                 autoplay,
-            } => {
-                if autoplay {
-                    track.transform(point, pivot, time, normal)
-                } else {
-                    point
-                }
-            }
+            } if scrubbed || autoplay => keyframes(track, pivot, time),
             Self::Rotate { pivot, axis, speed } => {
                 let angle = (speed * time).rem_euclid(360.0).to_radians();
-                let v = if normal { point } else { point - pivot };
-                let rotated = v * angle.cos()
-                    + cross(axis, v) * angle.sin()
-                    + axis * dot(axis, v) * (1.0 - angle.cos());
-                if normal {
-                    rotated
-                } else {
-                    rotated + pivot
+                if !angle.is_finite() {
+                    return Prepared::Rest;
+                }
+                let (sin, cos) = angle.sin_cos();
+                Prepared::Rotation {
+                    pivot,
+                    axis,
+                    sin,
+                    cos,
                 }
             }
             Self::Shuttle {
@@ -125,18 +127,60 @@ impl Motion {
                 travel,
                 speed,
                 wait,
-            } => {
-                if normal || travel == 0.0 || speed == 0.0 {
-                    return point;
-                }
+            } if travel != 0.0 && speed > 0.0 => {
                 let duration = travel.abs() / speed;
+                if !duration.is_finite() || duration <= 0. {
+                    return Prepared::Rest;
+                }
                 let phase = time.rem_euclid(2.0 * (duration + wait));
                 let fraction = if phase < duration + wait {
                     (phase / duration).min(1.0)
                 } else {
                     (1.0 - (phase - duration - wait) / duration).max(0.0)
                 };
-                point + direction * travel * fraction
+                Prepared::Translation(direction * travel * fraction)
+            }
+            _ => Prepared::Rest,
+        }
+    }
+}
+
+pub(crate) enum Prepared {
+    Rest,
+    Keys(crate::keyframe_animation::PoseTransform),
+    Translation(Vec3d),
+    Rotation {
+        pivot: Vec3d,
+        axis: Vec3d,
+        sin: f64,
+        cos: f64,
+    },
+}
+impl Prepared {
+    pub(crate) fn apply(&self, point: Vec3d, normal: bool) -> Vec3d {
+        match *self {
+            Self::Rest => point,
+            Self::Keys(ref pose) => pose.apply(point, normal),
+            Self::Translation(delta) => {
+                if normal {
+                    point
+                } else {
+                    point + delta
+                }
+            }
+            Self::Rotation {
+                pivot,
+                axis,
+                sin,
+                cos,
+            } => {
+                let v = if normal { point } else { point - pivot };
+                let rotated = v * cos + cross(axis, v) * sin + axis * dot(axis, v) * (1.0 - cos);
+                if normal {
+                    rotated
+                } else {
+                    rotated + pivot
+                }
             }
         }
     }
@@ -167,15 +211,14 @@ impl Mesh {
 /// Moves `triangles` where `motion` has them `time` seconds in: a scrubbed frame
 /// (`scrubbed`, keyframes clamped to the track) or playback.
 pub fn pose(triangles: &mut [Triangle], motion: &Motion, time: f64, scrubbed: bool) {
-    let transform = |p, normal| match motion {
-        Motion::Keyframes { pivot, track, .. }
-        | Motion::Playback {
-            pivot,
-            authored: track,
-            ..
-        } if scrubbed => track.transform_clamped(p, *pivot, time, normal),
-        _ => motion.transform(p, time, normal),
-    };
+    if triangles.is_empty() {
+        return;
+    }
+    let prepared = motion.prepare(time, scrubbed);
+    if matches!(prepared, Prepared::Rest) {
+        return;
+    }
+    let transform = |p, normal| prepared.apply(p, normal);
     for triangle in triangles {
         triangle.positions = triangle.positions.map(|p| transform(p, false));
         triangle.normal = transform(triangle.normal, true);
@@ -192,16 +235,19 @@ fn number(entity: &EntityNode, key: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 fn vector(entity: &EntityNode, key: &str, default: Vec3d) -> Vec3d {
-    let values: Vec<f64> = entity
+    let mut values = entity
         .property(key)
-        .unwrap_or("")
+        .unwrap_or_default()
         .split_whitespace()
-        .filter_map(|v| v.parse::<f64>().ok())
-        .collect();
-    if values.len() != 3 || values.iter().any(|v| !v.is_finite()) {
-        return default;
+        .map(str::parse::<f64>);
+    match (values.next(), values.next(), values.next(), values.next()) {
+        (Some(Ok(x)), Some(Ok(y)), Some(Ok(z)), None)
+            if x.is_finite() && y.is_finite() && z.is_finite() =>
+        {
+            Vec3d::new(x, y, z)
+        }
+        _ => default,
     }
-    Vec3d::new(values[0], values[1], values[2])
 }
 fn collect_brushes<'a>(nodes: &'a [Node], output: &mut Vec<(NodeId, &'a map_model::brush::Brush)>) {
     for node in nodes {
@@ -242,7 +288,7 @@ fn entity_motion(entity: &EntityNode) -> Option<Motion> {
         "func_rotate" => {
             let axis = vector(entity, "axis", Vec3d::new(0.0, 0.0, 1.0));
             let speed = number(entity, "speed", 90.0);
-            if dot(axis, axis) < 1e-12 || speed == 0.0 {
+            if !(1e-12..=f64::MAX).contains(&dot(axis, axis)) || speed == 0.0 {
                 return None;
             }
             let mut parts = Vec::new();
@@ -281,7 +327,10 @@ fn entity_motion(entity: &EntityNode) -> Option<Motion> {
             let direction = vector(entity, "direction", Vec3d::new(1.0, 0.0, 0.0));
             let speed = number(entity, "speed", 64.0).max(0.0);
             let travel = number(entity, "travel", 128.0);
-            if dot(direction, direction) < 1e-12 || speed == 0.0 || travel == 0.0 {
+            if !(1e-12..=f64::MAX).contains(&dot(direction, direction))
+                || speed == 0.0
+                || travel == 0.0
+            {
                 return None;
             }
             Some(Motion::Shuttle {
@@ -324,6 +373,42 @@ mod tests {
     fn close(a: Vec3d, b: Vec3d) {
         assert!(dot(a - b, a - b) < 1e-12, "{a:?} != {b:?}");
     }
+    #[test]
+    fn prepared_keyframes_match_authored_scrubbing_and_runtime_playback() {
+        use crate::keyframe_animation::Track;
+        use std::sync::Arc;
+        let authored = Arc::new(Track::parse("0 0 0 0 0 0 0;1 4 5 6 20 80 120", "loop").unwrap());
+        let track = Arc::new(Track::parse("0 0 4 5 0 0 0;2 4 5 6 90 45 60", "pingpong").unwrap());
+        let pivot = Vec3d::new(2., 3., 5.);
+        let playback = Motion::Playback {
+            pivot,
+            authored: Arc::clone(&authored),
+            track: Arc::clone(&track),
+            offset: 0.5,
+            epoch: 1.0,
+            playing: true,
+            posed: true,
+        };
+        let stopped = Motion::Keyframes {
+            pivot,
+            track: Arc::clone(&authored),
+            autoplay: false,
+        };
+        for time in [0., 0.3, 1., 2., 3.5, 10.] {
+            for normal in [true, false] {
+                let point = Vec3d::new(3., 7., -5.);
+                let scrubbed = authored.transform_clamped(point, pivot, time, normal);
+                close(playback.prepare(time, true).apply(point, normal), scrubbed);
+                close(stopped.prepare(time, true).apply(point, normal), scrubbed);
+                close(stopped.transform(point, time, normal), point);
+                close(
+                    playback.transform(point, time, normal),
+                    track.transform(point, pivot, 0.5 + (time - 1.).max(0.), normal),
+                );
+            }
+        }
+    }
+
     #[test]
     fn rotation_respects_pivot_and_rotates_normals_without_translation() {
         let motion = Motion::Rotate {

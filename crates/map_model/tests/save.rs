@@ -31,7 +31,7 @@ fn round_trip(source: &str) -> (map_model::node::Tree, map_model::node::Tree) {
     let map = read_map(source, None).expect("the sample parses");
     let before = node::build_tree(&map, &world_bounds());
 
-    let flattened = node::flatten_tree(&before.world, map.format, map.game.clone());
+    let flattened = node::flatten_tree(&before.world, map.format, map.game);
     let text = write_map(&flattened);
     let reread = read_map(&text, None).expect("what we wrote parses");
     let after = node::build_tree(&reread, &world_bounds());

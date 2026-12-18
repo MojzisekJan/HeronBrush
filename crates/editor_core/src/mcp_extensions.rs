@@ -273,21 +273,23 @@ pub(super) fn run_plugin(document: &mut Document, args: &Value) -> Result<String
     if let Some(api) = wrong_api {
         return Err(format!("plugin requires unsupported API {api}"));
     }
-    let overrides = args.get("settings").cloned().unwrap_or_else(|| json!({}));
+    let empty = json!({});
+    let overrides = args.get("settings").unwrap_or(&empty);
     let properties: serde_json::Map<String, Value> = settings
         .iter()
         .map(|s| (s.key.clone(), setting_schema(s)))
         .collect();
-    validate(
-        &overrides,
-        &json!({"type":"object","properties":properties,"additionalProperties":false}),
-        "settings",
-    )?;
-    let mut values = Vec::new();
+    if properties.len() != settings.len() {
+        return Err("Plugin settings must have unique keys".into());
+    }
+    let mut config = json!({"type":"object","additionalProperties":false});
+    config["properties"] = Value::Object(properties);
+    validate(overrides, &config, "settings")?;
+    let mut values = Vec::with_capacity(settings.len());
     for setting in &settings {
-        let schema = setting_schema(setting);
+        let schema = &config["properties"][&setting.key];
         let value = overrides.get(&setting.key).unwrap_or(&schema["default"]);
-        validate(value, &schema, &setting.key)?;
+        validate(value, schema, &setting.key)?;
         let value = match setting.kind {
             SettingKind::Number => SettingValue::Number(value.as_f64().unwrap()),
             SettingKind::Check => SettingValue::Check(value.as_bool().unwrap()),
@@ -452,7 +454,7 @@ mod tests {
     #[test]
     fn string_ids_round_trip_and_bad_selection_is_atomic() {
         let mut document = doc();
-        let id = brush_list(&document)[0]["id"].clone();
+        let id = json!(brush_list(&document)[0].id);
         assert!(id.is_string());
         let described: Value = serde_json::from_str(
             &call(&mut document, "describe_brush", json!({"brush":id})).unwrap(),
@@ -487,7 +489,7 @@ mod tests {
         .unwrap();
         let brush = &brush_list(&document)[0];
         for (i, wanted) in [32., 64., 16.].iter().enumerate() {
-            let actual = brush["max"][i].as_f64().unwrap() - brush["min"][i].as_f64().unwrap();
+            let actual = brush.max[i] - brush.min[i];
             assert!((actual - wanted).abs() < 1e-6);
         }
         assert!(call(&mut document, "scale_selection", json!({"factors":[1,0,1]})).is_err());
@@ -508,7 +510,7 @@ mod tests {
             json!({"color":[200,30,40]}),
         )
         .unwrap();
-        let id = brush_list(&document)[0]["id"].clone();
+        let id = json!(brush_list(&document)[0].id);
         call(
             &mut document,
             "set_face_color",

@@ -241,7 +241,7 @@ fn generate_painted_scaled(
     let mut normal_count = 0usize;
     let mut brush_count = 0usize;
     let mut triangle_count = 0usize;
-    let mut used_materials: Vec<String> = Vec::new();
+    let mut used_materials = scene_export::indexmap::IndexSet::<String>::new();
     let mut current_material: Option<String> = None;
 
     for (id, brush, layer) in map_model::node::brushes_by_layer(document.tree_world()) {
@@ -304,10 +304,8 @@ fn generate_painted_scaled(
             }
             if current_material.as_deref() != Some(material_name.as_str()) {
                 let _ = writeln!(faces, "usemtl {}", material_name);
-                current_material = Some(material_name.to_string());
-                if !used_materials.contains(&material_name) {
-                    used_materials.push(material_name.to_string());
-                }
+                current_material = Some(material_name.clone());
+                used_materials.insert(material_name);
             }
 
             let size = document
@@ -393,9 +391,7 @@ fn generate_painted_scaled(
         if current_material.as_deref() != Some(patch.material_name.as_str()) {
             let _ = writeln!(faces, "usemtl {}", patch.material_name);
             current_material = Some(patch.material_name.clone());
-            if !used_materials.contains(&patch.material_name) {
-                used_materials.push(patch.material_name.clone());
-            }
+            used_materials.insert(patch.material_name.clone());
         }
 
         for triangle in mesh {
@@ -462,16 +458,18 @@ fn generate_painted_scaled(
                     paint_images.insert(name.clone(), png);
                 }
             }
-            if !used_materials.contains(&name) {
-                used_materials.push(name.clone());
-            }
+            used_materials.insert(name.clone());
             names.push(name);
         }
         let _ = writeln!(faces, "o imported_{vertex_count}");
         let origin = entity.origin().unwrap_or_else(Vec3d::zero);
+        let mut current_skin = None;
         for triangle in &model.triangles {
             let skin = model.skin_at(triangle.material);
-            let _ = writeln!(faces, "usemtl {}", names[triangle.material]);
+            if current_skin != Some(triangle.material) {
+                let _ = writeln!(faces, "usemtl {}", names[triangle.material]);
+                current_skin = Some(triangle.material);
+            }
             let normal = geometry_math::vec::cross(
                 triangle.positions[1] - triangle.positions[0],
                 triangle.positions[2] - triangle.positions[0],
@@ -511,10 +509,10 @@ fn generate_painted_scaled(
         }
     }
 
-    obj.push_str(&positions);
-    obj.push_str(&uvs);
-    obj.push_str(&normals);
-    obj.push_str(&faces);
+    obj.reserve(positions.len() + uvs.len() + normals.len() + faces.len());
+    for block in [positions, uvs, normals, faces] {
+        obj.push_str(&block);
+    }
 
     for name in &used_materials {
         if paint_images.contains_key(name) {

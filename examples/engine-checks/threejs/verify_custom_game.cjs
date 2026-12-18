@@ -59,5 +59,5 @@ const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),
       return {dispose:true,factories:configured,typedProperties:true,forwardReference:true,customMovement:true,parentTransform:true,reload:true};
     },path.basename(process.argv[3]));
     assert.deepEqual(errors,[]);console.log(JSON.stringify(result));console.log('HERON_THREE_CUSTOM_GAME_OK');
-  }finally{if(browser)await browser.close();await new Promise(resolve=>server.close(resolve));}
+  }finally{try { await browser?.close(); } finally { await new Promise(resolve=>server.close(resolve)); }}
 })().catch(error=>{console.error(error);process.exitCode=1;});

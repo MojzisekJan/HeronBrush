@@ -58,6 +58,8 @@ fn document(brushes: usize, patches: usize, stacked: bool) -> Document {
             }
         }
         entity.patches.push(Patch {
+            subdivisions: None,
+            parameters: [0.; 3],
             material_name: "stone".into(),
             rows: 3,
             columns: 3,

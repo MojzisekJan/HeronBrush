@@ -391,7 +391,7 @@ pub fn run_document_command(editor: &Editor, action: Action) {
                 "{}",
                 fill(
                     "Could not read the portal file again: {}",
-                    &[&why.to_string()]
+                    &[&why]
                 )
             ),
             None => editor_core::say!("{}", tr("There is no portal file to read again")),
@@ -889,7 +889,7 @@ impl App {
                     "{}",
                     fill(
                         "Could not read {}: {}",
-                        &[&path.display().to_string(), &why.to_string()]
+                        &[&path.display().to_string(), &why]
                     )
                 ),
             }
@@ -1034,7 +1034,7 @@ impl App {
             Err(error) => {
                 editor_core::complain!(
                     "{}",
-                    fill("Could not open the editor: {}", &[&error.to_string()])
+                    fill("Could not open the editor: {}", &[&error])
                 );
                 false
             }

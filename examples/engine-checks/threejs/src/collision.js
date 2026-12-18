@@ -16,7 +16,8 @@ const _cp = new THREE.Vector3();
 const _n = new THREE.Vector3();
 const _d = new THREE.Vector3();
 const _closest = new THREE.Vector3();
-const _seg = new THREE.Vector3();
+const _trianglePoint = new THREE.Vector3();
+const _capsulePoint = new THREE.Vector3();
 
 // Closest point on triangle abc to p (Ericson, Real-Time Collision Detection).
 function closestOnTriangle(p, a, b, c, out) {
@@ -59,14 +60,6 @@ function closestOnTriangle(p, a, b, c, out) {
   const v = vb * denom;
   const w = vc * denom;
   return out.copy(a).addScaledVector(_ab, v).addScaledVector(_ac, w);
-}
-
-// Closest point on segment ab to p.
-function closestOnSegment(p, a, b, out) {
-  _seg.subVectors(b, a);
-  let t = _seg.dot(_d.subVectors(p, a)) / (_seg.dot(_seg) + 1e-9);
-  t = Math.min(1, Math.max(0, t));
-  return out.copy(a).addScaledVector(_seg, t);
 }
 
 export class Collider {
@@ -138,13 +131,13 @@ export class Collider {
         )
           continue;
 
-        const seedY = Math.min(s1y, Math.max(s0y, centre.y));
-        _closest.set(centre.x, seedY, centre.z);
-        let pt = closestOnTriangle(_closest, t.a, t.b, t.c, new THREE.Vector3());
-        let ps = closestOnSegment(pt, _n.set(centre.x, s0y, centre.z), _d.set(centre.x, s1y, centre.z), new THREE.Vector3());
-        pt = closestOnTriangle(ps, t.a, t.b, t.c, pt);
-        ps = closestOnSegment(pt, _n.set(centre.x, s0y, centre.z), _d.set(centre.x, s1y, centre.z), ps);
-
+        // A vertical capsule projects a point by clamping only its Y coordinate.
+        // Reuse both scratch vectors for all candidate triangles.
+        _closest.set(centre.x, Math.min(s1y, Math.max(s0y, centre.y)), centre.z);
+        const pt = closestOnTriangle(_closest, t.a, t.b, t.c, _trianglePoint);
+        const ps = _capsulePoint.set(centre.x, Math.min(s1y, Math.max(s0y, pt.y)), centre.z);
+        closestOnTriangle(ps, t.a, t.b, t.c, pt);
+        ps.y = Math.min(s1y, Math.max(s0y, pt.y));
         const delta = ps.sub(pt);
         const dist = delta.length();
         let nx, ny, nz;
@@ -198,8 +191,9 @@ export class Collider {
       const v = -_d.y * inv;
       if (v < -1e-4 || u + v > 1.0001) continue;
       const dist = _ac.dot(_d) * inv;
-      if (dist >= -0.02 && dist <= maxDist && (best < 0 || dist < best)) {
-        best = dist;
+      // Tolerate a small overlap without returning a negative "no floor" distance.
+      if (dist >= -0.02 && dist <= maxDist && (best < 0 || Math.max(0, dist) < best)) {
+        best = Math.max(0, dist);
         this.support = t.object;
       }
     }

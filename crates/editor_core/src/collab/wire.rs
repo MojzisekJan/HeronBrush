@@ -435,6 +435,19 @@ pub enum WireMessage {
 }
 
 impl WireMessage {
+    /// Same envelope as Relayed, borrowing the payload until it is decoded locally.
+    pub(super) fn relayed_json(&self, from: u32) -> String {
+        #[derive(Serialize)]
+        enum Envelope<'a> {
+            Relayed { from: u32, message: &'a WireMessage },
+        }
+        serde_json::to_string(&Envelope::Relayed {
+            from,
+            message: self,
+        })
+        .expect("a relayed WireMessage serializes")
+    }
+
     /// This message as one line of JSON.
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("a WireMessage serializes")
@@ -590,6 +603,11 @@ impl WireEdit {
 
     pub fn into_edit(self, bounds: &Bbox3d) -> Result<Edit, WireError> {
         WorkBudget::default().edit(&self)?;
+        self.rebuild(bounds)
+    }
+
+    // The single budget pass above already walked every nested edit.
+    fn rebuild(self, bounds: &Bbox3d) -> Result<Edit, WireError> {
         Ok(match self {
             WireEdit::Changed { before, after } => Edit::Changed {
                 before: into_nodes(before, bounds)?,
@@ -638,7 +656,7 @@ impl WireEdit {
             WireEdit::Batch(parts) => Edit::Batch(
                 parts
                     .into_iter()
-                    .map(|p| p.into_edit(bounds))
+                    .map(|p| p.rebuild(bounds))
                     .collect::<Result<_, _>>()?,
             ),
         })
@@ -682,6 +700,8 @@ mod tests {
     fn valid_patch() -> Patch {
         use geometry_math::vec::{Vec2f, Vec3d};
         Patch {
+            subdivisions: None,
+            parameters: [0.; 3],
             material_name: "stone".into(),
             rows: 3,
             columns: 3,
@@ -708,6 +728,8 @@ mod tests {
             WireNode {
                 id: 2,
                 kind: WireKind::Patch(Patch {
+                    subdivisions: None,
+                    parameters: [0.; 3],
                     rows: 67,
                     columns: 3,
                     control_points: vec![],
@@ -749,7 +771,7 @@ mod tests {
         let mut patch = good.clone();
         patch.control_points[0].uv.v[0] = f32::INFINITY;
         bad.push(patch);
-        let mut patch = good.clone();
+        let mut patch = good;
         patch.control_points[0].position.v[0] = bounds().max.x() + 1.0;
         bad.push(patch);
         for patch in bad {
@@ -849,6 +871,23 @@ mod tests {
         assert_eq!(e.properties.len(), 2);
         assert_eq!(e.children.len(), 1);
         assert_eq!(e.children[0].id, NodeId(42));
+    }
+
+    #[test]
+    fn borrowed_relay_matches_the_wire_envelope() {
+        let inner = WireMessage::TrackedEdit {
+            id: "local-1".into(),
+            edit: WireEdit::from_edit(&Edit::Added {
+                layer: 0,
+                nodes: vec![a_brush_node()],
+            }),
+        };
+        let json = inner.relayed_json(17);
+        let expected = WireMessage::Relayed {
+            from: 17,
+            message: Box::new(inner),
+        };
+        assert_eq!(json, expected.to_json());
     }
 
     #[test]

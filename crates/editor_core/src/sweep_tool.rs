@@ -303,30 +303,25 @@ pub fn transform_table(
     transform: &SweepTransform,
     parameters: &SweepParameters,
 ) -> Vec<Vec<Mat4x4d>> {
+    if parameters.iterations == 0 || parameters.segments == 0 {
+        return Vec::new();
+    }
     let rotation = transform.effective_rotation();
     let pivot = station_arc_pivot(source, transform, parameters, &rotation);
-    let cap = station_transform_with_pivot(source, transform, parameters, 1.0, &rotation, pivot);
-
-    // The exclusive prefix product: powers[r] is the cap transform applied r times.
-    let mut powers = Vec::with_capacity(parameters.iterations);
-    let mut accumulated = Mat4x4d::identity();
-    for _ in 0..parameters.iterations {
-        powers.push(accumulated);
-        accumulated = accumulated * cap;
-    }
-
-    powers
-        .into_iter()
-        .map(|power| {
-            (0..=parameters.segments)
-                .map(|s| {
-                    let t = s as f64 / parameters.segments as f64;
-                    power
-                        * station_transform_with_pivot(
-                            source, transform, parameters, t, &rotation, pivot,
-                        )
-                })
-                .collect()
+    // All repetitions have the same local stations, including the end cap.
+    let stations: Vec<_> = (0..=parameters.segments)
+        .map(|s| {
+            let t = s as f64 / parameters.segments as f64;
+            station_transform_with_pivot(source, transform, parameters, t, &rotation, pivot)
+        })
+        .collect();
+    let cap = stations[parameters.segments];
+    let mut power = Mat4x4d::identity();
+    (0..parameters.iterations)
+        .map(|_| {
+            let row = stations.iter().map(|&station| power * station).collect();
+            power = power * cap;
+            row
         })
         .collect()
 }
@@ -362,9 +357,10 @@ fn generate_unchecked(
         }
     };
 
-    let mut result = Vec::new();
+    let mut result: Vec<Brush> =
+        Vec::with_capacity(source.faces.len() * parameters.iterations * parameters.segments);
     for (face_index, face) in source.faces.iter().enumerate() {
-        let mut previous: Option<Brush> = None;
+        let mut previous: Option<usize> = None;
         for r in 0..parameters.iterations {
             for i in 0..parameters.segments {
                 let points: Vec<Vec3d> = face
@@ -377,8 +373,6 @@ fn generate_unchecked(
                 }
                 if let Ok(geometry) = Polyhedron::from_points(&points, f64::ALMOST_ZERO) {
                     let raw = Brush::from_polyhedron(geometry, material);
-                    let start: Vec<_> = face.iter().map(|v| station(*v, r, i)).collect();
-                    let end: Vec<_> = face.iter().map(|v| station(*v, r, i + 1)).collect();
                     let attrs: Vec<_> = raw
                         .faces()
                         .iter()
@@ -391,14 +385,15 @@ fn generate_unchecked(
                                 .unwrap_or_else(|| target.clone());
                             attr.points = target.points;
                             attr.plane = target.plane;
-                            let on = |points: &Vec<Vec3d>| {
-                                points.iter().all(|p| {
+                            // The hull input alternates the two stations.
+                            let on = |offset| {
+                                points.iter().skip(offset).step_by(2).all(|p| {
                                     (vec::dot(target.normal(), *p) - target.plane.distance).abs()
                                         < 1e-7
                                 })
                             };
-                            let cap_start = on(&start);
-                            let cap_end = on(&end);
+                            let cap_start = on(0);
+                            let cap_end = on(1);
                             if (cap_start && (i > 0 || r > 0))
                                 || (cap_end
                                     && (i + 1 < parameters.segments
@@ -406,31 +401,36 @@ fn generate_unchecked(
                             {
                                 attr.material_name = "skip".into();
                             }
-                            let polygon = raw.face_polygon(fi).unwrap_or_default();
-                            let carried = previous.as_ref().and_then(|brush| {
-                                brush
-                                    .geometry_faces()
-                                    .filter_map(|(old, vertices)| {
-                                        if old.material_name.as_str() == "skip" {
-                                            return None;
-                                        }
-                                        let shared: Vec<_> = vertices
-                                            .iter()
-                                            .filter(|p| {
-                                                polygon
-                                                    .iter()
-                                                    .any(|q| vec::squared_distance(**p, *q) < 1e-12)
-                                            })
-                                            .collect();
-                                        (shared.len() >= 2)
-                                            .then(|| (old, **shared.first().unwrap()))
-                                    })
-                                    .max_by(|(a, _), (b, _)| {
-                                        vec::dot(a.normal(), target.normal())
-                                            .total_cmp(&vec::dot(b.normal(), target.normal()))
-                                    })
-                            });
                             if !cap_start && !cap_end {
+                                let carried = previous.and_then(|index| {
+                                    let brush = &result[index];
+                                    let polygon = raw.face_polygon(fi)?;
+                                    (0..brush.geometry().face_count())
+                                        .filter_map(|gi| {
+                                            let old =
+                                                &brush.faces()[brush.source_face_index(gi)?];
+                                            if old.material_name.as_str() == "skip" {
+                                                return None;
+                                            }
+                                            let mut shared = brush
+                                                .geometry()
+                                                .iter_face_positions(map_model::polyhedron::FaceId(
+                                                    gi as u32,
+                                                ))
+                                                .filter(|p| {
+                                                    polygon.iter().any(|q| {
+                                                        vec::squared_distance(*p, *q) < 1e-12
+                                                    })
+                                                });
+                                            let anchor = shared.next()?;
+                                            shared.next()?;
+                                            Some((old, anchor))
+                                        })
+                                        .max_by(|(a, _), (b, _)| {
+                                            vec::dot(a.normal(), target.normal())
+                                                .total_cmp(&vec::dot(b.normal(), target.normal()))
+                                        })
+                                });
                                 if let Some((old, anchor)) = carried {
                                     attr.wrap_uv_from(old, anchor);
                                 } else if let Some(source) = source.attributes.get(face_index) {
@@ -441,10 +441,10 @@ fn generate_unchecked(
                                     let anchor = if denominator > 1e-12 {
                                         (vec::cross(q.normal, line) * p.distance
                                             + vec::cross(line, p.normal) * q.distance
-                                            + line * vec::dot(start[0], line))
+                                            + line * vec::dot(points[0], line))
                                             / denominator
                                     } else {
-                                        start[0]
+                                        points[0]
                                     };
                                     attr.wrap_uv_from(source, anchor);
                                 }
@@ -453,7 +453,7 @@ fn generate_unchecked(
                         })
                         .collect();
                     let brush = raw.with_exact_face_attributes(&attrs).unwrap();
-                    previous = Some(brush.clone());
+                    previous = Some(result.len());
                     result.push(brush);
                 }
             }
@@ -523,12 +523,13 @@ fn generate_checked_uncached(
     // Only full, opposed polygon contacts are hidden. Exposed caps remain visible.
     let mut contacts = std::collections::BTreeMap::<Vec<[i64; 3]>, Vec<(usize, usize)>>::new();
     for (bi, brush) in result.iter().enumerate() {
-        for (fi, _) in brush.faces().iter().enumerate() {
-            let Some(polygon) = brush.face_polygon(fi) else {
+        for gi in 0..brush.geometry().face_count() {
+            let Some(fi) = brush.source_face_index(gi) else {
                 continue;
             };
-            let mut key: Vec<_> = polygon
-                .iter()
+            let mut key: Vec<_> = brush
+                .geometry()
+                .iter_face_positions(map_model::polyhedron::FaceId(gi as u32))
                 .map(|p| {
                     [
                         (p[0] * 1e5).round() as i64,
@@ -537,30 +538,48 @@ fn generate_checked_uncached(
                     ]
                 })
                 .collect();
-            key.sort();
+            key.sort_unstable();
             contacts.entry(key).or_default().push((bi, fi));
         }
     }
-    let mut attrs: Vec<_> = result.iter().map(|b| b.faces().to_vec()).collect();
+    // Existing internal caps already carry skip. Copy attributes only for
+    // cells whose side faces actually need changing.
+    let mut hidden = vec![Vec::new(); result.len()];
     for contact in contacts.values() {
-        if let [(a, fa), (b, fb)] = contact.as_slice() {
-            if vec::dot(attrs[*a][*fa].normal(), attrs[*b][*fb].normal()) < -1.0 + 1e-6
-                && (attrs[*a][*fa].plane.distance + attrs[*b][*fb].plane.distance).abs() < 1e-7
-                && result[*a].face_polygon(*fa).unwrap().iter().all(|p| {
-                    result[*b]
-                        .face_polygon(*fb)
-                        .unwrap()
-                        .iter()
-                        .any(|q| vec::squared_distance(*p, *q) < 1e-14)
-                })
-            {
-                attrs[*a][*fa].material_name = "skip".into();
-                attrs[*b][*fb].material_name = "skip".into();
-            }
+        let &[(a, fa), (b, fb)] = contact.as_slice() else {
+            continue;
+        };
+        let face_a = &result[a].faces()[fa];
+        let face_b = &result[b].faces()[fb];
+        if (face_a.material_name.as_str() == "skip" && face_b.material_name.as_str() == "skip")
+            || vec::dot(face_a.normal(), face_b.normal()) >= -1.0 + 1e-6
+            || (face_a.plane.distance + face_b.plane.distance).abs() >= 1e-7
+        {
+            continue;
+        }
+        let (Some(left), Some(right)) = (result[a].face_polygon(fa), result[b].face_polygon(fb))
+        else {
+            continue;
+        };
+        if left
+            .iter()
+            .all(|p| right.iter().any(|q| vec::squared_distance(*p, *q) < 1e-14))
+        {
+            hidden[a].push(fa);
+            hidden[b].push(fb);
         }
     }
-    for (brush, faces) in result.iter_mut().zip(attrs) {
-        *brush = brush.with_exact_face_attributes(&faces).unwrap();
+    for (brush, indices) in result.iter_mut().zip(hidden) {
+        if indices.is_empty() {
+            continue;
+        }
+        let mut faces = brush.faces().to_vec();
+        for fi in indices {
+            faces[fi].material_name = "skip".into();
+        }
+        *brush = brush
+            .with_exact_face_attributes(&faces)
+            .ok_or("Could not update sweep materials.")?;
     }
     Ok(result)
 }
@@ -660,6 +679,15 @@ mod tests {
             iterations,
             path_mode: SweepPathMode::Straight,
             alignment: SweepAlignment::Free,
+        }
+    }
+
+    #[test]
+    fn empty_sweeps_have_no_station_transforms() {
+        let source = square();
+        let transform = straight_up(64.0);
+        for settings in [straight(0, 3), straight(3, 0)] {
+            assert!(transform_table(&source, &transform, &settings).is_empty());
         }
     }
 
@@ -925,8 +953,8 @@ mod upgrade_tests {
             roughness: 35,
             metallic: 80,
             emission: 4,
-        ..Default::default()
-});
+            ..Default::default()
+        });
         SweepSource {
             faces: vec![points],
             attributes: vec![face],

@@ -109,7 +109,11 @@ impl<'a> Around<'a> {
         for brush in brushes {
             let bounds = brush.bounds();
             let (low, high) = (around.cell_of(bounds.min), around.cell_of(bounds.max));
-            if (0..3).map(|i| high[i] - low[i] + 1).product::<i64>() > Self::MOST_CELLS {
+            if (0..3)
+                .map(|i| high[i].saturating_sub(low[i]).saturating_add(1))
+                .fold(1, i64::saturating_mul)
+                > Self::MOST_CELLS
+            {
                 around.big.push(brush);
                 continue;
             }
@@ -235,18 +239,14 @@ fn with_hidden_faces(
     brush: &Brush,
     hidden: impl Fn(&map_model::brush_face::BrushFace) -> bool,
 ) -> Option<Brush> {
-    let mut faces = brush.faces().to_vec();
-    let mut changed = false;
-    for face in &mut faces {
+    let mut faces = None;
+    for (i, face) in brush.faces().iter().enumerate() {
         let hide = hidden(face);
-        changed |= hide != face.export_hidden;
-        face.export_hidden = hide;
+        if hide != face.export_hidden {
+            faces.get_or_insert_with(|| brush.faces().to_vec())[i].export_hidden = hide;
+        }
     }
-    if changed {
-        brush.with_exact_face_attributes(&faces)
-    } else {
-        None
-    }
+    brush.with_exact_face_attributes(&faces?)
 }
 
 /// Whether `brush` has a face in `plane`.

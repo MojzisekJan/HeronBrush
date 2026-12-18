@@ -134,6 +134,9 @@ pub fn thumbnail(prefab: &Path) -> Option<Rgba> {
 
 /// [`thumbnail`] at `size` pixels square rather than [`THUMBNAIL`].
 pub fn thumbnail_sized(prefab: &Path, size: i32) -> Option<Rgba> {
+    if size <= 0 {
+        return None;
+    }
     for candidate in thumbnail_candidates(prefab) {
         if let Ok(image) = crate::files::read(&candidate)
             .map_err(image::ImageError::IoError)
@@ -190,11 +193,8 @@ pub fn thumbnail_cached_sized(prefab: &Path, cache: &Path, size: i32) -> Option<
     let made = thumbnail_sized(prefab, size)?;
     if fs::create_dir_all(cache).is_ok() {
         if let Ok(bytes) = encode_png(made.width, made.height, &made.pixels) {
-            // Written aside and renamed, so a reader never sees half a file.
-            let partial = entry.with_extension(format!("{}.part", std::process::id()));
-            if fs::write(&partial, bytes).is_ok() {
-                let _ = fs::rename(&partial, &entry);
-            }
+            // Readers in this process can render the same thumbnail concurrently.
+            let _ = crate::files::write_atomic(&entry, bytes);
         }
     }
     Some(made)

@@ -45,10 +45,7 @@ pub fn write(level: &Level, warnings: &mut Vec<String>) -> String {
                 mode,
                 string(e, "animation_curves"),
             )?;
-            let clip = track
-                .curves
-                .clone()
-                .unwrap_or_else(|| Clip::from_legacy(&track));
+            let clip: Clip = track.into_clip();
             let mut library = Library::parse(string(e, "animation_library").unwrap_or(""))?;
             library.clips.insert(
                 name.into(),
@@ -184,6 +181,10 @@ fn trigger_data(level: &Level, names: &[String]) -> String {
     let mut out = String::from(
         "typedef struct {const double (*planes)[4];int count;} HbVolume;\ntypedef struct {const char *name;const HbVolume *volumes;int count;const int *targets;int target_count,once;double wait;const char *action,*clip;} HbTrigger;\n",
     );
+    let mut target_indices = std::collections::HashMap::with_capacity(names.len());
+    for (index, name) in names.iter().enumerate() {
+        target_indices.entry(name.as_str()).or_insert(index);
+    }
     let mut triggers = Vec::new();
     for e in &level.entities {
         let Some(data) = string(e, "_heron_trigger")
@@ -195,11 +196,7 @@ fn trigger_data(level: &Level, names: &[String]) -> String {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|n| {
-                names
-                    .iter()
-                    .position(|name| Some(name.as_str()) == n.as_str())
-            })
+            .filter_map(|n| target_indices.get(n.as_str()?).copied())
             .collect();
         if targets.is_empty() {
             continue;
@@ -207,7 +204,7 @@ fn trigger_data(level: &Level, names: &[String]) -> String {
         let n = triggers.len();
         let mut volumes = Vec::new();
         for (v, planes) in data["volumes"].as_array().into_iter().flatten().enumerate() {
-            let planes: Vec<[f64; 4]> = serde_json::from_value(planes.clone()).unwrap_or_default();
+            let planes: Vec<[f64; 4]> = serde::Deserialize::deserialize(planes).unwrap_or_default();
             if planes.is_empty() {
                 continue;
             }
@@ -267,25 +264,35 @@ fn preview_materials(glb: &[u8]) -> Option<(Vec<usize>, Vec<[f64; 4]>)> {
     let length = u32::from_le_bytes(glb.get(12..16)?.try_into().ok()?) as usize;
     let doc: serde_json::Value = serde_json::from_slice(glb.get(20..)?.get(..length)?).ok()?;
     let materials = doc["materials"].as_array()?;
-    let clamped = materials.iter().enumerate().filter_map(|(index, material)| {
-        let texture = material["pbrMetallicRoughness"]["baseColorTexture"]["index"].as_u64()?;
-        let sampler = doc["textures"][texture as usize]["sampler"].as_u64()?;
-        let sampler = &doc["samplers"][sampler as usize];
-        // raylib places its default material before the glTF material table.
-        (sampler["wrapS"] == 33071 && sampler["wrapT"] == 33071).then_some(index + 1)
-    }).collect();
-    let parameters = materials.iter().map(|material| {
-        let strength = material["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"]
-            .as_f64().unwrap_or(1.0);
-        // The preview shaders use -1 for blending and -2 for opaque materials.
-        let cutoff = match material["alphaMode"].as_str() {
-            Some("MASK") => material["alphaCutoff"].as_f64().unwrap_or(0.5),
-            Some("BLEND") => -1.0,
-            _ => -2.0,
-        };
-        let factor = |i: usize| material["emissiveFactor"][i].as_f64().unwrap_or(0.0) * strength;
-        [factor(0), factor(1), factor(2), cutoff]
-    }).collect();
+    let clamped = materials
+        .iter()
+        .enumerate()
+        .filter_map(|(index, material)| {
+            let texture = material["pbrMetallicRoughness"]["baseColorTexture"]["index"].as_u64()?;
+            let sampler = doc["textures"][texture as usize]["sampler"].as_u64()?;
+            let sampler = &doc["samplers"][sampler as usize];
+            // raylib places its default material before the glTF material table.
+            (sampler["wrapS"] == 33071 && sampler["wrapT"] == 33071).then_some(index + 1)
+        })
+        .collect();
+    let parameters = materials
+        .iter()
+        .map(|material| {
+            let strength = material["extensions"]["KHR_materials_emissive_strength"]
+                ["emissiveStrength"]
+                .as_f64()
+                .unwrap_or(1.0);
+            // The preview shaders use -1 for blending and -2 for opaque materials.
+            let cutoff = match material["alphaMode"].as_str() {
+                Some("MASK") => material["alphaCutoff"].as_f64().unwrap_or(0.5),
+                Some("BLEND") => -1.0,
+                _ => -2.0,
+            };
+            let factor =
+                |i: usize| material["emissiveFactor"][i].as_f64().unwrap_or(0.0) * strength;
+            [factor(0), factor(1), factor(2), cutoff]
+        })
+        .collect();
     Some((clamped, parameters))
 }
 
@@ -313,25 +320,47 @@ pub fn preview(
         ));
     }
     out.push_str("typedef struct {const char *mesh; double pos[3],rot[3],scale[3]; const int *clamped_albedo; const float (*material_parameters)[4]; int material_count;} PreviewEntity;\nstatic const PreviewEntity entities[]={\n");
+    let mut by_name = std::collections::HashMap::with_capacity(meshes.len());
+    for file in meshes {
+        by_name
+            .entry(file.file_name.as_str())
+            .or_insert((&file.bytes, None));
+    }
+    let empty = (Vec::new(), Vec::new());
     for e in &level.entities {
         let array = |v: [f64; 3]| format!("{{{:.17e},{:.17e},{:.17e}}}", v[0], v[1], v[2]);
-        let mesh = e.mesh.as_deref().filter(|_| !e.surfaces.is_empty()).unwrap_or("");
-        let (clamped, parameters) = std::path::Path::new(mesh).file_name()
-            .and_then(|name| meshes.iter().find(|file| name == file.file_name.as_str()))
-            .and_then(|file| preview_materials(&file.bytes))
-            .unwrap_or_default();
+        let mesh = e
+            .mesh
+            .as_deref()
+            .filter(|_| !e.surfaces.is_empty())
+            .unwrap_or("");
+        let (clamped, parameters) = std::path::Path::new(mesh)
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .and_then(|name| by_name.get_mut(name))
+            .map(|(bytes, cached)| {
+                &*cached.get_or_insert_with(|| preview_materials(bytes).unwrap_or_default())
+            })
+            .unwrap_or(&empty);
         let clamped = if clamped.is_empty() {
             "NULL".into()
         } else {
-            let indices = clamped.iter().map(usize::to_string).collect::<Vec<_>>().join(",");
+            let indices = clamped
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
             format!("(const int[]){{{indices},-1}}")
         };
         let material_count = parameters.len();
         let parameters = if material_count == 0 {
             "NULL".into()
         } else {
-            let factors = parameters.iter().map(|[r, g, b, cutoff]| format!("{{{r:e}f,{g:e}f,{b:e}f,{cutoff:e}f}}"))
-                .collect::<Vec<_>>().join(",");
+            let factors = parameters
+                .iter()
+                .map(|[r, g, b, cutoff]| format!("{{{r:e}f,{g:e}f,{b:e}f,{cutoff:e}f}}"))
+                .collect::<Vec<_>>()
+                .join(",");
             format!("(const float[][4]){{{{0,0,0,-1}},{factors}}}")
         };
         out.push_str(&format!(

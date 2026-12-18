@@ -2980,3 +2980,18 @@ fn accept_preorder() {
     assert_eq!(pv("x[1]"), vec!["x[1]", "x", "1"]);
     assert_eq!(pv("{{ x -> 1 }}"), vec!["{{ x -> 1 }}", "x -> 1", "x", "1"]);
 }
+
+#[test]
+fn oversized_ranges_fail_before_materializing_their_contents() {
+    for input in [
+        "[1..1099511627776]",
+        "'abc'[1099511627776..]",
+        "[1,2][..1099511627776]",
+    ] {
+        let node = parse_expression(ParseMode::Strict, input).unwrap();
+        assert!(
+            node.evaluate(&mut EvaluationContext::new()).is_err(),
+            "{input}"
+        );
+    }
+}

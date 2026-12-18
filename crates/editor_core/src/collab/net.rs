@@ -66,13 +66,31 @@ pub fn edit_fits(edit: &crate::history::Edit, layers: &[Option<String>]) -> bool
     if !wire.within_work_budget() {
         return false;
     }
-    let json = super::wire::WireMessage::TrackedEdit {
+    let message = super::wire::WireMessage::TrackedEdit {
         id: "0".repeat(32),
         edit: wire,
+    };
+    // Relayed adds its tag and the sender's number around it.
+    encoded_fits(&message, edit_limit().saturating_sub(64))
+}
+
+/// Count the exact JSON representation without allocating a second copy of
+/// a potentially large map edit just to discard it before transmission.
+fn encoded_fits(message: &super::wire::WireMessage, remaining: usize) -> bool {
+    struct Budget(usize);
+    impl Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or_else(|| std::io::Error::other("edit size limit"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
-    .to_json();
-    // `Relayed` adds its tag and the sender's number around it.
-    json.len() + 64 <= edit_limit()
+    serde_json::to_writer(Budget(remaining), message).is_ok()
 }
 
 #[cfg(not(test))]
@@ -305,9 +323,11 @@ impl Link {
         timeout: std::time::Duration,
     ) -> std::io::Result<Link> {
         stream.set_nonblocking(true)?;
-        let deadline = std::time::Instant::now() + timeout;
+        #[cfg(target_arch = "wasm32")]
+        let _ = timeout;
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let deadline = std::time::Instant::now() + timeout;
             let mut first = [0u8; 4];
             let mut seen = 0;
             loop {
@@ -970,6 +990,14 @@ pub use over_the_internet::{host_iroh, join_iroh};
 mod tests {
     use super::*;
     use web_time::{Duration, Instant};
+
+    #[test]
+    fn edit_size_preflight_counts_escaped_and_unicode_bytes() {
+        let message = crate::collab::WireMessage::Hello("čaj\n\"test\"".into());
+        let length = message.to_json().len();
+        assert!(encoded_fits(&message, length));
+        assert!(!encoded_fits(&message, length - 1));
+    }
 
     fn free_port() -> u16 {
         TcpListener::bind("127.0.0.1:0")

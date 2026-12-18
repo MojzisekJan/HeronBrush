@@ -99,10 +99,12 @@ mod tests {
     use super::*;
     #[test]
     fn pick_interval_handles_both_directions_and_parallel_rays() {
-        let mut s = Section::default();
-        s.axis = 0;
-        s.position = 4.0;
-        s.enabled = true;
+        let mut s = Section {
+            axis: 0,
+            position: 4.0,
+            enabled: true,
+            ..Section::default()
+        };
         let entering = Ray3d::new(Vec3d::new(10., 0., 0.), Vec3d::new(-1., 0., 0.));
         let r = s.clip_ray(&entering).unwrap();
         assert!((r.offset - 6.).abs() < 0.001);

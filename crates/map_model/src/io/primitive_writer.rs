@@ -133,7 +133,7 @@ fn write_primitive_map(
         }
         for (brush_index, brush) in entity.brushes.iter().enumerate() {
             write_node_id(&mut out, brush.id);
-            let color = uniform_color(brush);
+            let color = uniform_color(&brush.faces);
             if let Some(color) = color {
                 let _ = write!(out, "// ");
                 write_color(&mut out, color);
@@ -212,6 +212,12 @@ fn write_primitive_map(
                 let material = format!("\"{}\"", doom3_string(&patch.material_name)?);
                 write_patch_material(&mut out, patch, &material);
             } else {
+                if let Some([u, v]) = patch.subdivisions {
+                    return Err(format!(
+                        "Quake III patchDef2 cannot preserve explicit subdivisions {u} × {v} on '{}'. Save the map or export it as Doom 3 instead.",
+                        patch.material_name
+                    ));
+                }
                 write_patch(&mut out, patch);
             }
         }

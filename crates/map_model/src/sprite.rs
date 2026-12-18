@@ -72,9 +72,9 @@ pub fn read(bytes: &[u8], game_palette: Option<&[u8]>) -> Result<Sprite, SpriteE
     }
 
     // A version-2 file carries its palette here; a version-1 file uses the game's.
-    let embedded_palette: Option<Vec<u8>> = if version == 2 {
+    let embedded_palette = if version == 2 {
         let count = at.short()?.max(0) as usize;
-        Some(at.take(count * 3)?.to_vec())
+        Some(at.take(count * 3)?)
     } else {
         None
     };
@@ -93,7 +93,7 @@ pub fn read(bytes: &[u8], game_palette: Option<&[u8]>) -> Result<Sprite, SpriteE
     let height = at.int()?.max(0) as usize;
     let indices = at.take(width * height)?;
 
-    let palette = embedded_palette.as_deref().or(game_palette);
+    let palette = embedded_palette.or(game_palette);
     let transparent_index = if version == 2 { Some(255u8) } else { None };
     let pixels = colour(indices, palette, transparent_index);
 

@@ -162,8 +162,12 @@ export class HeronAnimation {
 function sample(keys, time) {
   if (!keys.length) return 0;
   if (time <= keys[0].time) return keys[0].value;
-  let index = 0;
-  while (index + 1 < keys.length && keys[index + 1].time <= time) index++;
+  let index = 0, end = keys.length;
+  while (index + 1 < end) {
+    const mid = Math.floor((index + end) / 2);
+    if (keys[mid].time <= time) index = mid;
+    else end = mid;
+  }
   const a = keys[index], b = keys[index + 1];
   if (!b || a.interpolation === 'hold') return a.value;
   const duration = b.time - a.time, f = (time - a.time) / duration, u = 1 - f;

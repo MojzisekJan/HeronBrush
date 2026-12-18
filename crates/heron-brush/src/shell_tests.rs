@@ -197,7 +197,7 @@ fn ctrl_c_and_ctrl_v_copy_a_faces_material_to_another_face() {
         &window,
         &mut animation,
         &editor,
-        vec![egui::Event::Paste(text.clone())],
+        vec![egui::Event::Paste(text)],
         cmd,
         None,
         false,

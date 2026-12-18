@@ -52,12 +52,17 @@ int main(int argc,char **argv) {
 #ifdef HB_LIGHTING
     Shader lighting=HbLightingLoad();
 #endif
-    Model models[ENTITY_COUNT+1]={0};int animation[ENTITY_COUNT+1];
-    HbPlayer players[HB_ANIMATION_COUNT+1];
-    for(int i=0;i<HB_ANIMATION_COUNT;i++)HbInit(&players[i],i);
+    /* Keep scene-sized arrays off the stack. The entity index is already in the export. */
+    static Model models[ENTITY_COUNT+1];
+    static int animation[ENTITY_COUNT+1];
+    static HbPlayer players[HB_ANIMATION_COUNT+1];
+    for(int i=0;i<ENTITY_COUNT;i++)animation[i]=-1;
+    for(int a=0;a<HB_ANIMATION_COUNT;a++){
+        HbInit(&players[a],a);
+        animation[hb_animations[a].entity]=a;
+    }
     Vector3 lo={1e20f,1e20f,1e20f},hi={-1e20f,-1e20f,-1e20f};int loaded=0;
     for(int i=0;i<ENTITY_COUNT;i++){
-        animation[i]=-1;for(int a=0;a<HB_ANIMATION_COUNT;a++)if(hb_animations[a].entity==i)animation[i]=a;
         if(!entities[i].mesh[0])continue;
         models[i]=LoadModel(entities[i].mesh);if(models[i].meshCount<=0)continue;loaded++;
 #ifdef HB_LIGHTING
@@ -72,6 +77,7 @@ int main(int argc,char **argv) {
             }
         }
         BoundingBox b=GetModelBoundingBox(models[i]);
+        if(animation[i]<0)models[i].transform=At(i,-1,NULL);
         for(int n=0;n<8;n++){double p[3]={n&1?b.max.x:b.min.x,n&2?b.max.y:b.min.y,n&4?b.max.z:b.min.z},r[3];RestPoint(i,p,r,0);
             lo.x=fminf(lo.x,r[0]);lo.y=fminf(lo.y,r[1]);lo.z=fminf(lo.z,r[2]);hi.x=fmaxf(hi.x,r[0]);hi.y=fmaxf(hi.y,r[1]);hi.z=fmaxf(hi.z,r[2]);
             int a=animation[i];if(a>=0)for(int c=hb_animations[a].first;c<hb_animations[a].first+hb_animations[a].count;c++)for(int step=0;step<=32;step++){
@@ -87,7 +93,7 @@ int main(int argc,char **argv) {
 #ifdef HB_WATER
     HbWaterShader water=HbWaterLoadShader();
 #endif
-    HbTriggerState triggers[HB_TRIGGER_COUNT+1]={{0}};
+    static HbTriggerState triggers[HB_TRIGGER_COUNT+1];
     int paused=0,verifyFrame=0;
     while(!WindowShouldClose()){
         if(IsMouseButtonDown(MOUSE_BUTTON_RIGHT))UpdateCamera(&camera,CAMERA_FREE);
@@ -99,6 +105,11 @@ int main(int argc,char **argv) {
         }
         double actor[3]={camera.position.x,camera.position.y,camera.position.z};
         if(!paused)HbCheckTriggers(triggers,players,actor,GetTime());
+        /* Only the animated entities change, once per frame across both draw passes. */
+        for(int a=0;a<HB_ANIMATION_COUNT;a++){
+            int i=hb_animations[a].entity;
+            if(models[i].meshCount>0)models[i].transform=At(i,a,&players[a]);
+        }
         int underwater=-1;
 #ifdef HB_WATER
         underwater=HbWaterView(&water,camera.position,(float)GetTime());
@@ -112,7 +123,6 @@ int main(int argc,char **argv) {
 #endif
         /* Water surfaces are see-through, so they go after everything else. */
         for(int pass=0;pass<2;pass++)for(int i=0;i<ENTITY_COUNT;i++)if(models[i].meshCount>0){
-            int a=animation[i];HbPlayer rest={0};models[i].transform=At(i,a,a<0?&rest:&players[a]);
 #ifdef HB_WATER
             int w=HbWaterOf(i);if((w>=0&&hb_waters[w].surface_material)!=(pass==1))continue;
 #ifdef HB_LIGHTING

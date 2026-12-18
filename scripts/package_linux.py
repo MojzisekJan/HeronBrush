@@ -6,7 +6,7 @@ current checkout's commit to an older executable. It does not install anything.
 Cross-distribution compatibility still requires an appropriate build baseline.
 """
 import argparse
-import hashlib
+from package_hash import sha256_file
 import json
 from pathlib import Path, PurePosixPath
 import shutil
@@ -32,7 +32,7 @@ def verified_files(release):
         relative = PurePosixPath(name)
         if relative.is_absolute() or '..' in relative.parts or '\\' in name:
             raise ValueError(f'Invalid manifest path: {name}')
-        if hashlib.sha256((release / name).read_bytes()).hexdigest() != digest:
+        if sha256_file((release / name)) != digest:
             raise ValueError(f'Release checksum mismatch: {name}')
     return release, metadata
 
@@ -40,6 +40,8 @@ def verified_files(release):
 def package(release, output):
     release, metadata = verified_files(release)
     output = output.absolute()
+    if output.resolve().is_relative_to(release):
+        raise ValueError('Package output must be outside the installed release')
     checksum = output.with_name(output.name + '.sha256')
     if output.exists() or checksum.exists() or output.is_symlink() or checksum.is_symlink():
         raise ValueError('Refusing to overwrite an existing package or checksum')
@@ -62,7 +64,7 @@ def package(release, output):
             'Keep assets/ and games/ beside the executable. No installation is required.\n'
             f"Required glibc symbol version: {dependencies['minimum_glibc_symbol_version']}.\n"
             'Graphics/display drivers and clean-host GUI compatibility require separate checks.\n')
-        hashes = {path.relative_to(staged).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        hashes = {path.relative_to(staged).as_posix(): sha256_file(path)
                   for path in sorted(staged.rglob('*')) if path.is_file()}
         (staged / 'PACKAGE.json').write_text(json.dumps({
             'format': 1, 'source_commit': metadata['source_commit'],
@@ -73,7 +75,7 @@ def package(release, output):
         archive = folder / 'package.tar.gz'
         with tarfile.open(archive, 'w:gz', compresslevel=6) as target:
             target.add(staged, arcname='HeronBrush')
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        digest = sha256_file(archive)
         archive.replace(output)
         checksum.write_text(f'{digest}  {output.name}\n')
     return {'archive': str(output), 'sha256': digest, 'source_commit': metadata['source_commit'],

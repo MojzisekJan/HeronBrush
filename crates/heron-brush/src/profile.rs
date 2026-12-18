@@ -186,6 +186,7 @@ fn summary(title: &str, samples: impl Iterator<Item = Sample>) -> String {
 /// `GL_TIME_ELAPSED` queries round the 3D view's drawing, read a few frames later so
 /// asking never stalls the pipeline.
 pub struct GpuTimer {
+    active: bool,
     free: Vec<glow::Query>,
     pending: VecDeque<glow::Query>,
     last: Option<f64>,
@@ -195,6 +196,7 @@ impl GpuTimer {
     /// A timer, if profiling is on.
     pub fn from_env() -> Option<Self> {
         editor_core::profile::enabled().then(|| Self {
+            active: false,
             free: Vec::new(),
             pending: VecDeque::new(),
             last: None,
@@ -206,6 +208,11 @@ impl GpuTimer {
         // SAFETY: The caller keeps `gl`'s context current, as the doc says (`GlView::show` calls
         // this inside egui's update). The query is one this context made.
         unsafe {
+            // Stop allocating queries while the GPU has not answered earlier
+            // ones. A failed allocation must not lead to an unmatched end.
+            if self.pending.len() >= 16 {
+                return;
+            }
             let query = match self.free.pop() {
                 Some(query) => query,
                 None => match gl.create_query() {
@@ -214,6 +221,7 @@ impl GpuTimer {
                 },
             };
             gl.begin_query(glow::TIME_ELAPSED, query);
+            self.active = true;
             self.pending.push_back(query);
         }
     }
@@ -223,7 +231,9 @@ impl GpuTimer {
         // SAFETY: `GlView::show` calls this right after `begin`, with the same context current.
         // The queries are ones `begin` made in it, and the results are read into locals.
         unsafe {
-            gl.end_query(glow::TIME_ELAPSED);
+            if std::mem::take(&mut self.active) {
+                gl.end_query(glow::TIME_ELAPSED);
+            }
             while self.pending.len() > 1 {
                 let query = self.pending[0];
                 if gl.get_query_parameter_u32(query, glow::QUERY_RESULT_AVAILABLE) == 0 {

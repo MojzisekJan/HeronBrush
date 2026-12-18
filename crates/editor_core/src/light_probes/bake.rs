@@ -8,7 +8,6 @@ struct Texture {
     height: u32,
     pixels: Arc<[u8]>,
     emission: [f32; 3],
-    cutoff: f32,
 }
 struct Node {
     lo: V,
@@ -69,7 +68,10 @@ impl Snapshot {
         result.settings.probes = None;
         result
     }
-    fn build(&mut self, start: usize, end: usize) -> usize {
+    fn build(&mut self, start: usize, end: usize, cancel: &AtomicBool) -> Result<usize, String> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Bake cancelled".into());
+        }
         let mut lo = V::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
         let mut hi = -lo;
         for &i in &self.indices[start..end] {
@@ -98,58 +100,66 @@ impl Snapshot {
                 let center = |i: usize| triangles[i].positions.iter().map(|p| p[axis]).sum::<f64>();
                 center(a).total_cmp(&center(b))
             });
-            let a = self.build(start, middle);
-            let b = self.build(middle, end);
+            let a = self.build(start, middle, cancel)?;
+            let b = self.build(middle, end, cancel)?;
             self.nodes[index].children = Some((a, b));
         }
-        index
+        Ok(index)
     }
-    fn texel(&self, index: usize, bary: [f64; 3]) -> ([f32; 3], f32, [f32; 3]) {
+    fn pixel(&self, index: usize, bary: [f64; 3]) -> Option<(&Texture, &[u8])> {
+        let t = &self.triangles[index];
+        let texture = self.textures.get(t.material?)?.as_ref()?;
+        let uv: [f64; 2] =
+            std::array::from_fn(|axis| (0..3).map(|k| f64::from(t.uv[k][axis]) * bary[k]).sum());
+        let x = (uv[0].floor() as i64).rem_euclid(i64::from(texture.width)) as usize;
+        let y = (uv[1].floor() as i64).rem_euclid(i64::from(texture.height)) as usize;
+        let offset = (y * texture.width as usize + x) * 4;
+        Some((texture, texture.pixels.get(offset..offset + 4)?))
+    }
+
+    fn texel(&self, index: usize, bary: [f64; 3]) -> ([f32; 3], [f32; 3]) {
         let t = &self.triangles[index];
         let mut color = t.color;
         if let Some(colors) = t.corner_colors {
             color = std::array::from_fn(|i| (0..3).map(|k| colors[k][i] * bary[k] as f32).sum());
         }
         let mut albedo = linear(color);
-        let mut alpha = t.alpha;
         let mut emissive = [0.0; 3];
-        if let Some(texture) = t
-            .material
-            .and_then(|i| self.textures.get(i))
-            .and_then(Option::as_ref)
-        {
-            let uv: [f64; 2] = std::array::from_fn(|axis| {
-                (0..3).map(|k| f64::from(t.uv[k][axis]) * bary[k]).sum()
-            });
-            let x = (uv[0].floor() as i64).rem_euclid(i64::from(texture.width)) as usize;
-            let y = (uv[1].floor() as i64).rem_euclid(i64::from(texture.height)) as usize;
-            let offset = (y * texture.width as usize + x) * 4;
-            if let Some(pixel) = texture.pixels.get(offset..offset + 4) {
-                albedo = multiply(
-                    albedo,
-                    linear([
-                        pixel[0] as f32 / 255.0,
-                        pixel[1] as f32 / 255.0,
-                        pixel[2] as f32 / 255.0,
-                    ]),
-                );
-                alpha *= pixel[3] as f32 / 255.0;
-                if alpha < texture.cutoff {
-                    alpha = 0.0;
-                }
-            }
+        if let Some((texture, pixel)) = self.pixel(index, bary) {
+            albedo = multiply(
+                albedo,
+                linear([
+                    pixel[0] as f32 / 255.0,
+                    pixel[1] as f32 / 255.0,
+                    pixel[2] as f32 / 255.0,
+                ]),
+            );
             emissive = texture.emission;
         }
-        (albedo, alpha, emissive)
+        (albedo, emissive)
     }
-    fn hit(&self, origin: V, direction: V, maximum: f64) -> Option<(usize, f64, [f64; 3])> {
+    fn blocked(&self, origin: V, direction: V, maximum: f64) -> bool {
+        self.hit(origin, direction, maximum, true).is_some()
+    }
+    fn hit(
+        &self,
+        origin: V,
+        direction: V,
+        maximum: f64,
+        any: bool,
+    ) -> Option<(usize, f64, [f64; 3])> {
         if self.nodes.is_empty() {
             return None;
         }
-        let mut stack = vec![0];
+        // Each split halves the range. Depth-first traversal can leave at most
+        // one sibling pending per bit in the original triangle count.
+        let mut stack = [0usize; usize::BITS as usize + 1];
+        let mut len = 1;
         let mut closest = maximum;
         let mut hit = None;
-        while let Some(index) = stack.pop() {
+        while len != 0 {
+            len -= 1;
+            let index = stack[len];
             let node = &self.nodes[index];
             let (mut near, mut far) = (0.0f64, closest);
             for axis in 0..3 {
@@ -169,8 +179,9 @@ impl Snapshot {
                 continue;
             }
             if let Some((a, b)) = node.children {
-                stack.push(a);
-                stack.push(b);
+                stack[len] = a;
+                stack[len + 1] = b;
+                len += 2;
                 continue;
             }
             for &i in &self.indices[node.start..node.end] {
@@ -195,8 +206,16 @@ impl Snapshot {
                 let distance = dot(e2, q) / determinant;
                 if distance > 0.05 && distance < closest {
                     let bary = [1.0 - u - w, u, w];
-                    if self.texel(i, bary).1 < 0.5 {
+                    // The intersection threshold is 0.5 for all materials,
+                    // including masked textures. Only the final hit needs RGB.
+                    let alpha = self
+                        .pixel(i, bary)
+                        .map_or(1., |(_, pixel)| pixel[3] as f32 / 255.);
+                    if t.alpha * alpha < 0.5 {
                         continue;
+                    }
+                    if any {
+                        return Some((i, distance, bary));
                     }
                     closest = distance;
                     hit = Some((i, distance, bary));
@@ -224,7 +243,7 @@ impl Snapshot {
         std::array::from_fn(|i| horizon[i] * (1.0 - t) + color[i] * t)
     }
     fn radiance(&self, origin: V, direction: V, seed: u32) -> [f32; 3] {
-        let Some((index, distance, bary)) = self.hit(origin, direction, 1000000.0) else {
+        let Some((index, distance, bary)) = self.hit(origin, direction, 1000000.0, false) else {
             return self.environment(direction);
         };
         let triangle = &self.triangles[index];
@@ -240,7 +259,7 @@ impl Snapshot {
             n = -n;
         }
         let origin = point + geometric * 0.1;
-        let (albedo, _, emissive) = self.texel(index, bary);
+        let (albedo, emissive) = self.texel(index, bary);
         let imported = triangle
             .material
             .and_then(|index| self.materials.get(index))
@@ -358,7 +377,7 @@ impl Snapshot {
             elevation.sin(),
         );
         let cosine = dot(n, sun).max(0.0) as f32;
-        if cosine > 0.0 && (!self.settings.shadows || self.hit(origin, sun, 1000000.0).is_none()) {
+        if cosine > 0.0 && (!self.settings.shadows || !self.blocked(origin, sun, 1000000.0)) {
             direct = add(
                 direct,
                 evaluate(
@@ -375,7 +394,7 @@ impl Snapshot {
             }
             let l = delta / distance;
             let cosine = dot(n, l).max(0.0) as f32;
-            if cosine == 0.0 || (light.shadows && self.hit(origin, l, distance - 0.1).is_some()) {
+            if cosine == 0.0 || (light.shadows && self.blocked(origin, l, distance - 0.1)) {
                 continue;
             }
             let window = (1.0 - (distance as f32 / light.range).powi(4))
@@ -407,12 +426,12 @@ impl Snapshot {
             let d = normalize(
                 t * (u.sqrt() * phi.cos()) + b * (u.sqrt() * phi.sin()) + n * (1.0 - u).sqrt(),
             );
-            if self.hit(origin, d, 1000000.0).is_none() {
+            if !self.blocked(origin, d, 1000000.0) {
                 incoming = add(incoming, scale(self.environment(d), 1.0 / 8.0));
             }
         }
         let reflected = normalize(direction - n * (2.0 * dot(direction, n)));
-        if self.hit(origin, reflected, 1000000.0).is_none() {
+        if !self.blocked(origin, reflected, 1000000.0) {
             let f0: [f32; 3] =
                 std::array::from_fn(|i| 0.04 * (1.0 - factors[1]) + albedo[i] * factors[1]);
             direct = add(direct, multiply(self.environment(reflected), f0));
@@ -432,7 +451,7 @@ impl Snapshot {
         progress: &AtomicUsize,
     ) -> Result<render::probes::Lighting, String> {
         if !self.indices.is_empty() {
-            self.build(0, self.indices.len());
+            self.build(0, self.indices.len(), cancel)?;
         }
         let used: std::collections::HashSet<usize> = self
             .triangles
@@ -449,11 +468,6 @@ impl Snapshot {
                     height: m.height.max(1),
                     pixels,
                     emission: m.model_pbr.as_ref().map_or([0.0; 3], |p| p.emissive_factor),
-                    cutoff: if m.alpha() == map_model::material::Alpha::Masked {
-                        0.5
-                    } else {
-                        0.0
-                    },
                 });
             }
         }
@@ -504,7 +518,17 @@ impl Snapshot {
             for level in 0..=self.size.ilog2() {
                 let size = (self.size >> level).max(1);
                 let roughness = level as f64 / self.size.ilog2() as f64;
-                let mut pixels = Vec::new();
+                // All directions of a mip use the same local sample pattern.
+                let samples: [[f64; 3]; 64] = std::array::from_fn(|sample| {
+                    let u = (sample as f64 + 0.5) / 64.0;
+                    let v = (sample as u32).reverse_bits() as f64 / 4294967296.0;
+                    let phi = std::f64::consts::TAU * u;
+                    let alpha = roughness * roughness;
+                    let cosine = ((1.0 - v) / (1.0 + (alpha * alpha - 1.0) * v)).sqrt();
+                    let sine = (1.0 - cosine * cosine).max(0.0).sqrt();
+                    [phi.cos() * sine, phi.sin() * sine, cosine]
+                });
+                let mut pixels = Vec::with_capacity((6 * size * size) as usize);
                 for face in 0..6 {
                     for y in 0..size {
                         for x in 0..size {
@@ -533,19 +557,8 @@ impl Snapshot {
                                 let b = cross(n, t);
                                 let mut sum = [0.0; 3];
                                 let mut weights = 0.0;
-                                for sample in 0..64u32 {
-                                    let u = (sample as f64 + 0.5) / 64.0;
-                                    let v = sample.reverse_bits() as f64 / 4294967296.0;
-                                    let phi = std::f64::consts::TAU * u;
-                                    let alpha = roughness * roughness;
-                                    let cosine =
-                                        ((1.0 - v) / (1.0 + (alpha * alpha - 1.0) * v)).sqrt();
-                                    let sine = (1.0 - cosine * cosine).max(0.0).sqrt();
-                                    let h = normalize(
-                                        t * (phi.cos() * sine)
-                                            + b * (phi.sin() * sine)
-                                            + n * cosine,
-                                    );
+                                for &[x, y, z] in &samples {
+                                    let h = normalize(t * x + b * y + n * z);
                                     let d = h * (2.0 * dot(n, h)) - n;
                                     let weight = dot(n, d).max(0.0) as f32;
                                     sum = add(sum, scale(panorama.sample(array(d), 0.0), weight));
@@ -568,5 +581,44 @@ impl Snapshot {
             progress.fetch_add(1, Ordering::Relaxed);
         }
         render::probes::Lighting::new(output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn occlusion_matches_closest_hit_and_checks_transparency() {
+        let mut snapshot = Snapshot::new(
+            &super::super::tests::room(false),
+            &Settings::default(),
+            &crate::render_settings::from_preferences(),
+        );
+        let count = snapshot.indices.len();
+        assert!(count > 8);
+        assert!(snapshot.build(0, count, &AtomicBool::new(true)).is_err());
+        snapshot.build(0, count, &AtomicBool::new(false)).unwrap();
+        let origin = V::new(0., 0., 32.);
+        for d in [V::new(0., 0., 1.), V::new(0., -1., 0.), V::new(1., 0., 0.)] {
+            for limit in [12., 64., 128.] {
+                assert_eq!(
+                    snapshot.blocked(origin, d, limit),
+                    snapshot.hit(origin, d, limit, false).is_some()
+                );
+            }
+            assert!(snapshot.blocked(origin, d, 128.));
+        }
+        for triangle in &mut snapshot.triangles {
+            triangle.material = Some(0);
+        }
+        snapshot.textures = vec![Some(Texture {
+            width: 1,
+            height: 1,
+            pixels: Arc::from([255, 0, 0, 127]),
+            emission: [0.; 3],
+        })];
+        assert!(!snapshot.blocked(origin, V::new(0., 0., 1.), 128.));
+        snapshot.textures[0].as_mut().unwrap().pixels = Arc::from([255, 0, 0, 128]);
+        assert!(snapshot.blocked(origin, V::new(0., 0., 1.), 128.));
     }
 }

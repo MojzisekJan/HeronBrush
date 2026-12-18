@@ -21,6 +21,7 @@ def import_heron_obj(path):
     bpy.ops.wm.obj_import(filepath=str(path))
     imported = [obj for obj in bpy.data.objects if obj not in before]
     copies = {}
+    normal_images = {}
     for obj in imported:
         for slot in obj.material_slots:
             original = slot.material
@@ -38,11 +39,14 @@ def import_heron_obj(path):
                 if shader is None:
                     raise RuntimeError('No Principled shader on imported material ' + name)
                 strength, image_path = config['normal']
-                image = bpy.data.images.load(str(path.parent / image_path), check_existing=True)
-                # Colour-space belongs to the image datablock. A separate copy keeps
-                # an image used as an albedo elsewhere from becoming linear data.
-                image = image.copy()
-                image.colorspace_settings.name = 'Non-Color'
+                image = normal_images.get(image_path)
+                if image is None:
+                    source = bpy.data.images.load(str(path.parent / image_path), check_existing=True)
+                    # Colour-space belongs to the image datablock. Keep albedos
+                    # untouched and share one normal copy between all materials.
+                    image = source.copy()
+                    image.colorspace_settings.name = 'Non-Color'
+                    normal_images[image_path] = image
                 texture = nodes.new('ShaderNodeTexImage')
                 texture.image = image
                 normal = nodes.new('ShaderNodeNormalMap')

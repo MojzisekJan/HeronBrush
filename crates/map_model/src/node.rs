@@ -36,7 +36,7 @@ impl NodeId {
         use std::sync::OnceLock;
         static COUNTER: OnceLock<AtomicU64> = OnceLock::new();
         let counter = COUNTER
-            .get_or_init(|| AtomicU64::new((u64::from(crate::ids::session_prefix()) << 40) | 1));
+            .get_or_init(|| AtomicU64::new((u64::from(crate::ids::session_prefix()) << 32) | 1));
         NodeId(counter.fetch_add(1, Ordering::Relaxed))
     }
 }
@@ -244,11 +244,9 @@ impl EntityNode {
 
 /// Reads three whitespace-separated numbers, as an entity property writes them.
 fn parse_vec3(text: &str) -> Option<Vec3d> {
-    let numbers: Vec<f64> = text
-        .split_whitespace()
-        .filter_map(|n| n.parse().ok())
-        .collect();
-    (numbers.len() == 3).then(|| Vec3d::new(numbers[0], numbers[1], numbers[2]))
+    let mut numbers = text.split_whitespace().filter_map(|n| n.parse().ok());
+    let position = Vec3d::new(numbers.next()?, numbers.next()?, numbers.next()?);
+    numbers.next().is_none().then_some(position)
 }
 
 /// Formats a coordinate the way a map file writes one: whole numbers without a point.
@@ -267,25 +265,36 @@ fn format_coordinate(value: f64) -> String {
 /// box at their origin.
 pub fn point_entities(world: &World) -> Vec<(NodeId, &EntityNode)> {
     let mut result = Vec::new();
-    for layer in &world.layers {
-        collect_point_entities(&layer.children, &mut result);
-    }
+    visit_point_entities(world, |id, entity, _| result.push((id, entity)));
     result
 }
 
-fn collect_point_entities<'a>(nodes: &'a [Node], out: &mut Vec<(NodeId, &'a EntityNode)>) {
-    for node in nodes {
-        match &node.kind {
-            NodeKind::Entity(entity) => {
-                if !entity.is_brush_entity() && entity.origin().is_some() {
-                    out.push((node.id, entity));
+/// Visits point entities in drawing order without allocating per-layer buffers.
+pub fn visit_point_entities<'a>(
+    world: &'a World,
+    mut visit: impl FnMut(NodeId, &'a EntityNode, usize),
+) {
+    fn walk<'a>(
+        nodes: &'a [Node],
+        layer: usize,
+        visit: &mut impl FnMut(NodeId, &'a EntityNode, usize),
+    ) {
+        for node in nodes {
+            match &node.kind {
+                NodeKind::Entity(entity) => {
+                    if !entity.is_brush_entity() && entity.origin().is_some() {
+                        visit(node.id, entity, layer);
+                    }
+                    walk(&entity.children, layer, visit);
                 }
-                collect_point_entities(&entity.children, out);
+                NodeKind::Group(group) => walk(&group.children, layer, visit),
+                NodeKind::Layer(nested) => walk(&nested.children, layer, visit),
+                NodeKind::Brush(_) | NodeKind::Patch(_) => {}
             }
-            NodeKind::Group(group) => collect_point_entities(&group.children, out),
-            NodeKind::Layer(layer) => collect_point_entities(&layer.children, out),
-            NodeKind::Brush(_) | NodeKind::Patch(_) => {}
         }
+    }
+    for (index, layer) in world.layers.iter().enumerate() {
+        walk(&layer.children, index, &mut visit);
     }
 }
 
@@ -488,14 +497,29 @@ fn build_tree_with(
         .collect();
     let parent_indices: Vec<_> = groups
         .iter()
-        .map(|group| group.parent.as_deref().and_then(|id| first.get(id)).copied())
+        .map(|group| {
+            group
+                .parent
+                .as_deref()
+                .and_then(|id| first.get(id))
+                .copied()
+        })
         .collect();
     let mut order: Vec<_> = group_depths(&parent_indices)
         .into_iter()
         .enumerate()
         .map(|(index, depth)| (depth, index))
         .collect();
-    order.sort_by_key(|(depth, _)| *depth);
+    // Groups are popped from the back. Reverse the tie break so siblings
+    // are appended in file order. For cycles retain the old recovery order.
+    order.sort_unstable_by_key(|&(depth, index)| {
+        let rank = if depth > groups.len() {
+            index
+        } else {
+            usize::MAX - index
+        };
+        (depth, rank)
+    });
     let file_index: Vec<usize> = order.iter().map(|(_, at)| *at).collect();
     let mut pending: Vec<Option<PendingGroup>> = groups.into_iter().map(Some).collect();
     groups = file_index
@@ -854,8 +878,67 @@ fn game_properties(properties: &[(String, String)]) -> Vec<(String, String)> {
 /// Layers and groups that have no id, because the editor made them rather than a file,
 /// are given one here.
 pub fn flatten_tree(world: &World, format: MapFormat, game: Option<String>) -> MapFile {
+    flatten_with_faces(world, format, game, &mut |_, brush| brush.faces().to_vec())
+}
+
+/// Write a tree synchronously, borrowing its faces until serialization finishes.
+/// Background jobs that outlive the tree still use [`flatten_tree`].
+pub fn write_tree_with_prefix(
+    world: &World,
+    format: MapFormat,
+    game: Option<String>,
+    prefix: String,
+) -> String {
+    // Collecting children can reorder entities. Key the borrowed slices by
+    // persistent ID, not by visit order. Keep any duplicate in its own brush
+    // so even an unrepaired tree writes both distinct solids.
+    let mut borrowed = FxHashMap::default();
+    let map = flatten_with_faces(world, format, game, &mut |id, brush| {
+        if let std::collections::hash_map::Entry::Vacant(slot) = borrowed.entry(id.0) {
+            slot.insert(brush.faces());
+            Vec::new()
+        } else {
+            brush.faces().to_vec()
+        }
+    });
+    crate::io::map_writer::write_map_with_faces(&map, prefix, |brush| {
+        if brush.faces.is_empty() {
+            borrowed[&brush.id.expect("flattened brushes carry the node ID")]
+        } else {
+            &brush.faces
+        }
+    })
+}
+
+fn flatten_with_faces<'a>(
+    world: &'a World,
+    format: MapFormat,
+    game: Option<String>,
+    faces: &mut impl FnMut(NodeId, &'a Brush) -> Vec<crate::brush_face::BrushFace>,
+) -> MapFile {
     let mut entities = Vec::new();
-    let mut next_id = 1u32;
+    // Existing levels normally have IDs on every layer and group. Collect
+    // reservations only if a missing one actually needs to be generated.
+    let reserved = std::cell::LazyCell::new(|| {
+        world
+            .layers
+            .iter()
+            .filter_map(|layer| layer.id.as_deref())
+            .chain(
+                groups_with_ids(world)
+                    .into_iter()
+                    .map(|(_, group)| group.id.as_str()),
+            )
+            .collect::<rustc_hash::FxHashSet<_>>()
+    });
+    let mut counter = 1_000_000u64;
+    let mut fresh_id = || loop {
+        counter += 1;
+        let id = counter.to_string();
+        if !reserved.contains(id.as_str()) {
+            break id;
+        }
+    };
 
     // The worldspawn comes first and holds the default layer's contents directly.
     let default_layer = world.layers.first();
@@ -876,14 +959,19 @@ pub fn flatten_tree(world: &World, format: MapFormat, game: Option<String>) -> M
             None,
             &mut worldspawn,
             &mut entities,
-            &mut next_id,
+            &mut fresh_id,
+            faces,
         );
     }
     entities.insert(0, worldspawn);
 
     // Every other layer becomes an entity of its own.
     for layer in world.layers.iter().skip(1) {
-        let id = layer.id.clone().unwrap_or_else(|| take_id(&mut next_id));
+        let id = layer
+            .id
+            .clone()
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(&mut fresh_id);
 
         let mut entity = Entity {
             properties: vec![
@@ -908,7 +996,8 @@ pub fn flatten_tree(world: &World, format: MapFormat, game: Option<String>) -> M
             Some(Parent::Layer(&id)),
             &mut entity,
             &mut entities,
-            &mut next_id,
+            &mut fresh_id,
+            faces,
         );
         entities.push(entity);
     }
@@ -988,12 +1077,13 @@ fn set_layer_properties(properties: &mut Vec<(String, String)>, layer: &Layer) {
 ///
 /// Brushes go into `owner`, since a `.map` entity holds its brushes directly. Everything
 /// else becomes an entity of its own, naming `parent` as where it belongs.
-fn collect_children(
-    nodes: &[Node],
+fn collect_children<'a>(
+    nodes: &'a [Node],
     parent: Option<Parent<'_>>,
     owner: &mut Entity,
     entities: &mut Vec<Entity>,
-    next_id: &mut u32,
+    fresh_id: &mut impl FnMut() -> String,
+    faces: &mut impl FnMut(NodeId, &'a Brush) -> Vec<crate::brush_face::BrushFace>,
 ) {
     for node in nodes {
         match &node.kind {
@@ -1001,7 +1091,7 @@ fn collect_children(
             // same brush: a merge can then tell an edit from a removal and an addition,
             // and a live session can name a node the other editor also holds.
             NodeKind::Brush(brush) => owner.brushes.push(RawBrush {
-                faces: brush.faces().to_vec(),
+                faces: faces(node.id, brush),
                 id: Some(node.id.0),
                 line: 0,
             }),
@@ -1019,12 +1109,19 @@ fn collect_children(
                     ..Entity::default()
                 };
                 set_parent(&mut written, parent);
-                collect_children(&entity.children, parent, &mut written, entities, next_id);
+                collect_children(
+                    &entity.children,
+                    parent,
+                    &mut written,
+                    entities,
+                    fresh_id,
+                    faces,
+                );
                 entities.push(written);
             }
             NodeKind::Group(group) => {
                 let id = if group.id.is_empty() {
-                    take_id(next_id)
+                    fresh_id()
                 } else {
                     group.id.clone()
                 };
@@ -1059,14 +1156,15 @@ fn collect_children(
                     Some(Parent::Group(&id)),
                     &mut written,
                     entities,
-                    next_id,
+                    fresh_id,
+                    faces,
                 );
                 entities.push(written);
             }
             // A layer inside a layer is not something the format can express, and
             // `build_tree` never produces one.
             NodeKind::Layer(layer) => {
-                collect_children(&layer.children, parent, owner, entities, next_id)
+                collect_children(&layer.children, parent, owner, entities, fresh_id, faces)
             }
         }
     }
@@ -1095,16 +1193,6 @@ fn set_parent(entity: &mut Entity, parent: Option<Parent<'_>>) {
         None => return,
     };
     entity.properties.push((key.to_string(), id.to_string()));
-}
-
-/// Returns an id no layer or group in this file has used.
-fn take_id(next: &mut u32) -> String {
-    // Ids read from a file are arbitrary strings, so a fresh one only has to be distinct
-    // from the others in the same file. Starting high keeps it clear of small ids a
-    // hand-written file is likely to use.
-    let id = format!("{}", 1_000_000 + *next);
-    *next += 1;
-    id
 }
 
 /// Walks the tree and replaces every brush with the result of the given function.
@@ -1244,35 +1332,33 @@ pub fn brushes_by_layer(world: &World) -> Vec<(NodeId, &Brush, usize)> {
 
 /// Every patch in the world, with its id and which layer it is on.
 pub fn patches_by_layer(world: &World) -> Vec<(NodeId, &Patch, usize)> {
-    fn collect<'a>(nodes: &'a [Node], out: &mut Vec<(NodeId, &'a Patch)>) {
+    let mut result = Vec::new();
+    visit_patches(world, |id, patch, layer| result.push((id, patch, layer)));
+    result
+}
+
+/// Visits patches in drawing order without allocating per-layer buffers.
+pub fn visit_patches<'a>(world: &'a World, mut visit: impl FnMut(NodeId, &'a Patch, usize)) {
+    fn walk<'a>(nodes: &'a [Node], layer: usize, visit: &mut impl FnMut(NodeId, &'a Patch, usize)) {
         for node in nodes {
             match &node.kind {
-                NodeKind::Patch(patch) => out.push((node.id, patch)),
-                NodeKind::Group(group) => collect(&group.children, out),
-                NodeKind::Entity(entity) => collect(&entity.children, out),
-                NodeKind::Layer(layer) => collect(&layer.children, out),
+                NodeKind::Patch(patch) => visit(node.id, patch, layer),
+                NodeKind::Group(group) => walk(&group.children, layer, visit),
+                NodeKind::Entity(entity) => walk(&entity.children, layer, visit),
+                NodeKind::Layer(nested) => walk(&nested.children, layer, visit),
                 NodeKind::Brush(_) => {}
             }
         }
     }
-
-    let mut result = Vec::new();
     for (index, layer) in world.layers.iter().enumerate() {
-        let mut in_layer = Vec::new();
-        collect(&layer.children, &mut in_layer);
-        result.extend(in_layer.into_iter().map(|(id, patch)| (id, patch, index)));
+        walk(&layer.children, index, &mut visit);
     }
-    result
 }
 
 /// Every point entity in the world, with its id and which layer it is on.
 pub fn point_entities_by_layer(world: &World) -> Vec<(NodeId, &EntityNode, usize)> {
     let mut result = Vec::new();
-    for (index, layer) in world.layers.iter().enumerate() {
-        let mut in_layer = Vec::new();
-        collect_point_entities(&layer.children, &mut in_layer);
-        result.extend(in_layer.into_iter().map(|(id, entity)| (id, entity, index)));
-    }
+    visit_point_entities(world, |id, entity, layer| result.push((id, entity, layer)));
     result
 }
 
@@ -1630,10 +1716,7 @@ pub fn make_group(
         return None;
     }
 
-    let mut taken = Vec::new();
-    for existing in &mut world.layers {
-        take_nodes(&mut existing.children, ids, &mut taken);
-    }
+    let taken = take_nodes(world, ids, None);
     if taken.is_empty() {
         return None;
     }
@@ -1665,10 +1748,7 @@ pub fn make_brush_entity(
         return None;
     }
 
-    let mut taken = Vec::new();
-    for existing in &mut world.layers {
-        take_nodes(&mut existing.children, ids, &mut taken);
-    }
+    let taken = take_nodes(world, ids, None);
     if taken.is_empty() {
         return None;
     }
@@ -1698,8 +1778,7 @@ pub fn dissolve_group(world: &mut World, group_id: NodeId) -> Vec<NodeId> {
             };
             let children = std::mem::take(&mut group.children);
             let ids = children.iter().map(|node| node.id).collect();
-            nodes.remove(index);
-            nodes.extend(children);
+            nodes.splice(index..=index, children);
             return Some(ids);
         }
 
@@ -1734,35 +1813,48 @@ pub fn move_to_layer(world: &mut World, ids: &[NodeId], layer: usize) -> usize {
         return 0;
     }
 
-    let mut moved = Vec::new();
-    for (index, existing) in world.layers.iter_mut().enumerate() {
-        if index == layer {
-            continue;
-        }
-        take_nodes(&mut existing.children, ids, &mut moved);
-    }
-
+    let moved = take_nodes(world, ids, Some(layer));
     let count = moved.len();
     world.layers[layer].children.extend(moved);
     count
 }
 
-/// Takes the nodes with the given ids out of the tree.
-fn take_nodes(nodes: &mut Vec<Node>, ids: &[NodeId], out: &mut Vec<Node>) {
-    let mut index = 0;
-    while index < nodes.len() {
-        if ids.contains(&nodes[index].id) {
-            out.push(nodes.remove(index));
-            continue;
-        }
-        match &mut nodes[index].kind {
-            NodeKind::Group(group) => take_nodes(&mut group.children, ids, out),
-            NodeKind::Entity(entity) => take_nodes(&mut entity.children, ids, out),
-            NodeKind::Layer(layer) => take_nodes(&mut layer.children, ids, out),
-            NodeKind::Brush(_) | NodeKind::Patch(_) => {}
-        }
-        index += 1;
+/// Compact each sibling list once and collect selected subtrees in the same
+/// depth-first order as the walk. Never descend into an already selected node.
+fn take_nodes(world: &mut World, ids: &[NodeId], skip_layer: Option<usize>) -> Vec<Node> {
+    fn walk(nodes: &mut Vec<Node>, wanted: &impl Fn(NodeId) -> bool, out: &mut Vec<Node>) {
+        *nodes = std::mem::take(nodes)
+            .into_iter()
+            .filter_map(|mut node| {
+                if wanted(node.id) {
+                    out.push(node);
+                    return None;
+                }
+                match &mut node.kind {
+                    NodeKind::Group(group) => walk(&mut group.children, wanted, out),
+                    NodeKind::Entity(entity) => walk(&mut entity.children, wanted, out),
+                    NodeKind::Layer(layer) => walk(&mut layer.children, wanted, out),
+                    NodeKind::Brush(_) | NodeKind::Patch(_) => {}
+                }
+                Some(node)
+            })
+            .collect();
     }
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let set = (ids.len() > 16).then(|| ids.iter().copied().collect::<rustc_hash::FxHashSet<_>>());
+    let wanted = |id| {
+        set.as_ref()
+            .map_or_else(|| ids.contains(&id), |set| set.contains(&id))
+    };
+    let mut out = Vec::new();
+    for (index, layer) in world.layers.iter_mut().enumerate() {
+        if Some(index) != skip_layer {
+            walk(&mut layer.children, &wanted, &mut out);
+        }
+    }
+    out
 }
 
 /// [`replace_node`] for each of `replacements` in turn, in one walk of the tree rather
@@ -1954,6 +2046,62 @@ pub fn find_node_with_layer(world: &World, id: NodeId) -> Option<(&Node, usize)>
 #[cfg(test)]
 mod duplicate_id_tests {
     use super::*;
+    #[test]
+    fn borrowed_tree_write_matches_owned_for_every_format_and_duplicate_ids() {
+        use crate::brush_face::{FaceColor, Rgb};
+        use crate::io::map_writer::write_map_with_prefix;
+        let bounds = Bbox3d::from_scalars(-4096., 4096.);
+        let make = |x, material| {
+            crate::shapes::create_cuboid(&bounds, &Bbox3d::from_scalars(x, x + 8.), material)
+                .unwrap()
+        };
+        let plain = make(0., "stone");
+        let painted = make(20., "bright metal");
+        let mut faces = painted.faces().to_vec();
+        for face in &mut faces {
+            face.set_paint(Some(FaceColor::solid(Rgb {
+                r: 12,
+                g: 34,
+                b: 56,
+            })));
+        }
+        faces[1].export_hidden = true;
+        let painted = painted.with_exact_face_attributes(&faces).unwrap();
+        let mut world = build_tree(
+            &crate::io::map_reader::read_map("{\n\"classname\" \"worldspawn\"\n}", None).unwrap(),
+            &bounds,
+        )
+        .world;
+        let id = NodeId::next();
+        world.layers[0].children = vec![
+            Node::new(NodeKind::Group(Group {
+                id: "77".into(),
+                name: "Grüppe".into(),
+                linked_group_id: Some("pair".into()),
+                transformation: None,
+                children: vec![Node::with_id(id, NodeKind::Brush(painted))],
+            })),
+            Node::with_id(id, NodeKind::Brush(plain)),
+            Node::new(NodeKind::Brush(make(40., "wood"))),
+        ];
+        for format in [
+            MapFormat::Standard,
+            MapFormat::Valve,
+            MapFormat::Quake2Valve,
+            MapFormat::Quake2,
+            MapFormat::Quake3,
+            MapFormat::Hexen2,
+        ] {
+            let game = Some("test".to_string());
+            let expected = write_map_with_prefix(
+                &flatten_tree(&world, format, game.clone()),
+                "// materials\n".into(),
+            );
+            let actual = write_tree_with_prefix(&world, format, game, "// materials\n".into());
+            assert_eq!(actual, expected, "{format:?}");
+        }
+    }
+
     #[test]
     fn repeated_persistent_ids_are_repaired_in_both_load_paths() {
         let bounds = Bbox3d::from_scalars(-4096., 4096.);

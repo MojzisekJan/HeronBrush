@@ -54,7 +54,8 @@ impl Camera3d {
     /// physical framebuffer pixels belong only to the GL viewport.
     pub fn world_units_per_pixel(&self, point: Vec3d, viewport_height: f64) -> f64 {
         let depth = vec::dot(point - self.position, self.direction());
-        let focal = (viewport_height / 2.0) / (self.fov().to_radians() / 2.0).tan();
+        let (_, half_height) = self.half_extents(1.0, viewport_height);
+        let focal = (viewport_height / 2.0) / half_height;
         if focal <= 0.0 {
             return 1.0;
         }
@@ -157,7 +158,7 @@ impl Camera3d {
 
     /// Returns the matrix projecting the camera's view onto the viewport.
     pub fn projection_matrix(&self, width: i32, height: i32) -> Mat4x4d {
-        mat_ext::perspective_matrix(self.fov(), self.near, self.far, width, height.max(1))
+        mat_ext::perspective_matrix(self.fov(), self.near, self.far, width.max(1), height.max(1))
     }
 
     /// How far the viewport reaches at one unit ahead: half its width and half its height.
@@ -166,7 +167,10 @@ impl Camera3d {
     /// factor, so picking rays match rendered screen positions.
     fn half_extents(&self, width: f64, height: f64) -> (f64, f64) {
         let half_height = scalar::to_radians(self.fov() / 2.0).tan() * mat_ext::FRUSTUM_SCALE;
-        (half_height * (width / height.max(1.0)), half_height)
+        (
+            half_height * (width.max(1.0) / height.max(1.0)),
+            half_height,
+        )
     }
 
     /// Where a point in the world lands on the viewport, or `None` if it is behind the
@@ -278,6 +282,23 @@ mod tests {
                 (back.x() - x).abs() < 1e-6 && (back.y() - y).abs() < 1e-6,
                 "{x},{y} came back as {back:?}"
             );
+        }
+    }
+
+    #[test]
+    fn one_pixel_matches_the_projection_at_each_depth_and_field_of_view() {
+        for fov_degrees in [45.0, 90.0, 115.0] {
+            let camera = Camera3d {
+                fov_degrees,
+                ..Default::default()
+            };
+            for depth in [10.0, 512.0, 8192.0] {
+                let center = camera.position + camera.direction() * depth;
+                let units = camera.world_units_per_pixel(center, 600.0);
+                let point = center + (camera.right() + camera.up()) * units;
+                let screen = camera.project(point, 800.0, 600.0).unwrap();
+                assert_approx_eq!(screen, Vec2d::new(401., 299.), 1e-8);
+            }
         }
     }
 

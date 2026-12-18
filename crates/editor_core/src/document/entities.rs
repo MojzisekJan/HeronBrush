@@ -456,10 +456,33 @@ impl Document {
     /// Whether any of `ids` sits inside a linked group: [`Self::node_is_in_linked_group`]
     /// for many nodes in one walk of the tree.
     pub fn any_in_linked_group(&self, ids: &[NodeId]) -> bool {
-        node::groups_with_contents(&self.tree.world)
+        fn contains(nodes: &[Node], linked: bool, wanted: &impl Fn(NodeId) -> bool) -> bool {
+            nodes.iter().any(|node| match &node.kind {
+                NodeKind::Group(group) => contains(
+                    &group.children,
+                    linked || group.linked_group_id.is_some(),
+                    wanted,
+                ),
+                NodeKind::Layer(layer) => contains(&layer.children, linked, wanted),
+                NodeKind::Entity(entity) => {
+                    (linked && wanted(node.id)) || contains(&entity.children, linked, wanted)
+                }
+                NodeKind::Brush(_) | NodeKind::Patch(_) => linked && wanted(node.id),
+            })
+        }
+        if ids.is_empty() || ids == [Self::WORLDSPAWN] {
+            return false;
+        }
+        let set = (ids.len() > 8).then(|| ids.iter().copied().collect::<HashSet<_>>());
+        let wanted = |id| {
+            set.as_ref()
+                .map_or_else(|| ids.contains(&id), |set| set.contains(&id))
+        };
+        self.tree
+            .world
+            .layers
             .iter()
-            .filter(|entry| entry.group.linked_group_id.is_some())
-            .any(|entry| entry.contents.iter().any(|id| ids.contains(id)))
+            .any(|layer| contains(&layer.children, false, &wanted))
     }
 
     /// [`Self::set_entity_property`] across several entities, one undo step.
@@ -804,5 +827,26 @@ impl Document {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod linked_membership_tests {
+    use super::*;
+    #[test]
+    fn batched_membership_agrees_with_individual_objects() {
+        let mut d = Document::new(Default::default());
+        let ids: Vec<_> = (0..12)
+            .map(|_| d.create_point_entity("light", Vec3d::zero()))
+            .collect();
+        d.select_all();
+        let group = d.group_selection("lights").unwrap();
+        assert!(!d.any_in_linked_group(&ids));
+        d.create_linked_duplicate(128.).unwrap();
+        assert!(d.any_in_linked_group(&ids));
+        assert!(!d.any_in_linked_group(&[group]));
+        for id in ids {
+            assert_eq!(d.any_in_linked_group(&[id]), d.node_is_in_linked_group(id));
+        }
     }
 }

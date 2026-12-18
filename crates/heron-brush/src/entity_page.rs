@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use editor_core::document::{DefaultProperties, Document};
 use editor_core::entity_panel::{
-    choice_menu, merge_entities, parse_declared_colour, ChoiceMenu, MULTIPLE_VALUES,
+    choice_menu, merge_properties, parse_declared_colour, ChoiceMenu, MULTIPLE_VALUES,
 };
 use editor_core::entity_placement::FALLBACK_CLASS;
 use editor_core::grid::Grid;
@@ -21,6 +21,7 @@ use crate::{colour_picker, theme};
 /// The Entity tab's own state.
 #[derive(Default)]
 pub struct EntityPage {
+    selection: Option<Rc<PropertySelection>>,
     /// The class filter.
     filter: String,
     /// The class picked in the browser.
@@ -29,7 +30,55 @@ pub struct EntityPage {
     wad: String,
 }
 
+struct PropertySelection {
+    key: (u64, u64),
+    ids: Vec<NodeId>,
+    entity: Option<map_model::node::EntityNode>,
+    protected: Option<std::collections::HashSet<String>>,
+    making: bool,
+}
+
 impl EntityPage {
+    // Keep an owned property snapshot across frames. No document borrows survive
+    // into the widgets, which must be able to edit the same document immediately.
+    fn selection(&mut self, document: &Document) -> Rc<PropertySelection> {
+        let key = (document.generation(), document.revision());
+        if let Some(snapshot) = &self.selection {
+            if snapshot.key == key {
+                return Rc::clone(snapshot);
+            }
+        }
+        let mut entities = document.selected_entities();
+        let world;
+        if document.selection_count() == 0 {
+            world = document.worldspawn();
+            entities.push((Document::WORLDSPAWN, &world));
+        }
+        let ids: Vec<_> = entities.iter().map(|(id, _)| *id).collect();
+        let entity = entities.first().and_then(|(_, first)| {
+            entities
+                .iter()
+                .all(|(_, e)| e.classname() == first.classname())
+                .then(|| merge_properties(entities.iter().map(|(_, e)| *e)))
+        });
+        let protected = (entity.is_some() && document.any_in_linked_group(&ids)).then(|| {
+            entities
+                .iter()
+                .flat_map(|(_, e)| e.protected_properties())
+                .collect()
+        });
+        let making = document.selection_count() > 0 && document.selected_entity().is_none();
+        let snapshot = Rc::new(PropertySelection {
+            key,
+            ids,
+            entity,
+            protected,
+            making,
+        });
+        self.selection = Some(Rc::clone(&snapshot));
+        snapshot
+    }
+
     /// Draws the tab.
     pub fn show(
         &mut self,
@@ -44,27 +93,11 @@ impl EntityPage {
     }
 
     fn properties(&mut self, ui: &mut egui::Ui, document: &Rc<RefCell<Document>>) {
-        let mut entities: Vec<(NodeId, map_model::node::EntityNode)> = document
-            .borrow()
-            .selected_entities()
-            .into_iter()
-            .map(|(id, entity)| (id, entity.clone()))
-            .collect();
-        // With nothing selected the panel edits worldspawn, which holds the map's own
-        // keys: `wad`, `message`, `worldtype`. It is how TrenchBroom reaches them too.
-        if document.borrow().selection_count() == 0 {
-            entities.push((Document::WORLDSPAWN, document.borrow().worldspawn()));
-        }
-        // Entities of the same class are edited together. Mixed-class selections have no
-        // shared property panel.
-        let all_one_class = entities.first().is_some_and(|(_, first)| {
-            entities
-                .iter()
-                .all(|(_, e)| e.classname() == first.classname())
-        });
-        if !all_one_class {
+        let selection = self.selection(&document.borrow());
+        let ids = &selection.ids;
+        let Some(entity) = &selection.entity else {
             let count = document.borrow().selection_count();
-            let heading = match (count, entities.len()) {
+            let heading = match (count, ids.len()) {
                 (0, _) => tr("Nothing selected").to_string(),
                 (_, n) if n >= 2 => fill("{} of different classes", &[&counted(n, "entity")]),
                 (n, _) => fill("{} selected", &[&counted(n, "object")]),
@@ -73,10 +106,8 @@ impl EntityPage {
                 self.buttons(ui, document, false)
             });
             return;
-        }
+        };
 
-        let ids: Vec<NodeId> = entities.iter().map(|(id, _)| *id).collect();
-        let entity = merge_entities(entities.iter().map(|(_, e)| e));
         let multiple = ids.len() > 1;
         let classname = entity.classname().unwrap_or("(no class)").to_string();
         let definition: Option<EntityDefinition> = document
@@ -94,7 +125,7 @@ impl EntityPage {
 
         // A protected-property toggle on each row is only worth showing when the entity
         // is in a linked group -- that is the only time the flag does anything.
-        let in_linked_group = document.borrow().any_in_linked_group(&ids);
+        let in_linked_group = selection.protected.is_some();
         let pins = editor_core::workflow_library::Library::with(|l| {
             l.pins.get(&classname).cloned().unwrap_or_default()
         });
@@ -142,17 +173,17 @@ impl EntityPage {
                                 self.property_row(
                                     ui,
                                     document,
-                                    &ids,
+                                    ids,
                                     key,
                                     value,
                                     definition.as_ref(),
-                                    in_linked_group,
+                                    selection.protected.as_ref(),
                                     &columns,
                                 );
                             } else if let Some(property) =
                                 definition.as_ref().and_then(|d| d.property(key))
                             {
-                                default_row(ui, document, &ids, property, &columns);
+                                default_row(ui, document, ids, property, &columns);
                             }
                         });
                     }
@@ -170,11 +201,11 @@ impl EntityPage {
                     self.property_row(
                         ui,
                         document,
-                        &ids,
+                        ids,
                         key,
                         value,
                         definition.as_ref(),
-                        in_linked_group,
+                        selection.protected.as_ref(),
                         &columns,
                     )
                 });
@@ -187,7 +218,7 @@ impl EntityPage {
                         continue;
                     }
                     ui.push_id(("default", &property.key), |ui| {
-                        default_row(ui, document, &ids, property, &columns)
+                        default_row(ui, document, ids, property, &columns)
                     });
                 }
             }
@@ -287,7 +318,7 @@ impl EntityPage {
         key: &str,
         value: &str,
         definition: Option<&EntityDefinition>,
-        in_linked_group: bool,
+        protected_keys: Option<&std::collections::HashSet<String>>,
         columns: &Columns,
     ) {
         let property = definition.and_then(|d| d.property(key));
@@ -427,10 +458,8 @@ impl EntityPage {
             ui.spacing_mut().item_spacing.x = 0.0;
             // Inside a linked group, a property can be marked as this copy's own, so a sync
             // from another member leaves it be.
-            if in_linked_group {
-                let protected = ids
-                    .iter()
-                    .any(|id| document.borrow().is_entity_property_protected(*id, key));
+            if let Some(keys) = protected_keys {
+                let protected = keys.contains(key);
                 let icon = if protected {
                     icons::lock
                 } else {
@@ -615,10 +644,7 @@ impl EntityPage {
         widgets::search(ui, &mut self.filter, tr("Filter classes"));
 
         // Selected brushes enable solid classes; otherwise the browser lists point classes.
-        let making = {
-            let document = document.borrow();
-            document.selection_count() > 0 && document.selected_entity().is_none()
-        };
+        let making = self.selection(&document.borrow()).making;
         let wanted = if making {
             DefinitionKind::Solid
         } else {
@@ -971,6 +997,28 @@ fn class_row(ui: &mut egui::Ui, name: &str, picked: bool) -> egui::Response {
 #[cfg(test)]
 mod workflow_tests {
     use super::*;
+    #[test]
+    fn properties_are_reused_only_for_an_unchanged_selection_and_map() {
+        let mut page = EntityPage::default();
+        let mut d = Document::new(Default::default());
+        let other = Document::new(Default::default());
+        let world = page.selection(&d);
+        assert!(Rc::ptr_eq(&world, &page.selection(&d)));
+        assert!(!Rc::ptr_eq(&world, &page.selection(&other)));
+        let id = d.create_point_entity("light", geometry_math::vec::Vec3d::zero());
+        d.select_only(id);
+        let light = page.selection(&d);
+        assert_eq!(light.ids, [id]);
+        d.set_entity_property(id, "light", "123");
+        let edited = page.selection(&d);
+        assert_eq!(
+            edited.entity.as_ref().unwrap().property("light"),
+            Some("123")
+        );
+        d.clear_selection();
+        assert_eq!(page.selection(&d).ids, [Document::WORLDSPAWN]);
+    }
+
     #[test]
     fn pinned_property_is_drawn_once_above_the_regular_list_without_editing() {
         let preferences = editor_core::preferences::current();

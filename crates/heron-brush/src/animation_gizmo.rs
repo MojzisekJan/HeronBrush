@@ -240,7 +240,7 @@ impl Gizmo {
                         .and_then(|path| path.pick(local, time, project))
                 };
                 if let Some(key_time) = path_time {
-                    let mut pose = pose.clone();
+                    let mut pose = pose;
                     pose.time = key_time;
                     let units = camera.world_units_per_pixel(pose.centre(), h);
                     self.path_key(filters, &pose, key_time);
@@ -265,7 +265,7 @@ impl Gizmo {
                                 .unwrap();
                         self.begin(
                             document,
-                            pose.clone(),
+                            pose,
                             Kind::Ring {
                                 channel,
                                 ring,
@@ -302,7 +302,7 @@ impl Gizmo {
                         };
                         self.begin(
                             document,
-                            pose.clone(),
+                            pose,
                             kind,
                             f.animation_edit_pivot,
                             at,

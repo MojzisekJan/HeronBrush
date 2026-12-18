@@ -369,7 +369,7 @@ impl Settings {
                 crate::files::write(path, bytes)
             }
         } else {
-            crate::files::write(path, self.to_text().as_bytes())
+            crate::files::write_atomic(path, self.to_text().as_bytes())
         }
     }
 
@@ -383,9 +383,6 @@ impl Settings {
         for target in Target::ALL {
             let options = self.for_target(target);
             let switch = |on: bool| if on { "1" } else { "0" };
-            // A value is split on whitespace when it is read back, so a path with a
-            // space in it has to say so some other way.
-            let text = |value: &str| value.replace(' ', "\\s");
             let mut line = format!("{}=", key(target));
             for (field, value) in [
                 ("scale", options.scale.to_string()),
@@ -398,41 +395,48 @@ impl Settings {
                     switch(options.merge_collision).to_string(),
                 ),
                 ("sky", switch(options.sky).to_string()),
-                ("textures", text(&options.texture_dir)),
-                ("materials", text(&options.material_dir)),
-                ("clip", text(&options.clip_texture)),
-                ("skip", text(&options.skip_texture)),
-                ("origin", text(&options.origin_texture)),
-                ("assets", text(&options.asset_dir)),
-                ("content", text(&options.content_dir)),
-                ("model_material", text(&options.model_material)),
-                ("model_sampler", text(&options.model_sampler)),
-                ("project", text(&options.project_dir)),
                 ("trigger_layer", options.trigger_layer.to_string()),
                 ("lightmaps", switch(options.lightmap_uv2).to_string()),
                 ("texel", options.lightmap_texel_size.to_string()),
-                ("name_property", text(&options.name_property)),
                 ("groups", switch(options.group_hierarchy).to_string()),
                 ("flip_faces", switch(options.flip_faces).to_string()),
                 ("flip_uv", switch(options.flip_uv_v).to_string()),
-                ("out", text(&options.directory)),
                 ("on_save", switch(options.export_on_save).to_string()),
             ] {
-                // An empty string would read back as a key with no value; leaving the
-                // key out says the same thing and keeps the line to what was set.
+                line.push_str(&format!("{field}={value} "));
+            }
+            for (field, value) in [
+                ("textures", &options.texture_dir),
+                ("materials", &options.material_dir),
+                ("clip", &options.clip_texture),
+                ("skip", &options.skip_texture),
+                ("origin", &options.origin_texture),
+                ("assets", &options.asset_dir),
+                ("content", &options.content_dir),
+                ("model_material", &options.model_material),
+                ("model_sampler", &options.model_sampler),
+                ("project", &options.project_dir),
+                ("name_property", &options.name_property),
+                ("out", &options.directory),
+            ] {
                 if value.is_empty() {
                     continue;
                 }
-                line.push_str(&format!("{field}={value} "));
+                // A literal Windows "\s" was previously read as a space. Also
+                // avoid the positional format's pipe and all whitespace delimiters.
+                if value.contains("\\s")
+                    || value.contains('|')
+                    || value.chars().any(|c| c != ' ' && c.is_whitespace())
+                {
+                    write_hex(&mut line, field, value.as_bytes());
+                } else {
+                    line.push_str(&format!("{field}={} ", value.replace(' ', "\\s")));
+                }
             }
             if !options.entities.is_empty() {
                 let bytes =
                     serde_json::to_vec(&options.entities).expect("serializable entity rules");
-                line.push_str("entities_hex=");
-                for byte in bytes {
-                    line.push_str(&format!("{byte:02x}"));
-                }
-                line.push(' ');
+                write_hex(&mut line, "entities", &bytes);
             }
             out.push_str(line.trim_end());
             out.push('\n');
@@ -441,11 +445,27 @@ impl Settings {
     }
 }
 
-/// Reads a line in the named shape, `key=value key=value`.
-///
-/// A value cannot hold a space, which is what lets the pairs be split on whitespace; the
-/// only settings that could want one are directory paths, and one with a space in it is
-/// written with the space escaped as `\s`.
+fn write_hex(line: &mut String, field: &str, bytes: &[u8]) {
+    use std::fmt::Write;
+    write!(line, "{field}_hex=").unwrap();
+    for byte in bytes {
+        write!(line, "{byte:02x}").unwrap();
+    }
+    line.push(' ');
+}
+
+fn read_hex(value: &str) -> Option<Vec<u8>> {
+    let (pairs, remainder) = value.as_bytes().as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    pairs
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect()
+}
+
+/// Reads named settings, including legacy paths escaped with `\s`.
 fn read_named(target: Target, values: &str) -> Option<Options> {
     let mut options = default_for(target);
     options.target = target;
@@ -453,7 +473,34 @@ fn read_named(target: Target, values: &str) -> Option<Options> {
         let Some((field, value)) = pair.split_once('=') else {
             continue;
         };
-        let text = || value.replace("\\s", " ");
+        let (field, encoded) = field
+            .strip_suffix("_hex")
+            .filter(|field| {
+                matches!(
+                    *field,
+                    "entities"
+                        | "textures"
+                        | "materials"
+                        | "clip"
+                        | "skip"
+                        | "origin"
+                        | "assets"
+                        | "content"
+                        | "model_material"
+                        | "model_sampler"
+                        | "project"
+                        | "name_property"
+                        | "out"
+                )
+            })
+            .map_or((field, false), |name| (name, true));
+        let text = || {
+            if encoded {
+                String::from_utf8(read_hex(value)?).ok()
+            } else {
+                Some(value.replace("\\s", " "))
+            }
+        };
         let on = || value == "1";
         match field {
             "scale" => options.scale = value.parse().ok()?,
@@ -461,43 +508,29 @@ fn read_named(target: Target, values: &str) -> Option<Options> {
             "cull" => options.cull_hidden = on(),
             "merge_faces" => options.merge_faces = on(),
             "static_cells" => options.static_cells = on(),
-            "entities_hex" => {
-                if value.len() % 2 != 0 {
-                    return None;
-                }
-                let bytes = value
-                    .as_bytes()
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|pair| {
-                        std::str::from_utf8(pair)
-                            .ok()
-                            .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                options.entities = serde_json::from_slice(&bytes).ok()?;
+            "entities" if encoded => {
+                options.entities = serde_json::from_slice(&read_hex(value)?).ok()?;
             }
             "merge_collision" => options.merge_collision = on(),
-            "textures" => options.texture_dir = text(),
-            "materials" => options.material_dir = text(),
-            "clip" => options.clip_texture = text(),
-            "skip" => options.skip_texture = text(),
-            "origin" => options.origin_texture = text(),
-            "assets" => options.asset_dir = text(),
-            "content" => options.content_dir = text(),
-            "model_material" => options.model_material = text(),
-            "model_sampler" => options.model_sampler = text(),
-            "project" => options.project_dir = text(),
+            "textures" => options.texture_dir = text()?,
+            "materials" => options.material_dir = text()?,
+            "clip" => options.clip_texture = text()?,
+            "skip" => options.skip_texture = text()?,
+            "origin" => options.origin_texture = text()?,
+            "assets" => options.asset_dir = text()?,
+            "content" => options.content_dir = text()?,
+            "model_material" => options.model_material = text()?,
+            "model_sampler" => options.model_sampler = text()?,
+            "project" => options.project_dir = text()?,
             "trigger_layer" => options.trigger_layer = value.parse().unwrap_or(3),
             "lightmaps" => options.lightmap_uv2 = on(),
             "sky" => options.sky = on(),
             "texel" => options.lightmap_texel_size = value.parse().unwrap_or(0.2),
-            "name_property" => options.name_property = text(),
+            "name_property" => options.name_property = text()?,
             "groups" => options.group_hierarchy = on(),
             "flip_faces" => options.flip_faces = on(),
             "flip_uv" => options.flip_uv_v = on(),
-            "out" => options.directory = text(),
+            "out" => options.directory = text()?,
             "on_save" => options.export_on_save = on(),
             // A key from a build that knows more than this one.
             _ => {}
@@ -691,6 +724,31 @@ mod tests {
     }
 
     #[test]
+    fn named_profiles_preserve_literal_backslashes_and_delimiters() {
+        let options = Options {
+            directory: r"C:\src\some project\scenes".into(),
+            project_dir: "/home/čaj\tčaj|kopie".into(),
+            texture_dir: "old path with spaces".into(),
+            ..Default::default()
+        };
+        let mut settings = Settings::default();
+        settings
+            .per_engine
+            .insert(key(Target::Godot), options.clone());
+        let serialized = settings.to_text();
+        let line = serialized
+            .lines()
+            .find(|line| line.starts_with("godot="))
+            .unwrap();
+        assert!(!line.contains('|'));
+        assert!(line.contains(r"textures=old\spath\swith\sspaces"));
+        let loaded = read_named(Target::Godot, line.split_once('=').unwrap().1).unwrap();
+        assert_eq!(loaded.directory, options.directory);
+        assert_eq!(loaded.project_dir, options.project_dir);
+        assert_eq!(loaded.texture_dir, options.texture_dir);
+    }
+
+    #[test]
     fn every_setting_survives_being_written_and_read_back() {
         let store =
             std::env::temp_dir().join(format!("heron-settings-named-{}", std::process::id()));
@@ -727,9 +785,7 @@ mod tests {
             directory: "/home/somebody/My Game/maps".to_string(),
             export_on_save: true,
         };
-        settings
-            .per_engine
-            .insert(key(Target::Godot), written.clone());
+        settings.per_engine.insert(key(Target::Godot), written);
         settings
             .per_engine
             .get_mut(key(Target::Godot))
@@ -792,7 +848,11 @@ mod tests {
     fn a_key_from_a_newer_build_is_stepped_over() {
         let store =
             std::env::temp_dir().join(format!("heron-settings-newer-{}", std::process::id()));
-        std::fs::write(&store, "godot=scale=64 something_new=yes cull=0\n").expect("written");
+        std::fs::write(
+            &store,
+            "godot=scale=64 something_new=yes scale_hex=abcd cull=0\n",
+        )
+        .expect("written");
 
         let godot = Settings::load_from(&store).for_target(Target::Godot);
         assert_eq!(godot.scale, 64.0, "the keys around it still read");

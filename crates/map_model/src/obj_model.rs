@@ -60,7 +60,8 @@ pub fn read(
     let mut uvs = Vec::new();
     let mut normals = Vec::new();
     let mut triangles = Vec::new();
-    let mut material_names = Vec::<String>::new();
+    let mut materials = rustc_hash::FxHashMap::<String, usize>::default();
+    let mut current_index = None;
     let mut definitions = std::collections::HashMap::<String, Skin>::new();
     let mut libraries = Vec::new();
     let mut current = String::new();
@@ -81,7 +82,7 @@ pub fn read(
                     if keyword == "v" {
                         positions.push(p)
                     } else {
-                        normals.push(p)
+                        normals.push(unit_normal(p))
                     }
                 }
             }
@@ -94,7 +95,10 @@ pub fn read(
                 }
                 uvs.push(Vec2f::new(u, v));
             }
-            "usemtl" => current = words.collect::<Vec<_>>().join(" "),
+            "usemtl" => {
+                current = words.collect::<Vec<_>>().join(" ");
+                current_index = None;
+            }
             "mtllib" => libraries.push(words.collect::<Vec<_>>().join(" ")),
             "f" => {
                 let corners = words
@@ -109,21 +113,22 @@ pub fn read(
                 let Some(corners) = corners.filter(|c| c.len() >= 3) else {
                     continue;
                 };
-                let material = material_names
-                    .iter()
-                    .position(|m| m == &current)
-                    .unwrap_or_else(|| {
-                        material_names.push(current.clone());
-                        material_names.len() - 1
-                    });
+                // Only assign an index on first use by a valid face. Most
+                // faces continue to use the previous face's material.
+                let material = *current_index.get_or_insert_with(|| {
+                    if let Some(&known) = materials.get(&current) {
+                        return known;
+                    }
+                    let next = materials.len();
+                    materials.insert(current.clone(), next);
+                    next
+                });
                 for i in 1..corners.len() - 1 {
                     let picked = [corners[0], corners[i], corners[i + 1]];
-                    let supplied = picked.map(|(_, _, n)| n.map(|n| normals[n]));
-                    let supplied = supplied
-                        .into_iter()
-                        .collect::<Option<Vec<_>>>()
-                        .and_then(|n| n.into_iter().map(unit_normal).collect::<Option<Vec<_>>>())
-                        .map(|n| [n[0], n[1], n[2]]);
+                    let supplied = match picked.map(|(_, _, n)| n.and_then(|n| normals[n])) {
+                        [Some(a), Some(b), Some(c)] => Some([a, b, c]),
+                        _ => None,
+                    };
                     triangles.push(ModelTriangle {
                         positions: picked.map(|(p, _, _)| positions[p]),
                         uv: picked.map(|(_, uv, _)| uv.map_or(Vec2f::zero(), |uv| uvs[uv])),
@@ -138,6 +143,7 @@ pub fn read(
     if triangles.is_empty() {
         return Err(ObjError::NoTriangles);
     }
+    let needs_fallback = materials.contains_key("");
     let mut legacy_skin = None;
     for library in libraries {
         let Some(bytes) = sibling(&library) else {
@@ -161,6 +167,10 @@ pub fn read(
             }
         }
         for (name, block) in blocks {
+            let fallback = needs_fallback && legacy_skin.is_none();
+            if !fallback && !materials.contains_key(&name) {
+                continue;
+            }
             let mut skin = first_texture(block.as_bytes())
                 .and_then(|name| sibling(&directory.join(name).to_string_lossy()))
                 .and_then(|bytes| decode(&bytes));
@@ -205,20 +215,30 @@ pub fn read(
                     pixel[i] = (pixel[i] as f64 * color[i].clamp(0.0, 1.0)).round() as u8;
                 }
             }
-            legacy_skin.get_or_insert_with(|| skin.clone());
-            definitions.insert(name.trim().to_owned(), skin);
+            if fallback {
+                if !materials.contains_key(&name) {
+                    legacy_skin = Some(skin);
+                    continue;
+                }
+                legacy_skin = Some(skin.clone());
+            }
+            definitions.insert(name, skin);
         }
     }
-    let mut skins = material_names
-        .iter()
-        .map(|name| {
-            definitions
-                .get(name)
-                .cloned()
-                .or_else(|| name.is_empty().then(|| legacy_skin.clone()).flatten())
-                .unwrap_or_else(plain_skin)
-        })
-        .collect::<Vec<_>>();
+    let mut skins = vec![None; materials.len()];
+    for (name, index) in materials {
+        skins[index] = definitions.remove(&name).or_else(|| {
+            if name.is_empty() {
+                legacy_skin.take()
+            } else {
+                None
+            }
+        });
+    }
+    let mut skins: Vec<_> = skins
+        .into_iter()
+        .map(|s| s.unwrap_or_else(plain_skin))
+        .collect();
     for triangle in &mut triangles {
         let skin = &skins[triangle.material];
         for uv in &mut triangle.uv {
@@ -276,12 +296,16 @@ fn first_texture(bytes: &[u8]) -> Option<String> {
                     .split_whitespace()
                     .take_while(|word| word.parse::<f64>().is_ok())
                     .count();
-                let _ = option;
-                rest = after
-                    .splitn(numbers + 1, char::is_whitespace)
-                    .last()
-                    .unwrap_or("")
-                    .trim_start();
+                let count = match option {
+                    "-clamp" | "-blendu" | "-blendv" | "-cc" | "-imfchan" | "-type" => 1,
+                    _ => numbers.min(3),
+                };
+                rest = after;
+                for _ in 0..count {
+                    rest = rest
+                        .split_once(char::is_whitespace)
+                        .map_or("", |(_, tail)| tail.trim_start());
+                }
             }
             if !rest.is_empty() {
                 return Some(rest.to_string());
@@ -368,6 +392,29 @@ f 1/1 2/2 3/3 4/4
     }
 
     #[test]
+    fn material_order_follows_first_use_and_unused_images_are_skipped() {
+        let text = "mtllib a.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl b\nf 1 2 3\nusemtl a\nf 1 2 3\nusemtl b\nf 1 2 3";
+        let model = read(text.as_bytes(), &mut |name| {
+            assert_eq!(name, "a.mtl");
+            Some(
+                b"newmtl unused\nmap_Kd unused.png\nnewmtl a\nKd 0 1 0\nnewmtl b\nKd 1 0 0"
+                    .to_vec(),
+            )
+        })
+        .unwrap();
+        assert_eq!(
+            model
+                .triangles
+                .iter()
+                .map(|t| t.material)
+                .collect::<Vec<_>>(),
+            [0, 1, 0]
+        );
+        assert_eq!(model.skin.pixels, [255, 0, 0, 255]);
+        assert_eq!(model.extra_skins[0].pixels, [0, 255, 0, 255]);
+    }
+
+    #[test]
     fn a_quad_becomes_two_triangles() {
         let model = read(SQUARE.as_bytes(), &mut nothing).expect("it reads");
         assert_eq!(model.triangles.len(), 2);
@@ -444,5 +491,9 @@ f 1/1 2/2 3/3 4/4
             Some("crate.png".to_string())
         );
         assert_eq!(first_texture(b"newmtl thing\n"), None);
+        assert_eq!(
+            first_texture(b"map_Kd -s 1   1 1 -clamp on crate lid.png\n").as_deref(),
+            Some("crate lid.png")
+        );
     }
 }

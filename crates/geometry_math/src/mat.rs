@@ -87,12 +87,8 @@ impl<T: Num, const R: usize, const C: usize> Matrix<T, R, C> {
     #[inline]
     pub fn identity() -> Self {
         let mut result = Self::zero();
-        for c in 0..C {
-            for r in 0..R {
-                if c == r {
-                    result.v[c].v[r] = T::ONE;
-                }
-            }
+        for (i, column) in result.v.iter_mut().take(R).enumerate() {
+            column.v[i] = T::ONE;
         }
         result
     }
@@ -541,23 +537,10 @@ pub fn extract_minor<T: Num, const R: usize, const C: usize, const RM: usize, co
         "a minor is one smaller in each dimension"
     );
 
-    let mut result = Matrix::<T, RM, CM>::zero();
-    let mut min_c = 0;
-    for c in 0..C {
-        if c == col {
-            continue;
-        }
-        let mut min_r = 0;
-        for r in 0..R {
-            if r == row {
-                continue;
-            }
-            result.v[min_c].v[min_r] = m.v[c].v[r];
-            min_r += 1;
-        }
-        min_c += 1;
-    }
-    result
+    Matrix::from_columns(std::array::from_fn(|c| {
+        let column = &m.v[c + usize::from(c >= col)].v;
+        std::array::from_fn(|r| column[r + usize::from(r >= row)])
+    }))
 }
 
 /// Square matrices whose determinant and adjugate can be computed.
@@ -644,14 +627,14 @@ where
     Matrix<T, M, M>: Determinant<T>,
 {
     let mut result = Matrix::<T, S, S>::zero();
-    for c in 0..S {
-        for r in 0..S {
+    for (r, column) in result.v.iter_mut().enumerate() {
+        for (c, entry) in column.v.iter_mut().enumerate() {
             let sign = if (c + r) % 2 == 0 { T::ONE } else { -T::ONE };
             let minor: Matrix<T, M, M> = extract_minor(m, r, c);
             // Row and column are swapped here: the cofactor for (r, c) is stored at
             // (c, r), which transposes the cofactor matrix on the fly and is what makes
             // the result the adjugate.
-            result.v[r].v[c] = sign * minor.determinant();
+            *entry = sign * minor.determinant();
         }
     }
     result
@@ -674,7 +657,7 @@ pub struct Lup<T, const S: usize> {
     pub pi: [usize; S],
 }
 
-/// Finds an LUP decomposition of the given matrix, or `None` if it is singular.
+/// Finds an LUP decomposition of the given matrix, or `None` for singular or non-finite matrices.
 ///
 /// From "LUP-Decomposition", *Introduction to Algorithms* by Cormen et al., 2nd ed. p752.
 pub fn lup_decompose<T: Num, const S: usize>(mut a: Matrix<T, S, S>) -> Option<Lup<T, S>> {
@@ -686,8 +669,11 @@ pub fn lup_decompose<T: Num, const S: usize>(mut a: Matrix<T, S, S>) -> Option<L
     for k in 0..S {
         let mut p = T::ZERO;
         let mut k_prime = 0;
-        for i in k..S {
-            let candidate = crate::scalar::abs(a.v[k].v[i]);
+        for (i, &entry) in a.v[k].v.iter().enumerate().skip(k) {
+            if !entry.to_f64().is_finite() {
+                return None;
+            }
+            let candidate = crate::scalar::abs(entry);
             if candidate > p {
                 p = candidate;
                 k_prime = i;
@@ -697,16 +683,28 @@ pub fn lup_decompose<T: Num, const S: usize>(mut a: Matrix<T, S, S>) -> Option<L
             return None;
         }
 
-        pi.swap(k, k_prime);
-        // Swap rows k and k_prime across every column.
-        for i in 0..S {
-            a.v[i].v.swap(k, k_prime);
+        if k != k_prime {
+            pi.swap(k, k_prime);
+            for column in &mut a.v {
+                column.v.swap(k, k_prime);
+            }
         }
 
-        for i in k + 1..S {
-            a.v[k].v[i] /= a.v[k].v[k];
-            for j in k + 1..S {
-                a.v[j].v[i] -= a.v[k].v[i] * a.v[j].v[k];
+        // Apply the multipliers down each contiguous column.
+        let (left, right) = a.v.split_at_mut(k + 1);
+        let pivot = &mut left[k].v;
+        let divisor = pivot[k];
+        let factors = &mut pivot[k + 1..];
+        for value in factors.iter_mut() {
+            *value /= divisor;
+        }
+        for column in right {
+            let top = column.v[k];
+            if !top.to_f64().is_finite() {
+                return None;
+            }
+            for (value, &factor) in column.v[k + 1..].iter_mut().zip(factors.iter()) {
+                *value -= factor * top;
             }
         }
     }

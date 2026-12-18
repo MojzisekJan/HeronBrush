@@ -9,9 +9,15 @@ export function runWaterCheck(p) {
  p.keys.clear();p.teleport(new T.Vector3(3,-2,0));frames(30);check(p.feet().y < -2.1,'idle sink');
  p.teleport(new T.Vector3(3,-2,0));p.keys.add('KeyD');frames(20);check(Math.abs(p.feet().x-3)>.1,'horizontal swim');
  p.keys.clear();p.teleport(new T.Vector3(8,1,0));frames(30);check(!p.water,'exit restores dry movement');
- const water=p.waters[0],before=water.object.position.clone();water.object.position.set(7,2,3);water.object.rotation.y=.7;water.object.scale.set(1.5,1.5,1.5);
- check(water.sample(water.object.localToWorld(new T.Vector3()))!==null,'translated rotated scaled query');
- water.object.position.copy(before);water.object.rotation.set(0,0,0);water.object.scale.set(1,1,1);
+ const water=p.waters[0], object=water.object;
+ const position=object.position.clone(), rotation=object.rotation.clone(), scale=object.scale.clone();
+ try {
+   object.position.set(7,2,3);object.rotation.y=.7;object.scale.set(1.5,1.5,1.5);
+   check(water.sample(object.localToWorld(new T.Vector3()))!==null,'translated rotated scaled query');
+ } finally {
+   object.position.copy(position);object.rotation.copy(rotation);object.scale.copy(scale);
+   object.updateWorldMatrix(true,false);
+ }
  check(water.materials.length>0,'baseline surface adapter installed');
  return {volumes:p.waters.length,checks:['overlap','rise','dive','sink','swim','exit','transform','surface']};
 }

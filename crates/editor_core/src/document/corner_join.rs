@@ -50,7 +50,7 @@ impl Document {
     /// them.
     fn overlap_in(
         &self,
-        pieces: &[(map_model::brush::Brush, Option<usize>)],
+        pieces: &[(&map_model::brush::Brush, Option<usize>)],
         selected: &[NodeId],
         originals: &[map_model::brush::Brush],
         blocks: &[Bbox3d],
@@ -64,7 +64,7 @@ impl Document {
         for i in 0..pieces.len() {
             for j in i + 1..pieces.len() {
                 if !bounds[i].intersects(&bounds[j])
-                    || crate::corner_join::shared_volume(&pieces[i].0, &pieces[j].0) <= LIMIT
+                    || crate::corner_join::shared_volume(pieces[i].0, pieces[j].0) <= LIMIT
                 {
                     continue;
                 }
@@ -394,6 +394,48 @@ impl Document {
         self.pair_draft(rounding, &mut None, true)
     }
 
+    /// Replacements for the fillet tool's surface preview. A multi-join draft
+    /// exposes only its first pair, so use the same final pieces as Apply.
+    pub(crate) fn preview_corner_replacements(
+        &self,
+        rounding: crate::corner_join::Rounding,
+    ) -> Result<crate::fillet_tool::SurfacePreview, String> {
+        use crate::fillet_tool::SurfacePreview;
+        if self.selection.len() <= 2 {
+            let draft = self.preview_corner_join_options(rounding)?;
+            let [a, b] = draft.join.after;
+            let mut brushes = vec![(draft.ids[0], vec![a]), (draft.ids[1], vec![b])];
+            for (index, piece) in draft.join.added.into_iter().enumerate() {
+                let owner = draft
+                    .join
+                    .owners
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .or(draft.join.split)
+                    .unwrap_or(0);
+                brushes[owner].1.push(piece);
+            }
+            return Ok(SurfacePreview { brushes });
+        }
+
+        let joins = self.joins_of_selection(rounding, &mut None)?;
+        let mut replacements: std::collections::BTreeMap<_, _> = joins
+            .finals
+            .into_iter()
+            .map(|(id, brush)| (id, vec![brush]))
+            .collect();
+        for (beside, brush) in joins.additions {
+            let pieces = replacements
+                .get_mut(&beside[0])
+                .ok_or("Missing corner member.")?;
+            pieces.push(brush);
+        }
+        Ok(SurfacePreview {
+            brushes: replacements.into_iter().collect(),
+        })
+    }
+
     /// Whether Join corner with `rounding` would go through, without working out what
     /// would fit when it would not: what the window's −/+ steps ask, eight at a time.
     pub fn corner_join_fits(&self, rounding: crate::corner_join::Rounding) -> bool {
@@ -436,11 +478,11 @@ impl Document {
         // Nothing the join makes may overlap another piece of it, or a brush next to it
         // that did not overlap before, such as the wedges of a corner already rounded at
         // a member's other end.
-        let pieces: Vec<(map_model::brush::Brush, Option<usize>)> = join
+        let pieces: Vec<(&map_model::brush::Brush, Option<usize>)> = join
             .after
             .iter()
             .chain(&join.added)
-            .map(|brush| (brush.clone(), Some(0)))
+            .map(|brush| (brush, Some(0)))
             .collect();
         let (aa, bb) = (a.bounds(), b.bounds());
         let mut block = aa;
@@ -457,7 +499,7 @@ impl Document {
                             .after
                             .iter()
                             .chain(&join.added)
-                            .map(|brush| (brush.clone(), Some(0)))
+                            .map(|brush| (brush, Some(0)))
                             .collect();
                         self.overlap_in(&pieces, &ids, &[a.clone(), b.clone()], &[block])
                             .is_none()
@@ -560,31 +602,40 @@ impl Document {
         place: &mut Option<Bbox3d>,
         overlap: &mut bool,
     ) -> Result<Joins, String> {
-        let mut ids: Vec<NodeId> = self.selection.iter().copied().collect();
-        ids.sort();
-        if ids.iter().any(|id| !self.is_editable(*id)) {
+        let open = self.open_group_contents();
+        let mut selected = Vec::with_capacity(self.selection.len());
+        let mut uneditable = false;
+        node::visit_brushes(&self.tree.world, |id, b, layer| {
+            if self.selection.contains(&id) {
+                uneditable |= !self.is_editable_on(id, layer, &open);
+                selected.push((id, b.clone()));
+            }
+        });
+        if uneditable {
             return Err("All the brushes must be editable.".into());
         }
-        let mut brushes: Vec<map_model::brush::Brush> = Vec::with_capacity(ids.len());
-        for id in &ids {
-            brushes.push(
-                self.brush(*id)
-                    .ok_or("Select brushes, not groups or entities.")?
-                    .clone(),
-            );
+        if selected.len() != self.selection.len() {
+            return Err("Select brushes, not groups or entities.".into());
         }
+        selected.sort_unstable_by_key(|&(id, _)| id);
+        let (ids, brushes): (Vec<_>, Vec<_>) = selected.into_iter().unzip();
         let at = |bounds: &Bbox3d| {
             let c = bounds.center();
             format!("({:.0} {:.0} {:.0})", c.x(), c.y(), c.z())
         };
         // The pairs that share volume, and where.
         let mut overlaps: Vec<(usize, usize, Bbox3d)> = Vec::new();
+        let index = super::bounds_index::BoundsIndex::build((0..brushes.len()).collect(), &|i| {
+            brushes[i].bounds()
+        });
+        let mut near = Vec::new();
         for i in 0..ids.len() {
-            for j in i + 1..ids.len() {
+            near.clear();
+            index.query(&brushes[i].bounds(), &mut near);
+            near.sort_unstable();
+            for j in near.iter().copied().filter(|&j| j > i) {
                 let (a, b) = (brushes[i].bounds(), brushes[j].bounds());
-                if !a.intersects(&b)
-                    || crate::corner_join::shared_volume(&brushes[i], &brushes[j]) <= 1e-6
-                {
+                if !a.intersects(&b) {
                     continue;
                 }
                 // The bounds of what they share: for walls at an angle much less than
@@ -709,14 +760,21 @@ impl Document {
                         corner: Some(n),
                     });
                 }
+                // Only a split across heights can require another join here.
+                // A residual overlap on the same pair (e.g. after snapping)
+                // must reach the final overlap check and its grid diagnosis.
+                let split_heights = (0..join.added.len()).any(|k| join.owner_of(k).is_some());
                 pairs.push(([ids[*i], ids[*j]], join));
+                if !layered && !split_heights {
+                    break;
+                }
             }
         }
         // Nothing may overlap: two corners' roundings running into each other along a
         // short member, or a rounding into a brush next to the selection.
-        let made: Vec<(map_model::brush::Brush, Option<usize>)> = pieces
+        let made: Vec<(&map_model::brush::Brush, Option<usize>)> = pieces
             .iter()
-            .map(|piece| (piece.brush.clone(), piece.corner))
+            .map(|piece| (&piece.brush, piece.corner))
             .collect();
         let blocks: Vec<Bbox3d> = overlaps.iter().map(|(_, _, block)| *block).collect();
         if let Some((why, at)) = self.overlap_in(&made, &ids, &brushes, &blocks) {
@@ -1317,6 +1375,33 @@ mod many_tests {
     }
 
     #[test]
+    fn snapped_gate_reports_the_overlap_without_trying_to_join_it_again() {
+        let (d, _) = boxes(&GATE);
+        let rounding = crate::corner_join::Rounding {
+            inner: Some((15.0, 6)),
+            snap: Some(32.0),
+            ..Default::default()
+        };
+        let refusal = d.corner_join_refusal(rounding).unwrap();
+        assert!(refusal.place.is_some());
+        assert!(
+            refusal.message.contains("would overlap along the brush at"),
+            "{}",
+            refusal.message
+        );
+        assert!(
+            refusal.message.contains("snapped to the grid"),
+            "{}",
+            refusal.message
+        );
+        assert!(d
+            .preview_corner_join_options(crate::corner_join::Rounding {
+                snap: Some(16.0),
+                ..rounding
+            })
+            .is_ok());
+    }
+    #[test]
     fn a_gate_joins_both_corners_at_once_as_one_after_the_other_would() {
         let (mut all, ids) = boxes(&GATE);
         let before = all.to_map_text();
@@ -1848,7 +1933,7 @@ mod room_tests {
         }
         // Drawn in another order, the same result.
         let reference = faces(&d);
-        let mut reversed = walls.clone();
+        let mut reversed = walls;
         reversed.reverse();
         assert_eq!(faces(&join(&reversed, Rounding::default()).0), reference);
     }

@@ -10,22 +10,29 @@ use super::{FaceId, HalfEdgeId, Polyhedron, VertexId};
 impl<T: Float> Polyhedron<T> {
     /// Returns the half-edges around the given face, in winding order.
     pub fn face_half_edges(&self, face: FaceId) -> Vec<HalfEdgeId> {
+        self.iter_face_half_edges(face).collect()
+    }
+
+    /// Visits the half-edges in winding order, without allocating a list.
+    pub fn iter_face_half_edges(&self, face: FaceId) -> impl Iterator<Item = HalfEdgeId> + '_ {
         let first = self.face(face).first;
-        let mut result = vec![first];
-        let mut current = self.half_edge(first).next;
-        while current != first {
-            result.push(current);
-            current = self.half_edge(current).next;
-        }
-        result
+        std::iter::successors(Some(first), move |&edge| {
+            let next = self.half_edge(edge).next;
+            (next != first).then_some(next)
+        })
     }
 
     /// Returns the vertices around the given face, in winding order.
     pub fn face_vertices(&self, face: FaceId) -> Vec<VertexId> {
-        self.face_half_edges(face)
-            .into_iter()
+        self.iter_face_half_edges(face)
             .map(|id| self.half_edge(id).origin)
             .collect()
+    }
+
+    /// Stream one face's vertices in winding order, without a scratch buffer.
+    pub fn iter_face_positions(&self, face: FaceId) -> impl Iterator<Item = Vector<T, 3>> + '_ {
+        self.iter_face_half_edges(face)
+            .map(|edge| self.vertex(self.half_edge(edge).origin).position)
     }
 
     /// Returns the positions of the vertices around the given face, in winding order.
@@ -42,16 +49,7 @@ impl<T: Float> Polyhedron<T> {
     /// [`face_half_edges`](Self::face_half_edges) built three `Vec`s to do the same.
     pub fn face_positions_into(&self, face: FaceId, out: &mut Vec<Vector<T, 3>>) {
         out.clear();
-        let first = self.face(face).first;
-        let mut current = first;
-        loop {
-            let edge = self.half_edge(current);
-            out.push(self.vertex(edge.origin).position);
-            current = edge.next;
-            if current == first {
-                break;
-            }
-        }
+        out.extend(self.iter_face_positions(face));
     }
 
     /// Returns the half-edges leaving the given vertex.
@@ -59,20 +57,24 @@ impl<T: Float> Polyhedron<T> {
     /// Walking a half-edge's twin and then its next steps to the next half-edge around
     /// the vertex, so this circles the vertex once.
     pub fn vertex_half_edges(&self, vertex: VertexId) -> Vec<HalfEdgeId> {
+        self.iter_vertex_half_edges(vertex).collect()
+    }
+
+    /// Visits each outgoing half-edge once around a vertex.
+    pub fn iter_vertex_half_edges(
+        &self,
+        vertex: VertexId,
+    ) -> impl Iterator<Item = HalfEdgeId> + '_ {
         let first = self.vertex(vertex).leaving;
-        let mut result = vec![first];
-        let mut current = self.half_edge(self.twin(first)).next;
-        while current != first {
-            result.push(current);
-            current = self.half_edge(self.twin(current)).next;
-        }
-        result
+        std::iter::successors(Some(first), move |&edge| {
+            let next = self.half_edge(self.twin(edge)).next;
+            (next != first).then_some(next)
+        })
     }
 
     /// Returns the faces meeting at the given vertex.
     pub fn vertex_faces(&self, vertex: VertexId) -> Vec<FaceId> {
-        self.vertex_half_edges(vertex)
-            .into_iter()
+        self.iter_vertex_half_edges(vertex)
             .map(|id| self.half_edge(id).face)
             .collect()
     }
@@ -107,16 +109,14 @@ impl<T: Float> Polyhedron<T> {
     /// The face is triangulated as a fan from its first vertex, which is valid because a
     /// convex polyhedron's faces are themselves convex.
     pub fn face_area(&self, face: FaceId) -> T {
-        let positions = self.face_positions(face);
-        if positions.len() < 3 {
+        let mut positions = self.iter_face_positions(face);
+        let (Some(anchor), Some(mut previous)) = (positions.next(), positions.next()) else {
             return T::ZERO;
-        }
-
-        let anchor = positions[0];
+        };
         let mut doubled = T::ZERO;
-        for window in positions[1..].windows(2) {
-            let triangle = vec::cross(window[0] - anchor, window[1] - anchor);
-            doubled += vec::length(triangle);
+        for current in positions {
+            doubled += vec::length(vec::cross(previous - anchor, current - anchor));
+            previous = current;
         }
         doubled / T::TWO
     }

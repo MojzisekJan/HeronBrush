@@ -5,7 +5,7 @@ Build first with `cargo build --release -p heron-brush`.
 """
 import argparse
 from datetime import datetime, timezone
-import hashlib
+from package_hash import sha256_file
 import json
 import os
 from pathlib import Path
@@ -38,6 +38,10 @@ def main():
     parser.add_argument('--keep-old', action='store_true',
         help='keep earlier releases instead of deleting them once this one is in place')
     args = parser.parse_args()
+    # The smoke check runs inside the release directory. Store absolute
+    # targets in the links even when custom destinations are relative.
+    args.prefix = args.prefix.absolute()
+    args.bin_dir = args.bin_dir.absolute()
     version = tomllib.loads((ROOT/'Cargo.toml').read_text())['workspace']['package']['version']
     binary = ROOT/'target/release/heron-brush'
     actual_version = subprocess.check_output([str(binary), '--version'], text=True).strip()
@@ -80,7 +84,7 @@ def main():
         raise RuntimeError(f'Packaged plugin discovery failed: {plugins}')
     expected = {p.name for p in (ROOT/'assets').glob('*.map')}
     assert expected and expected == {p.name for p in assets.glob('*.map')}
-    hashes = {str(p.relative_to(release)):hashlib.sha256(p.read_bytes()).hexdigest()
+    hashes = {str(p.relative_to(release)):sha256_file(p)
               for p in sorted(release.rglob('*')) if p.is_file()}
     (release/'BUILD.json').write_text(json.dumps({
         'version':version,'build':release_id,'source_commit':commit,

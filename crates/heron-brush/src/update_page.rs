@@ -42,7 +42,18 @@ impl UpdatePage {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(events) = &self.events {
             let mut done = false;
-            while let Ok(event) = events.try_recv() {
+            while !done {
+                let event = match events.try_recv() {
+                    Ok(event) => event,
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.status = tr("Cancelled").to_owned();
+                        self.installing = false;
+                        self.result = None;
+                        done = true;
+                        break;
+                    }
+                };
                 match event {
                     Event::Checked(result) => {
                         done = true;
@@ -257,5 +268,21 @@ impl Drop for UpdatePage {
         if let Some(cancel) = &self.cancel {
             cancel.store(true, Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    #[test]
+    fn lost_update_worker_releases_the_install_controls() {
+        let (sender, events) = mpsc::channel();
+        drop(sender);
+        let mut page = UpdatePage::default();
+        page.initialized = true;
+        page.installing = true;
+        page.events = Some(events);
+        page.show(&egui::Context::default());
+        assert!(page.events.is_none() && !page.installing);
     }
 }

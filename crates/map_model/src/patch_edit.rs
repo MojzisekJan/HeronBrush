@@ -17,12 +17,12 @@ pub const MAX_SIZE: usize = 17;
 
 /// Whether the patch can take another round of detail on its columns.
 pub fn can_add_columns(patch: &Patch) -> bool {
-    patch.columns >= 3 && patch.columns * 2 - 1 <= MAX_SIZE
+    (3..=MAX_SIZE.div_ceil(2)).contains(&patch.columns) && patch.columns % 2 == 1
 }
 
 /// Whether the patch can take another round of detail on its rows.
 pub fn can_add_rows(patch: &Patch) -> bool {
-    patch.rows >= 3 && patch.rows * 2 - 1 <= MAX_SIZE
+    (3..=MAX_SIZE.div_ceil(2)).contains(&patch.rows) && patch.rows % 2 == 1
 }
 
 /// Whether the patch has columns to spare.
@@ -55,27 +55,36 @@ pub fn add_rows(patch: &Patch) -> Option<Patch> {
     Some(from_columns(patch, refined))
 }
 
-/// Drops every other column.
+/// Merge pairs of adjacent pieces, leaving any unpaired piece intact.
+/// Taking every other point of a seven-point strip would leave four points,
+/// which cannot represent a sequence of quadratic curves.
+fn coarsen(strip: &[PatchControlPoint]) -> Vec<PatchControlPoint> {
+    let last_paired = (strip.len() - 1) / 4 * 4;
+    strip[..last_paired]
+        .iter()
+        .step_by(2)
+        .chain(&strip[last_paired..])
+        .copied()
+        .collect()
+}
+
+/// Drops every other column in pairs of adjacent pieces.
 pub fn remove_columns(patch: &Patch) -> Option<Patch> {
     if !can_remove_columns(patch) {
         return None;
     }
-    let refined: Vec<Vec<PatchControlPoint>> = rows_of(patch)
-        .iter()
-        .map(|row| row.iter().step_by(2).copied().collect())
-        .collect();
+    let refined: Vec<Vec<PatchControlPoint>> =
+        rows_of(patch).iter().map(|row| coarsen(row)).collect();
     Some(from_rows(patch, refined))
 }
 
-/// Drops every other row.
+/// Drops every other row in pairs of adjacent pieces.
 pub fn remove_rows(patch: &Patch) -> Option<Patch> {
     if !can_remove_rows(patch) {
         return None;
     }
-    let refined: Vec<Vec<PatchControlPoint>> = columns_of(patch)
-        .iter()
-        .map(|col| col.iter().step_by(2).copied().collect())
-        .collect();
+    let refined: Vec<Vec<PatchControlPoint>> =
+        columns_of(patch).iter().map(|col| coarsen(col)).collect();
     Some(from_columns(patch, refined))
 }
 
@@ -103,6 +112,8 @@ fn columns_of(patch: &Patch) -> Vec<Vec<PatchControlPoint>> {
 fn from_rows(patch: &Patch, rows: Vec<Vec<PatchControlPoint>>) -> Patch {
     let columns = rows.first().map_or(0, Vec::len);
     Patch {
+        subdivisions: patch.subdivisions,
+        parameters: patch.parameters,
         material_name: patch.material_name.clone(),
         rows: rows.len(),
         columns,
@@ -124,6 +135,8 @@ fn from_columns(patch: &Patch, columns: Vec<Vec<PatchControlPoint>>) -> Patch {
         }
     }
     Patch {
+        subdivisions: patch.subdivisions,
+        parameters: patch.parameters,
         material_name: patch.material_name.clone(),
         rows,
         columns: column_count,
@@ -186,6 +199,8 @@ mod tests {
             }
         }
         Patch {
+            subdivisions: None,
+            parameters: [0.; 3],
             // A patch built for a test, which nothing merges.
             id: None,
             material_name: "stone".into(),
@@ -249,6 +264,25 @@ mod tests {
                 assert!((ahi.v[i] - bhi.v[i]).abs() < 0.01, "{u},{v}");
             }
         }
+    }
+
+    #[test]
+    fn reducing_three_pieces_keeps_the_unpaired_endpoint_and_valid_dimensions() {
+        let mut patch = flat_patch();
+        patch.rows = 7;
+        patch.columns = 7;
+        patch.control_points = (0..49)
+            .map(|i| PatchControlPoint {
+                position: Vec3d::new((i % 7) as f64, (i / 7) as f64, 0.),
+                uv: Vec2f::zero(),
+            })
+            .collect();
+        let reduced = remove_rows(&remove_columns(&patch).unwrap()).unwrap();
+        assert_eq!((reduced.columns, reduced.rows), (5, 5));
+        assert_eq!(reduced.control_points.len(), 25);
+        assert_eq!(reduced.control_points[24], patch.control_points[48]);
+        assert_eq!(reduced.control_points[23], patch.control_points[47]);
+        assert_eq!(reduced.control_points[19], patch.control_points[41]);
     }
 
     #[test]

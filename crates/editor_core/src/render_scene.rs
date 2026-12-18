@@ -276,19 +276,22 @@ impl SceneTracker {
                     for &id in surfaces.order() {
                         self.visit(surfaces, id, selection, animate, sink);
                     }
-                    let drawn: HashSet<ObjectKey> =
-                        surfaces.order().iter().map(|id| key_of(*id)).collect();
-                    let gone: Vec<ObjectKey> = self
-                        .objects
-                        .keys()
-                        .filter(|key| !drawn.contains(key))
-                        .copied()
-                        .collect();
-                    for key in gone {
-                        self.objects.remove(&key);
-                        self.posed.remove(&key);
-                        sink.remove(key);
-                        self.stats.removed += 1;
+                    // A full upload cleared the sink and both maps already.
+                    if !full {
+                        let drawn: HashSet<ObjectKey> =
+                            surfaces.order().iter().map(|id| key_of(*id)).collect();
+                        let gone: Vec<ObjectKey> = self
+                            .objects
+                            .keys()
+                            .filter(|key| !drawn.contains(key))
+                            .copied()
+                            .collect();
+                        for key in gone {
+                            self.objects.remove(&key);
+                            self.posed.remove(&key);
+                            sink.remove(key);
+                            self.stats.removed += 1;
+                        }
                     }
                 }
             }
@@ -328,6 +331,7 @@ impl SceneTracker {
                     if pose_moved || self.epoch != Some(surfaces.epoch()) =>
                 {
                     let scrubbed = matches!(pose, Pose::Frame(_));
+                    let mut triangles = Vec::new();
                     for (id, motion) in surfaces.motions() {
                         if !pose_all && !seen.contains(id) {
                             continue;
@@ -335,7 +339,7 @@ impl SceneTracker {
                         let Some(surface) = surfaces.get(*id) else {
                             continue;
                         };
-                        let mut triangles = surface.triangles.clone();
+                        triangles.clone_from(&surface.triangles);
                         crate::motion_preview::pose(&mut triangles, motion, time, scrubbed);
                         let state = ObjectState {
                             selected: selection.contains(id),

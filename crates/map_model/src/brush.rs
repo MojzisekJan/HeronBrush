@@ -11,6 +11,7 @@ use geometry_math::mat_ext;
 use geometry_math::plane::Plane3d;
 use geometry_math::scalar::Float;
 use geometry_math::vec::{self, Vec2f, Vec3d};
+use std::sync::Arc;
 
 use crate::brush_face::BrushFace;
 use crate::polyhedron::{ClipError, FaceId, FromPlanes, HullError, Polyhedron};
@@ -19,10 +20,12 @@ use crate::uv::{UvAttributes, UvCoordSystem};
 /// A convex solid, with a material on each of its faces.
 #[derive(Debug, Clone)]
 pub struct Brush {
-    faces: Vec<BrushFace>,
-    geometry: Polyhedron<f64>,
+    // Scene, history and drag snapshots share immutable buffers. Editing
+    // attributes detaches only faces, and affine moves retain the index map.
+    faces: Arc<Vec<BrushFace>>,
+    geometry: Arc<Polyhedron<f64>>,
     /// For each face of [`Brush::geometry`], which of [`Brush::faces`] it came from.
-    face_of_geometry: Vec<usize>,
+    face_of_geometry: Arc<[usize]>,
 }
 
 /// The size a face's material is taken to be when there is none loaded.
@@ -293,9 +296,9 @@ impl Brush {
         }
 
         Ok(Self {
-            faces,
-            geometry,
-            face_of_geometry,
+            faces: Arc::new(faces),
+            geometry: Arc::new(geometry),
+            face_of_geometry: face_of_geometry.into(),
         })
     }
 
@@ -360,7 +363,6 @@ impl Brush {
         self.geometry.contains_point(point, f64::ALMOST_ZERO)
     }
 
-    /// Returns the brush's vertex positions.
     /// How much space the brush encloses.
     ///
     /// The divergence theorem over the faces: each face contributes a sixth of the
@@ -374,10 +376,13 @@ impl Brush {
         let geometry = self.geometry();
         let mut total = 0.0;
         for index in 0..geometry.face_count() {
-            let corners = geometry.face_positions(crate::polyhedron::FaceId(index as u32));
-            for at in 1..corners.len().saturating_sub(1) {
-                let (a, b, c) = (corners[0], corners[at], corners[at + 1]);
+            let mut corners = geometry.iter_face_positions(FaceId(index as u32));
+            let (Some(a), Some(mut b)) = (corners.next(), corners.next()) else {
+                continue;
+            };
+            for c in corners {
                 total += vec::dot(a, vec::cross(b, c));
+                b = c;
             }
         }
         (total / 6.0).abs()
@@ -400,9 +405,13 @@ impl Brush {
         let mut faces = Vec::with_capacity(geometry.face_count());
         for index in 0..geometry.face_count() {
             let face_id = FaceId(index as u32);
-            let positions = geometry.face_positions(face_id);
+            let mut positions = geometry.iter_face_positions(face_id);
             faces.push(BrushFace {
-                points: [positions[0], positions[1], positions[2]],
+                points: std::array::from_fn(|_| {
+                    positions
+                        .next()
+                        .expect("a face has at least three vertices")
+                }),
                 plane: geometry.face_plane(face_id),
                 material_name: material_name.into(),
                 uv_coord_system: crate::uv::UvCoordSystem::Paraxial,
@@ -417,11 +426,11 @@ impl Brush {
             });
         }
 
-        let face_of_geometry = (0..geometry.face_count()).collect();
+        let face_of_geometry: Vec<_> = (0..geometry.face_count()).collect();
         Self {
-            faces,
-            geometry,
-            face_of_geometry,
+            faces: Arc::new(faces),
+            geometry: Arc::new(geometry),
+            face_of_geometry: face_of_geometry.into(),
         }
     }
 
@@ -513,18 +522,19 @@ impl Brush {
         // A mirror is not among them: it turns the winding inside out, and the solid
         // that comes back has its faces the other way round. That goes the long way.
         if preserves_orientation {
-            let mut moved = self.clone();
+            let mut geometry = self.geometry().clone();
             match shift {
-                Some(by) => moved.geometry.translate(by),
-                None => moved
-                    .geometry
-                    .transform(transform, |at| faces[moved.face_of_geometry[at]].plane),
+                Some(by) => geometry.translate(by),
+                None => geometry.transform(transform, |at| faces[self.face_of_geometry[at]].plane),
             }
             // Only while it stays inside the world. A brush pushed past the edge is
             // clipped by it, and clipping is the long way round's job.
-            if world_bounds.contains(&moved.geometry.bounds()) {
-                moved.faces = faces;
-                return Ok(moved);
+            if world_bounds.contains(&geometry.bounds()) {
+                return Ok(Self {
+                    faces: Arc::new(faces),
+                    geometry: Arc::new(geometry),
+                    face_of_geometry: self.face_of_geometry.clone(),
+                });
             }
         }
 
@@ -618,11 +628,14 @@ impl Brush {
         // 256-unit move of the monkey while a 128-unit one went through, and a refused
         // move is a drag that stops following the pointer and does not start again until
         // the pointer comes back within range.
-        let mut moved = self.clone();
-        moved.geometry.translate(delta);
-        if world_bounds.contains(&moved.geometry.bounds()) {
-            moved.faces = faces;
-            return Ok(moved);
+        let mut geometry = self.geometry().clone();
+        geometry.translate(delta);
+        if world_bounds.contains(&geometry.bounds()) {
+            return Ok(Self {
+                faces: Arc::new(faces),
+                geometry: Arc::new(geometry),
+                face_of_geometry: self.face_of_geometry.clone(),
+            });
         }
 
         // Past the edge of the world it has to be clipped, which is what the long way
@@ -1144,7 +1157,7 @@ impl Brush {
         world_bounds: &Bbox3d,
         moves: &[(usize, Vec3d)],
     ) -> Result<Self, BrushError> {
-        let mut faces = self.faces.clone();
+        let mut faces = self.faces().to_vec();
         for (face_index, delta) in moves {
             let face = faces
                 .get_mut(*face_index)
@@ -1167,7 +1180,7 @@ impl Brush {
     /// point where its planes still enclose anything is an error rather than an empty
     /// brush.
     pub fn expand(&self, world_bounds: &Bbox3d, delta: f64) -> Result<Self, BrushError> {
-        let mut faces = self.faces.clone();
+        let mut faces = self.faces().to_vec();
         for face in &mut faces {
             let move_amount = face.plane.normal * delta;
             for point in &mut face.points {
@@ -1187,7 +1200,7 @@ impl Brush {
             return None;
         }
         Some(Self {
-            faces: faces.to_vec(),
+            faces: Arc::new(faces.to_vec()),
             geometry: self.geometry.clone(),
             face_of_geometry: self.face_of_geometry.clone(),
         })
@@ -1203,7 +1216,7 @@ impl Brush {
     ) -> Result<Self, BrushError> {
         if self.faces_preserve_geometry(&faces) && world_bounds.contains(&self.bounds()) {
             Ok(Self {
-                faces,
+                faces: Arc::new(faces),
                 geometry: self.geometry.clone(),
                 face_of_geometry: self.face_of_geometry.clone(),
             })
@@ -1216,7 +1229,7 @@ impl Brush {
         faces.len() == self.faces.len()
             && faces
                 .iter()
-                .zip(&self.faces)
+                .zip(self.faces())
                 .all(|(a, b)| a.plane == b.plane && a.points == b.points)
     }
 
@@ -1227,8 +1240,8 @@ impl Brush {
         }
 
         let mut copy = self.clone();
-        for index in 0..copy.faces.len() {
-            let plane = copy.faces[index].plane;
+        for face in Arc::make_mut(&mut copy.faces) {
+            let plane = face.plane;
             let area = |face: &BrushFace| {
                 // The face's own extent stands in for its area: what matters is picking
                 // the larger of two coplanar candidates, and a bigger face bounds a
@@ -1263,12 +1276,12 @@ impl Brush {
             };
 
             if let Some(best) = best {
-                copy.faces[index].material_name = best.material_name.clone();
-                copy.faces[index].uv_attributes = best.uv_attributes;
-                copy.faces[index].surface_attributes = best.surface_attributes;
+                face.material_name = best.material_name.clone();
+                face.uv_attributes = best.uv_attributes;
+                face.surface_attributes = best.surface_attributes;
                 // The axes are carried onto this face's own plane rather than taken as
                 // they are, which is `WrapStyle::Projection`.
-                copy.faces[index].uv_coord_system = best.uv_coord_system.updated_for_normal(
+                face.uv_coord_system = best.uv_coord_system.updated_for_normal(
                     best.plane.normal,
                     plane.normal,
                     crate::uv::WrapStyle::Projection,
@@ -1358,11 +1371,11 @@ impl Brush {
             });
         }
 
-        let face_of_geometry = (0..geometry.face_count()).collect();
+        let face_of_geometry: Vec<_> = (0..geometry.face_count()).collect();
         Self {
-            faces,
-            geometry,
-            face_of_geometry,
+            faces: Arc::new(faces),
+            geometry: Arc::new(geometry),
+            face_of_geometry: face_of_geometry.into(),
         }
     }
 
@@ -1440,7 +1453,7 @@ impl Brush {
             if face.primitive_uv.is_some() {
                 if let Some(size) = size_of(&face.material_name) {
                     let brush = resolved.get_or_insert_with(|| self.clone());
-                    brush.faces[index].resolve_primitive_uv(size);
+                    Arc::make_mut(&mut brush.faces)[index].resolve_primitive_uv(size);
                 }
             }
         }
@@ -1674,6 +1687,32 @@ mod bevel_tests {
     }
 
     #[test]
+    fn snapshots_share_only_unchanged_data_and_detach_on_edit() {
+        let original = cube();
+        let bounds = original.bounds();
+        let saved = original.clone();
+        assert!(Arc::ptr_eq(&original.faces, &saved.faces));
+        assert!(Arc::ptr_eq(&original.geometry, &saved.geometry));
+        let mut faces = original.faces().to_vec();
+        faces[0].material_name = "paint".into();
+        let painted = original.with_updated_faces(&world(), faces).unwrap();
+        assert!(Arc::ptr_eq(&original.geometry, &painted.geometry));
+        assert_eq!(saved.faces()[0].material_name.as_str(), "stone");
+        let delta = Vec3d::fill(8.0);
+        let moved = painted.translate(&world(), delta).unwrap();
+        assert!(Arc::ptr_eq(
+            &moved.face_of_geometry,
+            &saved.face_of_geometry
+        ));
+        assert_eq!(moved.faces()[0].material_name.as_str(), "paint");
+        assert_eq!(moved.bounds().min, saved.bounds().min + delta);
+        assert_eq!(saved.bounds(), bounds);
+        assert_eq!(painted.bounds(), saved.bounds());
+        let reverted = moved.with_face_attributes_from(saved.faces());
+        assert_eq!(reverted.faces()[0].material_name.as_str(), "stone");
+        assert_eq!(moved.faces()[0].material_name.as_str(), "paint");
+    }
+    #[test]
     fn nearby_facets_keep_distinct_source_faces_for_export() {
         let mut faces = cube().faces().to_vec();
         let top = faces
@@ -1830,10 +1869,10 @@ mod primitive_uv_resolution_tests {
         assert!(brush
             .resolved_primitive_uv(|_| panic!("no pending UV"))
             .is_none());
-        for face in &mut brush.faces {
+        for face in Arc::make_mut(&mut brush.faces) {
             face.primitive_uv = Some(Box::new([[0.01, 0.002, 0.25], [-0.003, 0.02, -0.5]]));
         }
-        brush.faces[0].material_name = "missing".into();
+        Arc::make_mut(&mut brush.faces)[0].material_name = "missing".into();
         assert!(brush.resolved_primitive_uv(|_| None).is_none());
         let partial = brush
             .resolved_primitive_uv(|name| (name == "stone").then_some(Vec2f::new(128., 64.)))

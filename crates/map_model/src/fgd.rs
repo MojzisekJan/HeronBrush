@@ -10,7 +10,7 @@
 //! Reads entity classes, typed properties, inheritance and expression-based model/default
 //! specifications from FGD files.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -136,6 +136,7 @@ impl EntityDefinition {
 /// A set of entity definitions, with their inheritance resolved.
 #[derive(Debug, Clone, Default)]
 pub struct EntityDefinitions {
+    by_name: HashMap<String, usize>,
     definitions: Vec<EntityDefinition>,
     /// Things the reader worked around rather than failing on.
     pub warnings: Vec<String>,
@@ -151,8 +152,14 @@ impl EntityDefinitions {
     /// describes the same classes in an older shape, and what a definition is does not
     /// depend on which file it was written in.
     pub fn new(definitions: Vec<EntityDefinition>, warnings: Vec<String>) -> Self {
+        let mut by_name = HashMap::with_capacity(definitions.len());
+        for (index, definition) in definitions.iter().enumerate() {
+            // Preserve the first match for callers supplying duplicate names.
+            by_name.entry(definition.name.clone()).or_insert(index);
+        }
         Self {
             definitions,
+            by_name,
             warnings,
             unoffered: Vec::new(),
         }
@@ -180,7 +187,9 @@ impl EntityDefinitions {
 
     /// Returns the definition for the given `classname`.
     pub fn find(&self, name: &str) -> Option<&EntityDefinition> {
-        self.definitions.iter().find(|d| d.name == name)
+        self.by_name
+            .get(name)
+            .map(|&index| &self.definitions[index])
     }
 }
 
@@ -307,29 +316,29 @@ pub(crate) fn resolve_inheritance(
     definitions: Vec<EntityDefinition>,
     mut warnings: Vec<String>,
 ) -> EntityDefinitions {
-    let by_name: HashMap<String, EntityDefinition> = definitions
-        .iter()
-        .map(|d| (d.name.clone(), d.clone()))
-        .collect();
+    if definitions.iter().all(|d| d.base_classes.is_empty()) {
+        return EntityDefinitions::new(definitions, warnings);
+    }
+    let by_name: HashMap<_, _> = definitions.iter().map(|d| (d.name.as_str(), d)).collect();
 
     let resolved = definitions
         .iter()
         .map(|definition| {
             let mut result = definition.clone();
-            let mut seen = vec![definition.name.clone()];
+            if definition.base_classes.is_empty() {
+                return result;
+            }
+            let mut seen = HashSet::from([definition.name.as_str()]);
 
             // Breadth-first through the base classes, so a class nearer the definition
             // wins over one further away.
-            let mut queue: Vec<String> = definition.base_classes.clone();
-            while let Some(name) = queue.first().cloned() {
-                queue.remove(0);
-                if seen.contains(&name) {
+            let mut queue: VecDeque<_> = definition.base_classes.iter().collect();
+            while let Some(name) = queue.pop_front() {
+                if !seen.insert(name.as_str()) {
                     // A cycle, or a base class named twice. Either way, stop.
                     continue;
                 }
-                seen.push(name.clone());
-
-                let Some(base) = by_name.get(&name) else {
+                let Some(base) = by_name.get(name.as_str()) else {
                     warnings.push(format!(
                         "\"{}\" inherits from \"{name}\", which is not defined",
                         definition.name
@@ -362,9 +371,10 @@ pub(crate) fn resolve_inheritance(
                 // A class takes its base's appearance where it gives none of its own.
                 result.bounds = result.bounds.or(base.bounds);
                 result.color = result.color.or(base.color);
-                result.model = result.model.clone().or_else(|| base.model.clone());
-
-                queue.extend(base.base_classes.clone());
+                if result.model.is_none() {
+                    result.model.clone_from(&base.model);
+                }
+                queue.extend(&base.base_classes);
             }
 
             result
@@ -377,21 +387,17 @@ pub(crate) fn resolve_inheritance(
 /// The `spawnflags` key, the one `flags` property that is merged across inheritance.
 const SPAWNFLAGS_KEY: &str = "spawnflags";
 
-/// Merges spawnflag bits 1 through 24, preferring the class definition and filling absent bits from
-/// its base.
+/// Preserve every declared bit, including flags above bit 24. Sorting
+/// stably keeps a class's own descriptions ahead of inherited defaults.
 fn merge_spawnflags(class_flags: &[Flag], base_flags: &[Flag]) -> Vec<Flag> {
-    let mut merged = Vec::new();
-    for bit in 0..24 {
-        let value = 1i64 << bit;
-        let class_flag = class_flags.iter().find(|f| f.value == value);
-        let base_flag = base_flags.iter().find(|f| f.value == value);
-        match (class_flag, base_flag) {
-            (Some(flag), _) => merged.push(flag.clone()),
-            (None, Some(flag)) => merged.push(flag.clone()),
-            (None, None) => {}
-        }
-    }
-    merged
+    let mut flags: Vec<_> = class_flags
+        .iter()
+        .chain(base_flags)
+        .filter(|f| f.value > 0 && (f.value as u64).is_power_of_two())
+        .collect();
+    flags.sort_by_key(|f| f.value);
+    flags.dedup_by_key(|f| f.value);
+    flags.into_iter().cloned().collect()
 }
 
 /// Reads the FGD grammar from the source text.

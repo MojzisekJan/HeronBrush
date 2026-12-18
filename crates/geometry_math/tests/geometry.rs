@@ -615,3 +615,56 @@ fn plane_epsilons_are_the_upstream_values() {
     assert_eq!(f64::COLINEAR_EPSILON, 0.00001);
     assert_eq!(Plane3f::default().distance, 0.0);
 }
+
+#[test]
+fn segment_tolerance_is_radial_at_both_ends() {
+    let a = Vec3d::zero();
+    let b = Vec3d::new(10.0, 0.0, 0.0);
+    let s = Segment3d::new(a, b);
+    assert!(s.contains(Vec3d::new(10.25, 0.0, 0.0), 0.5));
+    assert!(!s.contains(Vec3d::new(-0.4, 0.4, 0.0), 0.5));
+    assert!(Segment3d::new(b, b).contains(b, 0.0));
+}
+
+#[test]
+fn hull_ignores_duplicates_and_intermediate_points_on_any_edge() {
+    let a = Vec3d::zero();
+    let b = Vec3d::new(2.0, 0.0, 0.0);
+    let c = Vec3d::new(2.0, 2.0, 0.0);
+    let d = Vec3d::new(0.0, 2.0, 0.0);
+    for points in [
+        vec![a, a, b, c, d],
+        vec![b, b, a, b, c, d],
+        vec![a, b, c, (c + d) / 2.0, d],
+    ] {
+        let hull = convex_hull(&points);
+        assert_eq!(hull.len(), 4);
+        assert!([a, b, c, d].iter().all(|corner| hull.contains(corner)));
+    }
+}
+
+#[test]
+fn scaled_and_mirrored_planes_keep_their_points_and_positive_half_space() {
+    let n = vec::normalize(Vec3d::new(1.0, 1.0, 0.0));
+    let p = Plane3d::from_anchor_and_normal(Vec3d::new(1.0, 0.0, 0.0), n);
+    for x in [-2.0, 2.0] {
+        let scale = mat_ext::scaling_matrix(Vec3d::new(x, 3.0, 1.0));
+        let result = p.transform(&scale);
+        for at in [Vec3d::new(1.0, 0.0, 0.0), Vec3d::new(0.0, 1.0, 0.0)] {
+            assert_approx_eq!(result.point_distance(scale * at), 0.0, 1e-10);
+            assert!(result.point_distance(scale * (at + n)) > 0.0);
+        }
+    }
+}
+
+#[test]
+fn polygon_comparison_includes_the_second_vertex_and_is_consistent_under_reversal() {
+    let a = Vec3d::zero();
+    let b = Vec3d::new(1.0, 0.0, 0.0);
+    let c = Vec3d::new(0.0, 1.0, 0.0);
+    let left = Polygon3d::new(vec![a, b, c]);
+    let right = Polygon3d::new(vec![a, b * 2.0, c]);
+    assert_ne!(left, right);
+    assert_eq!(left.cmp(&right), left.invert().cmp(&right));
+    assert_ne!(Polygon3d::new(vec![a, b]), Polygon3d::new(vec![a, c]));
+}

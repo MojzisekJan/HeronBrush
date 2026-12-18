@@ -1,4 +1,5 @@
 //! Versioned independent scalar tracks. Times are seconds and tangents are value/second.
+use geometry_math::vec::Vec3d;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -140,6 +141,17 @@ impl Clip {
             }
         }
     }
+    pub(crate) fn pose(&self, time: f64) -> (Vec3d, Vec3d) {
+        let vector = |i| {
+            Vec3d::new(
+                self.sample(i, time),
+                self.sample(i + 1, time),
+                self.sample(i + 2, time),
+            )
+        };
+        (vector(0), vector(3))
+    }
+
     pub fn key(&self, id: u64) -> Option<(usize, &Key)> {
         self.tracks
             .iter()
@@ -159,9 +171,11 @@ impl Clip {
         {
             return Err(crate::i18n::translation_key("Key is outside the animation range.").into());
         }
-        if let Some(key) = self.tracks[channel]
-            .iter_mut()
-            .find(|k| (k.time - time).abs() < 1e-6)
+        let track = &mut self.tracks[channel];
+        let index = track.partition_point(|k| time - k.time >= 1e-6);
+        if let Some(key) = track
+            .get_mut(index)
+            .filter(|k| (k.time - time).abs() < 1e-6)
         {
             key.value = value;
             return Ok(key.id);
@@ -180,15 +194,17 @@ impl Clip {
             .unwrap_or(0)
             .checked_add(1)
             .ok_or(crate::i18n::translation_key("Key ID overflow."))?;
-        self.tracks[channel].push(Key {
-            id,
-            time,
-            value,
-            interpolation: Interpolation::Linear,
-            incoming: 0.0,
-            outgoing: 0.0,
-        });
-        self.tracks[channel].sort_by(|a, b| a.time.total_cmp(&b.time));
+        self.tracks[channel].insert(
+            index,
+            Key {
+                id,
+                time,
+                value,
+                interpolation: Interpolation::Linear,
+                incoming: 0.0,
+                outgoing: 0.0,
+            },
+        );
         Ok(id)
     }
     /// One position key always records all three coordinates, atomically.
@@ -237,7 +253,7 @@ impl Clip {
         offset: f64,
         extend: bool,
     ) -> Result<(), String> {
-        if ids.is_empty() || ids.iter().any(|id| self.key(*id).is_none()) {
+        if ids.is_empty() {
             return Err(crate::i18n::translation_key("Select existing keys to retime.").into());
         }
         if !scale.is_finite() || scale <= 0.0 || !pivot.is_finite() || !offset.is_finite() {
@@ -247,8 +263,10 @@ impl Clip {
             .into());
         }
         let mut next = self.clone();
+        let mut matched = 0;
         for (old, track) in self.tracks.iter().zip(&mut next.tracks) {
             for key in track.iter_mut().filter(|k| ids.contains(&k.id)) {
+                matched += 1;
                 key.time = pivot + (key.time - pivot) * scale + offset;
             }
             for i in 0..track.len().saturating_sub(1) {
@@ -263,6 +281,9 @@ impl Clip {
                 track[i].outgoing = old[i].outgoing * ratio;
                 track[i + 1].incoming = old[i + 1].incoming * ratio;
             }
+        }
+        if matched != ids.len() {
+            return Err(crate::i18n::translation_key("Select existing keys to retime.").into());
         }
         if extend {
             next.duration = next
@@ -305,24 +326,46 @@ impl Clip {
     pub fn paste(&mut self, keys: &[(usize, Key)], time: f64) -> Result<BTreeSet<u64>, String> {
         let mut next = self.clone();
         let mut ids = BTreeSet::new();
+        // Allocate IDs in clipboard order and sort each track just once.
+        let mut id = self
+            .tracks
+            .iter()
+            .flatten()
+            .map(|k| k.id)
+            .max()
+            .unwrap_or(0);
         for (channel, key) in keys {
-            let new_time = key.time + time;
-            if *channel >= 6
-                || next.tracks[*channel]
-                    .iter()
-                    .any(|k| (k.time - new_time).abs() < 1e-6)
+            let Some(track) = next.tracks.get_mut(*channel) else {
+                return Err(
+                    crate::i18n::translation_key("Key is outside the animation range.").into(),
+                );
+            };
+            if track.len() >= 256 {
+                return Err(
+                    crate::i18n::translation_key("A track can contain at most 256 keys.").into(),
+                );
+            }
+            id = id
+                .checked_add(1)
+                .ok_or(crate::i18n::translation_key("Key ID overflow."))?;
+            track.push(Key {
+                id,
+                time: key.time + time,
+                ..key.clone()
+            });
+            ids.insert(id);
+        }
+        for track in &mut next.tracks {
+            track.sort_by(|a, b| a.time.total_cmp(&b.time));
+            if track
+                .windows(2)
+                .any(|pair| pair[1].time - pair[0].time < 1e-6)
             {
                 return Err(crate::i18n::translation_key(
                     "A key already exists at the paste position.",
                 )
                 .into());
             }
-            let id = next.insert(*channel, new_time, key.value)?;
-            let pasted = next.key_mut(id).unwrap();
-            pasted.interpolation = key.interpolation;
-            pasted.incoming = key.incoming;
-            pasted.outgoing = key.outgoing;
-            ids.insert(id);
         }
         next.validate()?;
         *self = next;
@@ -406,6 +449,28 @@ mod tests {
         let end = track.transform_clamped(origin, origin, 2.0, false);
         assert!((end.x() - 10.0).abs() < 1e-8 && (end.y() - 20.0).abs() < 1e-8);
     }
+    #[test]
+    fn unsorted_paste_preserves_slopes_and_rejects_internal_collisions_atomically() {
+        let mut c = clip();
+        let mut key = c.tracks[0][0].clone();
+        key.interpolation = Interpolation::Bezier;
+        key.incoming = -4.0;
+        key.outgoing = 12.0;
+        let mut later = key.clone();
+        later.time = 0.25;
+        let before = c.clone();
+        assert!(c.paste(&[(0, key.clone()), (0, key.clone())], 0.5).is_err());
+        assert_eq!(c, before);
+        let ids = c.paste(&[(0, later), (0, key.clone())], 0.5).unwrap();
+        key.id = *ids.last().unwrap();
+        key.time = 0.5;
+        assert_eq!(c.tracks[0][1], key);
+        assert_eq!(c.tracks[0][2].time, 0.75);
+        assert_eq!(c.insert(0, 0.5000001, 21.).unwrap(), key.id);
+        assert_eq!(c.tracks[0][1].value, 21.);
+        assert_eq!(c.tracks[0].len(), 4);
+    }
+
     #[test]
     fn atomic_move_paste_and_validation() {
         let mut c = clip();

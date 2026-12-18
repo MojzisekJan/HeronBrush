@@ -893,7 +893,7 @@ pub fn section_noted<R>(
     default_open: bool,
     contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
-    section_header(ui, id, title, note, default_open, None, 0.0, contents)
+    section_header(ui, id, title, note, default_open, None, contents)
 }
 
 /// A section with a compact action at the right of its header.
@@ -912,7 +912,6 @@ pub fn section_with_action<R>(
         None,
         default_open,
         Some(&mut action),
-        SECTION_HEIGHT,
         contents,
     )
 }
@@ -924,7 +923,6 @@ fn section_header<R>(
     note: Option<&str>,
     default_open: bool,
     mut action: Option<&mut dyn FnMut(&mut egui::Ui)>,
-    button_width: f32,
     contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
     let id = ui.make_persistent_id(("section", id));
@@ -938,7 +936,7 @@ fn section_header<R>(
         Sense::hover(),
     );
     let action_width = if action.is_some() {
-        button_width + 4.0
+        SECTION_HEIGHT + 4.0
     } else {
         0.0
     };
@@ -1001,8 +999,8 @@ fn section_header<R>(
     }
     if let Some(action) = action.as_mut() {
         let slot = Rect::from_min_size(
-            egui::pos2(rect.right() - button_width, rect.top()),
-            egui::vec2(button_width, SECTION_HEIGHT),
+            egui::pos2(rect.right() - SECTION_HEIGHT, rect.top()),
+            egui::vec2(SECTION_HEIGHT, SECTION_HEIGHT),
         );
         ui.scope_builder(
             egui::UiBuilder::new()

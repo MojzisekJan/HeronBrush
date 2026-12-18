@@ -1,5 +1,9 @@
 #include "level.h"
 
+#include <errno.h>
+#include <limits.h>
+#include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,15 +45,26 @@ static void readn(char **cursor, float *out, int n) {
 
 static void read3(char **cursor, float out[3]) { readn(cursor, out, 3); }
 
-// Appends `n` floats to a growing malloc'd buffer. *count is the number of
-// groups of `n` already stored. Grows the allocation to fit exactly; a level
-// loads once so the extra copies do not matter.
-static void append_floats(float **buf, int *count, char **cursor, int n) {
-    float *grown = realloc(*buf, (size_t)(*count + 1) * n * sizeof(float));
-    if (!grown) return;
-    *buf = grown;
-    readn(cursor, grown + (size_t)(*count) * n, n);
+// Capacities are only needed while loading the current entity. Grow in
+// batches, so an exported mesh does not reallocate for every triangle.
+static void *grow(void *items, int *capacity, size_t stride) {
+    if (*capacity > INT_MAX / 2) return NULL;
+    int next = *capacity ? *capacity * 2 : 4;
+    if ((size_t)next > SIZE_MAX / stride) return NULL;
+    void *result = realloc(items, (size_t)next * stride);
+    if (result) *capacity = next;
+    return result;
+}
+
+static bool append_floats(float **buf, int *count, int *capacity, char **cursor, int n) {
+    if (*count == *capacity) {
+        float *grown = grow(*buf, capacity, n * sizeof(float));
+        if (!grown) return false;
+        *buf = grown;
+    }
+    readn(cursor, *buf + (size_t)(*count) * n, n);
     (*count)++;
+    return true;
 }
 
 bool HeronBrushLoadLevel(const char *path, HeronBrushLevel *level) {
@@ -61,15 +76,20 @@ bool HeronBrushLoadLevel(const char *path, HeronBrushLevel *level) {
         return false;
     }
 
+    int triCapacity = 0, boxCapacity = 0, hullCapacity = 0, vertexCapacity = 0;
+    HeronBrushHull *openHull = NULL;
     char line[1024];
+    char *key;
     HeronBrushEntity *e = NULL; // the open record, or NULL in the header
 
     while (fgets(line, sizeof(line), f)) {
         line[strcspn(line, "\r\n")] = '\0';
         char *cursor = line;
-        char *key = word(&cursor);
+        key = word(&cursor);
         if (!key || key[0] == '#') continue;
 
+        if (openHull && strcmp(key, "chv") != 0 && strcmp(key, "chend") != 0)
+            goto incomplete;
         if (strcmp(key, "end") == 0) {
             e = NULL;
             continue;
@@ -79,10 +99,10 @@ bool HeronBrushLoadLevel(const char *path, HeronBrushLevel *level) {
             if (level->entityCount >= HERON_BRUSH_MAX_ENTITIES) {
                 fprintf(stderr, "heron_brush: more than %d entities, raise HERON_BRUSH_MAX_ENTITIES\n",
                         HERON_BRUSH_MAX_ENTITIES);
-                break;
+                goto fail;
             }
+            triCapacity = boxCapacity = hullCapacity = 0;
             e = &level->entities[level->entityCount++];
-            memset(e, 0, sizeof(*e));
             e->scale[0] = e->scale[1] = e->scale[2] = 1.0f;
             copy(e->classname, word(&cursor), HERON_BRUSH_MAX_NAME);
             copy(e->name, word(&cursor), HERON_BRUSH_MAX_NAME);
@@ -94,7 +114,8 @@ bool HeronBrushLoadLevel(const char *path, HeronBrushLevel *level) {
             if (strcmp(key, "format") == 0) level->format = atoi(rest(cursor));
             else if (strcmp(key, "name") == 0) copy(level->name, rest(cursor), HERON_BRUSH_MAX_NAME);
             else if (strcmp(key, "scale") == 0) level->scale = (float)atof(rest(cursor));
-            else if (strcmp(key, "texture") == 0 && level->textureCount < HERON_BRUSH_MAX_TEXTURES) {
+            else if (strcmp(key, "texture") == 0) {
+                if (level->textureCount >= HERON_BRUSH_MAX_TEXTURES) goto capacity;
                 HeronBrushTexture *t = &level->textures[level->textureCount++];
                 copy(t->name, word(&cursor), HERON_BRUSH_MAX_NAME);
                 const char *img = word(&cursor);
@@ -113,7 +134,8 @@ bool HeronBrushLoadLevel(const char *path, HeronBrushLevel *level) {
         else if (strcmp(key, "pos") == 0) read3(&cursor, e->pos);
         else if (strcmp(key, "rot") == 0) read3(&cursor, e->rot);
         else if (strcmp(key, "scale") == 0) read3(&cursor, e->scale);
-        else if (strcmp(key, "surface") == 0 && e->surfaceCount < HERON_BRUSH_MAX_SURFACES) {
+        else if (strcmp(key, "surface") == 0) {
+            if (e->surfaceCount >= HERON_BRUSH_MAX_SURFACES) goto capacity;
             HeronBrushSurface *s = &e->surfaces[e->surfaceCount++];
             char *w = word(&cursor);
             s->primitive = w ? atoi(w) : 0;
@@ -129,31 +151,35 @@ bool HeronBrushLoadLevel(const char *path, HeronBrushLevel *level) {
             w = word(&cursor);
             e->collision.sensor = w && strcmp(w, "sensor") == 0;
         } else if (strcmp(key, "ctri") == 0) {
-            append_floats(&e->collision.tris, &e->collision.triCount, &cursor, 9);
+            if (!append_floats(&e->collision.tris, &e->collision.triCount, &triCapacity,
+                               &cursor, 9)) goto allocation;
         } else if (strcmp(key, "chull") == 0) {
-            HeronBrushHull *grown = realloc(e->collision.hulls,
-                (size_t)(e->collision.hullCount + 1) * sizeof(HeronBrushHull));
-            if (!grown) { fclose(f); HeronBrushFreeLevel(level); return false; }
-            e->collision.hulls = grown;
-            HeronBrushHull *h = &grown[e->collision.hullCount++];
-            memset(h, 0, sizeof(*h));
-            h->expectedCount = atoi(rest(cursor));
-        } else if (strcmp(key, "chv") == 0 && e->collision.hullCount > 0) {
-            HeronBrushHull *h = &e->collision.hulls[e->collision.hullCount - 1];
-            append_floats(&h->vertices, &h->vertexCount, &cursor, 3);
-        } else if (strcmp(key, "chend") == 0 && e->collision.hullCount > 0) {
-            HeronBrushHull *h = &e->collision.hulls[e->collision.hullCount - 1];
-            if (h->vertexCount != h->expectedCount) {
-                fprintf(stderr, "heron_brush: incomplete convex hull\n");
-                fclose(f); HeronBrushFreeLevel(level); return false;
+            if (e->collision.hullCount == hullCapacity) {
+                HeronBrushHull *grown = grow(e->collision.hulls, &hullCapacity, sizeof(*grown));
+                if (!grown) goto allocation;
+                e->collision.hulls = grown;
             }
+            openHull = &e->collision.hulls[e->collision.hullCount++];
+            *openHull = (HeronBrushHull){ .expectedCount = atoi(rest(cursor)) };
+            vertexCapacity = 0;
+        } else if (strcmp(key, "chv") == 0) {
+            if (!openHull || openHull->vertexCount >= openHull->expectedCount) goto incomplete;
+            if (!append_floats(&openHull->vertices, &openHull->vertexCount, &vertexCapacity,
+                               &cursor, 3)) goto allocation;
+        } else if (strcmp(key, "chend") == 0) {
+            if (!openHull || openHull->vertexCount != openHull->expectedCount) goto incomplete;
+            openHull = NULL;
         } else if (strcmp(key, "cbox") == 0) {
-            append_floats(&e->collision.boxes, &e->collision.boxCount, &cursor, 6);
-        } else if (strcmp(key, "tag") == 0 && e->tagCount < HERON_BRUSH_MAX_TAGS) {
+            if (!append_floats(&e->collision.boxes, &e->collision.boxCount, &boxCapacity,
+                               &cursor, 6)) goto allocation;
+        } else if (strcmp(key, "tag") == 0) {
+            if (e->tagCount >= HERON_BRUSH_MAX_TAGS) goto capacity;
             copy(e->tags[e->tagCount++], rest(cursor), HERON_BRUSH_MAX_NAME);
-        } else if (strcmp(key, "target") == 0 && e->targetCount < HERON_BRUSH_MAX_TARGETS) {
+        } else if (strcmp(key, "target") == 0) {
+            if (e->targetCount >= HERON_BRUSH_MAX_TARGETS) goto capacity;
             copy(e->targets[e->targetCount++], rest(cursor), HERON_BRUSH_MAX_NAME);
-        } else if (strcmp(key, "prop") == 0 && e->propCount < HERON_BRUSH_MAX_PROPS) {
+        } else if (strcmp(key, "prop") == 0) {
+            if (e->propCount >= HERON_BRUSH_MAX_PROPS) goto capacity;
             HeronBrushProp *p = &e->props[e->propCount++];
             copy(p->type, word(&cursor), sizeof(p->type));
             copy(p->key, word(&cursor), HERON_BRUSH_MAX_NAME);
@@ -162,17 +188,35 @@ bool HeronBrushLoadLevel(const char *path, HeronBrushLevel *level) {
         // group, scene: parsed past, unused by this viewer.
     }
 
-    fclose(f);
-
-    if (level->format == 0) {
+    if (ferror(f)) {
+        fprintf(stderr, "heron_brush: error reading %s\n", path);
+        goto fail;
+    }
+    if (openHull) goto incomplete;
+    if (level->format <= 0) {
         fprintf(stderr, "heron_brush: %s has no format line, is it a level file?\n", path);
-        return false;
+        goto fail;
     }
     if (level->format > 2) {
         fprintf(stderr, "heron_brush: %s is format %d, this reader knows 2\n", path, level->format);
-        return false;
+        goto fail;
     }
+    fclose(f);
     return true;
+
+capacity:
+    fprintf(stderr, "heron_brush: too many %s records in %s\n", key, path);
+    goto fail;
+allocation:
+    fprintf(stderr, "heron_brush: cannot allocate collision geometry for %s\n", path);
+    goto fail;
+incomplete:
+    fprintf(stderr, "heron_brush: incomplete convex hull in %s\n", path);
+fail:
+    fclose(f);
+    HeronBrushFreeLevel(level);
+    level->entityCount = level->textureCount = 0;
+    return false;
 }
 
 void HeronBrushFreeLevel(HeronBrushLevel *level) {
@@ -198,7 +242,12 @@ const char *HeronBrushGetProp(const HeronBrushEntity *entity, const char *key) {
 
 float HeronBrushPropFloat(const HeronBrushEntity *entity, const char *key, float fallback) {
     const char *v = HeronBrushGetProp(entity, key);
-    return v && v[0] ? (float)atof(v) : fallback;
+    if (!v || !v[0]) return fallback;
+    char *end;
+    errno = 0;
+    float result = strtof(v, &end);
+    if (end == v || errno == ERANGE || !isfinite(result)) return fallback;
+    return *rest(end) ? fallback : result;
 }
 
 bool HeronBrushHasTag(const HeronBrushEntity *entity, const char *tag) {

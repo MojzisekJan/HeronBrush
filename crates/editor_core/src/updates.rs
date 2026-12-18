@@ -74,21 +74,26 @@ pub fn parse_release_list(
     }
     let current = semver::Version::parse(current).map_err(|e| e.to_string())?;
     let releases: Vec<Published> = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    let mut eligible = releases
+    let Some((version, release)) = releases
         .into_iter()
         .filter(|r| !r.draft && (include_pre || !r.prerelease))
         .filter_map(|r| {
-            semver::Version::parse(r.tag_name.trim_start_matches('v'))
-                .ok()
-                .map(|version| (version, r))
+            let tag = r.tag_name.strip_prefix('v').unwrap_or(&r.tag_name);
+            let version = semver::Version::parse(tag).ok()?;
+            (include_pre || version.pre.is_empty()).then_some((version, r))
         })
-        .collect::<Vec<_>>();
-    if eligible.is_empty() {
+        .reduce(|best, candidate| {
+            if candidate.0.cmp_precedence(&best.0).is_gt() {
+                candidate
+            } else {
+                best
+            }
+        })
+    else {
         return Ok(Check::NoPublishedRelease);
-    }
-    eligible.sort_by(|a, b| b.0.cmp(&a.0));
-    let (version, release) = eligible.remove(0);
-    if version <= current {
+    };
+    // Build metadata is not part of semantic version precedence.
+    if !version.cmp_precedence(&current).is_gt() {
         return Ok(Check::Current);
     }
     let page_prefix = format!("https://github.com/{repo}/releases/");
@@ -97,8 +102,9 @@ pub fn parse_release_list(
     }
     let download_prefix = format!("https://github.com/{repo}/releases/download/");
     let artifact = if cfg!(target_os = "linux") {
+        let expected = asset_name();
         release.assets.into_iter().find_map(|asset| {
-            if asset.name != asset_name()
+            if asset.name != expected
                 || !asset.browser_download_url.starts_with(&download_prefix)
                 || asset.size < 20
                 || asset.size > 512 * 1024 * 1024
@@ -273,6 +279,7 @@ fn install_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
     fn payload() -> Vec<u8> {
         let mut bytes = vec![0; 64];
         bytes[..4].copy_from_slice(b"\x7fELF");
@@ -286,6 +293,7 @@ mod tests {
         bytes[18..20].copy_from_slice(&machine.to_le_bytes());
         bytes
     }
+    #[cfg(target_os = "linux")]
     fn artifact(bytes: &[u8]) -> Artifact {
         Artifact {
             url: String::new(),
@@ -296,6 +304,24 @@ mod tests {
                 .collect(),
         }
     }
+    #[test]
+    fn release_selection_uses_semver_precedence_and_prerelease_tags() {
+        let repo = "team/project";
+        let bytes = serde_json::to_vec(&serde_json::json!([
+            {"tag_name":"v1.0.0+build.2","html_url":"https://github.com/team/project/releases/tag/v1.0.0"},
+            {"tag_name":"v2.0.0-rc.1","html_url":"https://github.com/team/project/releases/tag/v2.0.0-rc.1"}
+        ])).unwrap();
+        assert!(matches!(
+            parse_release_list(&bytes, repo, "1.0.0+build.1", false).unwrap(),
+            Check::Current
+        ));
+        let Check::Available(release) = parse_release_list(&bytes, repo, "1.0.0", true).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(release.version, "2.0.0-rc.1");
+    }
+
     #[test]
     fn release_selection_excludes_drafts_prereleases_and_untrusted_assets() {
         let repo = "MojzisekJan/HeronBrush";

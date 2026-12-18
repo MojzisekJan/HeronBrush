@@ -93,7 +93,7 @@ fn fs_ssr(in: FullscreenOut) -> @location(0) vec4<f32> {
             var after = at;
             for (var j = 0u; j < 4u; j += 1u) {
                 let middle = (before + after) * 0.5;
-                let mq = min(vec2<i32>(screen_of(middle) * vec2<f32>(size)), size - 1);
+                let mq = clamp(vec2<i32>(screen_of(middle) * vec2<f32>(size)), vec2<i32>(0), size - 1);
                 if (view_at(mq, size).z - middle.z > 0.0) {
                     after = middle;
                 } else {
@@ -105,7 +105,7 @@ fn fs_ssr(in: FullscreenOut) -> @location(0) vec4<f32> {
         }
         at += direction * step_length;
     }
-    if (hit.x < 0.0) {
+    if (any(hit < vec2<f32>(0.0)) || any(hit > vec2<f32>(1.0))) {
         return vec4<f32>(0.0);
     }
     // What the forward pass already reflected here: the environment along the world

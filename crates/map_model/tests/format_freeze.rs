@@ -25,11 +25,7 @@ fn world_bounds() -> Bbox3d {
 fn round_trip(source: &str) -> String {
     let map = read_map(source, None).expect("it reads");
     let tree = build_tree(&map, &world_bounds());
-    write_map(&flatten_tree(
-        &tree.world,
-        MapFormat::LOSSLESS,
-        map.game.clone(),
-    ))
+    write_map(&flatten_tree(&tree.world, MapFormat::LOSSLESS, map.game))
 }
 
 #[test]

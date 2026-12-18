@@ -105,6 +105,7 @@ const path = require('node:path');
     }, importer ? null : process.argv[3]);
     console.log(JSON.stringify(results, null, 2));
     assert.deepEqual(errors, []);
+    assert.ok(results.some(result => result.name), "No matching ride was exercised");
     for (const result of results) {
       if(!result.name) continue;
       assert.ok(result.drift<0.04, `${result.name}: horizontal drift ${result.drift}`);
@@ -116,7 +117,6 @@ const path = require('node:path');
     if(lift) assert.ok(lift.travel[1]>5.9);
     console.log('HERON_MOTION_LAB_THREE_RIDES_OK');
   } finally {
-    if (browser) await browser.close();
-    await new Promise(resolve => server.close(resolve));
+    try { await browser?.close(); } finally { await new Promise(resolve => server.close(resolve)); }
   }
 })().catch(error => { console.error(error); process.exitCode=1; });

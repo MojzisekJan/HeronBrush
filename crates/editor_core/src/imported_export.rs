@@ -15,8 +15,20 @@ pub fn prepare(
         std::path::PathBuf,
         (std::sync::Arc<[Surface]>, Vec<String>),
     > = std::collections::HashMap::new();
+    let omitted: std::collections::HashSet<_> = map
+        .groups
+        .iter()
+        .filter(|g| g.omit_from_export)
+        .map(|g| g.id)
+        .collect();
     for entity in &mut map.entities {
-        if entity.get("_heron_model").is_none() {
+        if entity.get("_heron_model").is_none()
+            || (!omitted.is_empty()
+                && entity
+                    .get_i64("_tb_group")
+                    .or_else(|| entity.get_i64("_tb_layer"))
+                    .is_some_and(|id| omitted.contains(&id)))
+        {
             continue;
         }
         let source = map_model::node::EntityNode {
@@ -65,26 +77,24 @@ pub fn prepare(
                 _ => [1.; 3],
             };
             let path = document.imported_model_path(&source).unwrap();
-            let (shared, names) = if let Some(cached) = source_surfaces.get(&path) {
-                cached.clone()
-            } else {
-                let (surfaces, names) =
-                    model_surfaces(&raw, geometry_math::vec::Vec3d::zero(), settings, None)?;
-                let shared: std::sync::Arc<[Surface]> = surfaces.into();
-                source_surfaces.insert(path, (shared.clone(), names.clone()));
-                (shared, names)
+            use std::collections::hash_map::Entry;
+            let (shared, names) = match source_surfaces.entry(path) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let (surfaces, names) =
+                        model_surfaces(&raw, geometry_math::vec::Vec3d::zero(), settings, None)?;
+                    entry.insert((surfaces.into(), names))
+                }
             };
-            texture_names = Some(names);
+            texture_names = Some(names.as_slice());
             entity.external_asset = Some(scene_export::instancing::ModelAsset {
-                surfaces: shared,
+                surfaces: shared.clone(),
                 rotation,
                 scale,
             });
         }
-        let (surfaces, _) = model_surfaces(&model, origin, settings, texture_names.as_deref())?;
-        entity
-            .external_surfaces
-            .extend(surfaces.into_iter().filter(|s| !s.indices.is_empty()));
+        let (surfaces, _) = model_surfaces(&model, origin, settings, texture_names)?;
+        entity.external_surfaces.extend(surfaces);
     }
     Ok(())
 }
@@ -164,14 +174,13 @@ fn model_surfaces(
         }
         surface.indices.extend([base, base + 2, base + 1]);
     }
-    let names = surfaces.iter().map(|s| s.texture.clone()).collect();
-    Ok((
-        surfaces
-            .into_iter()
-            .filter(|s| !s.indices.is_empty())
-            .collect(),
-        names,
-    ))
+    let names = if known_names.is_none() {
+        surfaces.iter().map(|s| s.texture.clone()).collect()
+    } else {
+        Vec::new()
+    };
+    surfaces.retain(|s| !s.indices.is_empty());
+    Ok((surfaces, names))
 }
 
 fn generated_pbr(

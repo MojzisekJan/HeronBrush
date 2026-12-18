@@ -16,7 +16,7 @@ use geometry_math::bbox::Bbox3d;
 use geometry_math::vec::Vec3d;
 use serde_json::{json, Value};
 
-use crate::collab::{Session, SessionEvent};
+use crate::collab::{session::PendingEdit, Session, SessionEvent};
 use crate::document::{Document, FaceRef};
 use crate::history::Edit;
 use crate::world::WorldBounds;
@@ -56,7 +56,7 @@ pub struct Collab {
     /// The name the agent goes by in the session.
     my_name: String,
     /// Retained until a manual rejoin adopts the host's world, or explicitly left.
-    outage_edits: Rc<std::cell::RefCell<Vec<Edit>>>,
+    outage_edits: Rc<std::cell::RefCell<Vec<PendingEdit>>>,
     outage_active: bool,
     /// The other participants' names, as they say them.
     peer_names: std::collections::HashMap<u32, String>,
@@ -194,8 +194,7 @@ impl Collab {
                 SessionEvent::AdoptWorld(world) => {
                     document.adopt_world(world);
                     for edit in self.outage_edits.borrow_mut().drain(..) {
-                        document.apply_remote(&edit);
-                        session.send_edit(&edit);
+                        session.replay(document, edit);
                     }
                     adopted = true;
                 }
@@ -244,10 +243,13 @@ impl Collab {
             self.outage_active = true;
             self.outage_edits
                 .borrow_mut()
-                .extend(session.take_unacknowledged());
+                .extend(session.take_pending());
             let held = self.outage_edits.clone();
-            document.set_on_edit(Rc::new(move |edit, _| held.borrow_mut().push(edit.clone())));
+            document.set_on_edit(Rc::new(move |edit, layers| {
+                held.borrow_mut().push(PendingEdit::capture(edit, layers))
+            }));
             document.clear_peers();
+            crate::collab::clear_peer_colors();
             self.session = None;
             self.peer_selection.clear();
             self.peer_names.clear();
@@ -276,7 +278,7 @@ impl Collab {
         let rx = self.pending_host.as_ref()?;
         match rx.try_recv() {
             Ok(Ok(session)) => {
-                let peer = session.peer().to_string();
+                let peer = session.peer();
                 if self.session.is_some() {
                     // Drain existing edits before taking the newcomer's snapshot.
                     self.absorb(document);
@@ -539,19 +541,25 @@ fn rgb(args: &Value, key: &str) -> Result<map_model::brush_face::Rgb, String> {
     ))
 }
 
-/// Every brush in the document, id and bounds.
-fn brush_list(document: &Document) -> Vec<Value> {
-    map_model::node::brushes_with_ids(document.tree_world())
-        .into_iter()
-        .map(|(id, brush)| {
-            let bounds = brush.bounds();
-            json!({
-                "id": id.0.to_string(),
-                "min": [bounds.min.x(), bounds.min.y(), bounds.min.z()],
-                "max": [bounds.max.x(), bounds.max.y(), bounds.max.z()],
-            })
-        })
-        .collect()
+/// Keep the ID as a string even when the JSON consumer uses doubles for numbers.
+#[derive(serde::Serialize)]
+struct BrushInfo {
+    id: String,
+    max: [f64; 3],
+    min: [f64; 3],
+}
+
+fn brush_list(document: &Document) -> Vec<BrushInfo> {
+    let mut entries = Vec::new();
+    map_model::node::visit_brushes(document.tree_world(), |id, brush, _| {
+        let bounds = brush.bounds();
+        entries.push(BrushInfo {
+            id: id.0.to_string(),
+            min: [bounds.min.x(), bounds.min.y(), bounds.min.z()],
+            max: [bounds.max.x(), bounds.max.y(), bounds.max.z()],
+        });
+    });
+    entries
 }
 
 /// One brush face by face: the material, the paint if any, the outward normal and the
@@ -735,16 +743,8 @@ pub(crate) fn call_tool(
         "host_session" => host_session(document, collab, args),
         "join_session" => join_session(document, collab, args),
         "leave_session" => {
-            let had_outage = collab.outage_active;
-            collab.outage_active = false;
-            collab.outage_edits.borrow_mut().clear();
-            let had_session = collab.session.take().is_some();
-            let was_pending = collab.pending_host.take().is_some();
-            if had_session || was_pending || had_outage {
-                document.clear_on_edit();
-                collab.peer_selection.clear();
-                collab.peer_names.clear();
-                document.clear_peers();
+            if collab.session.is_some() || collab.pending_host.is_some() || collab.outage_active {
+                collab.leave_frontend(document);
                 Ok("left the session".into())
             } else {
                 Err("not in a session".into())
@@ -1271,7 +1271,7 @@ fn join_session(
     } else {
         Session::join_iroh(target).map_err(|e| format!("could not dial the token: {e}"))?
     };
-    let peer = session.peer().to_string();
+    let peer = session.peer();
     collab.adopt(document, session);
 
     // Wait a moment for the host to send the shared map.
@@ -1755,19 +1755,17 @@ fn addressed_faces(document: &Document, args: &Value) -> Result<Vec<FaceRef>, St
         (None, Some(_)) => {
             let facing = vec3(args, "facing")?;
             let length = geometry_math::vec::length(facing);
-            if length.is_nan() || length <= 1e-9 {
+            if !length.is_finite() || length <= 1e-9 {
                 return Err("`facing` must not be zero".into());
             }
             let facing = geometry_math::vec::normalize(facing);
             let mut found = Vec::new();
-            for (id, brush) in map_model::node::brushes_with_ids(document.tree_world()) {
-                if id == node {
-                    brush.for_each_geometry_face(|index, face, _| {
-                        if geometry_math::vec::dot(face.plane.normal, facing) > 0.999 {
-                            found.push(FaceRef { node, face: index });
-                        }
-                    });
-                }
+            if let Some(brush) = document.brush(node) {
+                brush.for_each_geometry_face(|index, face, _| {
+                    if geometry_math::vec::dot(face.plane.normal, facing) > 0.999 {
+                        found.push(FaceRef { node, face: index });
+                    }
+                });
             }
             found
         }

@@ -151,3 +151,24 @@ fn unknown_type_name_is_a_recoverable_error() {
     let error = "MissingType".parse::<ValueType>().unwrap_err();
     assert_eq!(error.to_string(), "not a type name: MissingType");
 }
+
+#[test]
+fn range_length_and_visitation_agree_at_integer_limits() {
+    assert_eq!(
+        BoundedRange {
+            first: i64::MIN,
+            last: i64::MAX
+        }
+        .length(),
+        usize::MAX
+    );
+    assert_eq!(
+        visited_bounded(BoundedRange {
+            first: i64::MIN + 1,
+            last: i64::MIN
+        }),
+        vec![i64::MIN + 1, i64::MIN]
+    );
+    assert_eq!(visited_left(LeftBoundedRange { first: 0 }, 0), vec![0]);
+    assert_eq!(visited_right(RightBoundedRange { last: 0 }, 0), vec![0]);
+}

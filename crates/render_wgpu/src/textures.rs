@@ -11,7 +11,6 @@
 //! texture in a page to one size and format, and make eviction a page at a time. The
 //! lever that pays is fewer draws: bindless textures with indirect draws, later.
 
-use std::collections::VecDeque;
 use std::sync::mpsc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex};
@@ -58,26 +57,29 @@ impl Decoded {
 
 /// Decodes and mips `material` (on whatever thread calls it).
 pub(crate) fn decode(generation: u64, index: usize, material: &Material) -> Decoded {
-    let expected = (material.width as usize) * (material.height as usize) * 4;
     let albedo = material
         .pixels()
-        .filter(|_| expected > 0)
-        .map(|pixels| mip_chain(material.width, material.height, &pixels[..expected], true));
+        .filter(|_| material.width > 0 && material.height > 0)
+        .map(|pixels| mip_chain(material.width, material.height, &pixels, true));
+    if albedo.is_none() {
+        // No GPU texture can be created. Avoid decoding the remaining maps.
+        return Decoded {
+            generation,
+            index,
+            albedo,
+            normal: None,
+            pbr: None,
+            sheen: None,
+            info: material.info(),
+        };
+    }
     let normal = material
         .normal_map
         .as_ref()
         .filter(|n| n.width > 0 && n.height > 0)
         .and_then(|n| {
             let pixels = n.pixels()?;
-            Some((
-                mip_chain(
-                    n.width,
-                    n.height,
-                    &pixels[..(n.width * n.height * 4) as usize],
-                    false,
-                ),
-                n.flip_y,
-            ))
+            Some((mip_chain(n.width, n.height, &pixels, false), n.flip_y))
         });
     let pbr = material.model_pbr.as_ref().map(|p| {
         let orm = p.preview_orm();
@@ -86,7 +88,11 @@ pub(crate) fn decode(generation: u64, index: usize, material: &Material) -> Deco
             height: 1,
             pixels: vec![255; 4],
         };
-        let e = p.emissive.as_deref().unwrap_or(&white);
+        let e = p
+            .emissive
+            .as_deref()
+            .filter(|skin| skin.has_rgba_pixels())
+            .unwrap_or(&white);
         (
             mip_chain(orm.width, orm.height, &orm.pixels, false),
             mip_chain(e.width, e.height, &e.pixels, true),
@@ -111,8 +117,6 @@ pub(crate) fn decode(generation: u64, index: usize, material: &Material) -> Deco
 pub(crate) struct Workers {
     jobs: Option<mpsc::Sender<Job>>,
     results: mpsc::Receiver<Decoded>,
-    /// Results taken off the channel that did not fit this frame's upload budget.
-    pub backlog: VecDeque<Decoded>,
     /// Jobs sent and not yet taken back.
     pub in_flight: usize,
     /// The browser has no threads: there the queue, the way back and when the frame
@@ -130,13 +134,18 @@ impl Workers {
     /// textures, few enough to leave the editor its cores.
     pub fn new() -> Self {
         let (jobs, inbox) = mpsc::channel::<Job>();
+        // The frame may stop draining results (hidden tab, flat shading). Bound the
+        // number of complete mip chains waiting in host memory. The browser decodes
+        // on this same thread and must never block on a send.
+        #[cfg(not(target_arch = "wasm32"))]
+        let (done, results) = mpsc::sync_channel::<Decoded>(4);
+        #[cfg(target_arch = "wasm32")]
         let (done, results) = mpsc::channel::<Decoded>();
         #[cfg(target_arch = "wasm32")]
         {
             Workers {
                 jobs: Some(jobs),
                 results,
-                backlog: VecDeque::new(),
                 in_flight: 0,
                 inline: (inbox, done, std::cell::Cell::new(None)),
             }
@@ -171,14 +180,13 @@ impl Workers {
             Workers {
                 jobs: Some(jobs),
                 results,
-                backlog: VecDeque::new(),
                 in_flight: 0,
             }
         }
     }
 
     /// Queues `material` for decoding.
-    pub fn request(&mut self, generation: u64, index: usize, material: Material) {
+    pub fn request(&mut self, generation: u64, index: usize, material: Material) -> bool {
         if let Some(jobs) = &self.jobs {
             if jobs
                 .send(Job {
@@ -189,15 +197,14 @@ impl Workers {
                 .is_ok()
             {
                 self.in_flight += 1;
+                return true;
             }
         }
+        false
     }
 
     /// The next finished decode, if any.
     pub fn next(&mut self) -> Option<Decoded> {
-        if let Some(done) = self.backlog.pop_front() {
-            return Some(done);
-        }
         // In the browser, decode for about 8 ms once a frame (`next` is called in a loop).
         #[cfg(target_arch = "wasm32")]
         {
@@ -217,9 +224,20 @@ impl Workers {
         Some(done)
     }
 
+    /// Wait for one of the outstanding jobs, for offline rendering only.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn wait_next(&mut self) -> Option<Decoded> {
+        if self.in_flight == 0 {
+            return None;
+        }
+        let done = self.results.recv().ok()?;
+        self.in_flight -= 1;
+        Some(done)
+    }
+
     /// Whether decodes are still to come back.
     pub fn busy(&self) -> bool {
-        self.in_flight > 0 || !self.backlog.is_empty()
+        self.in_flight > 0
     }
 }
 
@@ -234,44 +252,75 @@ impl Drop for Workers {
 /// are sRGB, plainly otherwise.
 pub(crate) fn mip_chain(width: u32, height: u32, pixels: &[u8], srgb: bool) -> Vec<Mip> {
     use map_model::material::{linear_to_srgb, srgb_to_linear};
-    let mut out = vec![(width, height, pixels.to_vec())];
-    let lut: Vec<f32> = (0..=255u8)
-        .map(|c| {
-            if srgb {
-                srgb_to_linear(c)
-            } else {
-                f32::from(c) / 255.0
-            }
-        })
-        .collect();
+    // The material owns at least this many bytes (possibly with trailing data).
+    let len = width as usize * height as usize * 4;
+    let mut out = vec![(width, height, pixels[..len].to_vec())];
+    if width == 1 && height == 1 {
+        return out;
+    }
+    static SRGB: std::sync::LazyLock<[f32; 256]> =
+        std::sync::LazyLock::new(|| std::array::from_fn(|c| srgb_to_linear(c as u8)));
+    static LINEAR: std::sync::LazyLock<[f32; 256]> =
+        std::sync::LazyLock::new(|| std::array::from_fn(|c| c as f32 / 255.0));
+    let lut = if srgb { &*SRGB } else { &*LINEAR };
     while let Some((w, h, data)) = out.last() {
         if *w == 1 && *h == 1 {
             break;
         }
         let (w, h) = (*w, *h);
         let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-        let mut next = vec![0u8; (nw * nh * 4) as usize];
+        let mut next = vec![0u8; nw as usize * nh as usize * 4];
+        let even = w.is_multiple_of(2) && h.is_multiple_of(2);
+        // Keep the 2x2 fast path. For a 2n+1 axis the exact box covers three
+        // texels with weights (n-x, n, x+1) / (2n+1), including the last texel.
+        let axis = |size: u32, at: u32| {
+            let n = size / 2;
+            if size == 1 {
+                [1., 0., 0.]
+            } else if size.is_multiple_of(2) {
+                [0.5, 0.5, 0.]
+            } else {
+                [(n - at) as f32, n as f32, (at + 1) as f32].map(|v| v / size as f32)
+            }
+        };
         for y in 0..nh {
             for x in 0..nw {
                 let mut sum = [0f32; 4];
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    let sx = (x * 2 + dx).min(w - 1);
-                    let sy = (y * 2 + dy).min(h - 1);
-                    let i = ((sy * w + sx) * 4) as usize;
+                let i = (y as usize * w as usize + x as usize) * 8;
+                let stride = w as usize * 4;
+                let mut add = |index: usize, weight: f32| {
                     for c in 0..3 {
-                        sum[c] += lut[data[i + c] as usize];
+                        sum[c] += lut[data[index + c] as usize] * weight;
                     }
-                    sum[3] += f32::from(data[i + 3]) / 255.0;
+                    sum[3] += f32::from(data[index + 3]) * weight;
+                };
+                if even {
+                    for offset in [0, 4, stride, stride + 4] {
+                        add(i + offset, 0.25);
+                    }
+                } else {
+                    let wx = axis(w, x);
+                    for (dy, wy) in axis(h, y).into_iter().enumerate() {
+                        if wy == 0. {
+                            break;
+                        }
+                        for (dx, weight) in wx.into_iter().enumerate() {
+                            if weight == 0. {
+                                break;
+                            }
+                            add(i + dy * stride + dx * 4, weight * wy);
+                        }
+                    }
                 }
-                let o = ((y * nw + x) * 4) as usize;
+                let o = (y as usize * nw as usize + x as usize) * 4;
                 for c in 0..3 {
                     next[o + c] = if srgb {
-                        linear_to_srgb(sum[c] / 4.0)
+                        linear_to_srgb(sum[c])
                     } else {
-                        (sum[c] / 4.0 * 255.0 + 0.5) as u8
+                        (sum[c] * 255.0 + 0.5) as u8
                     };
                 }
-                next[o + 3] = (sum[3] / 4.0 * 255.0 + 0.5) as u8;
+                next[o + 3] = (sum[3] + 0.5) as u8;
             }
         }
         out.push((nw, nh, next));
@@ -294,6 +343,30 @@ mod tests {
         assert_eq!(&mips[1].2[..], &[188, 188, 188, 255]);
         let plain = mip_chain(2, 2, &pixels, false);
         assert_eq!(&plain[1].2[..3], &[128, 128, 128]);
+    }
+
+    #[test]
+    fn odd_dimensions_keep_both_edges_and_average_alpha() {
+        let mut pixels = [0; 5 * 4];
+        pixels[16..].fill(255);
+        for (w, h) in [(5, 1), (1, 5)] {
+            let mips = mip_chain(w, h, &pixels, false);
+            assert_eq!(mips[1].2, [0, 0, 0, 0, 102, 102, 102, 102]);
+            assert_eq!(mips[2].2, [51; 4]);
+        }
+        let mut pixels = [0; 3 * 3 * 4];
+        pixels[32..].fill(255);
+        assert_eq!(mip_chain(3, 3, &pixels, false)[1].2, [28; 4]);
+    }
+
+    #[test]
+    fn invalid_images_fail_before_mipping_or_decoding_auxiliary_maps() {
+        for (w, h) in [(0, 0), (1, 0), (3, 1), (u32::MAX, u32::MAX)] {
+            let material = Material::rgba("m".into(), "m.png".into(), w, h, vec![0; 4]);
+            let done = decode(1, 0, &material);
+            assert_eq!(done.bytes(), 0);
+            assert!(done.albedo.is_none());
+        }
     }
 
     #[test]

@@ -33,11 +33,114 @@ struct State {
 #[derive(Default)]
 pub struct Capture {
     layers: Vec<Captured>,
-    /// The segments already in the current run of lines, by their ends rounded to half
-    /// a pixel and colour: zoomed out over a big map, most edges land on top of others
-    /// (two brushes sharing a face, a stack of floors seen from above), and drawing each
-    /// again only made the picture bigger.
-    seen: rustc_hash::FxHashSet<(i32, i32, i32, i32, u32)>,
+    run: LineRun,
+}
+
+/// Only the duplicate test rounds to half-pixels. Keep both style fields
+/// losslessly, including the original colour before hairline attenuation.
+type SegmentKey = ((i32, i32), (i32, i32), u64);
+
+#[derive(Default)]
+struct LineRun {
+    seen: rustc_hash::FxHashSet<SegmentKey>,
+    /// A fixed-size index into the current mesh. Adjacent edges of one brush
+    /// often meet at a hairline's middle vertex. A collision just costs a miss.
+    centers: [Option<std::num::NonZeroU32>; 32],
+}
+
+struct LineBatch<'a> {
+    mesh: &'a mut egui::Mesh,
+    run: &'a mut LineRun,
+    ppp: f32,
+    pixel: f32,
+    core: f32,
+    ink: Color32,
+    style: u64,
+}
+
+impl LineBatch<'_> {
+    fn push(&mut self, from: Pos2, to: Pos2) {
+        let half = |v: f32| (v * self.ppp * 2.0).round() as i32;
+        let (a, b) = ((half(from.x), half(from.y)), (half(to.x), half(to.y)));
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        if !self.run.seen.insert((a, b, self.style)) {
+            return;
+        }
+
+        // Grow only for visible, distinct lines. Reserving the iterator's upper
+        // bound would allocate for the whole map even when zoomed into one corner.
+        let along = to - from;
+        let length = along.length();
+        let pixel = self.pixel;
+        // Even a brush much smaller than a pixel should leave a dot.
+        let (direction, from, to) = if length < pixel {
+            (
+                egui::vec2(1.0, 0.0),
+                from - egui::vec2(pixel / 2.0, 0.0),
+                from + egui::vec2(pixel / 2.0, 0.0),
+            )
+        } else {
+            (along / length, from, to)
+        };
+        let normal = egui::vec2(-direction.y, direction.x);
+        let fade = normal * (self.core + pixel);
+        if self.core == 0.0 {
+            self.mesh.vertices.reserve(6);
+            let [a, b, c] = self.hairline_end(from, fade);
+            let [d, e, f] = self.hairline_end(to, fade);
+            self.mesh
+                .indices
+                .extend([a, b, d, b, e, d, b, c, e, c, f, e]);
+        } else {
+            let inner = normal * self.core;
+            let base = self.mesh.vertices.len() as u32;
+            let clear = Color32::TRANSPARENT;
+            self.mesh.vertices.extend([
+                vertex(from + fade, clear),
+                vertex(from + inner, self.ink),
+                vertex(from - inner, self.ink),
+                vertex(from - fade, clear),
+                vertex(to + fade, clear),
+                vertex(to + inner, self.ink),
+                vertex(to - inner, self.ink),
+                vertex(to - fade, clear),
+            ]);
+            self.mesh
+                .indices
+                .extend([0, 1, 4, 1, 5, 4, 1, 2, 5, 2, 6, 5, 2, 3, 6, 3, 7, 6].map(|i| base + i));
+        }
+    }
+
+    /// Keep the fade unique to this edge's normal. Share the bright middle only
+    /// on an exact match, so the triangle stream is unchanged even on a cache hit.
+    fn hairline_end(&mut self, pos: Pos2, fade: egui::Vec2) -> [u32; 3] {
+        let hash =
+            pos.x.to_bits().wrapping_mul(0x9e37_79b9) ^ pos.y.to_bits().wrapping_mul(0x85eb_ca6b);
+        let slot = &mut self.run.centers[(hash >> 27) as usize];
+        let vertices = &mut self.mesh.vertices;
+        let a = vertices.len() as u32;
+        vertices.push(vertex(pos + fade, Color32::TRANSPARENT));
+        let center = match *slot {
+            Some(id) if vertices[id.get() as usize] == vertex(pos, self.ink) => id.get(),
+            _ => {
+                let id = a + 1;
+                vertices.push(vertex(pos, self.ink));
+                *slot = std::num::NonZeroU32::new(id);
+                id
+            }
+        };
+        let b = vertices.len() as u32;
+        vertices.push(vertex(pos - fade, Color32::TRANSPARENT));
+        [a, center, b]
+    }
+}
+
+fn vertex(pos: Pos2, color: Color32) -> egui::epaint::Vertex {
+    egui::epaint::Vertex {
+        pos,
+        uv: egui::epaint::WHITE_UV,
+        color,
+    }
 }
 
 enum Captured {
@@ -56,14 +159,31 @@ impl Capture {
         }
     }
 
-    fn lines(&mut self) -> &mut egui::Mesh {
+    fn lines(&mut self, ppp: f32, width: f32, color: Color32) -> LineBatch<'_> {
         if !matches!(self.layers.last(), Some(Captured::Lines(_))) {
             self.layers.push(Captured::Lines(egui::Mesh::default()));
-            self.seen.clear();
+            self.run.seen.clear();
+            self.run.centers.fill(None);
         }
-        match self.layers.last_mut() {
-            Some(Captured::Lines(mesh)) => mesh,
-            _ => unreachable!("just pushed"),
+        let Some(Captured::Lines(mesh)) = self.layers.last_mut() else {
+            unreachable!("just pushed");
+        };
+        let pixel = 1.0 / ppp;
+        // A subpixel stroke is one pixel wide and fainter, as in egui.
+        let (core, ink) = if width < pixel {
+            (0.0, color.gamma_multiply(width / pixel))
+        } else {
+            ((width - pixel) / 2.0, color)
+        };
+        LineBatch {
+            mesh,
+            run: &mut self.run,
+            ppp,
+            pixel,
+            core,
+            ink,
+            style: (u64::from(u32::from_le_bytes(color.to_array())) << 32)
+                | u64::from(width.to_bits()),
         }
     }
 
@@ -75,6 +195,8 @@ impl Capture {
         clip: Rect,
         pixels_per_point: f32,
     ) -> Vec<std::sync::Arc<egui::Mesh>> {
+        // Release the potentially large duplicate table before tessellating shapes.
+        drop(self.run);
         let mut out = Vec::new();
         for layer in self.layers {
             match layer {
@@ -177,106 +299,24 @@ impl<'a> EguiCanvas<'a> {
         }
     }
 
-    /// One thin straight segment into a capture's own mesh: a core line with a pixel of
-    /// fade either side, six vertices -- what egui's feathered stroke gives a hairline,
-    /// for a fraction of the work of going through its tessellator a segment at a time.
-    /// Returns false (drawing nothing) when not capturing or the stroke is too wide.
-    fn capture_segment(&self, from: Pos2, to: Pos2, width: f32, color: Color32) -> bool {
+    /// Tessellate a run of thin lines directly. Check eligibility before pulling
+    /// anything from the iterator so the caller can still fall back to paths.
+    fn capture_segments(&self, mut points: impl Iterator<Item = (Pos2, Pos2)>, width: f32) -> bool {
         let Some(capture) = &self.capture else {
             return false;
         };
-        let pixel = 1.0 / self.pixels_per_point;
-        if width > 2.5 * pixel {
+        if width > 2.5 * (1.0 / self.pixels_per_point) {
             return false;
         }
-        let along = to - from;
-        let length = along.length();
+        // An entirely culled batch must not break up a run of ordinary shapes.
+        let Some((from, to)) = points.next() else {
+            return true;
+        };
         let mut capture = capture.borrow_mut();
-        let _ = capture.lines();
-        let half = |v: f32| (v * self.pixels_per_point * 2.0).round() as i32;
-        let (a, b) = ((half(from.x), half(from.y)), (half(to.x), half(to.y)));
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
-        let colour = u32::from_le_bytes(color.to_array()) ^ width.to_bits().rotate_left(7);
-        if !capture.seen.insert((a.0, a.1, b.0, b.1, colour)) {
-            return true;
-        }
-        let mesh = capture.lines();
-        // A segment shorter than a pixel is drawn as a pixel-long dash, so a brush far too
-        // small to see at this zoom is still a dot rather than nothing.
-        let (direction, from, to) = if length < pixel {
-            (
-                egui::vec2(1.0, 0.0),
-                from - egui::vec2(pixel / 2.0, 0.0),
-                from + egui::vec2(pixel / 2.0, 0.0),
-            )
-        } else {
-            (along / length, from, to)
-        };
-        let normal = egui::vec2(-direction.y, direction.x);
-        // Thinner than a pixel: one pixel wide, fainter (as egui draws a hairline).
-        let (core, color) = if width < pixel {
-            (0.0, color.gamma_multiply(width / pixel))
-        } else {
-            ((width - pixel) / 2.0, color)
-        };
-        let fade = normal * (core + pixel);
-        let inner = normal * core;
-        let base = mesh.vertices.len() as u32;
-        let clear = Color32::TRANSPARENT;
-        let uv = egui::epaint::WHITE_UV;
-        if core == 0.0 {
-            // A hairline: a bright middle fading out either side, three vertices across.
-            for (p, c) in [
-                (from + fade, clear),
-                (from, color),
-                (from - fade, clear),
-                (to + fade, clear),
-                (to, color),
-                (to - fade, clear),
-            ] {
-                mesh.vertices.push(egui::epaint::Vertex {
-                    pos: p,
-                    uv,
-                    color: c,
-                });
-            }
-            for (a, b) in [(0, 1), (1, 2)] {
-                mesh.indices.extend([
-                    base + a,
-                    base + b,
-                    base + 3 + a,
-                    base + b,
-                    base + 3 + b,
-                    base + 3 + a,
-                ]);
-            }
-            return true;
-        }
-        for (p, c) in [
-            (from + fade, clear),
-            (from + inner, color),
-            (from - inner, color),
-            (from - fade, clear),
-            (to + fade, clear),
-            (to + inner, color),
-            (to - inner, color),
-            (to - fade, clear),
-        ] {
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: p,
-                uv,
-                color: c,
-            });
-        }
-        for (a, b) in [(0, 1), (1, 2), (2, 3)] {
-            mesh.indices.extend([
-                base + a,
-                base + b,
-                base + 4 + a,
-                base + b,
-                base + 4 + b,
-                base + 4 + a,
-            ]);
+        let mut lines = capture.lines(self.pixels_per_point, width, self.state.color);
+        lines.push(from, to);
+        for (from, to) in points {
+            lines.push(from, to);
         }
         true
     }
@@ -419,7 +459,7 @@ impl<'a> EguiCanvas<'a> {
         }
         // A single segment -- every edge the flat views stroke -- needs no list of its own.
         if let [from, to] = points[..] {
-            if self.capture_segment(from, to, width, self.state.color) {
+            if self.capture_segments(std::iter::once((from, to)), width) {
                 return;
             }
             out.push(Shape::line_segment([from, to], stroke));
@@ -539,20 +579,15 @@ impl Canvas for EguiCanvas<'_> {
         segments: &mut dyn Iterator<Item = (geometry_math::vec::Vec2d, geometry_math::vec::Vec2d)>,
     ) {
         let width = self.stroke_width();
-        if self.capture.is_some()
-            && self.paths.is_empty()
+        if self.paths.is_empty()
             && self.state.dash.is_none()
             && self.state.cap == LineCap::Butt
-            && width <= 2.5 / self.pixels_per_point
+            && self.capture_segments(
+                (&mut *segments)
+                    .map(|(from, to)| (self.map(from.x(), from.y()), self.map(to.x(), to.y()))),
+                width,
+            )
         {
-            for (from, to) in segments {
-                self.capture_segment(
-                    self.map(from.x(), from.y()),
-                    self.map(to.x(), to.y()),
-                    width,
-                    self.state.color,
-                );
-            }
             self.new_path();
         } else {
             for (from, to) in segments {
@@ -640,6 +675,18 @@ impl Canvas for EguiCanvas<'_> {
         origin: (f64, f64),
         axes: [[f64; 2]; 2],
     ) {
+        let Some(inverse) = editor_core::uv_view::invert_2x2(axes) else {
+            return;
+        };
+        if width == 0
+            || height == 0
+            || (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|n| n.checked_mul(4))
+                != Some(pixels.len())
+        {
+            return;
+        }
         // The upload is kept in egui's memory under the key, with a signature of the
         // pixels, so a material is sent to the GPU once rather than every frame, and again
         // when it is reloaded with new pixels under the same name and size.
@@ -666,9 +713,6 @@ impl Canvas for EguiCanvas<'_> {
             }
         };
         let clip = self.state.clip;
-        let Some(inverse) = editor_core::uv_view::invert_2x2(axes) else {
-            return;
-        };
         let mut mesh = egui::Mesh::with_texture(texture.id());
         for pos in [
             clip.left_top(),
@@ -777,9 +821,11 @@ fn pixel_signature(width: u32, height: u32, pixels: &[u8]) -> u64 {
     if pixels.len() <= 1 << 20 {
         pixels.hash(&mut hasher);
     } else {
-        let stride = (pixels.len() / 65_536).max(1);
-        for at in (0..pixels.len()).step_by(stride) {
-            pixels[at].hash(&mut hasher);
+        // Sample all colour channels. A byte stride divisible by four
+        // sampled red alone on typical power-of-two textures.
+        let stride = pixels.len().div_ceil(16_384);
+        for block in pixels.chunks(stride) {
+            block[..block.len().min(4)].hash(&mut hasher);
         }
     }
     hasher.finish()
@@ -794,7 +840,7 @@ pub(crate) fn dash_polyline(points: &[Pos2], pattern: &[f32], offset: f32) -> Ve
         pattern.extend_from_within(..);
     }
     let period: f32 = pattern.iter().sum();
-    if pattern.is_empty() || period <= 1e-4 || points.len() < 2 {
+    if pattern.is_empty() || !period.is_finite() || period <= 1e-4 || points.len() < 2 {
         return vec![points.to_vec()];
     }
     // Where in the pattern the line starts.
@@ -820,6 +866,14 @@ pub(crate) fn dash_polyline(points: &[Pos2], pattern: &[f32], offset: f32) -> Ve
     for pair in points.windows(2) {
         let (mut from, to) = (pair[0], pair[1]);
         let mut length = from.distance(to);
+        // Very large projected coordinates can make subtracting a dash
+        // smaller than one ULP a no-op. Bound the work on a single path.
+        if !length.is_finite() {
+            return Vec::new();
+        }
+        if length / period * pattern.len() as f32 > 65_536.0 {
+            return vec![points.to_vec()];
+        }
         while length > 0.0 {
             if left > length {
                 left -= length;
@@ -838,6 +892,9 @@ pub(crate) fn dash_polyline(points: &[Pos2], pattern: &[f32], offset: f32) -> Ve
                     }
                 } else {
                     piece.push(at);
+                }
+                if left > 0.0 && length - left == length || pieces.len() >= 65_536 {
+                    return vec![points.to_vec()];
                 }
                 length -= left;
                 from = at;
@@ -1151,6 +1208,22 @@ mod tests {
     }
 
     #[test]
+    fn extreme_projected_lines_do_not_expand_into_millions_of_dashes() {
+        let points = [Pos2::ZERO, Pos2::new(1.0e12, 0.0)];
+        assert_eq!(dash_polyline(&points, &[1., 2.], 0.), vec![points.to_vec()]);
+    }
+
+    #[test]
+    fn large_texture_samples_include_alpha() {
+        let mut pixels = vec![0; 1024 * 1024 * 4];
+        let before = pixel_signature(1024, 1024, &pixels);
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+        assert_ne!(before, pixel_signature(1024, 1024, &pixels));
+    }
+
+    #[test]
     fn a_reloaded_material_has_a_new_signature() {
         let a = vec![10u8; 16];
         let mut b = a.clone();
@@ -1191,6 +1264,87 @@ mod tests {
 mod streamed_segment_tests {
     use super::*;
     use geometry_math::vec::Vec2d;
+
+    #[test]
+    fn reversed_edges_deduplicate_without_aliasing_width_and_color() {
+        let mut capture = Capture::default();
+        let a = Pos2::new(0.0, 0.0);
+        let b = Pos2::new(3.0, 0.0);
+        let black = Color32::BLACK;
+        let green = Color32::from_rgb(0, 1, 0);
+        let other_width = f32::from_bits(1.0_f32.to_bits() + 2);
+        // A collision with the previous XOR key.
+        let old_key =
+            |c: Color32, w: f32| u32::from_le_bytes(c.to_array()) ^ w.to_bits().rotate_left(7);
+        assert_eq!(old_key(black, 1.0), old_key(green, other_width));
+        let mut lines = capture.lines(1.0, 1.0, black);
+        lines.push(a, b);
+        for _ in 0..10_000 {
+            lines.push(b, a);
+        }
+        lines.push(b, Pos2::new(0.24, 0.0));
+        assert_eq!(lines.run.seen.len(), 1);
+        assert!(lines.run.seen.capacity() < 100);
+        assert_eq!(lines.mesh.vertices.len(), 6);
+        assert_eq!(lines.mesh.indices.len(), 12);
+        let mut lines = capture.lines(1.0, other_width, green);
+        lines.push(a, b);
+        assert_eq!(lines.run.seen.len(), 2);
+        assert_eq!(lines.mesh.vertices.len(), 14);
+        assert_eq!(lines.mesh.indices.len(), 30);
+        assert_eq!(lines.mesh.vertices[7].color, green);
+        capture.shapes().push(Shape::Noop);
+        let mut lines = capture.lines(1.0, 1.0, black);
+        lines.push(a, b);
+        assert_eq!(lines.mesh.vertices.len(), 6);
+        assert_eq!(lines.mesh.indices.len(), 12);
+    }
+
+    #[test]
+    fn shared_hairline_centers_preserve_every_triangle() {
+        let mut capture = Capture::default();
+        let mut expected = Vec::new();
+        let a = Pos2::new(0., 0.);
+        let b = Pos2::new(3., 0.);
+        let c = Pos2::new(3., 3.);
+        let d = Pos2::new(0., 3.);
+        let near = Pos2::new(0.1, 3.);
+        for (start, end, normal, color) in [
+            (a, b, egui::vec2(0., 1.), Color32::BLACK),
+            (b, c, egui::vec2(-1., 0.), Color32::BLACK),
+            (c, d, egui::vec2(0., -1.), Color32::BLACK),
+            (
+                near,
+                Pos2::new(0.1, 6.),
+                egui::vec2(-1., 0.),
+                Color32::BLACK,
+            ),
+            (a, b, egui::vec2(0., 1.), Color32::WHITE),
+        ] {
+            capture.lines(1., 1., color).push(start, end);
+            let clear = Color32::TRANSPARENT;
+            let row = [
+                vertex(start + normal, clear),
+                vertex(start, color),
+                vertex(start - normal, clear),
+                vertex(end + normal, clear),
+                vertex(end, color),
+                vertex(end - normal, clear),
+            ];
+            expected.extend([0, 1, 3, 1, 4, 3, 1, 2, 4, 2, 5, 4].map(|i| row[i]));
+        }
+        let [Captured::Lines(mesh)] = capture.layers.as_slice() else {
+            panic!("expected a single mesh");
+        };
+        assert!(mesh.vertices.len() < 5 * 6);
+        let actual: Vec<_> = mesh
+            .indices
+            .iter()
+            .map(|&i| mesh.vertices[i as usize])
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
     #[test]
     fn streamed_segments_match_legacy_meshes_including_style_fallbacks() {
         let ctx = egui::Context::default();

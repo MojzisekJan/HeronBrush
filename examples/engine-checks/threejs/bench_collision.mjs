@@ -39,6 +39,7 @@ function measure(cached){
     return part;
   });
   const moving=parts.filter(p=>p.entity.properties._heron_animation),collider=new Collider(parts);
+  assert.ok(moving.length > 0, 'Collision benchmark requires a moving solid');
   let records;
   const tick=()=>{for(const part of moving){part.object.rotation.y+=.01;part.object.updateMatrixWorld(true);if(cached)geometry.updateCollisionPart(part);else part.tris=legacyTriangles(part.entity,part.object);}if(cached){collider.setParts(parts);records=collider.tris;}else records=legacyRecords(parts);};
   for(let i=0;i<200;i++)tick();

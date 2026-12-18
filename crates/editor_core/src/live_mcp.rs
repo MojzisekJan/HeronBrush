@@ -218,6 +218,9 @@ mod tests {
             );
             clients.push(client);
         }
+        // Keep both sides alive until the extra client has been rejected.
+        assert_eq!(clients.len(), MAX_CLIENTS);
+        assert_eq!(replies.len(), MAX_CLIENTS);
         let mut excess = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
         excess
             .set_read_timeout(Some(Duration::from_secs(2)))

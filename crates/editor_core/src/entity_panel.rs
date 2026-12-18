@@ -9,36 +9,48 @@ pub const MULTIPLE_VALUES: &str = "<multiple>";
 /// Merges the selected entities into one for the property grid: a key every entity has,
 /// with the shared value, or [`MULTIPLE_VALUES`] where they differ.
 pub fn merge_entities<'a>(
+    entities: impl Iterator<Item = &'a map_model::node::EntityNode> + Clone,
+) -> map_model::node::EntityNode {
+    let children = entities
+        .clone()
+        .next()
+        .map(|e| e.children.clone())
+        .unwrap_or_default();
+    map_model::node::EntityNode {
+        children,
+        ..merge_properties(entities)
+    }
+}
+
+/// The property grid needs only key/value pairs. Do not copy the geometry of the
+/// first brush entity into the inspector's snapshot.
+pub fn merge_properties<'a>(
     mut entities: impl Iterator<Item = &'a map_model::node::EntityNode> + Clone,
 ) -> map_model::node::EntityNode {
-    let Some(first) = entities.next() else {
-        return map_model::node::EntityNode {
-            properties: Vec::new(),
-            children: Vec::new(),
-        };
-    };
-    let rest: Vec<&map_model::node::EntityNode> = entities.collect();
-
-    let properties = first
-        .properties
-        .iter()
-        .filter(|(key, _)| rest.iter().all(|e| e.property(key).is_some()))
-        .map(|(key, value)| {
-            let shared = rest.iter().all(|e| e.property(key) == Some(value.as_str()));
-            (
+    let mut properties = Vec::new();
+    if let Some(first) = entities.next() {
+        properties.reserve(first.properties.len());
+        'property: for (key, value) in &first.properties {
+            let mut same = true;
+            for entity in entities.clone() {
+                let Some(other) = entity.property(key) else {
+                    continue 'property;
+                };
+                same &= other == value;
+            }
+            properties.push((
                 key.clone(),
-                if shared {
+                if same {
                     value.clone()
                 } else {
-                    MULTIPLE_VALUES.to_string()
+                    MULTIPLE_VALUES.to_owned()
                 },
-            )
-        })
-        .collect();
-
+            ));
+        }
+    }
     map_model::node::EntityNode {
         properties,
-        children: first.children.clone(),
+        children: Vec::new(),
     }
 }
 
@@ -198,5 +210,39 @@ mod tests {
         let colour = parse_colour("300 -20 128").expect("three numbers");
         geometry_math::assert_approx_eq!(colour[0], 1.0, 1e-3);
         geometry_math::assert_approx_eq!(colour[1], 0.0, 1e-3);
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    use map_model::node::{EntityNode, Node, NodeKind};
+
+    #[test]
+    fn lightweight_merge_copies_only_shared_properties() {
+        let second = EntityNode {
+            properties: vec![
+                ("class".into(), "light".into()),
+                ("light".into(), "20".into()),
+            ],
+            children: vec![],
+        };
+        let first = EntityNode {
+            properties: vec![
+                ("class".into(), "light".into()),
+                ("light".into(), "10".into()),
+                ("unique".into(), "1".into()),
+            ],
+            children: vec![Node::new(NodeKind::Entity(second.clone()))],
+        };
+        let entities = [&first, &second];
+        let flat = merge_properties(entities.into_iter());
+        assert!(flat.children.is_empty());
+        assert_eq!(flat.property("class"), Some("light"));
+        assert_eq!(flat.property("light"), Some(MULTIPLE_VALUES));
+        assert_eq!(flat.property("unique"), None);
+        let full = merge_entities(entities.into_iter());
+        assert_eq!(flat.properties, full.properties);
+        assert_eq!(full.children.len(), 1);
     }
 }

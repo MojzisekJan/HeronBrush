@@ -120,15 +120,23 @@ pub struct Patch {
     pub id: Option<u64>,
     /// The line the patch starts on.
     pub line: usize,
+    /// Explicit horizontal and vertical steps per piece in patchDef3.
+    /// No pair means patchDef2 with tessellation chosen by the renderer.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub subdivisions: Option<[u32; 2]>,
+    /// Contents, surface flags and value, in file order.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub parameters: [f64; 3],
 }
 
-/// Two patches are the same patch when they have the same material and the same control
-/// grid. As with a brush, where in the file each was read from is not part of what it is.
+/// As for brushes, compare content including tessellation, independently of id and line.
 impl PartialEq for Patch {
     fn eq(&self, other: &Self) -> bool {
         self.material_name == other.material_name
             && self.rows == other.rows
             && self.columns == other.columns
+            && self.subdivisions == other.subdivisions
+            && self.parameters == other.parameters
             && self.control_points == other.control_points
     }
 }
@@ -305,14 +313,7 @@ fn parse_primitive_uv(comment: &str) -> Option<Box<[[f64; 3]; 2]>> {
 /// first face line. Pass `format` to override both. Doom 3 `Version 2` selects
 /// literal strings and restores entity-local brushDef2/brushDef3 planes to world space.
 pub fn read_map(source: &str, format: Option<MapFormat>) -> Result<MapFile, ReadError> {
-    // idTech4 uses literal strings, including backslashes before closing quotes.
-    // Select its lexer before tokenization so such strings are not mis-tokenized.
-    let literal_strings = source
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with("//"))
-        .is_some_and(|line| line.split_whitespace().next() == Some("Version"));
-    let mut reader = Reader::new(source, format, literal_strings);
+    let mut reader = Reader::new(source, format, false);
     let result = reader.run();
     // The eager lexer reported lexical errors before syntax errors, even later in
     // the file. Drain only on failure to preserve that diagnostic precedence.
@@ -328,19 +329,19 @@ pub fn read_map(source: &str, format: Option<MapFormat>) -> Result<MapFile, Read
 
 struct TokenCursor<'a> {
     lexer: Tokenizer<'a>,
-    pending: std::collections::VecDeque<SpannedToken<'a>>,
+    pending: std::collections::VecDeque<(SpannedToken<'a>, &'a str)>,
     last_line: usize,
     error: Option<TokenizeError>,
     ended: bool,
 }
 impl<'a> TokenCursor<'a> {
-    fn read_next(&mut self) -> Option<SpannedToken<'a>> {
+    fn read_next(&mut self) -> Option<(SpannedToken<'a>, &'a str)> {
         if self.ended {
             return None;
         }
-        match self.lexer.next_token() {
+        match self.lexer.next_with_text() {
             Ok(Some(token)) => {
-                self.last_line = token.line;
+                self.last_line = token.0.line;
                 return Some(token);
             }
             Ok(None) => {}
@@ -355,7 +356,7 @@ impl<'a> TokenCursor<'a> {
             let token = self.read_next()?;
             self.pending.push_back(token);
         }
-        self.pending.get(offset).copied()
+        self.pending.get(offset).map(|entry| entry.0)
     }
 
     fn finish(&mut self) {
@@ -377,7 +378,6 @@ struct Reader<'a> {
     /// map full of `brushDef` brushes warns once rather than once a brush.
     warned_about_primitive_uv: bool,
     literal_strings: bool,
-    local_plane_lines: rustc_hash::FxHashSet<u32>,
     /// Whether a Standard face line ended with Hexen II's extra number.
     saw_hexen2_value: bool,
 }
@@ -410,7 +410,6 @@ impl<'a> Reader<'a> {
             materials: rustc_hash::FxHashMap::default(),
             warned_about_primitive_uv: false,
             literal_strings,
-            local_plane_lines: Default::default(),
             saw_hexen2_value: false,
         }
     }
@@ -448,6 +447,10 @@ impl<'a> Reader<'a> {
     }
 
     fn advance(&mut self) -> Option<SpannedToken<'a>> {
+        self.advance_with_text().map(|entry| entry.0)
+    }
+
+    fn advance_with_text(&mut self) -> Option<(SpannedToken<'a>, &'a str)> {
         // Number and punctuation runs do not need a lookahead queue round trip.
         let cursor = self.tokens.get_mut();
         cursor.pending.pop_front().or_else(|| cursor.read_next())
@@ -468,8 +471,18 @@ impl<'a> Reader<'a> {
         match self.advance() {
             Some(SpannedToken {
                 token: Token::Number(value),
+                line,
                 ..
-            }) => Ok(value),
+            }) => {
+                if value.is_finite() {
+                    Ok(value)
+                } else {
+                    Err(ReadError::Parse {
+                        message: "expected a finite number".into(),
+                        line,
+                    })
+                }
+            }
             Some(actual) => Err(ReadError::Parse {
                 message: format!("expected a number, found `{}`", actual.token),
                 line: actual.line,
@@ -478,32 +491,42 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn expect_f32(&mut self) -> Result<f32, ReadError> {
+        let n = self.expect_number()? as f32;
+        if !n.is_finite() {
+            return self.error("map value exceeds the single-precision range");
+        }
+        Ok(n)
+    }
+
+    // Some tools write the same bit mask as a signed integer, others as unsigned.
+    // Casting the float directly to i32 would saturate all high-bit masks at i32::MAX.
+    fn read_flag_bits(&mut self) -> Result<i32, ReadError> {
+        let bits = self.expect_number()?;
+        if bits.fract() != 0. || !(i32::MIN as f64..=u32::MAX as f64).contains(&bits) {
+            return self.error("surface flags must be 32-bit integers");
+        }
+        Ok(bits as i64 as i32)
+    }
+
     /// Reads a material name, interned so that the thousand faces that all name `stone`
     /// share one allocation.
     ///
     /// A material name may look like a number — `128` is a perfectly good name — so
     /// whatever token turns up is taken as text.
     fn expect_material_name(&mut self) -> Result<MaterialName, ReadError> {
-        let raw: std::borrow::Cow<str> = match self.advance() {
-            Some(SpannedToken {
-                token: Token::Word(name),
-                ..
-            }) => std::borrow::Cow::Borrowed(name),
-            Some(SpannedToken {
-                token: Token::String(name),
-                ..
-            }) => self.string(name),
-            Some(SpannedToken {
-                token: Token::Number(value),
-                ..
-            }) => std::borrow::Cow::Owned(format_number(value)),
-            Some(actual) => {
+        let Some((actual, spelling)) = self.advance_with_text() else {
+            return self.error("expected a material name, found end of file");
+        };
+        let raw = match actual.token {
+            Token::Word(_) | Token::Number(_) => std::borrow::Cow::Borrowed(spelling),
+            Token::String(name) => self.string(name),
+            _ => {
                 return Err(ReadError::Parse {
                     message: format!("expected a material name, found `{}`", actual.token),
                     line: actual.line,
                 })
             }
-            None => return self.error("expected a material name, found end of file"),
         };
         Ok(match self.materials.get(raw.as_ref()) {
             Some(interned) => interned.clone(),
@@ -516,10 +539,14 @@ impl<'a> Reader<'a> {
     }
 
     fn run(&mut self) -> Result<MapFile, ReadError> {
-        self.read_header_comments();
-        if self.literal_strings {
+        let mut pending_id = self.read_header_comments();
+        // Inspect the first non-comment token. Block comments and blank lines can
+        // precede Version. Switch modes before reading any quoted idTech4 text.
+        if matches!(self.peek().map(|t| t.token), Some(Token::Word("Version"))) {
+            self.literal_strings = true;
+            self.tokens.get_mut().lexer.set_literal_strings(true);
             let line = self.line();
-            self.advance(); // Version, detected before tokenization.
+            self.advance();
             if self.line() != line {
                 return self.error("Doom 3 Version requires a number on the same line");
             }
@@ -527,18 +554,15 @@ impl<'a> Reader<'a> {
             if version != 2.0 {
                 return self.error(format!("unsupported Doom 3 map version {version}"));
             }
-            self.read_header_comments();
+            pending_id = self.read_header_comments().or(pending_id);
         }
 
         let mut entities = Vec::new();
-        // An `// heron_brush id` comment names the entity that opens after it.
-        let mut pending_id: Option<u64> = None;
         while let Some(next) = self.peek() {
             match next.token {
                 Token::OpenBrace => {
                     let mut entity = self.read_entity()?;
                     entity.id = pending_id.take();
-                    self.restore_local_planes(&mut entity)?;
                     entities.push(entity);
                 }
                 Token::Comment(text) => {
@@ -587,7 +611,8 @@ impl<'a> Reader<'a> {
     }
 
     /// Reads the `// Game:` and `// Format:` comments a `.map` file may carry at the top.
-    fn read_header_comments(&mut self) {
+    fn read_header_comments(&mut self) -> Option<u64> {
+        let mut pending_id = None;
         while matches!(self.peek().map(|t| t.token), Some(Token::Comment(_))) {
             let Some(SpannedToken {
                 token: Token::Comment(text),
@@ -598,7 +623,9 @@ impl<'a> Reader<'a> {
                 unreachable!("the peek said it was a comment")
             };
             let text = text.trim();
-            if let Some(game) = text.strip_prefix("Game:") {
+            if let Some(id) = parse_node_id(text) {
+                pending_id = Some(id);
+            } else if let Some(game) = text.strip_prefix("Game:") {
                 self.game = Some(game.trim().to_string());
             } else if let Some(version) = text
                 .strip_prefix(METADATA_MARKER)
@@ -630,18 +657,15 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+        pending_id
     }
 
-    fn restore_local_planes(&mut self, entity: &mut Entity) -> Result<(), ReadError> {
-        if self.local_plane_lines.is_empty() {
-            return Ok(());
-        }
-        let has_local = entity
-            .brushes
-            .iter()
-            .flat_map(|b| &b.faces)
-            .any(|f| self.local_plane_lines.contains(&f.line));
-        if !has_local {
+    fn restore_local_planes(
+        &mut self,
+        entity: &mut Entity,
+        local_brushes: &[usize],
+    ) -> Result<(), ReadError> {
+        if local_brushes.is_empty() {
             return Ok(());
         }
         if entity
@@ -699,29 +723,29 @@ impl<'a> Reader<'a> {
         if rotated {
             self.warn("Doom 3 brush-entity rotation is preserved as properties but is not applied to the preview", entity.line);
         }
-        for face in entity.brushes.iter_mut().flat_map(|b| &mut b.faces) {
-            if !self.local_plane_lines.contains(&face.line) {
-                continue;
+        for &index in local_brushes {
+            for face in &mut entity.brushes[index].faces {
+                let plane = geometry_math::plane::Plane3d {
+                    normal: face.plane.normal,
+                    distance: face.plane.distance
+                        + geometry_math::vec::dot(face.plane.normal, origin),
+                };
+                face.points = face.points.map(|p| p + origin);
+                if !plane.distance.is_finite()
+                    || face
+                        .points
+                        .iter()
+                        .any(|p| (0..3).any(|i| !p[i].is_finite()))
+                {
+                    return Err(ReadError::Parse {
+                        message: "Doom 3 entity origin exceeds finite geometry bounds".into(),
+                        line: face.line as usize,
+                    });
+                }
+                face.plane = plane;
+                // texMat stays unchanged: Doom 3's GetTextureVectors adds the
+                // origin contribution when evaluating a local brush vertex.
             }
-            let plane = geometry_math::plane::Plane3d {
-                normal: face.plane.normal,
-                distance: face.plane.distance + geometry_math::vec::dot(face.plane.normal, origin),
-            };
-            face.points = face.points.map(|p| p + origin);
-            if !plane.distance.is_finite()
-                || face
-                    .points
-                    .iter()
-                    .any(|p| (0..3).any(|i| !p[i].is_finite()))
-            {
-                return Err(ReadError::Parse {
-                    message: "Doom 3 entity origin exceeds finite geometry bounds".into(),
-                    line: face.line as usize,
-                });
-            }
-            face.plane = plane;
-            // texMat stays unchanged: Doom 3's GetTextureVectors adds the
-            // origin contribution when evaluating a local brush vertex.
         }
         Ok(())
     }
@@ -738,12 +762,16 @@ impl<'a> Reader<'a> {
         // `// heron_brush color` there is the colour of every face of it.
         let mut pending_id: Option<u64> = None;
         let mut pending_color: Option<crate::brush_face::FaceColor> = None;
+        // A line number is not an identity: local and world-space brushes
+        // can share a line, even across entity boundaries.
+        let mut local_brushes = Vec::new();
 
         loop {
             match self.peek().map(|t| t.token) {
                 None => return self.error("unterminated entity"),
                 Some(Token::CloseBrace) => {
                     self.advance();
+                    self.restore_local_planes(&mut entity, &local_brushes)?;
                     return Ok(entity);
                 }
                 Some(Token::String(_)) => {
@@ -758,11 +786,7 @@ impl<'a> Reader<'a> {
                     if self.literal_strings
                         && (key.eq_ignore_ascii_case("origin")
                             || key.eq_ignore_ascii_case("classname"))
-                        && entity
-                            .brushes
-                            .iter()
-                            .flat_map(|b| &b.faces)
-                            .any(|f| self.local_plane_lines.contains(&f.line))
+                        && !local_brushes.is_empty()
                     {
                         return self
                             .error("Doom 3 origin and classname must precede local brush blocks");
@@ -787,7 +811,10 @@ impl<'a> Reader<'a> {
                     }
                 }
                 Some(Token::OpenBrace) => match self.read_brush_or_patch()? {
-                    BrushOrPatch::Brush(mut brush) => {
+                    BrushOrPatch::Brush(mut brush, local) => {
+                        if local {
+                            local_brushes.push(entity.brushes.len());
+                        }
                         brush.id = pending_id.take();
                         // A face that said nothing takes the brush's colour; one that
                         // spoke for itself keeps what it said.
@@ -851,15 +878,19 @@ impl<'a> Reader<'a> {
                 // use. The matrix is retained until material dimensions are known.
                 // `brushDef3` also gives the plane
                 // outright rather than three points on it.
-                "brushDef" => Ok(BrushOrPatch::Brush(self.read_primitive_brush(line, false)?)),
-                "brushDef2" | "brushDef3" => {
-                    Ok(BrushOrPatch::Brush(self.read_primitive_brush(line, true)?))
-                }
+                "brushDef" => Ok(BrushOrPatch::Brush(
+                    self.read_primitive_brush(line, false)?,
+                    false,
+                )),
+                "brushDef2" | "brushDef3" => Ok(BrushOrPatch::Brush(
+                    self.read_primitive_brush(line, true)?,
+                    true,
+                )),
                 other => self.error(format!("unknown block type `{other}`")),
             };
         }
 
-        Ok(BrushOrPatch::Brush(self.read_brush(line)?))
+        Ok(BrushOrPatch::Brush(self.read_brush(line)?, false))
     }
 
     fn read_brush(&mut self, line: usize) -> Result<BrushOrPatch2, ReadError> {
@@ -931,9 +962,6 @@ impl<'a> Reader<'a> {
     fn read_primitive_face(&mut self, doom3: bool) -> Result<BrushFace, ReadError> {
         let line = self.line();
 
-        if doom3 {
-            self.local_plane_lines.insert(u32::try_from(line).unwrap_or(u32::MAX));
-        }
         let points = if doom3 {
             self.expect(&Token::OpenParen)?;
             let normal = Vec3d::new(
@@ -963,9 +991,6 @@ impl<'a> Reader<'a> {
         }
         self.expect(&Token::CloseParen)?;
 
-        if matrix.iter().flatten().any(|value| !value.is_finite()) {
-            return self.error("non-finite brush-primitive UV matrix");
-        }
         let material_name = self.expect_material_name()?;
         let surface_attributes = self.read_optional_surface_attributes()?;
 
@@ -1075,103 +1100,87 @@ impl<'a> Reader<'a> {
         // A colour is written as a comment on the face's own line, so that a file with
         // colours in it is still a plain `.map`. Only a comment on that line and carrying
         // the editor's own marker is one; anything else is somebody's note.
-        let has_word = |wanted: &str| {
-            self.peek()
-                .filter(|token| token.line == line)
-                .is_some_and(|token| {
-                    let Token::Comment(text) = token.token else {
-                        return false;
-                    };
-                    let mut words = text.split_whitespace();
-                    words.next() == Some(METADATA_MARKER) && words.any(|word| word == wanted)
-                })
+        let Some(SpannedToken {
+            token: Token::Comment(text),
+            line: at,
+            ..
+        }) = self.peek()
+        else {
+            return (None, None, false, None, false);
         };
-        let export_hidden = has_word("export_hidden");
-        let paraxial = has_word("paraxial");
-        let surface_material = self
-            .peek()
-            .filter(|token| token.line == line)
-            .and_then(|token| {
-                let Token::Comment(text) = token.token else {
-                    return None;
-                };
-                let mut tokens = text.split_whitespace();
-                if tokens.next()? != METADATA_MARKER {
-                    return None;
-                }
-                let mut words = tokens.skip_while(|word| *word != "pbr");
-                words.next()?;
-                let roughness = words.next()?.parse::<u8>().ok()?.min(100);
-                let metallic = words.next()?.parse::<u8>().ok()?.min(100);
-                let emission = words
-                    .next()
-                    .and_then(|v| v.parse::<u16>().ok())
-                    .unwrap_or(0)
-                    .min(800);
-                let mut surface = crate::brush_face::SurfaceMaterial {
-                    roughness,
-                    metallic,
-                    emission,
-                    ..Default::default()
-                };
-                while let Some(word) = words.next() {
-                    match word {
-                        "coat" => {
-                            surface.clearcoat = words
-                                .next()
-                                .and_then(|v| v.parse::<u8>().ok())
-                                .unwrap_or(0)
-                                .min(100);
-                            surface.coat_roughness = words
-                                .next()
-                                .and_then(|v| v.parse::<u8>().ok())
-                                .unwrap_or(10)
-                                .min(100);
-                        }
-                        "aniso" => {
-                            surface.anisotropy = words
-                                .next()
-                                .and_then(|v| v.parse::<u8>().ok())
-                                .unwrap_or(0)
-                                .min(100);
-                            surface.anisotropy_rotation = (words
-                                .next()
-                                .and_then(|v| v.parse::<u16>().ok())
-                                .unwrap_or(0)
-                                % 180)
-                                as u8;
-                        }
-                        "sheen" => {
-                            let mut next =
-                                || words.next().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
-                            surface.sheen_color = [next(), next(), next()];
-                            surface.sheen_roughness = next().min(100);
-                        }
-                        _ => {}
+        let mut body = text.split_whitespace();
+        if at != line || body.next() != Some(METADATA_MARKER) {
+            return (None, None, false, None, false);
+        }
+        let export_hidden = body.clone().any(|w| w == "export_hidden");
+        let paraxial = body.clone().any(|w| w == "paraxial");
+        let surface_material = body.position(|w| w == "pbr").and_then(|_| {
+            let mut words = body;
+            let roughness = words.next()?.parse::<u8>().ok()?.min(100);
+            let metallic = words.next()?.parse::<u8>().ok()?.min(100);
+            let emission = words
+                .next()
+                .and_then(|v| v.parse::<u16>().ok())
+                .unwrap_or(0)
+                .min(800);
+            let mut surface = crate::brush_face::SurfaceMaterial {
+                roughness,
+                metallic,
+                emission,
+                ..Default::default()
+            };
+            while let Some(word) = words.next() {
+                match word {
+                    "coat" => {
+                        surface.clearcoat = words
+                            .next()
+                            .and_then(|v| v.parse::<u8>().ok())
+                            .unwrap_or(0)
+                            .min(100);
+                        surface.coat_roughness = words
+                            .next()
+                            .and_then(|v| v.parse::<u8>().ok())
+                            .unwrap_or(10)
+                            .min(100);
                     }
+                    "aniso" => {
+                        surface.anisotropy = words
+                            .next()
+                            .and_then(|v| v.parse::<u8>().ok())
+                            .unwrap_or(0)
+                            .min(100);
+                        surface.anisotropy_rotation = (words
+                            .next()
+                            .and_then(|v| v.parse::<u16>().ok())
+                            .unwrap_or(0)
+                            % 180) as u8;
+                    }
+                    "sheen" => {
+                        let mut next =
+                            || words.next().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+                        surface.sheen_color = [next(), next(), next()];
+                        surface.sheen_roughness = next().min(100);
+                    }
+                    _ => {}
                 }
-                Some(surface)
-            });
-        let primitive_uv = self
-            .peek()
-            .filter(|token| token.line == line)
-            .and_then(|token| {
-                let Token::Comment(text) = token.token else {
-                    return None;
-                };
-                parse_primitive_uv(text)
-            });
+            }
+            Some(surface)
+        });
+        let primitive_uv = parse_primitive_uv(text);
         if primitive_uv.is_some() && !self.warned_about_primitive_uv {
             self.warned_about_primitive_uv = true;
             self.warn("brush-primitive UV matrices are preserved; texturing uses placeholder alignment until material dimensions are available", line);
         }
-        let color = self.read_face_color(line);
-        if (surface_material.is_some() || export_hidden || paraxial || primitive_uv.is_some())
-            && color.is_none()
+        let color = parse_face_color(text);
+        // Consume this face's note. Unknown comments are ignored by read_brush.
+        if color.is_some()
+            || surface_material.is_some()
+            || export_hidden
+            || paraxial
+            || primitive_uv.is_some()
         {
             self.advance();
         }
-
         (
             color,
             surface_material,
@@ -1179,24 +1188,6 @@ impl<'a> Reader<'a> {
             primitive_uv,
             paraxial,
         )
-    }
-
-    /// Reads the colour comment that may follow a face on its own line.
-    ///
-    /// The counterpart of `map_writer::write_face_color`. A comment that does not parse is
-    /// left where it is rather than being an error: a `.map` file is somebody's text file,
-    /// and a note that happens to start with the marker should not stop a map opening.
-    fn read_face_color(&mut self, face_line: usize) -> Option<FaceColor> {
-        let token = self.peek()?;
-        if token.line != face_line {
-            return None;
-        }
-        let Token::Comment(text) = token.token else {
-            return None;
-        };
-        let color = parse_face_color(text)?;
-        self.advance();
-        Some(color)
     }
 
     fn read_point(&mut self) -> Result<Vec3d, ReadError> {
@@ -1210,11 +1201,11 @@ impl<'a> Reader<'a> {
 
     /// Reads `xoff yoff rot xscale yscale`.
     fn read_standard_uv(&mut self) -> Result<(UvCoordSystem, UvAttributes), ReadError> {
-        let x_offset = self.expect_number()? as f32;
-        let y_offset = self.expect_number()? as f32;
-        let rotation = self.expect_number()? as f32;
-        let x_scale = self.expect_number()? as f32;
-        let y_scale = self.expect_number()? as f32;
+        let x_offset = self.expect_f32()?;
+        let y_offset = self.expect_f32()?;
+        let rotation = self.expect_f32()?;
+        let x_scale = self.expect_f32()?;
+        let y_scale = self.expect_f32()?;
 
         Ok((
             UvCoordSystem::Paraxial,
@@ -1230,9 +1221,9 @@ impl<'a> Reader<'a> {
     fn read_valve_uv(&mut self) -> Result<(UvCoordSystem, UvAttributes), ReadError> {
         let (u_axis, u_offset) = self.read_uv_axis()?;
         let (v_axis, v_offset) = self.read_uv_axis()?;
-        let rotation = self.expect_number()? as f32;
-        let x_scale = self.expect_number()? as f32;
-        let y_scale = self.expect_number()? as f32;
+        let rotation = self.expect_f32()?;
+        let x_scale = self.expect_f32()?;
+        let y_scale = self.expect_f32()?;
 
         Ok((
             UvCoordSystem::Parallel { u_axis, v_axis },
@@ -1250,7 +1241,7 @@ impl<'a> Reader<'a> {
         let x = self.expect_number()?;
         let y = self.expect_number()?;
         let z = self.expect_number()?;
-        let offset = self.expect_number()? as f32;
+        let offset = self.expect_f32()?;
         self.expect(&Token::CloseBracket)?;
         Ok((Vec3d::new(x, y, z), offset))
     }
@@ -1273,8 +1264,8 @@ impl<'a> Reader<'a> {
         }
 
         let mut surface = SurfaceAttributes {
-            content_flags: self.expect_number()? as i32,
-            surface_flags: self.expect_number()? as i32,
+            content_flags: self.read_flag_bits()?,
+            surface_flags: self.read_flag_bits()?,
             value: self.expect_number()? as i32,
             color: None,
         };
@@ -1309,29 +1300,35 @@ impl<'a> Reader<'a> {
         }
         let mut lighting = [0.0; 4];
         for channel in &mut lighting {
-            *channel = self.expect_number()? as f32;
+            *channel = self.expect_f32()?;
         }
         Ok(Some(Box::new(lighting)))
     }
 
     fn read_patch_dimension(&mut self) -> Result<usize, ReadError> {
         let value = self.expect_number()?;
-        if !value.is_finite()
-            || value < 3.0
+        if value < 3.0
             || value.fract() != 0.0
             || value >= usize::MAX as f64
-            || (value as usize) % 2 == 0
+            || (value as usize).is_multiple_of(2)
         {
             return self.error("patch grid dimensions must be odd integers of at least 3");
         }
         Ok(value as usize)
     }
 
+    fn read_patch_steps(&mut self) -> Result<u32, ReadError> {
+        let n = self.expect_number()?;
+        if !(0.0..=u32::MAX as f64).contains(&n) || n.fract() != 0.0 {
+            return self.error("patch subdivisions must be nonnegative integers");
+        }
+        Ok(n as u32)
+    }
+
     /// Reads a `patchDef2` or `patchDef3` body.
     ///
     /// The dimensions line is `( width height contents flags value )`, with `patchDef3`
-    /// adding two subdivision counts after the height. The editor uses neither the flags
-    /// nor the subdivision counts, but they have to be consumed to reach the grid.
+    /// adding two subdivision counts after the height.
     fn read_patch(&mut self, line: usize, has_subdivisions: bool) -> Result<Patch, ReadError> {
         self.expect(&Token::OpenBrace)?;
         let material_name = self.expect_material_name()?.to_string();
@@ -1342,66 +1339,67 @@ impl<'a> Reader<'a> {
         let Some(points) = rows.checked_mul(columns) else {
             return self.error("patch grid dimensions overflow");
         };
-        // Each written control point needs several bytes. Even this loose bound
-        // prevents a short malformed header from requesting an enormous allocation.
-        if points > self.source_len {
+        // The shortest possible point is "(0 0 0 0 0)".
+        if points > self.source_len / 11 {
             return self.error("patch grid is too large for the input");
         }
-        if has_subdivisions {
-            // The horizontal and vertical subdivision counts.
-            self.expect_number()?;
-            self.expect_number()?;
-        }
-        // Contents, flags and value.
-        self.expect_number()?;
-        self.expect_number()?;
-        self.expect_number()?;
+        let subdivisions = if has_subdivisions {
+            Some([self.read_patch_steps()?, self.read_patch_steps()?])
+        } else {
+            None
+        };
+        let parameters = [
+            self.expect_number()?,
+            self.expect_number()?,
+            self.expect_number()?,
+        ];
         self.expect(&Token::CloseParen)?;
 
-        // The grid is written column-major: an outer group per column, holding one point
-        // per row.
-        let mut by_column: Vec<Vec<PatchControlPoint>> = Vec::with_capacity(columns);
+        // Scatter the file's column-major input directly into the row-major
+        // control grid. Avoid a vector per column and a second full grid.
         self.expect(&Token::OpenParen)?;
-        for _ in 0..columns {
+        let mut control_points = Vec::new();
+        control_points
+            .try_reserve_exact(points)
+            .map_err(|_| ReadError::Parse {
+                message: "could not allocate the patch control grid".into(),
+                line,
+            })?;
+        control_points.resize(
+            points,
+            PatchControlPoint {
+                position: Vec3d::zero(),
+                uv: Vec2f::zero(),
+            },
+        );
+        for column in 0..columns {
             self.expect(&Token::OpenParen)?;
-            let mut column = Vec::with_capacity(rows);
-            for _ in 0..rows {
+            for row in 0..rows {
                 self.expect(&Token::OpenParen)?;
                 let x = self.expect_number()?;
                 let y = self.expect_number()?;
                 let z = self.expect_number()?;
-                let u = self.expect_number()? as f32;
-                let v = self.expect_number()? as f32;
+                let u = self.expect_f32()?;
+                let v = self.expect_f32()?;
                 self.expect(&Token::CloseParen)?;
-                if ![x, y, z].iter().all(|n| n.is_finite()) || !u.is_finite() || !v.is_finite() {
-                    return self.error("patch control points and UVs must be finite");
-                }
-                column.push(PatchControlPoint {
+                control_points[row * columns + column] = PatchControlPoint {
                     position: Vec3d::new(x, y, z),
                     uv: Vec2f::new(u, v),
-                });
+                };
             }
             self.expect(&Token::CloseParen)?;
-            by_column.push(column);
         }
         self.expect(&Token::CloseParen)?;
-
         self.expect(&Token::CloseBrace)?;
         self.expect(&Token::CloseBrace)?;
-
-        // Store row by row, which is the order the surface evaluator wants.
-        let mut control_points = Vec::with_capacity(rows * columns);
-        for row in 0..rows {
-            for column in &by_column {
-                control_points.push(column[row]);
-            }
-        }
 
         Ok(Patch {
             id: None,
             material_name,
             rows,
             columns,
+            subdivisions,
+            parameters,
             control_points,
             line,
         })
@@ -1410,7 +1408,7 @@ impl<'a> Reader<'a> {
 
 /// What a brace-delimited block inside an entity turned out to be.
 enum BrushOrPatch {
-    Brush(Brush),
+    Brush(Brush, bool),
     Patch(Patch),
 }
 
@@ -1467,19 +1465,21 @@ fn format_from_worldspawn(entities: &[Entity]) -> Option<MapFormat> {
     (version.trim() == "220").then_some(MapFormat::Valve)
 }
 
-/// Formats a number the way a `.map` file writes it: no trailing zeros, no exponent.
-pub(crate) fn format_number(value: f64) -> String {
-    if value == value.trunc() && value.abs() < 1e15 {
-        format!("{}", value as i64)
-    } else {
-        let formatted = format!("{value}");
-        formatted
-    }
-}
-
 #[cfg(test)]
 mod streaming_tests {
     use super::*;
+
+    #[test]
+    fn material_spelling_survives_numeric_lookahead() {
+        let mut reader = Reader::new("0012 +01 1e3", None, false);
+        assert_eq!(
+            reader.tokens.borrow_mut().peek(2).unwrap().token,
+            Token::Number(1000.0)
+        );
+        for expected in ["0012", "+01", "1e3"] {
+            assert_eq!(reader.expect_material_name().unwrap(), expected);
+        }
+    }
 
     #[test]
     fn direct_reads_preserve_lookahead_and_utf8_columns() {

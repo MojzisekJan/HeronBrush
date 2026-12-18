@@ -36,6 +36,7 @@ pub const SCALE_RADIUS: f64 = 26.0;
 pub struct UvView {
     pub zoom: f64,
     pub pan: (f64, f64),
+    synced: Option<(u64, u64, u64)>,
     face: Option<crate::document::FaceRef>,
     anchors: Option<[Vec2f; 3]>,
     axes: [[f64; 2]; 2],
@@ -53,6 +54,7 @@ impl Default for UvView {
         Self {
             zoom: 1.0,
             pan: (0.0, 0.0),
+            synced: None,
             face: None,
             anchors: None,
             axes: [[1.0, 0.0], [0.0, 1.0]],
@@ -67,6 +69,21 @@ impl Default for UvView {
 }
 impl UvView {
     pub fn sync(&mut self, document: &Document, width: f64, height: f64) {
+        if !(width > 0. && height > 0. && width.is_finite() && height.is_finite()) {
+            return;
+        }
+        let key = (
+            document.generation(),
+            document.revision(),
+            document.materials_revision(),
+        );
+        if self.synced == Some(key) && self.size == (width, height) {
+            return;
+        }
+        if self.synced.is_some_and(|last| last.0 != key.0) {
+            self.face = None;
+        }
+        self.synced = Some(key);
         let Some((id, face)) = document.face_to_edit() else {
             self.face = None;
             return;
@@ -112,22 +129,18 @@ impl UvView {
                     self.axes = mul_2x2(physical, inverse);
                 }
             }
-            let uvs: Vec<_> = points
-                .iter()
-                .map(|p| {
-                    let at = transform(self.axes, face.uv_coords(*p));
-                    Vec2f::new(at.0 as f32, at.1 as f32)
-                })
-                .collect();
-            if !uvs.is_empty() {
-                let (mut lo, mut hi) = (uvs[0], uvs[0]);
-                for uv in &uvs {
+            let mut uvs = points.iter().map(|p| {
+                let at = transform(self.axes, face.uv_coords(*p));
+                Vec2f::new(at.0 as f32, at.1 as f32)
+            });
+            if let Some(first) = uvs.next() {
+                let (mut lo, mut hi) = (first, first);
+                for uv in uvs {
                     for k in 0..2 {
                         lo[k] = lo[k].min(uv[k]);
                         hi[k] = hi[k].max(uv[k]);
                     }
                 }
-                let base = canvas_scale(document, height);
                 let scale = ((width - 60.0).max(1.0) / f64::from((hi.x() - lo.x()).max(1.0)))
                     .min((height - 60.0).max(1.0) / f64::from((hi.y() - lo.y()).max(1.0)));
                 self.zoom = scale.clamp(0.02, 64.0) / base;
@@ -175,13 +188,17 @@ impl UvView {
 
     /// Maps UV texels into local canvas pixels.
     pub fn project(&self, document: &Document, height: f64, uv: Vec2f) -> (f64, f64) {
+        self.project_at_scale(canvas_scale(document, height * self.zoom), uv)
+    }
+    fn project_at_scale(&self, scale: f64, uv: Vec2f) -> (f64, f64) {
         let at = transform(self.axes, uv);
-        let scale = canvas_scale(document, height * self.zoom);
         (at.0 * scale + self.pan.0, at.1 * scale + self.pan.1)
     }
     /// Maps local canvas pixels back into UV texels.
     pub fn unproject(&self, document: &Document, height: f64, x: f64, y: f64) -> Vec2f {
-        let scale = canvas_scale(document, height * self.zoom);
+        self.unproject_at_scale(canvas_scale(document, height * self.zoom), x, y)
+    }
+    fn unproject_at_scale(&self, scale: f64, x: f64, y: f64) -> Vec2f {
         let inverse = invert_2x2(self.axes).unwrap_or([[1.0, 0.0], [0.0, 1.0]]);
         let (x, y) = ((x - self.pan.0) / scale, (y - self.pan.1) / scale);
         Vec2f::new(
@@ -290,7 +307,20 @@ impl UvCanvas {
 
     /// Synchronizes the view and pivot before input or drawing.
     pub fn prepare(&mut self, document: &Document, width: f64, height: f64) {
-        if self.view.face != document.face_to_edit().map(|(id, _)| id) {
+        if !(width > 0. && height > 0. && width.is_finite() && height.is_finite()) {
+            return;
+        }
+        let key = (
+            document.generation(),
+            document.revision(),
+            document.materials_revision(),
+        );
+        if self.view.synced == Some(key) && self.view.size == (width, height) {
+            return;
+        }
+        if self.view.synced.is_some_and(|old| old.0 != key.0)
+            || self.view.face != document.face_to_edit().map(|(id, _)| id)
+        {
             self.origin = None;
         }
         let old_origin = self.origin.map(|uv| {
@@ -1782,6 +1812,9 @@ pub fn draw(document: &Document, cr: &mut dyn Canvas, width: f64, height: f64, v
     };
 
     let scale = canvas_scale(document, height * view.zoom);
+    if scale <= 0.0 || !scale.is_finite() {
+        return;
+    }
     let material = document.materials().get(&face.material_name);
     let (material_width, material_height) = material
         .map(|material| (f64::from(material.width), f64::from(material.height)))
@@ -1802,7 +1835,7 @@ pub fn draw(document: &Document, cr: &mut dyn Canvas, width: f64, height: f64, v
                 &face.material_name,
                 material.width,
                 material.height,
-                &pixels[..(material.width * material.height * 4) as usize],
+                &pixels[..material.width as usize * material.height as usize * 4],
                 view.pan,
                 view.axes_pixels(document, height),
             );
@@ -1822,7 +1855,7 @@ pub fn draw(document: &Document, cr: &mut dyn Canvas, width: f64, height: f64, v
     let stripe = grid_stripe(document, height, view);
     let stripe = [f64::from(stripe.x()), f64::from(stripe.y())];
     let corners = [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)]
-        .map(|(x, y)| view.unproject(document, height, x, y));
+        .map(|(x, y)| view.unproject_at_scale(scale, x, y));
     for k in 0..2 {
         let lo = corners
             .iter()
@@ -1841,19 +1874,22 @@ pub fn draw(document: &Document, cr: &mut dyn Canvas, width: f64, height: f64, v
             .map(|p| p[1 - k])
             .fold(f32::NEG_INFINITY, f32::max);
         let first = (lo / stripe[k]).floor();
-        let count = ((hi - lo) / stripe[k]).ceil() as usize + 2;
-        if count > 2000 || !view.options.show_grid || view.options.opacity < 0.01 {
+        let intervals = ((hi - lo) / stripe[k]).ceil();
+        if !(0.0..=1998.).contains(&intervals)
+            || !view.options.show_grid
+            || view.options.opacity < 0.01
+        {
             continue;
         }
-        for n in 0..count {
+        for n in 0..(intervals as usize + 2) {
             let mut a = Vec2f::zero();
             let mut b = Vec2f::zero();
             a.v[k] = ((first + n as f64) * stripe[k]) as f32;
             b.v[k] = a[k];
             a.v[1 - k] = other_lo;
             b.v[1 - k] = other_hi;
-            let a = view.project(document, height, a);
-            let b = view.project(document, height, b);
+            let a = view.project_at_scale(scale, a);
+            let b = view.project_at_scale(scale, b);
             let coordinate = ((first + n as f64) * stripe[k]) as f32;
             let highlighted = view
                 .highlight
@@ -1889,7 +1925,7 @@ pub fn draw(document: &Document, cr: &mut dyn Canvas, width: f64, height: f64, v
     cr.set_line_width(1.5);
     for (index, corner) in polygon.iter().enumerate() {
         let uv = face.uv_coords(*corner);
-        let (x, y) = view.project(document, height, uv);
+        let (x, y) = view.project_at_scale(scale, uv);
         if index == 0 {
             cr.move_to(x, y);
         } else {
@@ -1943,6 +1979,20 @@ mod tests {
         document.add_brushes(vec![brush]);
         document.select_all();
         document
+    }
+
+    #[test]
+    fn zero_sized_canvas_and_dense_grids_leave_navigation_finite() {
+        let d = cube_with_a_selected_face();
+        let mut view = UvView::default();
+        view.sync(&d, 32., 0.);
+        view.sync(&d, 32., 32.);
+        assert!(view.zoom.is_finite());
+        let pan = view.pan;
+        view.sync(&d, 32., 32.);
+        assert_eq!(view.pan, pan);
+        view.grid = Some(Vec2f::new(0., f32::MIN_POSITIVE));
+        draw(&d, &mut Raster::new(32, 32).unwrap(), 32., 32., view);
     }
 
     fn one_face() -> Document {

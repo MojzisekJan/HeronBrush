@@ -55,15 +55,7 @@ pub enum Junction {
 
 /// How much two convex brushes share: one cut by every face plane of the other.
 pub(crate) fn shared_volume(a: &Brush, b: &Brush) -> f64 {
-    let mut inside = a.clone();
-    for plane in b.face_planes() {
-        match inside.clip(&plane) {
-            ClipOutcome::Clipped(rest) => inside = rest,
-            ClipOutcome::Unchanged => {}
-            ClipOutcome::Empty => return 0.0,
-        }
-    }
-    inside.volume()
+    map_model::csg::intersect(a, b).map_or(0.0, |brush| brush.volume())
 }
 
 /// `brush` with what lies behind `plane` cut away: the part in front of it.
@@ -727,15 +719,7 @@ fn angled(a: &Brush, b: &Brush) -> Result<Join, String> {
 
 /// The part two brushes share, if any.
 pub(crate) fn shared_part(a: &Brush, b: &Brush) -> Option<Brush> {
-    let mut inside = a.clone();
-    for plane in b.face_planes() {
-        match inside.clip(&plane) {
-            ClipOutcome::Clipped(rest) => inside = rest,
-            ClipOutcome::Unchanged => {}
-            ClipOutcome::Empty => return None,
-        }
-    }
-    (inside.volume() > EPS).then_some(inside)
+    map_model::csg::intersect(a, b).filter(|brush| brush.volume() > EPS)
 }
 
 /// One join of two members that share their depth: see [`preview_with_rounding`].

@@ -95,7 +95,10 @@ fn hollow_and_bevel_reject_the_whole_selection_on_one_invalid_brush() {
         .into_iter()
         .map(|(id, b)| FaceRef {
             node: id,
-            face: b.faces().iter().position(|f| f.normal()[2] > 0.99).unwrap(),
+            face: b
+                .geometry_faces()
+                .position(|(f, _)| f.normal()[2] > 0.99)
+                .unwrap(),
         })
         .collect();
     assert!(d.bevel_faces_options(&faces, 8.0, 0.0, true).is_err());
@@ -145,7 +148,10 @@ fn bevel_coplanar_faces_share_their_seam_across_brushes() {
         .into_iter()
         .map(|(id, b)| FaceRef {
             node: id,
-            face: b.faces().iter().position(|f| f.normal()[2] > 0.99).unwrap(),
+            face: b
+                .geometry_faces()
+                .position(|(f, _)| f.normal()[2] > 0.99)
+                .unwrap(),
         })
         .collect();
     let before = d.to_map_text();

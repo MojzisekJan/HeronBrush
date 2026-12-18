@@ -487,7 +487,7 @@ pub fn write(level: &Level, collision: &[CollisionMesh], opts: &DefoldOptions) -
             if let Some(mesh) = &entity.mesh {
                 let file = format!("{name}/{id}.model");
                 files.push(DefoldFile {
-                    path: file.clone(),
+                    path: file,
                     contents: model_file(entity, level, mesh, opts, dir),
                 });
                 components.push(("mesh".into(), format!("{dir}/{id}.model")));

@@ -230,3 +230,19 @@ fn node_ids_are_distinct_across_the_tree() {
         .count();
     assert_eq!(brushes, 2);
 }
+
+#[test]
+fn nearest_agrees_with_stable_pick_when_faces_are_tied() {
+    let source = format!(
+        "{}{}{}",
+        cube(-16, 16, "a"),
+        cube(-16, 16, "b"),
+        cube(-8, 8, "c")
+    );
+    let tree = tree_with(&source);
+    let ray = Ray3d::new(Vec3d::new(0.0, 0.0, 100.0), Vec3d::new(0.0, 0.0, -1.0));
+    let hits = pick(&tree.world, &ray);
+    assert_eq!(hits.len(), 3);
+    assert_eq!(pick_nearest(&tree.world, &ray), Some(hits[0]));
+    assert_eq!(hits[0].node, node::brushes_with_ids(&tree.world)[0].0);
+}

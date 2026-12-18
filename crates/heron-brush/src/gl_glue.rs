@@ -34,6 +34,118 @@ pub unsafe fn context(proc_address: &ProcAddress) -> glow::Context {
     }
 }
 
+/// A preview or viewport framebuffer, owned by a single current GL context.
+pub(crate) struct Target {
+    pub framebuffer: glow::Framebuffer,
+    color: glow::Renderbuffer,
+    depth: glow::Renderbuffer,
+    pub size: (i32, i32),
+}
+
+pub(crate) struct Framebuffers {
+    draw: Option<glow::Framebuffer>,
+    read: Option<glow::Framebuffer>,
+}
+
+impl Framebuffers {
+    pub fn current(gl: &glow::Context) -> Self {
+        // SAFETY: The view calls this only from its GL frame on the context thread.
+        #[cfg(not(target_arch = "wasm32"))]
+        unsafe {
+            use glow::HasContext as _;
+            Self {
+                draw: gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING),
+                read: gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING),
+            }
+        }
+        // The WebGL wrapper cannot name another wrapper's framebuffer. egui draws
+        // to the canvas there, so return to the default framebuffer.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = gl;
+            Self {
+                draw: None,
+                read: None,
+            }
+        }
+    }
+
+    pub fn restore(self, gl: &glow::Context) {
+        use glow::HasContext as _;
+        // SAFETY: The saved names belong to this same current context.
+        unsafe {
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, self.draw);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, self.read);
+        }
+    }
+}
+
+impl Target {
+    /// Called only during a frame with the owning context current.
+    pub fn create(gl: &glow::Context, size: (i32, i32)) -> Option<Self> {
+        use glow::HasContext as _;
+        let (width, height) = size;
+        // SAFETY: All names are made on this context and deleted on failure.
+        unsafe {
+            let limit = gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE);
+            if !(1..=limit).contains(&width) || !(1..=limit).contains(&height) {
+                return None;
+            }
+            let framebuffer = gl.create_framebuffer().ok()?;
+            let Ok(color) = gl.create_renderbuffer() else {
+                gl.delete_framebuffer(framebuffer);
+                return None;
+            };
+            let Ok(depth) = gl.create_renderbuffer() else {
+                gl.delete_renderbuffer(color);
+                gl.delete_framebuffer(framebuffer);
+                return None;
+            };
+            let previous = Framebuffers::current(gl);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            for (name, format, attachment) in [
+                (color, glow::RGBA8, glow::COLOR_ATTACHMENT0),
+                (depth, glow::DEPTH_COMPONENT24, glow::DEPTH_ATTACHMENT),
+            ] {
+                gl.bind_renderbuffer(glow::RENDERBUFFER, Some(name));
+                gl.renderbuffer_storage(glow::RENDERBUFFER, format, width, height);
+                gl.framebuffer_renderbuffer(
+                    glow::FRAMEBUFFER,
+                    attachment,
+                    glow::RENDERBUFFER,
+                    Some(name),
+                );
+            }
+            let complete =
+                gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+            gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+            previous.restore(gl);
+            let target = Self {
+                framebuffer,
+                color,
+                depth,
+                size,
+            };
+            if complete {
+                Some(target)
+            } else {
+                target.destroy(gl);
+                None
+            }
+        }
+    }
+
+    pub fn destroy(self, gl: &glow::Context) {
+        use glow::HasContext as _;
+        // SAFETY: Called on the owning context; consuming self prevents reuse.
+        unsafe {
+            gl.delete_framebuffer(self.framebuffer);
+            gl.delete_renderbuffer(self.color);
+            gl.delete_renderbuffer(self.depth);
+        }
+    }
+}
+
 /// The same in eframe's glow, whose context egui paints with.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn eframe_framebuffer(binding: i32) -> Option<egui_glow::glow::Framebuffer> {

@@ -756,7 +756,7 @@ pub fn begin_extrude_2d(
         .selected_brushes()
         .into_iter()
         .filter_map(|brush| {
-            extrude_tool::find_closest_horizon_edge(brush, ray).map(|edge| (brush.clone(), edge))
+            extrude_tool::find_closest_horizon_edge(brush, ray).map(|edge| (brush, edge))
         })
         .min_by(|(_, a), (_, b)| {
             a.from_ray
@@ -770,7 +770,7 @@ pub fn begin_extrude_2d(
     Some(Extruding {
         second_polygon: None,
         polygon,
-        brush,
+        brush: brush.clone(),
         face,
         normal: edge.normal,
         handle: edge.handle,
@@ -1808,14 +1808,7 @@ pub fn draw_entities(
     cr: &mut dyn Canvas,
     viewport: (f64, f64),
 ) {
-    // Each entity's class, looked up rather than asked of the document per entity, which
-    // walked the whole tree twice for every box.
-    let classnames: std::collections::HashMap<map_model::node::NodeId, &str> =
-        map_model::node::point_entities_by_layer(document.tree_world())
-            .into_iter()
-            .filter_map(|(id, entity, _)| entity.classname().map(|name| (id, name)))
-            .collect();
-    for entity in document.entity_boxes() {
+    document.visit_entity_boxes(|entity, classname| {
         let min = state.camera.world_to_screen(entity.bounds.min, viewport);
         let max = state.camera.world_to_screen(entity.bounds.max, viewport);
 
@@ -1840,7 +1833,7 @@ pub fn draw_entities(
         );
         cr.stroke();
 
-        if let Some(classname) = classnames.get(&entity.node) {
+        if let Some(classname) = classname {
             crate::entity_icons::draw(
                 cr,
                 classname,
@@ -1853,12 +1846,12 @@ pub fn draw_entities(
         // `ViewEditor`'s "Show entity classnames": with nothing but a box to go on, the
         // class is the only thing saying what an entity is.
         if filters.show_entity_classnames {
-            if let Some(classname) = classnames.get(&entity.node) {
+            if let Some(classname) = classname {
                 cr.move_to(min.x().min(max.x()), min.y().min(max.y()) - 3.0);
                 draw_text(cr, classname, 10.0);
             }
         }
-    }
+    });
 }
 
 /// Draws the outline of every group, so what belongs together looks like it does.
@@ -2123,22 +2116,35 @@ pub(crate) fn projected_segments(
     let (cx, cy) = (camera.position[u], camera.position[v]);
     let (w, h) = (viewport.0 * 0.5, viewport.1 * 0.5);
     let margin = width + 2.0;
+    let (left, top, right, bottom) = (-margin, -margin, viewport.0 + margin, viewport.1 + margin);
+    let zoom = camera.zoom;
     edges.iter().filter_map(move |(start, end)| {
-        if start[u] == end[u] && start[v] == end[v] {
-            return None;
-        }
-        let x0 = w + (start[u] - cx) * camera.zoom;
-        let x1 = w + (end[u] - cx) * camera.zoom;
-        if (x0 < -margin && x1 < -margin) || (x0 > viewport.0 + margin && x1 > viewport.0 + margin)
-        {
-            return None;
-        }
-        let y0 = h - (start[v] - cy) * camera.zoom;
-        let y1 = h - (end[v] - cy) * camera.zoom;
-        if (y0 < -margin && y1 < -margin)
-            || (y0 > viewport.1 + margin && y1 > viewport.1 + margin)
-            || (x0 == x1 && y0 == y1)
-        {
+        // Nearly every box has four depth edges, four verticals and four
+        // horizontals. Reject depth and off-screen verticals before projecting y.
+        let (x0, x1) = if start[u] == end[u] {
+            if start[v] == end[v] {
+                return None;
+            }
+            let x = w + (start[u] - cx) * zoom;
+            if x < left || x > right {
+                return None;
+            }
+            (x, x)
+        } else {
+            let x0 = w + (start[u] - cx) * zoom;
+            let x1 = w + (end[u] - cx) * zoom;
+            if (x0 < left && x1 < left) || (x0 > right && x1 > right) {
+                return None;
+            }
+            (x0, x1)
+        };
+        let y0 = h - (start[v] - cy) * zoom;
+        let y1 = if start[v] == end[v] {
+            y0
+        } else {
+            h - (end[v] - cy) * zoom
+        };
+        if (y0 < top && y1 < top) || (y0 > bottom && y1 > bottom) || (x0 == x1 && y0 == y1) {
             return None;
         }
         Some((Vec2d::new(x0, y0), Vec2d::new(x1, y1)))
@@ -2980,14 +2986,12 @@ impl SelectAndMove {
                 extrude_tool::ExtrudeMode::Extrude => {
                     // The dragged face, or both of a corner, with the faces of the other
                     // selected brushes that go with each.
-                    let faces: Vec<Vec<Vec3d>> = std::iter::once(&extruding.polygon)
+                    let faces = std::iter::once(&extruding.polygon)
                         .chain(extruding.second_polygon.as_ref())
-                        .flat_map(|polygon| document.faces_dragged_with(polygon))
-                        .collect();
+                        .flat_map(|polygon| document.faces_dragged_with(polygon));
                     // A step some brush cannot take leaves them as they were, as before
                     // these faces were added; TrenchBroom keeps the last step instead.
-                    let moves: Vec<(Vec<Vec3d>, Vec3d)> =
-                        faces.into_iter().map(|face| (face, delta)).collect();
+                    let moves: Vec<(Vec<Vec3d>, Vec3d)> = faces.map(|face| (face, delta)).collect();
                     document.extrude_face_planes(&moves)
                 }
                 extrude_tool::ExtrudeMode::Slide => document.slide_faces(&extruding.polygon, delta),
@@ -3612,10 +3616,7 @@ impl SelectAndMove {
         // hand, and the frontend makes the shape at once.
         match document.begin_shape_preview(bounds, *shape_parameters.borrow()) {
             Ok(_) => {}
-            Err(error) => crate::complain!(
-                "{}",
-                fill("Could not draw the shape: {}", &[&error.to_string()])
-            ),
+            Err(error) => crate::complain!("{}", fill("Could not draw the shape: {}", &[&error])),
         }
         drop(document);
         redraw();
@@ -4380,6 +4381,47 @@ mod tests {
                 })
                 .collect();
             assert_eq!(result, expected);
+        }
+    }
+
+    #[test]
+    fn axis_shortcuts_match_independent_projection_at_fractional_zoom() {
+        let viewport = (641.5, 479.125);
+        for plane in [ViewPlane::Top, ViewPlane::Front, ViewPlane::Side] {
+            let mut camera = Camera2d::new(plane, 8192.);
+            camera.position = Vec3d::new(-8.125, 12.35, 16.5);
+            camera.zoom = 1.375;
+            let point = |x, y| plane.unproject(camera.center() + Vec2d::new(x, y), 0.);
+            let mut edges = Vec::new();
+            for x in [-260., -120., 0., 201., 260.] {
+                for y in [-190., -40., 0., 150., 190.] {
+                    let p = point(x, y);
+                    edges.extend([
+                        (p, point(x, y + 100.)),
+                        (point(x + 100., y), p),
+                        (p, point(x - 100., y - 100.)),
+                        (p, p + camera.direction()),
+                    ]);
+                }
+            }
+            let expected: Vec<_> = edges
+                .iter()
+                .map(|&(a, b)| {
+                    (
+                        camera.world_to_screen(a, viewport),
+                        camera.world_to_screen(b, viewport),
+                    )
+                })
+                .filter(|&(a, b)| {
+                    a != b
+                        && a.x().max(b.x()) >= -3.5
+                        && a.y().max(b.y()) >= -3.5
+                        && a.x().min(b.x()) <= viewport.0 + 3.5
+                        && a.y().min(b.y()) <= viewport.1 + 3.5
+                })
+                .collect();
+            let projected: Vec<_> = projected_segments(camera, &edges, viewport, 1.5).collect();
+            assert_eq!(projected, expected);
         }
     }
 

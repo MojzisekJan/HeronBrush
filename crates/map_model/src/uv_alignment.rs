@@ -645,7 +645,7 @@ mod tests {
         assert!((copies - copies.round()).abs() < 1e-4, "{copies} copies");
         assert!(is_fitted(
             &{
-                let mut fitted = face.clone();
+                let mut fitted = face;
                 fitted.uv_attributes.scale = Vec2f::new(scale, 1.0);
                 fitted
             },

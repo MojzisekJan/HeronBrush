@@ -2,6 +2,7 @@
 //!
 //! Stores one favourite map path per line beside `recent-documents` in the configuration directory.
 
+use crate::recent_documents::normalized;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -16,21 +17,34 @@ pub fn load() -> BTreeSet<PathBuf> {
 }
 
 fn load_from(store: &Path) -> BTreeSet<PathBuf> {
-    let Ok(text) = crate::files::read_to_string(store) else {
-        return BTreeSet::new();
-    };
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(PathBuf::from)
+    stored(store)
+        .unwrap_or_default()
+        .into_iter()
         .filter(|path| crate::files::is_file(path))
         .collect()
 }
 
+// The UI hides disconnected drives. Editing another favourite must not
+// remove those entries from the persistent store.
+fn stored(store: &Path) -> std::io::Result<BTreeSet<PathBuf>> {
+    let text = match crate::files::read_to_string(store) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(e) => return Err(e),
+    };
+    Ok(text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .collect())
+}
+
 /// Whether `path` is starred.
 pub fn is_favourite(path: &Path) -> bool {
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    load().contains(&canonical)
+    let canonical = normalized(path);
+    crate::files::is_file(&canonical)
+        && stored(&default_path()).is_ok_and(|paths| paths.contains(&canonical))
 }
 
 /// Stars `path` if it is not starred, unstars it if it is. Returns the new state.
@@ -39,35 +53,46 @@ pub fn toggle(path: &Path) -> bool {
 }
 
 fn toggle_in(store: &Path, path: &Path) -> bool {
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut paths = load_from(store);
-    let now_on = if paths.contains(&canonical) {
-        paths.remove(&canonical);
-        false
-    } else {
-        paths.insert(canonical);
-        true
+    let canonical = normalized(path);
+    let Ok(mut paths) = stored(store) else {
+        return false;
     };
-    write(store, &paths);
-    now_on
+    let now_on = !paths.remove(&canonical);
+    if now_on {
+        paths.insert(canonical);
+    }
+    if write(store, &paths).is_ok() {
+        now_on
+    } else {
+        !now_on
+    }
 }
 
 /// Drops `path` from the list, e.g. when the map is deleted.
 pub fn forget(path: &Path) {
-    let store = default_path();
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut paths = load_from(&store);
+    forget_in(&default_path(), path);
+}
+
+fn forget_in(store: &Path, path: &Path) {
+    let Ok(mut paths) = stored(store) else {
+        return;
+    };
+    let canonical = normalized(path);
     if paths.remove(&canonical) || paths.remove(path) {
-        write(&store, &paths);
+        let _ = write(store, &paths);
     }
 }
 
-fn write(store: &Path, paths: &BTreeSet<PathBuf>) {
+fn write(store: &Path, paths: &BTreeSet<PathBuf>) -> std::io::Result<()> {
     if let Some(directory) = store.parent() {
-        let _ = crate::files::create_dir_all(directory);
+        crate::files::create_dir_all(directory)?;
     }
-    let body: String = paths.iter().map(|p| format!("{}\n", p.display())).collect();
-    let _ = crate::files::write(store, body);
+    let mut body = String::new();
+    for path in paths {
+        body.push_str(&path.to_string_lossy());
+        body.push('\n');
+    }
+    crate::files::write_atomic(store, body)
 }
 
 #[cfg(test)]
@@ -103,5 +128,25 @@ mod tests {
         toggle_in(&store, &map);
         std::fs::remove_file(&map).unwrap();
         assert!(load_from(&store).is_empty());
+    }
+
+    #[test]
+    fn editing_other_favourites_preserves_temporarily_unavailable_files() {
+        let dir = scratch("offline");
+        let store = dir.join("favourite-maps");
+        let external = dir.join("external.map");
+        let local = dir.join("local.map");
+        std::fs::write(&external, "").unwrap();
+        std::fs::write(&local, "").unwrap();
+        assert!(toggle_in(&store, &external));
+        std::fs::remove_file(&external).unwrap();
+        assert!(toggle_in(&store, &local));
+        assert_eq!(load_from(&store).len(), 1);
+        std::fs::write(&external, "").unwrap();
+        assert_eq!(load_from(&store).len(), 2);
+        std::fs::remove_file(&external).unwrap();
+        forget_in(&store, &external);
+        std::fs::write(&external, "").unwrap();
+        assert_eq!(load_from(&store), BTreeSet::from([normalized(&local)]));
     }
 }

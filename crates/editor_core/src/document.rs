@@ -4,6 +4,7 @@
 //! operations against the same private state and history. Views consume derived geometry.
 
 mod alignment_guides;
+mod bounds_index;
 mod clipboard;
 mod corner_join;
 #[cfg(test)]
@@ -354,6 +355,8 @@ pub struct Document {
     /// Where a class's model is looked for, and what has been loaded from there.
     ///
     /// `EntityModelManager`. See [`crate::entity_models`].
+    // Replaces per-frame pointer hashing. Update on model or sprite set changes.
+    models_revision: u64,
     model_store: crate::entity_models::ModelStore,
     model_scale: Option<map_model::model_definition::ModelDefinition>,
     game_asset_key: Option<(String, String, String)>,
@@ -1540,6 +1543,7 @@ impl Document {
             merge_groups_on_export: false,
             default_uv_scale: None,
             writes_default_properties: true,
+            models_revision: 0,
             model_store: crate::entity_models::ModelStore::default(),
             model_scale: None,
             game_asset_key: None,
@@ -2194,10 +2198,9 @@ impl Document {
         // Built-in symbols are fallbacks; project models and sprites take precedence.
         self.sprites.clear();
         self.models.retain(|key, _| key.starts_with("#import/"));
-        self.load_builtin_sprites();
+        self.models_revision = self.models_revision.wrapping_add(1);
         self.model_scale = crate::games::current().and_then(|g| g.entity_scale);
-        self.load_definition_models(true);
-        self.load_imported_models();
+        self.refresh_instance_models(true);
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -2206,9 +2209,6 @@ impl Document {
         let Some(definitions) = &self.definitions else {
             return;
         };
-        if node::point_entities_by_layer(&self.tree.world).is_empty() {
-            return;
-        }
         for definition in definitions.all() {
             if self.sprites.contains_key(&definition.name) {
                 continue;
@@ -2234,6 +2234,7 @@ impl Document {
             }
             self.sprites
                 .insert(definition.name.clone(), (material, 48, 48));
+            self.models_revision = self.models_revision.wrapping_add(1);
         }
     }
 
@@ -2247,29 +2248,10 @@ impl Document {
     }
 
     /// Resolve instances after edits and Undo, loading each variant only once.
-    fn load_definition_models(&mut self, include_defaults: bool) {
-        let Some(definitions) = &self.definitions else {
-            return;
-        };
-        let wanted: HashSet<_> = definitions
-            .all()
-            .iter()
-            .filter(|_| include_defaults)
-            .filter_map(|d| d.model.as_ref()?.default_model_specification().ok())
-            .chain(
-                node::point_entities_by_layer(&self.tree.world)
-                    .into_iter()
-                    .filter_map(|(_, e, _)| {
-                        definitions
-                            .find(e.classname()?)?
-                            .model
-                            .as_ref()?
-                            .resolve(&e.properties)
-                            .ok()
-                    }),
-            )
-            .filter(|s| !s.path.as_os_str().is_empty())
-            .collect();
+    fn load_definition_models(
+        &mut self,
+        wanted: HashSet<map_model::model_definition::ModelSpecification>,
+    ) {
         for spec in wanted {
             let key = Self::definition_model_key(&spec);
             if self.models.contains_key(&key) || self.sprites.contains_key(&key) {
@@ -2291,10 +2273,12 @@ impl Document {
                     }
                     self.sprites
                         .insert(key, (material, sprite.width, sprite.height));
+                    self.models_revision = self.models_revision.wrapping_add(1);
                 }
             } else if let Some(model) = self.model_store.model_variant(&spec) {
                 self.register_model_skins(&key, &model);
                 self.models.insert(key, model);
+                self.models_revision = self.models_revision.wrapping_add(1);
             }
         }
     }
@@ -2319,18 +2303,18 @@ impl Document {
             return Vec::new();
         }
         let mut out = Vec::new();
-        for (id, entity, layer) in node::point_entities_by_layer(&self.tree.world) {
+        node::visit_point_entities(&self.tree.world, |id, entity, layer| {
             if !self.node_is_drawn(id, layer) {
-                continue;
+                return;
             }
             let Some((material, width, height)) = self.sprite_of_entity(entity) else {
-                continue;
+                return;
             };
             let Some(origin) = entity.origin() else {
-                continue;
+                return;
             };
             let Some(material_index) = self.materials.index_of(material) else {
-                continue;
+                return;
             };
             // A fixed on-screen size would need the camera; a fixed world size keeps the
             // sprite in proportion with the level, which is what an editor icon wants.
@@ -2342,7 +2326,7 @@ impl Document {
                 half_height: SPRITE_HEIGHT * 0.5,
                 material: material_index,
             });
-        }
+        });
         out
     }
 
@@ -2706,11 +2690,20 @@ impl Document {
     /// colour come from its entity definition when one is loaded, and from a default
     /// otherwise — a light with no FGD should still be visible.
     pub fn entity_boxes(&self) -> Vec<EntityBox> {
-        node::point_entities_by_layer(&self.tree.world)
-            .into_iter()
-            .filter(|(id, _, layer)| self.node_is_drawn(*id, *layer))
-            .filter_map(|(id, entity, _)| self.entity_box_of(id, entity))
-            .collect()
+        let mut boxes = Vec::new();
+        self.visit_entity_boxes(|b, _| boxes.push(b));
+        boxes
+    }
+
+    /// Keep class names next to the bounds for flat views, avoiding a second map walk.
+    pub(crate) fn visit_entity_boxes(&self, mut visit: impl FnMut(EntityBox, Option<&str>)) {
+        node::visit_point_entities(&self.tree.world, |id, entity, layer| {
+            if self.node_is_drawn(id, layer) {
+                if let Some(b) = self.entity_box_of(id, entity) {
+                    visit(b, entity.classname());
+                }
+            }
+        });
     }
 
     /// [`Document::entity_boxes`] for one entity, drawn or not; `None` without an origin.
@@ -3002,18 +2995,19 @@ impl Document {
     pub fn mark_changed(&mut self) {
         // Nobody said what changed, so every surface is rebuilt.
         self.surface_cache.get_mut().dirty = surfaces::Dirty::All;
-        self.note_changed();
+        self.note_changed(false);
     }
 
     /// [`Document::mark_changed`] minus what it says about the 3D surfaces, for the
     /// changes that say that themselves.
-    fn note_changed(&mut self) {
+    fn note_changed(&mut self, selected_brushes_only: bool) {
         // Selection changes and other edits finish a provisional shape. Its own
         // regeneration temporarily takes this state out before applying geometry.
         self.shape_preview = None;
-        self.load_builtin_sprites();
-        self.load_definition_models(false);
-        self.load_imported_models();
+        // Replacing brush geometry leaves all point entity resources intact.
+        if !selected_brushes_only {
+            self.refresh_instance_models(false);
+        }
         self.invalidate_views();
     }
 
@@ -3215,11 +3209,12 @@ impl Document {
         // to a Godot or a raylib level, which is work thrown away for having picked an
         // export target -- and the two round-trip tests in `map_model/tests/roundtrip.rs` are
         // there to say which dialect that is.
-        write_map(&node::flatten_tree(
+        node::write_tree_with_prefix(
             &self.tree.world,
             map_model::map_format::MapFormat::LOSSLESS,
             None,
-        ))
+            String::new(),
+        )
     }
 
     /// The document as `.map` text, without the layers marked as left out of exports.
@@ -3414,11 +3409,7 @@ impl Document {
     /// This is what the clip tool takes when a face is double-clicked: cutting along a
     /// face that is already there is easier than placing three points on it.
     pub fn face_points(&self, face: FaceRef) -> Option<[Vec3d; 3]> {
-        let node = node::find_node(&self.tree.world, face.node)?;
-        let NodeKind::Brush(brush) = &node.kind else {
-            return None;
-        };
-        Some(brush.faces().get(face.face)?.points)
+        Some(self.face_at(face)?.points)
     }
 
     /// The world the document's nodes hang from.

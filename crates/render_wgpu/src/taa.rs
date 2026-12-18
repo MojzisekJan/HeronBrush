@@ -36,6 +36,8 @@ const CHANGED_SAMPLES: u32 = 4;
 const ANIMATED_SAMPLES: u32 = 16;
 /// The Halton sequence repeats after this many jitters.
 const JITTER_PERIOD: u32 = 64;
+/// Keep the convergence target reachable even for an oversized preference.
+const MAX_HISTORY: u32 = 1 << 16;
 
 /// What happened to the scene since the last frame, besides the camera.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +118,7 @@ impl TaaState {
         } else if !continuing || scene == SceneChange::Changed {
             self.samples = self.samples.min(CHANGED_SAMPLES);
         }
-        self.target = target;
+        self.target = target.min(MAX_HISTORY);
         let previous = if self.samples > 0 {
             self.view_proj
         } else {
@@ -150,7 +152,7 @@ impl TaaState {
     /// Records that `frame` was drawn.
     pub fn finish(&mut self, frame: TaaFrame) {
         self.current = frame.write;
-        self.samples = (self.samples + 1).min(1 << 16);
+        self.samples = (self.samples + 1).min(MAX_HISTORY);
         self.view_proj = frame.view_proj;
         if !self.repeated {
             self.frame = self.frame.wrapping_add(1);
@@ -319,6 +321,18 @@ mod tests {
             taa.finish(frame);
         }
         assert!(taa.converged());
+    }
+
+    #[test]
+    fn an_oversized_preference_can_still_converge() {
+        let mut state = TaaState {
+            samples: MAX_HISTORY - 1,
+            view_proj: matrix(0.),
+            ..Default::default()
+        };
+        let frame = state.begin(&matrix(0.), true, true, u32::MAX, SceneChange::None);
+        state.finish(frame);
+        assert!(state.converged());
     }
 
     #[test]

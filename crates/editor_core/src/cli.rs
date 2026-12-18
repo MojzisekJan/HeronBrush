@@ -203,10 +203,10 @@ pub fn run_script(args: &[String], program: &str) -> i32 {
             return 2;
         };
         slot.1 = match &slot.1 {
-            plugin_manifest::SettingValue::Number(_) => match value.parse() {
-                Ok(number) => plugin_manifest::SettingValue::Number(number),
-                Err(_) => {
-                    eprintln!("heron-brush script: {key} wants a number, not {value}");
+            plugin_manifest::SettingValue::Number(_) => match value.parse::<f64>() {
+                Ok(number) if number.is_finite() => plugin_manifest::SettingValue::Number(number),
+                _ => {
+                    eprintln!("heron-brush script: {key} needs a finite number, got {value}");
                     return 2;
                 }
             },
@@ -223,7 +223,9 @@ pub fn run_script(args: &[String], program: &str) -> i32 {
             for line in lines {
                 println!("{line}");
             }
-            if let Err(error) = std::fs::write(&output, document.to_map_text()) {
+            if let Err(error) =
+                file_store::write_atomic(std::path::Path::new(&output), document.to_map_text())
+            {
                 eprintln!("heron-brush script: cannot write {output}: {error}");
                 return 2;
             }

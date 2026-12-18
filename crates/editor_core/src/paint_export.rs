@@ -513,14 +513,15 @@ pub fn prepare(
             cache.epoch = Some(epoch);
         }
     });
-    prepare_text(
-        &document.to_map_text(),
+    prepare_text_shared(
+        std::borrow::Cow::Owned(document.to_map_text()),
         &document.world_bounds(),
         document.materials(),
         directory,
         options,
         settings,
     )
+    .map(|(text, files)| (text.into_owned(), files))
 }
 
 pub fn prepare_text(
@@ -531,7 +532,25 @@ pub fn prepare_text(
     options: &Options,
     settings: &mut scene_export::settings::Settings,
 ) -> Result<(String, Vec<(PathBuf, Contents)>), Error> {
-    let text = text.to_string();
+    prepare_text_shared(
+        std::borrow::Cow::Borrowed(text),
+        world_bounds,
+        materials,
+        directory,
+        options,
+        settings,
+    )
+    .map(|(text, files)| (text.into_owned(), files))
+}
+
+pub(crate) fn prepare_text_shared<'a>(
+    text: std::borrow::Cow<'a, str>,
+    world_bounds: &geometry_math::bbox::Bbox3d,
+    materials: &map_model::material::MaterialCollection,
+    directory: &Path,
+    options: &Options,
+    settings: &mut scene_export::settings::Settings,
+) -> Result<(std::borrow::Cow<'a, str>, Vec<(PathBuf, Contents)>), Error> {
     if options.target == super::Target::Obj {
         return Ok((text, Vec::new()));
     }
@@ -552,11 +571,6 @@ pub fn prepare_text(
             hidden = true;
         }
     }
-    let text = if hidden {
-        map_model::io::map_writer::write_map(&map)
-    } else {
-        text
-    };
     let mut files = Vec::new();
     // The editor's companion normal maps, for the GLB writers to embed.
     let names = map.entities.iter().flat_map(|e| {
@@ -565,7 +579,11 @@ pub fn prepare_text(
             .flat_map(|b| b.faces.iter().map(|f| f.material_name.as_str()))
             .chain(e.patches.iter().map(|p| p.material_name.as_str()))
     });
+    let mut visited = std::collections::HashSet::new();
     for name in names {
+        if !visited.insert(name) {
+            continue;
+        }
         // Game/mod winners can live in archives or outside the exporter's own search
         // roots. Export the same pixels the editor used, including on native platforms.
         if !settings.is_tool_texture(name)
@@ -634,6 +652,11 @@ pub fn prepare_text(
                     && !settings.is_tool_texture(&f.material_name)
             })
     {
+        let text = if hidden {
+            std::borrow::Cow::Owned(map_model::io::map_writer::write_map(&map))
+        } else {
+            text
+        };
         return Ok((text, files));
     }
     let mut cache: HashMap<Vec<u8>, String> = HashMap::new();
@@ -771,7 +794,7 @@ pub fn prepare_text(
                         }
                         settings.normal_maps.insert(name.clone(), png);
                     }
-                    files.push((path, Contents::Bytes(png.clone())));
+                    files.push((path, Contents::Bytes(png)));
                     cache.insert(key, name.clone());
                     name
                 };
@@ -795,7 +818,10 @@ pub fn prepare_text(
         }
     }
     map.format = map_model::map_format::MapFormat::Valve;
-    Ok((map_model::io::map_writer::write_map(&map), files))
+    Ok((
+        std::borrow::Cow::Owned(map_model::io::map_writer::write_map(&map)),
+        files,
+    ))
 }
 
 #[cfg(test)]

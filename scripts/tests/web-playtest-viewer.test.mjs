@@ -82,3 +82,58 @@ if (process.env.HERON_VIEWER_BENCH === '1') test('profile large compatible updat
   times.sort((a,b)=>a-b);
   console.log(JSON.stringify({benchmark:'compatible-viewer-update',meshBytes:data.meshes['world.glb'].length,iterations:times.length,medianMs:times[10],p95Ms:times[18],packs:v.packs()}));
 });
+
+test('dollar sequences in level properties survive assembling a full viewer',()=>{
+  const text = "$& / $' / $$ / $` / <sample>";
+  const {template}=protocol.unpack(html);
+  const value={...data,level:{...data.level,name:text}};
+  assert.deepEqual(protocol.unpack(protocol.pack(template,value)).data,value);
+});
+
+test('metadata edits keep large collision arrays and assets shared, and detect changed coordinates',()=>{
+  const before=structuredClone(data);
+  before.level.entities[0].collision={triangles:Array.from({length:90000},(_,i)=>i), hulls:[[0,1,2]]};
+  const next=structuredClone(before);
+  next.level.entities[0].color='red';
+  const change=protocol.delta(before,next);
+  assert.deepEqual(change.entities[0].fields,{color:'red'});
+  const applied=protocol.apply(before,change);
+  assert.strictEqual(applied.level.entities[0].collision,before.level.entities[0].collision);
+  assert.strictEqual(applied.meshes,before.meshes);
+  assert.strictEqual(applied.textures,before.textures);
+  next.level.entities[0].collision.triangles[89999]=-1;
+  assert.deepEqual(protocol.apply(before,protocol.delta(before,next)),next);
+});
+
+test('empty patches do not invalidate an in-flight iframe replacement',async()=>{
+  let release;
+  const v=await viewer(()=>new Promise(resolve=>{release=resolve;}));
+  const first=v.send(patch(1,2));
+  const empty=patch(2,3);empty.patch.entities=[];await v.send(empty);
+  release(false);await first;
+  assert.equal(v.frames.length,2);
+  v.ready();assert.equal(v.status.hidden,true);
+  assert.equal(protocol.unpack(v.frames[1].srcdoc).data.level.entities[0].value,2);
+});
+
+test('an older pending replacement cannot supersede a newer direct update',async()=>{
+  let calls=0;
+  const v=await viewer(async()=>++calls!==1);
+  await v.send(patch(1,2));
+  assert.equal(v.frames.length,2);
+  await v.send(patch(2,3));
+  v.ready();
+  assert.equal(v.frames[1].removed,true);
+  assert.ok(!v.frames[0].removed);
+  assert.equal(v.status.hidden,true);
+});
+
+test('an identical resync retries a failed update',async()=>{
+  let calls=0;
+  const v=await viewer(async()=>{if(++calls===1) throw Error('temporary');return true;});
+  const edited=html.replace('"scale":1','"scale":2');
+  await v.send({type:'level',html:edited,mapKey:'map',revision:2});
+  assert.equal(v.status.hidden,false);
+  await v.send({type:'level',html:edited,mapKey:'map',revision:3});
+  assert.equal(calls,2);assert.equal(v.status.hidden,true);
+});

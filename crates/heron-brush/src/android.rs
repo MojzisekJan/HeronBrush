@@ -143,12 +143,14 @@ fn unpack_bundle(app: &AndroidApp, install: &Path) {
     }
     let text = String::from_utf8_lossy(&index);
     let mut copied = 0;
+    let mut complete = true;
     for name in text
         .lines()
         .skip(1)
         .filter(|line| !line.is_empty() && !line.contains(".."))
     {
         let Some(bytes) = read(name) else {
+            complete = false;
             log::warn!("{name} is listed but not in the APK");
             continue;
         };
@@ -156,12 +158,20 @@ fn unpack_bundle(app: &AndroidApp, install: &Path) {
         if let Some(parent) = target.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        match std::fs::write(&target, bytes) {
+        match editor_core::files::write_atomic(&target, bytes) {
             Ok(()) => copied += 1,
-            Err(error) => log::warn!("{}: {error}", target.display()),
+            Err(error) => {
+                complete = false;
+                log::warn!("{}: {error}", target.display());
+            }
         }
     }
-    let _ = std::fs::write(&stamp, &index);
+    // An interrupted install must retry on the next launch.
+    if !complete {
+        log::warn!("incomplete APK data, retrying on the next launch");
+    } else if let Err(error) = editor_core::files::write_atomic(&stamp, &index) {
+        log::warn!("{}: {error}", stamp.display());
+    }
     log::info!("unpacked {copied} bundled files to {}", install.display());
 }
 

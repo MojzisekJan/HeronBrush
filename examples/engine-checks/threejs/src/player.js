@@ -20,6 +20,7 @@ export class Player {
     this.pos.copy(feet).y += HALF;
     this.vel.set(0,0,0); this.grounded = false; this.wantJump = false;
     this.keys = Object.create(null);
+    this.waterSample = null;
   }
   constructor(collider, camera, feet, yaw, waters=[]) {
     this.waters=waters;this.waterSample=null;
@@ -34,17 +35,26 @@ export class Player {
     this.keys = Object.create(null);
     this.wantJump = false;
 
+    this.controls = new AbortController();
+    const options = {signal: this.controls.signal};
     addEventListener("keydown", (e) => {
       this.keys[e.code] = true;
       if (e.code === "Space") this.wantJump = true;
-    });
-    addEventListener("keyup", (e) => (this.keys[e.code] = false));
-    addEventListener("blur", () => (this.keys = Object.create(null)));
+    }, options);
+    addEventListener("keyup", (e) => (this.keys[e.code] = false), options);
+    addEventListener("blur", () => {
+      this.keys = Object.create(null);
+      this.wantJump = false;
+    }, options);
     addEventListener("mousemove", (e) => {
       if (!document.pointerLockElement) return;
       this.yaw -= e.movementX * 0.0022;
       this.pitch = clamp(this.pitch - e.movementY * 0.0022, -1.5, 1.5);
-    });
+    }, options);
+  }
+
+  dispose() {
+    this.controls.abort();
   }
 
   update(dt) {

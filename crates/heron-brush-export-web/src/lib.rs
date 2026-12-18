@@ -37,7 +37,12 @@ mod web {
             if bytes.is_null() {
                 let _ = editor_core::files::remove_file(&path);
             } else {
-                editor_core::files::store(path, js_sys::Uint8Array::new(&bytes).to_vec());
+                // The worker already owns the transferred Uint8Array. Copy
+                // directly into WASM without cloning its JS backing store.
+                let bytes = bytes
+                    .dyn_into::<js_sys::Uint8Array>()
+                    .unwrap_or_else(|value| js_sys::Uint8Array::new(&value));
+                editor_core::files::store(path, bytes.to_vec());
             }
         }
         let preferences = editor_core::preferences::Preferences::load(

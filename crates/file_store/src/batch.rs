@@ -31,8 +31,10 @@ fn write_batch_with(
         .truncate(false)
         .open(directory.join(".heron-export.lock"))?;
     lock.try_lock().map_err(io::Error::other)?;
-    let mut staged = Vec::new();
-    let mut targets = std::collections::HashSet::new();
+    let mut staged = Vec::with_capacity(files.len());
+    let mut targets = std::collections::HashSet::with_capacity(files.len());
+    let mut parents = std::collections::HashMap::<PathBuf, PathBuf>::new();
+    let lock_path = directory.canonicalize()?.join(".heron-export.lock");
     for (path, bytes) in files {
         let target = match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_symlink() => path.canonicalize()?,
@@ -42,15 +44,22 @@ fn write_batch_with(
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        fs::create_dir_all(parent)?;
-        let target = parent
-            .canonicalize()?
-            .join(target.file_name().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Export target has no file name",
-                )
-            })?);
+        if !parents.contains_key(parent) {
+            fs::create_dir_all(parent)?;
+            parents.insert(parent.to_owned(), parent.canonicalize()?);
+        }
+        let target = parents[parent].join(target.file_name().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Export target has no file name",
+            )
+        })?);
+        if target == lock_path {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Export target is the batch lock",
+            ));
+        }
         if !targets.insert(target.clone()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -137,6 +146,14 @@ mod tests {
             (root.join("scene"), b"new scene"),
             (root.join("mesh"), b"new mesh"),
         ]
+    }
+
+    #[test]
+    fn batch_cannot_replace_the_export_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let lock = root.path().join(".heron-export.lock");
+        assert!(write_batch_atomic(root.path(), &[(lock.clone(), b"wrong")]).is_err());
+        assert_eq!(fs::read(lock).unwrap(), b"");
     }
 
     #[test]

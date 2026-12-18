@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use editor_core::{camera3d::Camera3d, document::Document, files};
 use geometry_math::vec::Vec3d;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 fn store_directory() -> PathBuf {
     editor_core::preferences::config_dir().join("map-views")
@@ -158,10 +158,12 @@ mod tests {
         let second = scratch.0.join("second.map");
         std::fs::write(&first, "map unchanged").unwrap();
         std::fs::write(&second, "second unchanged").unwrap();
-        let mut camera = Camera3d::default();
-        camera.position = Vec3d::new(12.0, -80.0, 65.0);
-        camera.yaw = 2.1;
-        camera.pitch = -0.3;
+        let mut camera = Camera3d {
+            position: Vec3d::new(12.0, -80.0, 65.0),
+            yaw: 2.1,
+            pitch: -0.3,
+            ..Default::default()
+        };
         save_to(&store, &first, &camera).unwrap();
         assert!(load_from(&store, &second).is_none());
         let restored = load_from(&store, &first).unwrap();

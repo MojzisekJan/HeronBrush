@@ -7,8 +7,10 @@ pub use glam::{DVec2 as Vec2, DVec3 as Vec3};
 /// Distance below which two vertices are considered the same point.
 pub const VERTEX_EPSILON: f64 = 0.008;
 
-/// Half-width of the oversized quad each face starts as before being clipped.
-pub const DEFAULT_HYPERPLANE_SIZE: f64 = 16384.0;
+/// A face is centred at the projection of the world origin. Its basis need
+/// not align with map axes, so cover the full half-diagonal of the default
+/// ±16384 world (sqrt(3) * 16384), including a margin for clipping.
+pub const DEFAULT_HYPERPLANE_SIZE: f64 = 32768.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Plane {
@@ -219,7 +221,7 @@ pub fn snap(v: Vec3, step: f64) -> Vec3 {
     )
 }
 
-/// id Tech axes to Godot axes. Forward becomes -Z, up becomes +Y.
+/// Map +Y, +Z, +X become engine +X, +Y, +Z, preserving handedness.
 pub fn to_godot(v: Vec3) -> Vec3 {
     Vec3::new(v.y, v.z, v.x)
 }

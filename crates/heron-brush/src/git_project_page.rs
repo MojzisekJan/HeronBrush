@@ -1,5 +1,5 @@
 //! Provider-independent Git projects. All subprocess work happens off the UI thread.
-use crate::{App, dialog, file_dialog::FileDialog};
+use crate::{dialog, file_dialog::FileDialog, App};
 use editor_core::{
     git_project::{Branch, Client, Options, Project, Snapshot},
     i18n::tr,
@@ -879,6 +879,12 @@ fn preview_lines(text: &str) -> Vec<String> {
     }
     result
 }
+fn save_project_policy() {
+    if let Err(error) = preferences::current().save(&preferences::Preferences::default_path()) {
+        editor_core::complain!("Could not save Git project settings: {error}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1108,11 +1114,5 @@ mod tests {
         let lines = preview_lines(&text);
         assert!(lines.iter().all(|line| line.chars().count() <= 1024));
         assert_eq!(lines.concat(), text);
-    }
-}
-
-fn save_project_policy() {
-    if let Err(error) = preferences::current().save(&preferences::Preferences::default_path()) {
-        editor_core::complain!("Could not save Git project settings: {error}");
     }
 }

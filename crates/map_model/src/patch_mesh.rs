@@ -33,26 +33,33 @@ pub const DEFAULT_SUBDIVISIONS: usize = 6;
 
 /// Turns a patch into triangles.
 ///
-/// Each 3x3 piece is cut into `subdivisions` steps along both directions. Each triangle is
+/// Each 3x3 piece uses the patchDef3 steps or, by default, `subdivisions`
+/// steps in both directions. Each triangle is
 /// emitted once, wound the way the control grid runs. A patch is a surface rather than a
 /// solid and has to be seen from both sides, but emitting it twice is not the way: a
 /// shadow map and a screen-space normal both assume geometry with an inside, and a
 /// surface that faces both ways at once shadows and occludes itself everywhere. The
 /// renderer draws it without culling and turns the normal towards the viewer instead.
 pub fn tessellate(patch: &Patch, subdivisions: usize) -> Vec<PatchTriangle> {
-    let steps = subdivisions.max(1);
+    // Match scene_export's clamp for explicitly authored patchDef3 steps.
+    // The full numbers stay in the patch and round-trip through the writer.
+    let [horizontal, vertical] = patch
+        .subdivisions
+        .map(|pair| pair.map(|n| n.clamp(1, 32) as usize))
+        .unwrap_or([subdivisions.max(1); 2]);
     let mut result = Vec::new();
-
-    // The format writes odd counts because the pieces overlap by one row and column; a
-    // count that is even or too small describes no piece at all.
-    if patch.rows < 3 || patch.columns < 3 {
-        return result;
-    }
-    let expected = patch.rows * patch.columns;
-    if patch.control_points.len() < expected {
+    if patch.rows < 3
+        || patch.columns < 3
+        || patch.rows.is_multiple_of(2)
+        || patch.columns.is_multiple_of(2)
+        || patch.rows.checked_mul(patch.columns) != Some(patch.control_points.len())
+    {
         return result;
     }
 
+    // One scratch row suffices: after emitting each quad, its lower corners
+    // become the upper corners for the next row. Each point is evaluated once.
+    let mut above = Vec::new();
     for piece_row in 0..(patch.rows - 1) / 2 {
         for piece_column in 0..(patch.columns - 1) / 2 {
             let at = |r: usize, c: usize| {
@@ -76,28 +83,28 @@ pub fn tessellate(patch: &Patch, subdivisions: usize) -> Vec<PatchTriangle> {
             let coord =
                 |u: f64, v: f64| evaluate_quadratic_bezier_surface(&uvs, u as f32, v as f32);
 
-            for row in 0..steps {
-                for column in 0..steps {
-                    let (u0, u1) = (
-                        column as f64 / steps as f64,
-                        (column + 1) as f64 / steps as f64,
-                    );
-                    let (v0, v1) = (row as f64 / steps as f64, (row + 1) as f64 / steps as f64);
-
-                    let corners = [
-                        (point(u0, v0), coord(u0, v0)),
-                        (point(u1, v0), coord(u1, v0)),
-                        (point(u1, v1), coord(u1, v1)),
-                        (point(u0, v1), coord(u0, v1)),
-                    ];
-
-                    for [a, b, c] in [[0, 1, 2], [0, 2, 3]] {
-                        push_triangle(
-                            &mut result,
-                            [corners[a].0, corners[b].0, corners[c].0],
-                            [corners[a].1, corners[b].1, corners[c].1],
-                        );
+            let sample = |column: usize, row: usize| {
+                let u = column as f64 / horizontal as f64;
+                let v = row as f64 / vertical as f64;
+                (point(u, v), coord(u, v))
+            };
+            above.clear();
+            above.extend((0..=horizontal).map(|column| sample(column, 0)));
+            for row in 1..=vertical {
+                let mut top_left = above[0];
+                above[0] = sample(0, row);
+                for column in 1..=horizontal {
+                    let top_right = above[column];
+                    let bottom_left = above[column - 1];
+                    let bottom_right = sample(column, row);
+                    above[column] = bottom_right;
+                    for [a, b, c] in [
+                        [top_left, top_right, bottom_right],
+                        [top_left, bottom_right, bottom_left],
+                    ] {
+                        push_triangle(&mut result, [a.0, b.0, c.0], [a.1, b.1, c.1]);
                     }
+                    top_left = top_right;
                 }
             }
         }
@@ -141,6 +148,8 @@ mod tests {
             }
         }
         Patch {
+            subdivisions: None,
+            parameters: [0.; 3],
             // A patch built for a test, which nothing merges.
             id: None,
             material_name: "stone".into(),
@@ -197,6 +206,19 @@ mod tests {
 
         assert_eq!(two, one * 2);
         assert_eq!(four, one * 4);
+    }
+
+    #[test]
+    fn explicit_steps_follow_the_authored_axes_and_match_the_export_clamp() {
+        let mut patch = flat_patch(3, 3);
+        patch.subdivisions = Some([4, 6]);
+        let mesh = tessellate(&patch, 8);
+        assert_eq!(mesh.len(), 48);
+        geometry_math::assert_approx_eq!(mesh[0].positions[1], Vec3d::new(16., 0., 0.), 1e-8);
+        geometry_math::assert_approx_eq!(mesh[0].positions[2], Vec3d::new(16., 64. / 6., 0.), 1e-8);
+        geometry_math::assert_approx_eq!(mesh[1].uv[2], Vec2f::new(0., 2. / 6.), 1e-5);
+        patch.subdivisions = Some([0, u32::MAX]);
+        assert_eq!(tessellate(&patch, 8).len(), 64);
     }
 
     #[test]

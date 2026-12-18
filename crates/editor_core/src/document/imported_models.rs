@@ -81,7 +81,7 @@ impl Document {
             layer: 0,
             nodes: vec![node],
         });
-        self.load_imported_models();
+        // apply_and_record already refreshes the model set for an insertion.
         Ok(id)
     }
     /// Copies a model and its referenced OBJ material/image files beside the saved map.
@@ -279,20 +279,59 @@ impl Document {
     ) -> Option<std::rc::Rc<map_model::entity_model::EntityModel>> {
         self.models.get(&key(entity)?).cloned()
     }
-    pub(super) fn load_imported_models(&mut self) {
-        let wanted: Vec<_> = node::point_entities_by_layer(&self.tree.world)
-            .into_iter()
-            .filter_map(|(_, entity, _)| {
-                Some((
-                    key(entity)?,
-                    self.imported_model_path(entity)?,
-                    entity.properties.clone(),
-                ))
-            })
-            .collect();
-        let used: HashSet<_> = wanted.iter().map(|(key, _, _)| key.clone()).collect();
+    /// Collect all dependencies in one pass. Each imported variant is loaded once,
+    /// even if the same model occurs many times. Keep tree order for skin indices.
+    pub(super) fn refresh_instance_models(&mut self, include_defaults: bool) {
+        let mut wanted = Vec::new();
+        let mut used = HashSet::new();
+        let mut specs = HashSet::new();
+        let mut has_points = false;
+        if let Some(definitions) = self.definitions.as_ref().filter(|_| include_defaults) {
+            specs.extend(
+                definitions
+                    .all()
+                    .iter()
+                    .filter_map(|d| d.model.as_ref()?.default_model_specification().ok())
+                    .filter(|s| !s.path.as_os_str().is_empty()),
+            );
+        }
+        node::visit_point_entities(&self.tree.world, |_, entity, _| {
+            has_points = true;
+            if let Some(spec) = self
+                .definitions
+                .as_ref()
+                .and_then(|defs| defs.find(entity.classname()?))
+                .and_then(|d| d.model.as_ref())
+                .and_then(|m| m.resolve(&entity.properties).ok())
+                .filter(|s| !s.path.as_os_str().is_empty())
+            {
+                specs.insert(spec);
+            }
+            if let Some(key) = key(entity) {
+                if used.contains(&key) {
+                    return;
+                }
+                if let Some(path) = self.imported_model_path(entity) {
+                    used.insert(key.clone());
+                    let properties = if self.models.contains_key(&key) {
+                        Vec::new()
+                    } else {
+                        entity.properties.clone()
+                    };
+                    wanted.push((key, path, properties));
+                }
+            }
+        });
+        if has_points {
+            self.load_builtin_sprites();
+        }
+        self.load_definition_models(specs);
+        let before = self.models.len();
         self.models
             .retain(|key, _| !key.starts_with("#import/") || used.contains(key));
+        if self.models.len() != before {
+            self.models_revision = self.models_revision.wrapping_add(1);
+        }
         for (key, path, properties) in wanted {
             let named = path.to_string_lossy().into_owned();
             if let Some(model) = self.models.get(&key).cloned() {
@@ -382,6 +421,7 @@ impl Document {
             }
             self.register_model_skins(&named, &model);
             self.models.insert(key, std::rc::Rc::new(model));
+            self.models_revision = self.models_revision.wrapping_add(1);
         }
     }
 }

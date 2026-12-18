@@ -181,6 +181,7 @@ pub enum Value {
 impl Value {
     pub fn as_f32(&self) -> Option<f32> {
         match self {
+            Value::Bool(on) => Some(if *on { 1.0 } else { 0.0 }),
             Value::Int(i) => Some(*i as f32),
             Value::Float(f) => Some(*f as f32),
             _ => None,
@@ -212,6 +213,13 @@ pub fn load(path: &Path) -> Result<Level, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boolean_light_flags_preserve_explicit_false() {
+        let flag: Value = serde_json::from_str(r#"{"type":"bool","value":false}"#).unwrap();
+        assert_eq!(flag.as_f32(), Some(0.0));
+        assert_eq!(Value::Bool(true).as_f32(), Some(1.0));
+    }
 
     #[test]
     fn arbitrary_placement_preserves_all_axes_and_scale() {

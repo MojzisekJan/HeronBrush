@@ -1,29 +1,49 @@
 //! CPU thumbnail rendering with per-pixel visibility, also used by MCP.
 use geometry_math::vec::{Vec2f, Vec3d};
 use map_model::brush_face::FaceColor;
+use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 struct Fragment {
     depth: f64,
     rgba: [f64; 4],
 }
+/// Keep the decoded allocation for the render, without reacquiring a
+/// reference to its pixels for every fragment.
+struct Texture {
+    width: u32,
+    height: u32,
+    pixels: Arc<[u8]>,
+    translucent: bool,
+}
+impl Texture {
+    fn decode(material: &map_model::material::Material) -> Option<Arc<Self>> {
+        if material.width == 0 || material.height == 0 {
+            return None;
+        }
+        let pixels = material.pixels()?;
+        Some(Arc::new(Self {
+            width: material.width,
+            height: material.height,
+            pixels,
+            translucent: material.info()?.alpha != map_model::material::Alpha::Opaque,
+        }))
+    }
+}
+
 struct Face {
     points: Vec<[f64; 3]>,
     uv: Vec<Vec2f>,
     sampler: Option<map_model::brush_face::PaintOnFace>,
     shade: f64,
     color: Option<FaceColor>,
-    texture: Option<std::sync::Arc<map_model::material::Material>>,
+    texture: Option<Arc<Texture>>,
 }
 
 impl Face {
     fn translucent(&self) -> bool {
         self.color.map_or_else(
-            || {
-                self.texture
-                    .as_ref()
-                    .is_some_and(|m| m.alpha() != map_model::material::Alpha::Opaque)
-            },
+            || self.texture.as_ref().is_some_and(|m| m.translucent),
             |c| c.alpha() < 255,
         )
     }
@@ -65,18 +85,15 @@ fn color_at(face: &Face, uv: Vec2f) -> [f64; 4] {
                 let x = (uv.x().floor() as i64).rem_euclid(i64::from(m.width)) as usize;
                 let y = (uv.y().floor() as i64).rem_euclid(i64::from(m.height)) as usize;
                 let i = (y * m.width as usize + x) * 4;
-                // In memory: the preview decoded it once when it gathered its textures.
-                match m.resident_pixels() {
-                    Some(p) => (
-                        [
-                            f64::from(p[i]) / 255.,
-                            f64::from(p[i + 1]) / 255.,
-                            f64::from(p[i + 2]) / 255.,
-                        ],
-                        f64::from(p[i + 3]) / 255.,
-                    ),
-                    None => ([0.60, 0.63, 0.70], 1.),
-                }
+                let p = &m.pixels;
+                (
+                    [
+                        f64::from(p[i]) / 255.,
+                        f64::from(p[i + 1]) / 255.,
+                        f64::from(p[i + 2]) / 255.,
+                    ],
+                    f64::from(p[i + 3]) / 255.,
+                )
             }
             None => ([0.60, 0.63, 0.70], 1.),
         },
@@ -157,23 +174,21 @@ fn raster(face: &Face, size: usize, mut pixel: impl FnMut(usize, Fragment)) {
 }
 
 fn pixels(faces: &[Face], size: usize) -> Vec<[f64; 4]> {
-    let mut opaque = vec![None::<Fragment>; size * size];
+    let mut depth = vec![f64::NEG_INFINITY; size * size];
+    let mut out = vec![[0.; 4]; size * size];
     for face in faces.iter().filter(|f| !f.translucent()) {
         raster(face, size, |i, fragment| {
-            if opaque[i].is_none_or(|old| fragment.depth > old.depth) {
-                opaque[i] = Some(fragment);
+            if fragment.depth > depth[i] {
+                depth[i] = fragment.depth;
+                out[i] = fragment.rgba;
             }
         });
     }
-    let mut out: Vec<_> = opaque
-        .iter()
-        .map(|f| f.map_or([0.; 4], |f| f.rgba))
-        .collect();
     if faces.iter().any(Face::translucent) {
         let mut translucent = vec![Vec::<Fragment>::new(); size * size];
         for face in faces.iter().filter(|f| f.translucent()) {
             raster(face, size, |i, fragment| {
-                if fragment.rgba[3] > 0. && opaque[i].is_none_or(|old| fragment.depth > old.depth) {
+                if fragment.rgba[3] > 0. && fragment.depth > depth[i] {
                     translucent[i].push(fragment);
                 }
             });
@@ -189,53 +204,32 @@ fn pixels(faces: &[Face], size: usize) -> Vec<[f64; 4]> {
 }
 
 pub(super) fn render(map_text: &str, size: i32) -> Option<super::Rgba> {
-    render_materials(map_text, size, None)
-}
-
-/// Resolve map-relative folders and packages just as opening the map does.
-pub(super) fn render_file(path: &std::path::Path, size: i32) -> Option<super::Rgba> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let document =
-        crate::document::Document::open(path, crate::world::WorldBounds::default()).ok()?;
-    render_materials(&text, size, Some(document.materials()))
-}
-
-fn render_materials(
-    map_text: &str,
-    size: i32,
-    materials: Option<&map_model::material::MaterialCollection>,
-) -> Option<super::Rgba> {
     if !(16..=2048).contains(&size) {
         return None;
     }
     let map = map_model::io::map_reader::read_map(map_text, None).ok()?;
-    let bounds = geometry_math::bbox::Bbox3d::new(
-        Vec3d::new(-16384., -16384., -16384.),
-        Vec3d::new(16384., 16384., 16384.),
-    );
+    let bounds = geometry_math::bbox::Bbox3d::from_scalars(-16384., 16384.);
     let tree = map_model::node::build_tree(&map, &bounds);
+    render_world(&tree.world, size, None)
+}
+
+/// Resolve map-relative folders and packages just as opening the map does.
+pub(super) fn render_file(path: &std::path::Path, size: i32) -> Option<super::Rgba> {
+    if !(16..=2048).contains(&size) {
+        return None;
+    }
+    let document =
+        crate::document::Document::open(path, crate::world::WorldBounds::default()).ok()?;
+    render_world(document.tree_world(), size, Some(document.materials()))
+}
+
+fn render_world(
+    world: &map_model::node::World,
+    size: i32,
+    materials: Option<&map_model::material::MaterialCollection>,
+) -> Option<super::Rgba> {
     let light = geometry_math::vec::normalize(Vec3d::new(0.3, 0.62, 0.72));
     let mut textures = std::collections::HashMap::new();
-    for brush in map_model::node::brushes(&tree.world) {
-        for face in brush.faces() {
-            if face.color.is_none() && !textures.contains_key(face.material_name.as_str()) {
-                // Decoded once here, into a material of its own that holds the pixels
-                // for the whole render.
-                if let Some(material) = materials.and_then(|m| m.get(&face.material_name)) {
-                    if let Some(pixels) = material.pixels() {
-                        let texture = map_model::material::Material::rgba(
-                            material.name.clone(),
-                            material.path.clone(),
-                            material.width,
-                            material.height,
-                            pixels.to_vec(),
-                        );
-                        textures.insert(material.name.clone(), std::sync::Arc::new(texture));
-                    }
-                }
-            }
-        }
-    }
     let mut faces = Vec::new();
     let (mut minx, mut miny, mut maxx, mut maxy) = (
         f64::INFINITY,
@@ -243,22 +237,25 @@ fn render_materials(
         f64::NEG_INFINITY,
         f64::NEG_INFINITY,
     );
-    for brush in map_model::node::brushes(&tree.world) {
+    for brush in map_model::node::brushes(world) {
         for (face, polygon) in brush.geometry_faces() {
+            let name = face.material_name.as_str();
+            let leaf = name.rsplit('/').next().unwrap_or(name);
             if materials.is_some()
-                && matches!(
-                    face.material_name
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .as_str(),
-                    "skip" | "clip" | "origin"
-                )
+                && ["skip", "clip", "origin"]
+                    .iter()
+                    .any(|tool| leaf.eq_ignore_ascii_case(tool))
             {
                 continue;
             }
-            let texture = textures.get(face.material_name.as_str()).cloned();
+            let texture = if let (Some(materials), None) = (materials, face.color.as_ref()) {
+                textures
+                    .entry(name)
+                    .or_insert_with(|| materials.get(name).and_then(Texture::decode))
+                    .clone()
+            } else {
+                None
+            };
             let uv = polygon
                 .iter()
                 .map(|p| face.uv_coords(*p))
@@ -266,7 +263,7 @@ fn render_materials(
             let sampler = face
                 .paint()
                 .map(|paint| map_model::brush_face::PaintOnFace::from_uv(&uv, paint));
-            let mut points = Vec::new();
+            let mut points = Vec::with_capacity(polygon.len());
             for p in polygon {
                 let x = (p.x() - p.y()) * 0.866_025;
                 let y = (p.x() + p.y()) * 0.5 - p.z();
@@ -278,11 +275,7 @@ fn render_materials(
             }
             // Opaque back faces cannot be visible. Transparent backs remain layers.
             if face.paint().map_or_else(
-                || {
-                    texture
-                        .as_ref()
-                        .is_none_or(|m| m.alpha() == map_model::material::Alpha::Opaque)
-                },
+                || texture.as_ref().is_none_or(|m| !m.translucent),
                 |c| c.alpha() == 255,
             ) && geometry_math::vec::dot(face.normal(), Vec3d::new(1., 1., 1.)) <= 0.
             {
@@ -341,15 +334,29 @@ mod tests {
         }
     }
     #[test]
+    fn preview_shares_decoded_pixels() {
+        let material = map_model::material::Material::rgba(
+            "paint".into(),
+            Default::default(),
+            1,
+            1,
+            vec![1, 2, 3, 255],
+        );
+        let texture = Texture::decode(&material).unwrap();
+        assert!(Arc::ptr_eq(&texture.pixels, &material.pixels().unwrap()));
+        assert!(!texture.translucent);
+    }
+
+    #[test]
     fn textures_repeat_at_negative_uvs_and_paint_takes_precedence() {
         let mut f = face([1.; 3], Rgb::new(0, 255, 0), 255);
-        f.texture = Some(std::sync::Arc::new(map_model::material::Material::rgba(
+        f.texture = Texture::decode(&map_model::material::Material::rgba(
             "test".into(),
             Default::default(),
             2,
             1,
             vec![255, 0, 0, 255, 0, 0, 255, 128],
-        )));
+        ));
         assert_eq!(color_at(&f, Vec2f::new(-1., 0.)), [0., 1., 0., 1.]);
         f.color = None;
         assert_eq!(color_at(&f, Vec2f::new(2., 0.)), [1., 0., 0., 1.]);
@@ -360,13 +367,13 @@ mod tests {
     fn transparent_texture_pixels_do_not_hide_geometry_behind_them() {
         let mut front = face([2.; 3], Rgb::new(0, 0, 0), 255);
         front.color = None;
-        front.texture = Some(std::sync::Arc::new(map_model::material::Material::rgba(
+        front.texture = Texture::decode(&map_model::material::Material::rgba(
             "cutout".into(),
             Default::default(),
             1,
             1,
             vec![255, 0, 0, 0],
-        )));
+        ));
         let back = face([1.; 3], Rgb::new(0, 0, 255), 255);
         assert_eq!(pixels(&[front, back], 8)[0], [0., 0., 1., 1.]);
     }

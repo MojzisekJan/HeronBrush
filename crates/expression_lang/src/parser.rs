@@ -291,20 +291,8 @@ impl<'a> Lexer<'a> {
         None
     }
 
-    /// Consumes a matching literal at the current position without requiring a following delimiter.
-    fn discard(&mut self, s: &str) -> bool {
-        if self.remainder().starts_with(s) {
-            for _ in 0..s.chars().count() {
-                self.advance();
-            }
-            true
-        } else {
-            false
-        }
-    }
-
     /// Reads a quoted string with `self.pos` immediately after the opening delimiter.
-    fn read_quoted_string(&mut self, delim: char) -> Result<String, ElError> {
+    fn read_quoted_string(&mut self, delim: char) -> Result<&'a str, ElError> {
         let start = self.pos;
         let mut escaped = false;
         loop {
@@ -324,7 +312,7 @@ impl<'a> Lexer<'a> {
         }
         let end = self.pos;
         self.advance(); // past the closing delimiter
-        Ok(self.src[start..end].to_string())
+        Ok(&self.src[start..end])
     }
 
     fn tok(&self, kind: Tok, text: impl Into<String>, line: usize, column: usize) -> Token {
@@ -497,27 +485,19 @@ impl<'a> Lexer<'a> {
                     if let Some(text) = self.read_integer(INTEGER_DELIM) {
                         return Ok(self.tok(Tok::Number, text, line, column));
                     }
-                    if self.discard("true") {
-                        return Ok(self.tok(Tok::Boolean, "true", line, column));
-                    }
-                    if self.discard("false") {
-                        return Ok(self.tok(Tok::Boolean, "false", line, column));
-                    }
-                    if self.discard("null") {
-                        return Ok(self.tok(Tok::Null, "null", line, column));
-                    }
                     if is_letter(c) || c == '_' {
                         self.advance();
                         while matches!(self.cur_char(), Some(ch) if is_letter(ch) || ch.is_ascii_digit() || ch == '_')
                         {
                             self.advance();
                         }
-                        return Ok(self.tok(
-                            Tok::Name,
-                            self.src[start..self.pos].to_string(),
-                            line,
-                            column,
-                        ));
+                        let name = &self.src[start..self.pos];
+                        let kind = match name {
+                            "true" | "false" => Tok::Boolean,
+                            "null" => Tok::Null,
+                            _ => Tok::Name,
+                        };
+                        return Ok(self.tok(kind, name, line, column));
                     }
                     return Err(ElError::Parse(format!(
                         "At line {line}, column {column}: Unexpected character: '{c}'"
@@ -532,28 +512,33 @@ fn is_letter(c: char) -> bool {
     c.is_ascii_alphabetic()
 }
 
-/// Reads a number token's text as an `f64`. `std::from_chars` accepts `.5` and `5.`; the
-/// fallback covers the `f64::from_str` cases that do not.
-fn parse_number_text(s: &str) -> f64 {
-    if let Ok(n) = s.parse::<f64>() {
-        return n;
-    }
-    let mut t = s.to_string();
-    if let Some(idx) = t.find('.') {
-        if idx == 0 || t[..idx].chars().all(|c| c == '+' || c == '-') {
-            t.insert(idx, '0');
+/// Find the matching interpolation delimiter, using the lexer's own
+/// quoting rules. Count braces individually, including adjacent map,
+/// switch and interpolation closers.
+pub(crate) fn interpolation_end(src: &str) -> Option<usize> {
+    let mut lexer = Lexer::new(src, 1, 1);
+    let mut depth = 0usize;
+    while let Some(c) = lexer.cur_char() {
+        lexer.advance();
+        match c {
+            '"' | '\'' => {
+                lexer.read_quoted_string(c).ok()?;
+            }
+            '/' if lexer.cur_char() == Some('/') => lexer.discard_until("\n\r"),
+            '{' => depth += 1,
+            '}' if depth == 0 => return Some(lexer.pos),
+            '}' => depth -= 1,
+            _ => {}
         }
     }
-    if t.ends_with('.') {
-        t.push('0');
-    }
-    t.parse::<f64>().unwrap_or(0.0)
+    None
 }
 
 /// The EL parser.
 pub struct Parser<'a> {
     mode: ParseMode,
     lexer: Lexer<'a>,
+    lookahead: Option<(Token, (usize, usize, usize))>,
 }
 
 impl<'a> Parser<'a> {
@@ -562,6 +547,7 @@ impl<'a> Parser<'a> {
         Self {
             mode,
             lexer: Lexer::new(src, 1, 1),
+            lookahead: None,
         }
     }
 
@@ -586,14 +572,23 @@ impl<'a> Parser<'a> {
     // --- token access ----------------------------------------------------------
 
     fn next_raw(&mut self) -> Result<Token, ElError> {
+        if let Some((token, after)) = self.lookahead.take() {
+            self.lexer.restore(after);
+            return Ok(token);
+        }
         self.lexer.emit()
     }
 
-    fn peek_raw(&mut self) -> Result<Token, ElError> {
-        let saved = self.lexer.snapshot();
-        let token = self.lexer.emit();
-        self.lexer.restore(saved);
-        token
+    fn peek_raw(&mut self) -> Result<&Token, ElError> {
+        // Leave the visible position at the last consumed token for lenient callers.
+        if self.lookahead.is_none() {
+            let saved = self.lexer.snapshot();
+            let token = self.lexer.emit();
+            let after = self.lexer.snapshot();
+            self.lexer.restore(saved);
+            self.lookahead = Some((token?, after));
+        }
+        Ok(&self.lookahead.as_ref().expect("populated above").0)
     }
 
     fn expect(token: &Token, ok: impl Fn(Tok) -> bool) -> Result<(), ElError> {
@@ -613,9 +608,9 @@ impl<'a> Parser<'a> {
         Ok(token)
     }
 
-    fn peek_expect(&mut self, ok: impl Fn(Tok) -> bool) -> Result<Token, ElError> {
+    fn peek_expect(&mut self, ok: impl Fn(Tok) -> bool) -> Result<&Token, ElError> {
         let token = self.peek_raw()?;
-        Self::expect(&token, ok)?;
+        Self::expect(token, ok)?;
         Ok(token)
     }
 
@@ -723,9 +718,10 @@ impl<'a> Parser<'a> {
 
     fn parse_variable(&mut self) -> Result<ExpressionNode, ElError> {
         let token = self.next_token(|k| k == Tok::Name)?;
+        let location = token.location();
         Ok(ExpressionNode::new(
-            ExpressionKind::Variable(token.text.clone()),
-            token.location(),
+            ExpressionKind::Variable(token.text),
+            location,
         ))
     }
 
@@ -734,7 +730,7 @@ impl<'a> Parser<'a> {
             self.peek_expect(|k| is_literal_tok(k) || k == Tok::OBracket || k == Tok::OBrace)?;
         match token.kind {
             Tok::Str => {
-                self.next_raw()?;
+                let token = self.next_raw()?;
                 let value = str_unescape(&token.text, "\\\"", '\\');
                 Ok(ExpressionNode::new(
                     ExpressionKind::Literal(crate::Value::string(value)),
@@ -742,21 +738,28 @@ impl<'a> Parser<'a> {
                 ))
             }
             Tok::Number => {
-                self.next_raw()?;
+                let token = self.next_raw()?;
                 Ok(ExpressionNode::new(
-                    ExpressionKind::Literal(crate::Value::number(parse_number_text(&token.text))),
+                    ExpressionKind::Literal(crate::Value::number(
+                        token.text.parse::<f64>().map_err(|_| {
+                            ElError::Parse(format!(
+                                "At line {}, column {}: Invalid number '{}'",
+                                token.line, token.column, token.text
+                            ))
+                        })?,
+                    )),
                     token.location(),
                 ))
             }
             Tok::Boolean => {
-                self.next_raw()?;
+                let token = self.next_raw()?;
                 Ok(ExpressionNode::new(
                     ExpressionKind::Literal(crate::Value::boolean(token.text == "true")),
                     token.location(),
                 ))
             }
             Tok::Null => {
-                self.next_raw()?;
+                let token = self.next_raw()?;
                 Ok(ExpressionNode::new(
                     ExpressionKind::Literal(crate::Value::null()),
                     token.location(),
@@ -854,7 +857,7 @@ impl<'a> Parser<'a> {
         if self.peek_raw()?.kind != Tok::CBrace {
             loop {
                 let key_token = self.next_token(|k| k == Tok::Str || k == Tok::Name)?;
-                let key = key_token.text.clone();
+                let key = key_token.text;
                 self.next_token(|k| k == Tok::Colon)?;
                 let value = self.parse_expression()?;
                 elements.entry(key).or_insert(value);

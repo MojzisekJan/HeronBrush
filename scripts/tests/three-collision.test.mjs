@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {Octree} from 'three/addons/math/Octree.js';
 import {Capsule} from 'three/addons/math/Capsule.js';
-import {collisionTree} from './collision.mjs';
+import {collisionTree,sameStaticColliders} from './collision.mjs';
 function boxes(count=30) {
   const group=new THREE.Group(), side=Math.ceil(Math.sqrt(count));
   for(let i=0;i<count;i++) {
@@ -95,4 +95,27 @@ test('a falling capsule settles on the floor and cannot cross a wall',()=>{
   }
   assert.equal(grounded,true);
   assert.ok(Math.abs(capsule.start.y-radius)<1e-4);
+});
+
+test('static trees are reusable only for unchanged ordered shapes and transforms',()=>{
+  const colliders=new THREE.Group();
+  for(let i=0;i<2;i++) {
+    const shape=new THREE.Group();
+    shape.add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1)));
+    colliders.add(shape);
+  }
+  assert.equal(sameStaticColliders(colliders,colliders.clone(true)),true);
+  for(const change of [
+    group=>group.children[0].position.y--,
+    group=>group.children[0].rotation.x+=0.1,
+    group=>group.children[1].scale.z=-1,
+    group=>group.children[1].children[0].geometry=new THREE.BoxGeometry(1,1,2),
+    group=>group.children[0].clear(),
+    group=>group.children.reverse(),
+    group=>group.clear()
+  ]) {
+    const next=colliders.clone(true);
+    change(next);
+    assert.equal(sameStaticColliders(colliders,next),false);
+  }
 });

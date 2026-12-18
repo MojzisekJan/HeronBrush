@@ -1473,12 +1473,10 @@ mod tests {
                         dialogs.settings_brushes.len(),
                         editor.document.borrow().selection_count()
                     );
-                    assert!(
-                        dialogs
-                            .settings_brushes
-                            .iter()
-                            .all(|b| b.vertices_are_on_grid(1.0))
-                    );
+                    assert!(dialogs
+                        .settings_brushes
+                        .iter()
+                        .all(|b| b.vertices_are_on_grid(1.0)));
                 }
             }
             assert_eq!(editor.document.borrow().to_map_text(), before);
@@ -1603,19 +1601,15 @@ mod tests {
         settings_click(&ctx, &mut dialogs, &editor, at);
         assert!(editor.shape_parameters.borrow().snap_to_grid);
         settings_frame(&ctx, &mut dialogs, &editor, vec![]);
-        assert!(
-            editor
-                .document
-                .borrow()
-                .shape_preview_brushes()
-                .all(|b| b.vertices_are_on_grid(2.0))
-        );
-        assert!(
-            dialogs
-                .settings_brushes
-                .iter()
-                .all(|b| b.vertices_are_on_grid(2.0))
-        );
+        assert!(editor
+            .document
+            .borrow()
+            .shape_preview_brushes()
+            .all(|b| b.vertices_are_on_grid(2.0)));
+        assert!(dialogs
+            .settings_brushes
+            .iter()
+            .all(|b| b.vertices_are_on_grid(2.0)));
         assert!(dialogs.settings_status.is_empty());
     }
 
@@ -1838,14 +1832,12 @@ mod tests {
                     Vec3d::new(96.0, 0.0, 144.0),
                 ),
             ] {
-                d.add_brushes(vec![
-                    map_model::shapes::create_cuboid(
-                        &world,
-                        &geometry_math::bbox::Bbox3d { min, max },
-                        "stone",
-                    )
-                    .unwrap(),
-                ]);
+                d.add_brushes(vec![map_model::shapes::create_cuboid(
+                    &world,
+                    &geometry_math::bbox::Bbox3d { min, max },
+                    "stone",
+                )
+                .unwrap()]);
             }
             d.select_all();
         }
@@ -1949,14 +1941,12 @@ mod tests {
                 ),
                 (Vec3d::new(80.0, -16.0, 0.0), Vec3d::new(96.0, 0.0, 144.0)),
             ] {
-                d.add_brushes(vec![
-                    map_model::shapes::create_cuboid(
-                        &world,
-                        &geometry_math::bbox::Bbox3d { min, max },
-                        "stone",
-                    )
-                    .unwrap(),
-                ]);
+                d.add_brushes(vec![map_model::shapes::create_cuboid(
+                    &world,
+                    &geometry_math::bbox::Bbox3d { min, max },
+                    "stone",
+                )
+                .unwrap()]);
             }
             d.select_all();
         }
@@ -2163,14 +2153,12 @@ mod tests {
                 (Vec3d::new(0.0, 0.0, 0.0), Vec3d::new(128.0, 16.0, 128.0)),
                 (Vec3d::new(0.0, 0.0, 0.0), Vec3d::new(16.0, 128.0, 96.0)),
             ] {
-                d.add_brushes(vec![
-                    map_model::shapes::create_cuboid(
-                        &world,
-                        &geometry_math::bbox::Bbox3d { min, max },
-                        "stone",
-                    )
-                    .unwrap(),
-                ]);
+                d.add_brushes(vec![map_model::shapes::create_cuboid(
+                    &world,
+                    &geometry_math::bbox::Bbox3d { min, max },
+                    "stone",
+                )
+                .unwrap()]);
             }
             d.select_all();
         }
@@ -2204,8 +2192,8 @@ mod tests {
     }
 
     #[test]
-    fn roundings_that_run_into_each_other_are_refused_in_the_window() {
-        // Full-thickness wedges fit before snapping, but overlap on the unit grid.
+    fn shared_half_steps_are_accepted_in_the_window() {
+        // Adjacent wedges have the same half-step contacts on the unit grid.
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         let editor = owner_map(
@@ -2227,6 +2215,37 @@ mod tests {
             corner_grid: 1.0,
             ..Default::default()
         };
+        dialogs.corner(&editor);
+        assert_eq!(
+            dialogs
+                .corner
+                .as_ref()
+                .expect("shared contacts fit")
+                .corners,
+            10
+        );
+        assert!(dialogs.corner_refusal.is_none());
+        assert_eq!(editor.document.borrow().to_map_text(), before);
+    }
+
+    #[test]
+    fn roundings_that_run_into_each_other_are_refused_in_the_window() {
+        // Both corners of this gate fit without snapping. At grid 32 the wedges
+        // overlap in the lintel, so show the cause and highlight the short wall.
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let editor = gate_editor(&ctx);
+        let before = editor.document.borrow().to_map_text();
+        let mut dialogs = ShapeDialogs {
+            corner_inner: true,
+            corner_inner_radius: 15.0,
+            corner_inner_segments: 6,
+            corner_grid: 32.0,
+            ..Default::default()
+        };
+        dialogs.corner(&editor);
+        assert!(dialogs.corner.is_some());
+        dialogs.corner_snap = true;
         dialogs.corner(&editor);
         assert!(dialogs.corner.is_none(), "nothing to apply");
         let refusal = dialogs.corner_refusal.as_ref().expect("why, and where");
@@ -2288,17 +2307,15 @@ mod tests {
         {
             let mut d = editor.document.borrow_mut();
             let world = d.world_bounds();
-            d.add_brushes(vec![
-                map_model::shapes::create_cuboid(
-                    &world,
-                    &geometry_math::bbox::Bbox3d {
-                        min: Vec3d::new(-128.0, -96.0, 128.0),
-                        max: Vec3d::new(-112.0, 0.0, 144.0),
-                    },
-                    "stone",
-                )
-                .unwrap(),
-            ]);
+            d.add_brushes(vec![map_model::shapes::create_cuboid(
+                &world,
+                &geometry_math::bbox::Bbox3d {
+                    min: Vec3d::new(-128.0, -96.0, 128.0),
+                    max: Vec3d::new(-112.0, 0.0, 144.0),
+                },
+                "stone",
+            )
+            .unwrap()]);
             d.select_all();
         }
         dialogs.refresh_corner_preview(&editor);
@@ -2327,17 +2344,15 @@ mod tests {
             d.delete_selection();
             let world = d.world_bounds();
             for max in [Vec3d::new(128.0, 16.0, 8.0), Vec3d::new(16.0, 96.0, 8.0)] {
-                d.add_brushes(vec![
-                    map_model::shapes::create_cuboid(
-                        &world,
-                        &geometry_math::bbox::Bbox3d {
-                            min: Vec3d::zero(),
-                            max,
-                        },
-                        "stone",
-                    )
-                    .unwrap(),
-                ]);
+                d.add_brushes(vec![map_model::shapes::create_cuboid(
+                    &world,
+                    &geometry_math::bbox::Bbox3d {
+                        min: Vec3d::zero(),
+                        max,
+                    },
+                    "stone",
+                )
+                .unwrap()]);
             }
             d.select_all();
         }

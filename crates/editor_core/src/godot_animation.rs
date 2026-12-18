@@ -52,16 +52,15 @@ fn visit(
             }
         })
     };
-    let Some(keys) = string("animation_keys") else {
+    let keys = string("animation_keys");
+    let curves = string("animation_curves");
+    if keys.is_none() && curves.is_none() {
         return used;
-    };
+    }
     let mode = string("animation_mode").unwrap_or("loop");
     let result: Result<Node, String> = (|| {
-        let track = Track::from_properties(keys, mode, string("animation_curves"))?;
-        let clip = track
-            .curves
-            .clone()
-            .unwrap_or_else(|| Clip::from_legacy(&track));
+        let track = Track::from_properties(keys.unwrap_or(""), mode, curves)?;
+        let clip: Clip = track.into_clip();
         clip.validate()?;
         let pivot = if let Some(raw) = string("animation_pivot") {
             let xyz = raw
@@ -100,7 +99,7 @@ fn visit(
         library.clips.insert(
             active.into(),
             crate::animation_library::Entry {
-                clip: clip.clone(),
+                clip,
                 mode: mode.into(),
             },
         );
@@ -348,6 +347,21 @@ mod tests {
         ));
         node
     }
+    #[test]
+    fn godot_accepts_curves_without_legacy_keys() {
+        let mut scene = Scene::default();
+        let mut node = entity("");
+        let clip =
+            Clip::from_legacy(&Track::parse("0 0 0 0 0 0 0; 1 32 0 0 0 0 0", "once").unwrap());
+        node.meta[0].1 =
+            GdValue::Dict(vec![("animation_curves".into(), GdValue::Str(clip.json()))]);
+        scene.root.add_child(node);
+        let mut warnings = Vec::new();
+        attach(&mut scene, 1. / 32., &mut warnings);
+        assert!(warnings.is_empty());
+        assert_eq!(scene.root.children[0].children[0].name, "HeronAnimation");
+    }
+
     #[test]
     fn validates_before_adding_player_and_preserves_user_script() {
         let mut scene = Scene::default();

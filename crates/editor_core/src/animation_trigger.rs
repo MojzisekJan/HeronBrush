@@ -39,9 +39,7 @@ pub fn supported(class: &str) -> bool {
 }
 impl Config {
     pub fn read(d: &Document, source: NodeId) -> Result<Self, String> {
-        let (_, e) = node::entities_with_ids(d.tree_world())
-            .into_iter()
-            .find(|(id, _)| *id == source)
+        let e = crate::animation_editor::entity_by_id(d, source)
             .ok_or(translation_key("Trigger no longer exists"))?;
         let class = e.classname().unwrap_or("");
         if !supported(class) {
@@ -103,14 +101,9 @@ impl Config {
     }
 }
 pub fn library(d: &Document, id: NodeId) -> Result<(Library, String), String> {
-    if !node::entities_with_ids(d.tree_world())
-        .iter()
-        .any(|(n, e)| {
-            *n == id
-                && (e.property("animation_keys").is_some()
-                    || e.property("animation_curves").is_some())
-        })
-    {
+    if !crate::animation_editor::entity_by_id(d, id).is_some_and(|e| {
+        e.property("animation_keys").is_some() || e.property("animation_curves").is_some()
+    }) {
         return Err(translation_key("Add an animation to the target first").into());
     }
     Library::read(d, id)
@@ -128,7 +121,7 @@ pub fn configure(
     Config::read(d, source)?;
     config.validate()?;
     let target_name = if let Some(id) = target {
-        library(d, id)?;
+        let (lib, _) = library(d, id)?;
         let entities = node::entities_with_ids(d.tree_world());
         let e = entities.iter().find(|(n, _)| *n == id).unwrap().1;
         let name = e
@@ -149,13 +142,12 @@ pub fn configure(
                 name
             });
         config.target = name.clone();
-        Some((id, name))
+        Some((id, name, lib))
     } else {
         None
     };
     // Validate the requested clip even when the target has no name yet.
-    if let Some((id, _)) = &target_name {
-        let (lib, _) = library(d, *id)?;
+    if let Some((_, _, lib)) = &target_name {
         let clip = match config.action.as_str() {
             "open" => "open",
             "close" => "close",
@@ -170,7 +162,7 @@ pub fn configure(
     }
     if !dry {
         d.run_as_one_edit(|d| {
-            if let Some((id, name)) = &target_name {
+            if let Some((id, name, _)) = &target_name {
                 d.set_entity_property(*id, "targetname", name);
             }
             for (key, value) in [

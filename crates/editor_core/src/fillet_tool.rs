@@ -287,76 +287,22 @@ fn same_edge(
 /// The outline a fillet would leave: the edges of the brushes it would make.
 ///
 /// Worked out from the brushes as they are, without changing anything, so a view can draw
-/// it while the pointer is still moving. A brush the rounding would fail on -- too large a
-/// radius -- contributes nothing, which is what makes the preview disappear at the radius
-/// the press would refuse.
+/// it while the pointer is still moving. Use the same all-or-nothing result
+/// as the shaded preview, including every corner in a multi-brush selection.
 pub fn preview_edges(
     document: &Document,
     edges: &[(geometry_math::vec::Vec3d, geometry_math::vec::Vec3d)],
     parameters: FilletParameters,
 ) -> Vec<(geometry_math::vec::Vec3d, geometry_math::vec::Vec3d)> {
-    if parameters.inner {
-        return document
-            .preview_corner_join_options(inner_options(parameters))
-            .map(|draft| {
-                draft
-                    .join
-                    .after
-                    .iter()
-                    .chain(&draft.join.added)
-                    .flat_map(|brush| brush.edge_positions())
-                    .collect()
-            })
-            .unwrap_or_default();
-    }
-    let selected = document.selected_faces();
-    let owned_edges: Vec<_> = if edges.is_empty() {
-        selected
-            .iter()
-            .filter_map(|f| {
-                document.brush(f.node).and_then(|b| {
-                    b.geometry_face_of(f.face)
-                        .map(|face| map_model::fillet::face_edges(b, face))
-                })
-            })
-            .flatten()
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let edges = if edges.is_empty() {
-        owned_edges.as_slice()
-    } else {
-        edges
-    };
-    if edges.is_empty() {
+    let Ok(preview) = surface_preview(document, edges, parameters) else {
         return Vec::new();
-    }
-    let mut brushes = document.selected_brushes();
-    if !selected.is_empty() {
-        for face in &selected {
-            if let Some(brush) = document.brush(face.node) {
-                if !brushes.iter().any(|b| std::ptr::eq(*b, brush)) {
-                    brushes.push(brush);
-                }
-            }
-        }
-    }
-    let mut outline = Vec::new();
-    for brush in brushes {
-        let mine: Vec<(geometry_math::vec::Vec3d, geometry_math::vec::Vec3d)> = edges
-            .iter()
-            .copied()
-            .filter(|(from, to)| map_model::fillet::has_edge(brush, *from, *to))
-            .collect();
-        if mine.is_empty() {
-            continue;
-        }
-        if let Ok(rounded) = map_model::fillet::fillet_edges(brush, &mine, &parameters.shape()) {
-            outline.extend(rounded.edge_positions());
-        }
-    }
-    outline
+    };
+    preview
+        .brushes
+        .into_iter()
+        .flat_map(|(_, brushes)| brushes)
+        .flat_map(|brush| brush.edge_positions())
+        .collect()
 }
 
 /// Temporary replacement surfaces, never inserted into the map or its history.
@@ -410,32 +356,49 @@ pub fn surface_preview(
     parameters: FilletParameters,
 ) -> Result<SurfacePreview, String> {
     if parameters.inner {
-        let draft = document.preview_corner_join_options(inner_options(parameters))?;
-        let [a, b] = draft.join.after;
-        let mut first = vec![a];
-        first.extend(draft.join.added);
-        return Ok(SurfacePreview {
-            brushes: vec![(draft.ids[0], first), (draft.ids[1], vec![b])],
-        });
+        return document.preview_corner_replacements(inner_options(parameters));
     }
     let mut result = SurfacePreview::default();
-    let faces = document.selected_faces();
-    for (id, brush) in map_model::node::brushes_with_ids(document.tree_world()) {
+    let mut faces_by_node = rustc_hash::FxHashMap::default();
+    if edges.is_empty() {
+        for face in document.selected_faces() {
+            faces_by_node
+                .entry(face.node)
+                .or_insert_with(Vec::new)
+                .push(face.face);
+        }
+    }
+    if edges.is_empty() && faces_by_node.is_empty() {
+        return Ok(result);
+    }
+    for faces in faces_by_node.values_mut() {
+        faces.sort_unstable();
+    }
+    let mut selected = Vec::new();
+    map_model::node::visit_brushes(document.tree_world(), |id, brush, _| {
+        let wanted = if edges.is_empty() {
+            faces_by_node.contains_key(&id)
+        } else {
+            document.selection_ids().contains(&id)
+        };
+        if wanted {
+            selected.push((id, brush));
+        }
+    });
+    for (id, brush) in selected {
         let mine: Vec<_> = if edges.is_empty() {
-            faces
+            faces_by_node[&id]
                 .iter()
-                .filter(|f| f.node == id)
-                .filter_map(|f| brush.geometry_face_of(f.face))
+                .filter(|&&face| face < brush.geometry().face_count())
+                .map(|&face| map_model::polyhedron::FaceId(face as u32))
                 .flat_map(|face| map_model::fillet::face_edges(brush, face))
                 .collect()
-        } else if document.selection_ids().contains(&id) {
+        } else {
             edges
                 .iter()
                 .copied()
                 .filter(|(a, b)| map_model::fillet::has_edge(brush, *a, *b))
                 .collect()
-        } else {
-            Vec::new()
         };
         if mine.is_empty() {
             continue;
@@ -689,6 +652,112 @@ mod tests {
         for brush in document.borrow().selected_brushes() {
             assert_eq!(brush.geometry().face_count(), 6 + 4);
         }
+    }
+
+    #[test]
+    fn face_loop_preview_uses_geometry_indices_even_after_a_redundant_plane() {
+        let mut document = Document::new(WorldBounds::default());
+        let world = document.world_bounds();
+        let cube = map_model::shapes::create_cuboid(
+            &world,
+            &geometry_math::bbox::Bbox3d::from_scalars(-32., 32.),
+            "stone",
+        )
+        .unwrap();
+        let mut faces = cube.faces().to_vec();
+        let mut redundant = faces[0].clone();
+        let offset = redundant.plane.normal * 128.;
+        redundant.plane.distance += 128.;
+        for point in &mut redundant.points {
+            *point += offset;
+        }
+        faces.insert(0, redundant);
+        let brush = map_model::brush::Brush::from_faces(&world, faces).unwrap();
+        assert_eq!(brush.faces().len(), 7);
+        assert!(brush.geometry_face_of(0).is_none());
+        let options = FilletParameters::default();
+        let edges = map_model::fillet::face_edges(&brush, map_model::polyhedron::FaceId(0));
+        let expected = map_model::fillet::fillet_edges(&brush, &edges, &options.shape()).unwrap();
+        document.add_brushes(vec![brush]);
+        let node = document.selectable_brushes()[0].0;
+        document.select_face_only(crate::document::FaceRef { node, face: 0 });
+        let preview = surface_preview(&document, &[], options).unwrap();
+        assert_eq!(
+            preview.brushes[0].1[0].vertex_positions(),
+            expected.vertex_positions()
+        );
+        assert_eq!(
+            preview_edges(&document, &[], options),
+            expected.edge_positions()
+        );
+        assert_eq!(document.fillet_face_loops(&options.shape()).unwrap(), 1);
+        assert_eq!(
+            document.brush(node).unwrap().vertex_positions(),
+            expected.vertex_positions()
+        );
+    }
+
+    #[test]
+    fn inner_preview_matches_both_joins_and_omits_an_unrelated_selection() {
+        let mut document = Document::new(WorldBounds::default());
+        let world = document.world_bounds();
+        let bounds = [
+            ([-128., -16., 0.], [-112., 0., 144.]),
+            ([80., -16., 0.], [96., 0., 144.]),
+            ([-128., -16., 128.], [96., 0., 144.]),
+            ([256., 256., 0.], [272., 272., 16.]),
+        ];
+        let brushes = bounds
+            .into_iter()
+            .map(|(min, max)| {
+                map_model::shapes::create_cuboid(
+                    &world,
+                    &geometry_math::bbox::Bbox3d::new(Vec3d { v: min }, Vec3d { v: max }),
+                    "stone",
+                )
+                .unwrap()
+            })
+            .collect();
+        document.add_brushes(brushes);
+        document.select_all();
+        let options = FilletParameters {
+            inner: true,
+            ..Default::default()
+        };
+        let before = document.to_map_text();
+        let preview = surface_preview(&document, &[], options).unwrap();
+        assert_eq!(preview.brushes.len(), 3);
+        assert_eq!(before, document.to_map_text());
+        let expected = 3 + options.faces * 2;
+        assert_eq!(
+            preview
+                .brushes
+                .iter()
+                .map(|(_, parts)| parts.len())
+                .sum::<usize>(),
+            expected
+        );
+        assert_eq!(
+            preview_edges(&document, &[], options).len(),
+            preview
+                .brushes
+                .iter()
+                .flat_map(|(_, brushes)| brushes)
+                .map(|brush| brush.edge_positions().len())
+                .sum::<usize>()
+        );
+        document
+            .join_corner_options(document.revision(), inner_options(options))
+            .unwrap();
+        assert_eq!(document.brush_count(), expected + 1);
+        for (id, pieces) in &preview.brushes {
+            assert_eq!(
+                document.brush(*id).unwrap().vertex_positions(),
+                pieces[0].vertex_positions()
+            );
+        }
+        document.undo().unwrap();
+        assert_eq!(before, document.to_map_text());
     }
 
     #[test]

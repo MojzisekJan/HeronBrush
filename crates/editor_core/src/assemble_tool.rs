@@ -202,15 +202,11 @@ fn convex_ring(points: &[Vec3d], normal: Vec3d) -> Vec<Vec3d> {
         let (bx, by) = flat(b);
         (ax - ox) * (by - oy) - (ay - oy) * (bx - ox)
     };
-    let mut ring: Vec<Vec3d> = Vec::new();
+    let mut ring = Vec::with_capacity(sorted.len() + 1);
     for pass in [false, true] {
         let start = ring.len();
-        let ordered: Vec<Vec3d> = if pass {
-            sorted.iter().rev().copied().collect()
-        } else {
-            sorted.clone()
-        };
-        for point in ordered {
+        for i in 0..sorted.len() {
+            let point = sorted[if pass { sorted.len() - 1 - i } else { i }];
             while ring.len() >= start + 2
                 && turn(ring[ring.len() - 2], ring[ring.len() - 1], point) <= SAME_POINT
             {

@@ -2,98 +2,89 @@ use super::*;
 impl Document {
     /// Atomic replacement which retains each brush's immediate parent and first ID.
     pub(super) fn replace_geometry_in_place(&mut self, replacements: HashMap<NodeId, Vec<Brush>>) {
-        if !replacements.is_empty() && replacements.values().all(|brushes| brushes.len() == 1) {
-            // Pure deformations do not need to clone a containing entity/group.
-            let mut before = Vec::new();
-            let mut after = Vec::new();
-            for (id, brushes) in &replacements {
-                if let Some(original) = self.brush(*id) {
-                    before.push(brush_node(*id, original.clone()));
-                    after.push(brush_node(*id, brushes[0].clone()));
-                }
-            }
-            self.apply_and_record(Edit::Changed { before, after });
-            self.selection = replacements.keys().copied().collect();
-            self.face_selection.clear();
+        self.replace_brushes(replacements, false);
+    }
+
+    /// Sculpting with an empty selection continues to reach everything. Otherwise
+    /// retain the untouched selection along with all pieces of the affected brushes.
+    pub(super) fn replace_sculpt_geometry(&mut self, replacements: HashMap<NodeId, Vec<Brush>>) {
+        self.replace_brushes(replacements, true);
+    }
+
+    fn replace_brushes(
+        &mut self,
+        mut replacements: HashMap<NodeId, Vec<Brush>>,
+        preserve_selection: bool,
+    ) {
+        if replacements.is_empty() {
             return;
         }
-        fn rewrite(
-            source: &Node,
-            map: &HashMap<NodeId, Vec<Brush>>,
-            selected: &mut HashSet<NodeId>,
-        ) -> Option<Vec<Node>> {
-            if let Some(brushes) = map.get(&source.id) {
-                return Some(
-                    brushes
+        let select_pieces = !preserve_selection || !self.selection.is_empty();
+        let mut selected = HashSet::new();
+        if select_pieces {
+            selected.reserve(replacements.len());
+            if preserve_selection {
+                selected.extend(
+                    self.selection
                         .iter()
-                        .enumerate()
-                        .map(|(i, b)| {
-                            let node = Node::with_id(
-                                if i == 0 { source.id } else { NodeId::next() },
-                                NodeKind::Brush(b.clone()),
-                            );
-                            selected.insert(node.id);
-                            node
-                        })
-                        .collect(),
+                        .copied()
+                        .filter(|id| !replacements.contains_key(id)),
                 );
             }
-            let children = match &source.kind {
-                NodeKind::Group(g) => &g.children,
-                NodeKind::Entity(e) => &e.children,
-                NodeKind::Layer(l) => &l.children,
-                _ => return None,
-            };
-            let mut changed = false;
-            let children = children
-                .iter()
-                .flat_map(|child| match rewrite(child, map, selected) {
-                    Some(nodes) => {
-                        changed = true;
-                        nodes
+        }
+        let edit = if replacements.values().all(|brushes| brushes.len() == 1) {
+            // A deformation doesn't need a copy of the containing group. Visit the
+            // tree once, even when every brush in a large selection is replaced.
+            let mut before = Vec::with_capacity(replacements.len());
+            let mut after = Vec::with_capacity(replacements.len());
+            node::visit_brushes(&self.tree.world, |id, original, _| {
+                if let Some(mut changed) = replacements.remove(&id) {
+                    if select_pieces {
+                        selected.insert(id);
                     }
-                    None => vec![child.clone()],
+                    before.push(brush_node(id, original.clone()));
+                    after.push(brush_node(id, changed.pop().expect("single deformation")));
+                }
+            });
+            if !replacements.is_empty() || after.is_empty() {
+                return;
+            }
+            Edit::Changed { before, after }
+        } else {
+            // Use the same order-preserving rewrite as the other structural edits.
+            let nodes = replacements
+                .into_iter()
+                .map(|(id, brushes)| {
+                    let copies = brushes
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, b)| {
+                            let child = if i == 0 { id } else { NodeId::next() };
+                            if select_pieces {
+                                selected.insert(child);
+                            }
+                            brush_node(child, b)
+                        })
+                        .collect();
+                    (id, copies)
                 })
                 .collect();
-            if !changed {
-                return None;
-            }
-            let mut result = source.clone();
-            match &mut result.kind {
-                NodeKind::Group(g) => g.children = children,
-                NodeKind::Entity(e) => e.children = children,
-                NodeKind::Layer(l) => l.children = children,
-                _ => unreachable!(),
+            let Some(edit) = self.object_replacement_edit(&nodes, None) else {
+                return;
             };
-            Some(vec![result])
-        }
-        let mut edits = Vec::new();
-        let mut selected = HashSet::new();
-        for (layer, contents) in self.tree.world.layers.iter().enumerate() {
-            for source in &contents.children {
-                if let Some(mut nodes) = rewrite(source, &replacements, &mut selected) {
-                    if nodes.is_empty() {
-                        edits.push(Edit::Removed {
-                            layer,
-                            nodes: vec![source.clone()],
-                        });
-                    } else {
-                        let first = nodes.remove(0);
-                        edits.push(Edit::Changed {
-                            before: vec![source.clone()],
-                            after: vec![first],
-                        });
-                        if !nodes.is_empty() {
-                            edits.push(Edit::Added { layer, nodes });
-                        }
-                    }
-                }
-            }
-        }
-        if !edits.is_empty() {
-            self.apply_and_record(Edit::Batch(edits));
+            edit
+        };
+        let revision = self.revision();
+        self.apply_and_record(edit);
+        if self.revision() != revision
+            && (self.selection != selected || !self.face_selection.is_empty())
+        {
             self.selection = selected;
             self.face_selection.clear();
+            // The edit already invalidated the views and queued a redraw. They
+            // will read the final selection after this mutable borrow ends.
+            self.edges_stale_selected_only.set(false);
+            self.remember_selection_bounds();
         }
     }
 
@@ -107,23 +98,38 @@ impl Document {
         if self.in_transaction() {
             return Err("Finish the current drag first.".into());
         }
-        if open_faces.iter().any(|face| {
-            self.brush(face.node)
-                .is_none_or(|b| b.geometry_face_of(face.face).is_none())
-        }) {
+        let mut openings = HashMap::<NodeId, Vec<usize>>::new();
+        for face in open_faces {
+            openings.entry(face.node).or_default().push(face.face);
+        }
+        let open_group = self.open_group_contents();
+        let mut selected = Vec::new();
+        let mut valid = 0;
+        let mut editable = true;
+        node::visit_brushes(&self.tree.world, |id, brush, layer| {
+            let open = openings.get_mut(&id);
+            if self.selection.contains(&id) || open.is_some() {
+                if let Some(indices) = open {
+                    // FaceRef addresses the visible polyhedron. The shell's planes
+                    // use the original face list, which can be ordered differently.
+                    for index in indices {
+                        if let Some(source) = brush.source_face_index(*index) {
+                            *index = source;
+                            valid += 1;
+                        }
+                    }
+                }
+                editable &= self.is_editable_on(id, layer, &open_group);
+                selected.push((id, brush));
+            }
+        });
+        if valid != open_faces.len() {
             return Err("A selected opening no longer names a visible brush face.".into());
         }
-        let selected: Vec<_> = node::brushes_with_ids(&self.tree.world)
-            .into_iter()
-            .filter(|(id, _)| {
-                self.selection.contains(id) || open_faces.iter().any(|f| f.node == *id)
-            })
-            .map(|(id, b)| (id, b.clone()))
-            .collect();
         if selected.is_empty() {
             return Err("Select brushes to hollow.".into());
         }
-        if selected.iter().any(|(id, _)| !self.is_editable(*id)) {
+        if !editable {
             return Err("Every selected brush must be editable.".into());
         }
         let count = selected.len();
@@ -204,11 +210,7 @@ impl Document {
             changes.insert(selected[1].0, Vec::new());
         } else {
             for (id, brush) in &selected {
-                let open: Vec<_> = open_faces
-                    .iter()
-                    .filter(|f| f.node == *id)
-                    .map(|f| f.face)
-                    .collect();
+                let open = openings.get(id).map(Vec::as_slice).unwrap_or_default();
                 changes.insert(
                     *id,
                     map_model::hollow::shell(
@@ -216,7 +218,7 @@ impl Document {
                         &self.world_bounds,
                         thickness,
                         direction,
-                        &open,
+                        open,
                     )?,
                 );
             }

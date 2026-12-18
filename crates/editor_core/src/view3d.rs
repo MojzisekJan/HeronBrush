@@ -112,6 +112,8 @@ pub fn frame_key(
         camera.yaw,
         camera.pitch,
         camera.fov(),
+        camera.near,
+        camera.far,
     ] {
         mix(part.to_bits());
     }
@@ -867,20 +869,12 @@ pub fn begin_extrude(
     ctrl: bool,
     alt: bool,
 ) -> Option<Drag> {
-    // Only the selection counts, as `ResizeBrushesTool` picks it: a brush in front of the
-    // selected one, or the floor a crate stands on, does not take the press.
-    let (node, face_index, hit_point) = match document
-        .pick_selected(ray)
-        .and_then(|hit| Some((hit.node, hit.face?, ray.point_at_distance(hit.distance))))
-    {
-        Some(hit) => hit,
-        None => proximate_face(camera, viewport_height, ray, document)?,
-    };
-
-    let brush = document.brush(node)?.clone();
-    let polygon = brush.face_polygon(face_index)?;
-    let normal = brush.faces()[face_index].plane.normal;
-    let face = brush.geometry_face_of(face_index)?;
+    let (brush, face, hit_point) = extrude_target(camera, viewport_height, ray, document)?;
+    let polygon = brush.geometry().face_positions(face);
+    let normal = brush.faces()[brush.source_face_index(face.index())?]
+        .plane
+        .normal;
+    let brush = brush.clone();
 
     let offset = offset_of(ray, camera, viewport_height, hit_point);
 
@@ -907,66 +901,87 @@ fn shift_preview(
     ray: &Ray3d,
     document: &Document,
 ) -> Vec<Vec<Vec3d>> {
-    match begin_extrude(camera, viewport_height, ray, document, false, false) {
-        Some(Drag {
-            what: DragKind::Extrude { polygon, .. },
-            ..
-        }) => document.faces_dragged_with(&polygon),
-        _ => Vec::new(),
+    match extrude_target(camera, viewport_height, ray, document) {
+        Some((brush, face, _)) => {
+            document.faces_dragged_with(&brush.geometry().face_positions(face))
+        }
+        None => Vec::new(),
     }
+}
+
+/// A direct hit and a silhouette hit both return a geometry face, not an
+/// index in the (possibly reordered) list of source planes.
+fn extrude_target<'a>(
+    camera: &Camera3d,
+    viewport_height: f64,
+    ray: &Ray3d,
+    document: &'a Document,
+) -> Option<(&'a Brush, FaceId, Vec3d)> {
+    if let Some(hit) = document.pick_selected(ray).filter(|hit| hit.face.is_some()) {
+        return Some((
+            document.brush(hit.node)?,
+            FaceId(hit.face? as u32),
+            ray.point_at_distance(hit.distance),
+        ));
+    }
+    proximate_face(camera, viewport_height, ray, document)
 }
 
 /// A press just off a selected brush, near one of its edges: the face behind that edge,
 /// facing away from the camera, so a box's side can be dragged from its outline even where
 /// the brush it stands on fills the view behind. As `ResizeBrushesTool::pickProximateFace`.
 /// Returns the brush, the face and the point on the edge nearest the ray.
-fn proximate_face(
+fn proximate_face<'a>(
     camera: &Camera3d,
     viewport_height: f64,
     ray: &Ray3d,
-    document: &Document,
-) -> Option<(map_model::node::NodeId, usize, Vec3d)> {
-    let mut best: Option<(f64, map_model::node::NodeId, usize, Vec3d)> = None;
-    for (node, brush) in document.selected_brushes_with_ids() {
-        let polygons: Vec<Vec<Vec3d>> = (0..brush.faces().len())
-            .map(|index| brush.face_polygon(index).unwrap_or_default())
-            .collect();
-        for (index, polygon) in polygons.iter().enumerate() {
-            // Only a face turned away from the camera: its edges outline the brush, and it
-            // is the one hidden behind it.
-            if vec::dot(brush.faces()[index].plane.normal, ray.direction) <= 0.0 {
+    document: &'a Document,
+) -> Option<(&'a Brush, FaceId, Vec3d)> {
+    let mut best: Option<(f64, &Brush, FaceId, Vec3d)> = None;
+    let mut by_source = Vec::new();
+    let radius = pick_radius();
+    map_model::node::visit_brushes(document.tree_world(), |node, brush, _| {
+        if !document.is_selected(node) {
+            return;
+        }
+        let geometry = brush.geometry();
+        // Keep the original source-plane order for ties. The twin half-edge
+        // identifies the neighbour directly, without comparing every polygon.
+        by_source.clear();
+        by_source.resize(brush.faces().len(), None);
+        for index in 0..geometry.face_count() {
+            if let Some(source) = brush.source_face_index(index) {
+                by_source[source] = Some(FaceId(index as u32));
+            }
+        }
+        for (face, &index) in brush.faces().iter().zip(&by_source) {
+            let Some(index) = index else { continue };
+            if vec::dot(face.plane.normal, ray.direction) <= 0.0 {
                 continue;
             }
-            for i in 0..polygon.len() {
-                let (a, b) = (polygon[i], polygon[(i + 1) % polygon.len()]);
-                // The edge has to divide this face from one facing the camera.
-                let outline = polygons.iter().enumerate().any(|(other, corners)| {
-                    other != index
-                        && vec::dot(brush.faces()[other].plane.normal, ray.direction) < 0.0
-                        && [a, b]
-                            .iter()
-                            .all(|p| corners.iter().any(|q| vec::length(*q - *p) < 1e-6))
-                });
-                if !outline {
+            for edge in geometry.iter_face_half_edges(index) {
+                let twin = geometry.half_edge(geometry.twin(edge));
+                let Some(other) = brush.source_face_index(twin.face.index()) else {
+                    continue;
+                };
+                if vec::dot(brush.faces()[other].plane.normal, ray.direction) >= 0.0 {
                     continue;
                 }
+                let a = geometry.vertex(geometry.half_edge(edge).origin).position;
+                let b = geometry.vertex(twin.origin).position;
                 let near = nearest_on_segment(ray, a, b);
-                let Some(distance) = handle_drag::pick_point_handle(
-                    camera,
-                    viewport_height,
-                    ray,
-                    near,
-                    pick_radius(),
-                ) else {
+                let Some(distance) =
+                    handle_drag::pick_point_handle(camera, viewport_height, ray, near, radius)
+                else {
                     continue;
                 };
                 if best.as_ref().is_none_or(|(d, ..)| distance < *d) {
-                    best = Some((distance, node, index, near));
+                    best = Some((distance, brush, index, near));
                 }
             }
         }
-    }
-    best.map(|(_, node, index, near)| (node, index, near))
+    });
+    best.map(|(_, brush, index, near)| (brush, index, near))
 }
 
 /// The point of the segment from `a` to `b` nearest the ray.
@@ -1344,11 +1359,17 @@ pub fn dashes(from: Vec3d, to: Vec3d) -> Vec<(Vec3d, Vec3d)> {
 
     let along = to - from;
     let length = geometry_math::vec::length(along);
+    if !length.is_finite() {
+        return Vec::new();
+    }
     if length <= DASH * 2.0 {
         return vec![(from, to)];
     }
-    let step = along / length * DASH;
-    let count = (length / DASH) as usize;
+    // Oversized editor guides keep covering the line without allocating in
+    // proportion to an arbitrary world coordinate.
+    let dash = DASH.max(length / 65536.);
+    let step = along / length * dash;
+    let count = (length / dash) as usize;
     (0..count)
         .step_by(2)
         .map(|index| {
@@ -2317,21 +2338,19 @@ impl Scene3d {
         // are, so nothing is changed by looking.
         if HandleKind::of(active).is_some() {
             let handles = handle_state.borrow();
-            let (px, py) = *pointer.borrow();
-            let ray = camera.borrow().ray_through(px, py, width, height);
-            let positions: Vec<Vec3d> = handles
-                .handles()
-                .iter()
-                .map(|handle| handle.position)
-                .collect();
-            let hovered = handle_drag::nearest_handle(
-                &camera.borrow(),
-                height,
-                &ray,
-                positions,
-                pick_radius(),
-            )
-            .filter(|_| pointer_inside.get());
+            let hovered = if pointer_inside.get() {
+                let (px, py) = *pointer.borrow();
+                let ray = camera.borrow().ray_through(px, py, width, height);
+                handle_drag::nearest_handle(
+                    &camera.borrow(),
+                    height,
+                    &ray,
+                    handles.handles().iter().map(|handle| handle.position),
+                    pick_radius(),
+                )
+            } else {
+                None
+            };
 
             // What a press would take hold of, said in numbers.
             if let Some(position) = hovered {
@@ -2403,59 +2422,64 @@ impl Scene3d {
         if let Some(frame) = current_filters.animation_frame {
             let motions = preview_motions.borrow();
             let fps = current_filters.animation_fps.max(1) as f64;
-            for id in document.selection_ids() {
-                let (
-                    Some(brush),
-                    Some(
+            if !motions.is_empty() && document.has_selection() {
+                let now = frame as f64 / fps;
+                let selected_colour = pref(|p| p.selected_edge_color).rgba_f32();
+                map_model::node::visit_brushes(document.tree_world(), |id, brush, layer| {
+                    if !document.is_selected(id) || !document.node_is_drawn(id, layer) {
+                        return;
+                    }
+                    let Some(motion) = motions.get(&id) else {
+                        return;
+                    };
+                    let (pivot, track) = match motion {
                         crate::motion_preview::Motion::Keyframes { pivot, track, .. }
                         | crate::motion_preview::Motion::Playback {
                             pivot,
                             authored: track,
                             ..
-                        },
-                    ),
-                ) = (document.brush(*id), motions.get(id))
-                else {
-                    continue;
-                };
-                let now = frame as f64 / fps;
-                for (a, b) in current_filters.brush_edges(brush) {
-                    let colour = pref(|p| p.selected_edge_color).rgba_f32();
-                    guides.push((track.transform_clamped(a, *pivot, now, false), colour));
-                    guides.push((track.transform_clamped(b, *pivot, now, false), colour));
-                }
-                // RGB axes show the animated pivot and rotation.
-                let centre = track.transform_clamped(*pivot, *pivot, now, false);
-                for (axis, colour) in [
-                    (Vec3d::new(32.0, 0.0, 0.0), [1.0, 0.25, 0.25, 1.0]),
-                    (Vec3d::new(0.0, 32.0, 0.0), [0.25, 1.0, 0.25, 1.0]),
-                    (Vec3d::new(0.0, 0.0, 32.0), [0.3, 0.55, 1.0, 1.0]),
-                ] {
-                    guides.push((centre, colour));
-                    guides.push((
-                        centre + track.transform_clamped(axis, *pivot, now, true),
-                        colour,
-                    ));
-                }
-                for offset in 1..=current_filters.onion_frames {
-                    for direction in [-1.0, 1.0] {
-                        let time = now
-                            + direction * offset as f64 * current_filters.onion_step.max(1) as f64
-                                / fps;
-                        if time < 0.0 || time > track.keys.last().unwrap().time {
-                            continue;
-                        }
-                        let colour = if direction < 0.0 {
-                            [0.25, 0.65, 1.0, 0.45 / offset as f32]
-                        } else {
-                            [1.0, 0.55, 0.2, 0.45 / offset as f32]
-                        };
-                        for (a, b) in current_filters.brush_edges(brush) {
-                            guides.push((track.transform_clamped(a, *pivot, time, false), colour));
-                            guides.push((track.transform_clamped(b, *pivot, time, false), colour));
+                        } => (pivot, track),
+                        _ => return,
+                    };
+                    let edges = current_filters.brush_edges(brush);
+                    let pose = motion.prepare(now, true);
+                    for &(a, b) in &edges {
+                        guides.push((pose.apply(a, false), selected_colour));
+                        guides.push((pose.apply(b, false), selected_colour));
+                    }
+                    // RGB axes show the animated pivot and rotation.
+                    let centre = pose.apply(*pivot, false);
+                    for (axis, colour) in [
+                        (Vec3d::new(32.0, 0.0, 0.0), [1.0, 0.25, 0.25, 1.0]),
+                        (Vec3d::new(0.0, 32.0, 0.0), [0.25, 1.0, 0.25, 1.0]),
+                        (Vec3d::new(0.0, 0.0, 32.0), [0.3, 0.55, 1.0, 1.0]),
+                    ] {
+                        guides.push((centre, colour));
+                        guides.push((centre + pose.apply(axis, true), colour));
+                    }
+                    for offset in 1..=current_filters.onion_frames.min(4) {
+                        for direction in [-1.0, 1.0] {
+                            let time = now
+                                + direction
+                                    * offset as f64
+                                    * current_filters.onion_step.max(1) as f64
+                                    / fps;
+                            if time < 0.0 || time > track.keys.last().unwrap().time {
+                                continue;
+                            }
+                            let colour = if direction < 0.0 {
+                                [0.25, 0.65, 1.0, 0.45 / offset as f32]
+                            } else {
+                                [1.0, 0.55, 0.2, 0.45 / offset as f32]
+                            };
+                            let pose = motion.prepare(time, true);
+                            for &(a, b) in &edges {
+                                guides.push((pose.apply(a, false), colour));
+                                guides.push((pose.apply(b, false), colour));
+                            }
                         }
                     }
-                }
+                });
             }
         }
 
@@ -3672,10 +3696,9 @@ impl Scene3d {
                 // The tool stays as it was (`DrawShapeTool`).
                 match document.begin_shape_preview(bounds, *shape_parameters.borrow()) {
                     Ok(_) => {}
-                    Err(error) => crate::complain!(
-                        "{}",
-                        fill("Could not draw the shape: {}", &[&error.to_string()])
-                    ),
+                    Err(error) => {
+                        crate::complain!("{}", fill("Could not draw the shape: {}", &[&error]))
+                    }
                 }
             }
             redraw();
@@ -6248,6 +6271,15 @@ mod kept_frame_tests {
     }
 
     #[test]
+    fn oversize_guides_remain_bounded() {
+        let start = Vec3d::new(0., 0., 0.);
+        assert!(dashes(start, Vec3d::new(f64::INFINITY, 0., 0.)).is_empty());
+        let segments = dashes(start, Vec3d::new(1e20, 0., 0.));
+        assert!(segments.len() <= 32768);
+        assert!(segments.last().unwrap().1.x() > 0.99e20);
+    }
+
+    #[test]
     fn every_change_the_view_shows_moves_the_picture() {
         let camera = Camera3d::default();
         let filters = ViewFilters::default();
@@ -6268,6 +6300,21 @@ mod kept_frame_tests {
             "the same scene is the same picture"
         );
 
+        for clipped in [
+            Camera3d {
+                near: camera.near + 1.,
+                ..camera
+            },
+            Camera3d {
+                far: camera.far + 1.,
+                ..camera
+            },
+        ] {
+            assert_ne!(
+                key_of(&clipped, (1, 7), &filters, (640, 480), &point),
+                key_of(&camera, (1, 7), &filters, (640, 480), &point)
+            );
+        }
         let mut moved = camera;
         moved.position = Vec3d::new(5.0, 0.0, 0.0);
         let mut turned = camera;
@@ -6575,6 +6622,52 @@ mod multi_brush_extrude_tests {
     }
 
     #[test]
+    fn shift_drag_tracks_the_hit_face_after_rebuilding_the_hull() {
+        let mut d = Document::new(Default::default());
+        let brush = map_model::shapes::create_cuboid(
+            &d.world_bounds(),
+            &Bbox3d::new(Vec3d::zero(), Vec3d::fill(128.)),
+            "stone",
+        )
+        .unwrap()
+        .map_vertices(|p| p)
+        .unwrap();
+        let mut faces = brush.faces().to_vec();
+        faces.reverse();
+        faces.rotate_left(2);
+        let brush = Brush::from_faces(&d.world_bounds(), faces).unwrap();
+        assert!((0..brush.geometry().face_count()).any(|i| brush.source_face_index(i) != Some(i)));
+        d.add_brushes(vec![brush]);
+        d.select_all();
+        let camera = Camera3d::default();
+        for axis in 0..3 {
+            for sign in [-1., 1.] {
+                let mut expected = Vec3d::zero();
+                expected[axis] = sign;
+                let ray = Ray3d::new(Vec3d::fill(64.) + expected * 256., -expected);
+                let hit = d.pick_selected(&ray).unwrap();
+                let drag = begin_extrude(&camera, 300., &ray, &d, false, false).unwrap();
+                let DragKind::Extrude {
+                    face,
+                    normal,
+                    polygon,
+                    ..
+                } = drag.what
+                else {
+                    panic!("expected face resize")
+                };
+                assert_eq!(Some(face.index()), hit.face);
+                assert!(vec::length(normal - expected) < 1e-8);
+                assert_eq!(
+                    polygon,
+                    d.brush(hit.node).unwrap().geometry().face_positions(face)
+                );
+                assert_eq!(shift_preview(&camera, 300., &ray, &d), vec![polygon]);
+            }
+        }
+    }
+
+    #[test]
     fn a_single_brush_drag_is_unchanged() {
         let mut document = boxes(&[A]);
         let brush = document.selected_brushes()[0].clone();
@@ -6663,7 +6756,9 @@ mod onion_parity_tests {
                         };
                         let actual: Vec<_> = perspective
                             .guides
-                            .chunks_exact(2)
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
                             .filter(|pair| pair[0].1 == colour && pair[1].1 == colour)
                             .map(|p| (p[0].0, p[1].0))
                             .collect();

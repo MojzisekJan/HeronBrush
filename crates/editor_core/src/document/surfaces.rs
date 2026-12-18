@@ -264,13 +264,17 @@ impl Document {
 
     /// Says that the nodes `ids` changed (and nothing else), so the next rebuild of the
     /// preview triangulates only them; then what [`Document::mark_changed`] does.
-    pub(super) fn mark_nodes_changed(&mut self, ids: impl IntoIterator<Item = NodeId>) {
+    pub(super) fn mark_nodes_changed(
+        &mut self,
+        ids: impl IntoIterator<Item = NodeId>,
+        selected_brushes_only: bool,
+    ) {
         let cache = self.surface_cache.get_mut();
         if let Dirty::Nodes(dirty) = &mut cache.dirty {
             dirty.extend(ids);
         }
         cache.rewalk = true;
-        self.note_changed();
+        self.note_changed(selected_brushes_only);
     }
 
     /// [`Document::mark_changed`] for a change of what is shown rather than of any
@@ -287,28 +291,10 @@ impl Document {
         Context {
             generation: self.generation,
             materials: self.materials_revision,
-            models: self.models_fingerprint(),
+            models: self.models_revision,
             filters: *filters,
             colours: [face[0], face[1], face[2], entity[0], entity[1], entity[2]].map(f32::to_bits),
         }
-    }
-
-    /// Changes when the loaded entity models or sprites do: they are what point entities
-    /// are drawn as.
-    fn models_fingerprint(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut models: Vec<(&String, usize)> = self
-            .models
-            .iter()
-            .map(|(k, m)| (k, std::rc::Rc::as_ptr(m) as usize))
-            .collect();
-        models.sort_unstable();
-        let mut sprites: Vec<_> = self.sprites.iter().collect();
-        sprites.sort_unstable();
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        models.hash(&mut hasher);
-        sprites.hash(&mut hasher);
-        hasher.finish()
     }
 
     /// Brings `cache` up to date.
@@ -1205,6 +1191,20 @@ mod tests {
 
     fn rebuilt(document: &Document) -> usize {
         document.surface_cache.borrow().rebuilt
+    }
+
+    #[test]
+    fn model_reloads_change_the_surface_context_but_brush_drags_do_not() {
+        let mut doc = boxes(4);
+        let filters = ViewFilters::default();
+        let key = doc.surface_context(&filters);
+        let id = doc.selectable_brushes()[0].0;
+        doc.select_only(id);
+        assert!(doc.translate_selection(Vec3d::new(8.0, 0.0, 0.0)));
+        assert_eq!(doc.surface_context(&filters), key);
+        doc.load_entity_models();
+        assert_ne!(doc.surface_context(&filters), key);
+        assert_fresh(&doc, &filters, None);
     }
 
     #[test]

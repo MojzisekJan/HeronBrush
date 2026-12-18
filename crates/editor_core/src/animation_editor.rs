@@ -3,6 +3,13 @@ use crate::{animation_curves::Clip, document::Document, keyframe_animation::Trac
 use map_model::node::{self, NodeId};
 use std::collections::HashSet;
 
+pub(crate) fn entity_by_id(document: &Document, id: NodeId) -> Option<&node::EntityNode> {
+    match &node::find_node(document.tree_world(), id)?.kind {
+        node::NodeKind::Entity(e) => Some(e),
+        _ => None,
+    }
+}
+
 /// Count selected descendants once per brush entity, including its own ID.
 /// A partial match is different from a selection of loose world brushes.
 pub(crate) fn selection_owner(
@@ -66,7 +73,7 @@ impl Draft {
                     .map(str::parse::<f64>)
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|_| crate::i18n::translation_key("Invalid animation pivot"))?;
-                if values.len() != 3 {
+                if values.len() != 3 || values.iter().any(|v| !v.is_finite()) {
                     return Err(crate::i18n::translation_key("Invalid animation pivot").into());
                 }
                 pivot = [values[0], values[1], values[2]];
@@ -144,23 +151,23 @@ impl Draft {
     pub fn same_selection(&self, document: &Document) -> bool {
         self.generation == document.generation() && &self.selection == document.selection_ids()
     }
-    fn property(&self, document: &Document, key: &str) -> Option<String> {
-        let id = self.entity?;
-        node::entities_with_ids(document.tree_world())
-            .into_iter()
-            .find(|(n, _)| *n == id)
-            .and_then(|(_, e)| e.property(key).map(str::to_owned))
-    }
     /// The name of the clip being edited, as the library calls it.
     pub fn name(&self, document: &Document) -> String {
-        self.property(document, "animation_name")
-            .unwrap_or_else(|| "default".into())
+        self.entity
+            .and_then(|id| entity_by_id(document, id))
+            .and_then(|e| e.property("animation_name"))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default")
+            .to_owned()
     }
     /// Whether no animation has been written yet: no entity, or one without keys.
     pub fn blank(&self, document: &Document) -> bool {
-        ["animation_keys", "animation_curves"]
-            .iter()
-            .all(|key| self.property(document, key).is_none_or(|v| v.is_empty()))
+        let entity = self.entity.and_then(|id| entity_by_id(document, id));
+        ["animation_keys", "animation_curves"].iter().all(|key| {
+            entity
+                .and_then(|e| e.property(key))
+                .is_none_or(str::is_empty)
+        })
     }
     pub fn is_current(&self, document: &Document) -> bool {
         self.revision == document.revision() && self.same_selection(document)

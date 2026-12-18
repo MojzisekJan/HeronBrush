@@ -1190,10 +1190,11 @@ impl ExportPage {
                         }
                     })
                     .collect();
-                crate::web::download(
-                    &format!("{}-{engine}.zip", options.name),
-                    &crate::zip::write(&entries),
-                );
+                let archive = match crate::zip::write(&entries) {
+                    Ok(bytes) => bytes,
+                    Err(error) => return error.to_string(),
+                };
+                crate::web::download(&format!("{}-{engine}.zip", options.name), &archive);
             }
         }
         describe(&report)

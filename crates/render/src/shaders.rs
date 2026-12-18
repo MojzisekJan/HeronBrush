@@ -117,6 +117,8 @@ void main() {
 
 pub const NORMAL_FRAGMENT: &str = r#"#version 150 core
 uniform float matcap_mode;
+uniform sampler2D material;
+uniform float mask_cutoff;
 uniform vec4 section_plane;
 in vec3 section_world;
 in vec3 v_view_normal;
@@ -134,6 +136,7 @@ void main() {
         normal = -normal;
     }
     if (matcap_mode < 0.5) normal = mapped_normal(normal,v_view_position,v_uv);
+    if (mask_cutoff >= 0.0 && texture(material, v_uv / max(material_size, vec2(1.0))).a < mask_cutoff) discard;
     if (!gl_FrontFacing && material_face_mode > 0.5 && material_face_mode < 1.5) discard;
     if (!gl_FrontFacing && material_face_mode > 1.5) normal = -normal;
     // Packed into an unsigned texture, so the range is halved and shifted.
@@ -566,11 +569,12 @@ void main() {
         if (round_points > 0.5) {
             vec2 from_middle = gl_PointCoord - vec2(0.5);
             float radius = length(from_middle);
+            float rim = max(fwidth(radius) * 1.5, 0.00001);
             if (radius > 0.5) {
                 discard;
             }
             // A pixel of softness at the rim, or the disc reads as a cog at this size.
-            float edge = smoothstep(0.5, 0.5 - fwidth(radius) * 1.5, radius);
+            float edge = 1.0 - smoothstep(0.5 - rim, 0.5, radius);
             fragment = vec4(v_color.rgb, v_color.a * alpha_scale * edge);
             reflectivity = vec4(0.0);
             return;

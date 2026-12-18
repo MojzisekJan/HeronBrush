@@ -176,8 +176,12 @@ impl<'a> Tokenizer<'a> {
     }
 
     pub(super) fn with_literal_strings(mut self, literal: bool) -> Self {
-        self.literal_strings = literal;
+        self.set_literal_strings(literal);
         self
+    }
+
+    pub(super) fn set_literal_strings(&mut self, literal: bool) {
+        self.literal_strings = literal;
     }
 
     fn run(mut self) -> Result<Vec<SpannedToken<'a>>, TokenizeError> {
@@ -189,13 +193,21 @@ impl<'a> Tokenizer<'a> {
     }
 
     pub(super) fn next_token(&mut self) -> Result<Option<SpannedToken<'a>>, TokenizeError> {
+        Ok(self.next_with_text()?.map(|(token, _)| token))
+    }
+
+    /// Keep the original spelling available to the streaming reader, including
+    /// through lookahead, without enlarging the public eager token vector.
+    pub(super) fn next_with_text(
+        &mut self,
+    ) -> Result<Option<(SpannedToken<'a>, &'a str)>, TokenizeError> {
         while let Some(c) = self.peek() {
             if c.is_ascii_whitespace() {
                 self.advance();
                 continue;
             }
 
-            let (line, column) = (self.line, self.column);
+            let (line, column, start) = (self.line, self.column, self.position);
             let token = match c {
                 b'{' => {
                     self.advance();
@@ -230,11 +242,15 @@ impl<'a> Tokenizer<'a> {
                 _ => self.read_word_or_number(),
             };
 
-            return Ok(Some(SpannedToken {
-                token,
-                line,
-                column,
-            }));
+            let raw = &self.source[start..self.position];
+            return Ok(Some((
+                SpannedToken {
+                    token,
+                    line,
+                    column,
+                },
+                raw,
+            )));
         }
 
         Ok(None)

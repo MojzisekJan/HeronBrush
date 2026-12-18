@@ -1,9 +1,9 @@
 //! Document operations for selection.
 
 use super::{
-    Bbox3d, Brush, Document, Edit, FaceAttributeTransfer, FaceRef, Float, HashMap, HashSet, Node,
-    NodeId, Picked, Polyhedron, Ray3d, SelectionSnapshot, Vec3d, apply_face_attributes, brush_node,
-    node, pick,
+    apply_face_attributes, brush_node, node, pick, Bbox3d, Brush, Document, Edit,
+    FaceAttributeTransfer, FaceRef, Float, HashMap, HashSet, Node, NodeId, Picked, Polyhedron,
+    Ray3d, SelectionSnapshot, Vec3d,
 };
 
 /// Explicit painting makes skip faces visible; loading old metadata must keep skip intact.
@@ -1033,19 +1033,11 @@ impl Document {
     /// shared edges, on any editable brush: `collectConnectedCoplanarFaces`.
     pub fn connected_coplanar_faces(&self, start: FaceRef) -> Vec<FaceRef> {
         const EPSILON: f64 = 0.01;
-        let Some(start_polygon) = self
-            .brush(start.node)
-            .and_then(|b| b.face_polygon(start.face))
-        else {
+        let Some(face) = self.face_at(start) else {
             return Vec::new();
         };
-        let normal = self
-            .brush(start.node)
-            .map(|b| b.faces()[start.face].normal());
-        let Some(normal) = normal else {
-            return Vec::new();
-        };
-        let distance = geometry_math::vec::dot(normal, start_polygon[0]);
+        let normal = face.normal();
+        let distance = face.plane.distance;
         let open = self.open_group_contents();
         // Every coplanar face of an editable brush, with its edges.
         let mut candidates: Vec<(FaceRef, Vec<(Vec3d, Vec3d)>)> = Vec::new();
@@ -1053,14 +1045,16 @@ impl Document {
             if !self.is_editable_on(id, layer, &open) {
                 continue;
             }
-            for (index, face) in brush.faces().iter().enumerate() {
-                let n = face.normal();
-                if geometry_math::vec::length(n - normal) > EPSILON {
-                    continue;
-                }
-                let Some(polygon) = brush.face_polygon(index) else {
+            for index in 0..brush.geometry().face_count() {
+                let Some(source) = brush.source_face_index(index) else {
                     continue;
                 };
+                if geometry_math::vec::length(brush.faces()[source].normal() - normal) > EPSILON {
+                    continue;
+                }
+                let polygon = brush
+                    .geometry()
+                    .face_positions(map_model::polyhedron::FaceId(index as u32));
                 if (geometry_math::vec::dot(normal, polygon[0]) - distance).abs() > EPSILON {
                     continue;
                 }
@@ -1079,11 +1073,24 @@ impl Document {
         let Some(first) = candidates.iter().position(|(face, _)| *face == start) else {
             return vec![start];
         };
+        let bounds: Vec<_> = candidates
+            .iter()
+            .map(|(_, edges)| {
+                Bbox3d::merge_all(edges.iter().map(|(a, _)| *a)).expect("face polygon")
+            })
+            .collect();
+        let index =
+            super::bounds_index::BoundsIndex::build((0..candidates.len()).collect(), &|i| {
+                bounds[i]
+            });
+        let mut near = Vec::new();
         let mut reached = vec![false; candidates.len()];
         reached[first] = true;
         let mut queue = vec![first];
         while let Some(at) = queue.pop() {
-            for other in 0..candidates.len() {
+            near.clear();
+            index.query(&bounds[at].expand(EPSILON), &mut near);
+            for &other in &near {
                 if reached[other] {
                     continue;
                 }
@@ -1180,91 +1187,133 @@ impl Document {
             faces_by_node.entry(face.node).or_default().push(face.face);
         }
         let mut polygon = Vec::new();
-        let brushes = node::brushes_with_ids(&self.tree.world)
-            .into_iter()
-            .filter_map(|(id, brush)| {
-                if self.selection.contains(&id) {
-                    return Some(brush.bounds());
-                }
-                let faces = faces_by_node.get(&id)?;
+        let mut bounds: Option<Bbox3d> = None;
+        let mut include = |b: Bbox3d| bounds = Some(bounds.map_or(b, |a| a.merged(&b)));
+        let mut remaining = self.selection.len();
+        node::visit_brushes(&self.tree.world, |id, brush, _| {
+            if self.selection.contains(&id) {
+                include(brush.bounds());
+                remaining = remaining.saturating_sub(1);
+            } else if let Some(faces) = faces_by_node.get(&id) {
                 let geometry = brush.geometry();
-                faces
-                    .iter()
-                    .filter(|&&i| i < geometry.face_count())
-                    .filter_map(|&i| {
-                        geometry.face_positions_into(
-                            map_model::polyhedron::FaceId(i as u32),
-                            &mut polygon,
-                        );
-                        Bbox3d::merge_all(polygon.iter().copied())
-                    })
-                    .reduce(|a, b| a.merged(&b))
+                for &index in faces.iter().filter(|&&i| i < geometry.face_count()) {
+                    geometry.face_positions_into(
+                        map_model::polyhedron::FaceId(index as u32),
+                        &mut polygon,
+                    );
+                    if let Some(b) = Bbox3d::merge_all(polygon.iter().copied()) {
+                        include(b);
+                    }
+                }
+            }
+        });
+        // Most drags only involve brushes. No patch or entity pass is needed then.
+        if remaining != 0 {
+            node::visit_patches(&self.tree.world, |id, patch, _| {
+                if self.selection.contains(&id) {
+                    if let Some(b) =
+                        Bbox3d::merge_all(patch.control_points.iter().map(|p| p.position))
+                    {
+                        include(b);
+                    }
+                    remaining = remaining.saturating_sub(1);
+                }
             });
-        // A Bézier patch stays inside the convex hull of its control points, so their bounds
-        // contain its surface.
-        let patches = node::patches_by_layer(&self.tree.world)
-            .into_iter()
-            .filter(|(id, _, _)| self.selection.contains(id))
-            .filter_map(|(_, patch, _)| {
-                Bbox3d::merge_all(patch.control_points.iter().map(|point| point.position))
+        }
+        if remaining != 0 {
+            node::visit_point_entities(&self.tree.world, |id, entity, layer| {
+                if self.selection.contains(&id) && self.node_is_drawn(id, layer) {
+                    if let Some(b) = self.entity_box_of(id, entity) {
+                        include(b.bounds);
+                    }
+                }
             });
-        let entities = self
-            .entity_boxes()
-            .into_iter()
-            .filter(|entity| self.selection.contains(&entity.node))
-            .map(|entity| entity.bounds);
-
-        brushes
-            .chain(patches)
-            .chain(entities)
-            .reduce(|acc, bounds| acc.merged(&bounds))
+        }
+        bounds
     }
 
     /// Returns what the given ray hits first, whether a brush or a point entity.
     pub fn pick(&self, ray: &Ray3d) -> Option<Picked> {
-        self.pick_matching(ray, |_| true, None).into_iter().next()
+        self.pick_first(ray, |_| true, None)
     }
 
     /// Hits selected geometry even when an unselected object is in front of it.
-    /// Orthographic move gestures use this to retain the existing selection.
     pub fn pick_selected(&self, ray: &Ray3d) -> Option<Picked> {
-        self.pick_matching(ray, |id| self.is_selected(id), None)
-            .into_iter()
-            .next()
+        self.pick_first(ray, |id| self.is_selected(id), None)
     }
 
-    /// What a click in a flat view picks along `ray`: the hit whose face looks smallest
-    /// from the view, nearest of those alike, as `MapView2D::pick` sorts hits by size.
-    /// A crate behind a wall in the front view is what a click on it means, though the
-    /// wall is nearer.
+    /// In a flat view, prefer the smallest projected area, then the nearest hit.
     pub fn pick_flat(&self, ray: &Ray3d) -> Option<Picked> {
-        self.pick_matching(ray, |_| true, Some(flat_axis(ray)))
-            .into_iter()
-            .next()
+        self.pick_first(ray, |_| true, Some(flat_axis(ray)))
     }
 
-    /// [`Self::pick_flat`] among the selected objects alone.
+    /// Same priorities among selected objects alone.
     pub fn pick_selected_flat(&self, ray: &Ray3d) -> Option<Picked> {
-        self.pick_matching(ray, |id| self.is_selected(id), Some(flat_axis(ray)))
-            .into_iter()
-            .next()
+        self.pick_first(ray, |id| self.is_selected(id), Some(flat_axis(ray)))
     }
 
-    /// Every hit, sorted by distance, or with `by_size` the axis a flat view looks along,
-    /// by how big each looks along it first.
+    fn hit_order((a, size_a): &(Picked, f64), (b, size_b): &(Picked, f64)) -> std::cmp::Ordering {
+        size_a
+            .total_cmp(size_b)
+            .then(a.distance.total_cmp(&b.distance))
+    }
+
+    // Ordinary pointer motion only needs one hit. Keep the first on ties,
+    // just as the stable sort for drill selection does.
+    fn pick_first(
+        &self,
+        ray: &Ray3d,
+        accepts: impl Fn(NodeId) -> bool,
+        by_size: Option<usize>,
+    ) -> Option<Picked> {
+        let mut best = None;
+        let offset = self.visit_hits(ray, accepts, by_size, |hit| {
+            if best
+                .as_ref()
+                .is_none_or(|old| Self::hit_order(&hit, old).is_lt())
+            {
+                best = Some(hit);
+            }
+        });
+        best.map(|(mut hit, _)| {
+            hit.distance += offset;
+            hit
+        })
+    }
+
     fn pick_matching(
         &self,
         ray: &Ray3d,
         accepts: impl Fn(NodeId) -> bool,
         by_size: Option<usize>,
     ) -> Vec<Picked> {
+        let mut hits = Vec::new();
+        let offset = self.visit_hits(ray, accepts, by_size, |hit| hits.push(hit));
+        hits.sort_by(Self::hit_order);
+        hits.into_iter()
+            .map(|(mut hit, _)| {
+                hit.distance += offset;
+                hit
+            })
+            .collect()
+    }
+
+    /// Offer visible hits in tree order within each type. Return the section offset
+    /// separately to preserve the original distance ordering before rounding.
+    fn visit_hits(
+        &self,
+        ray: &Ray3d,
+        accepts: impl Fn(NodeId) -> bool,
+        by_size: Option<usize>,
+        mut offer: impl FnMut((Picked, f64)),
+    ) -> f64 {
         let section = if by_size.is_none() {
             self.pick_section.get()
         } else {
             Default::default()
         };
         let Some(visible_ray) = section.clip_ray(ray) else {
-            return Vec::new();
+            return 0.0;
         };
         let ray = &visible_ray.ray;
         // How big a hit looks along the flat view's axis; nothing to sort by in 3D.
@@ -1352,21 +1401,12 @@ impl Document {
             Some((picked, size))
         });
 
-        let mut hits: Vec<(Picked, f64)> = brushes.chain(entities).chain(patches).collect();
-        hits.sort_by(|(a, size_a), (b, size_b)| {
-            size_a
-                .total_cmp(size_b)
-                .then(a.distance.total_cmp(&b.distance))
-        });
-        hits.into_iter()
-            .filter_map(|(mut hit, _)| {
-                if hit.distance > visible_ray.length {
-                    return None;
-                }
-                hit.distance += visible_ray.offset;
-                Some(hit)
-            })
-            .collect()
+        for hit in brushes.chain(entities).chain(patches) {
+            if hit.0.distance <= visible_ray.length {
+                offer(hit);
+            }
+        }
+        visible_ray.offset
     }
 
     /// Ctrl and the wheel: the selection moves to the next thing under the pointer along
@@ -1437,4 +1477,33 @@ pub(super) fn segments_overlap(a: (Vec3d, Vec3d), b: (Vec3d, Vec3d), epsilon: f6
     );
     let (low, high) = (s0.min(s1), s0.max(s1));
     high.min(length) - low.max(0.0) > epsilon
+}
+
+#[cfg(test)]
+mod pick_order_tests {
+    use super::*;
+    #[test]
+    fn closest_matches_drill_order_including_ties_and_selection() {
+        let mut doc = Document::new(Default::default());
+        let make = |size: f64| {
+            map_model::shapes::create_cuboid(
+                &doc.world_bounds(),
+                &Bbox3d::from_scalars(-size, size),
+                "stone",
+            )
+            .unwrap()
+        };
+        let boxes = vec![make(32.0), make(8.0), make(8.0)];
+        doc.add_brushes(boxes);
+        let ray = Ray3d::new(Vec3d::new(0.0, 0.0, 100.0), Vec3d::new(0.0, 0.0, -1.0));
+        let three = doc.pick_matching(&ray, |_| true, None);
+        let flat = doc.pick_matching(&ray, |_| true, Some(2));
+        assert_eq!(three.len(), 3);
+        assert_ne!(three[0].node, flat[0].node);
+        assert_eq!(doc.pick(&ray), Some(three[0]));
+        assert_eq!(doc.pick_flat(&ray), Some(flat[0]));
+        doc.select_only(three[2].node);
+        assert_eq!(doc.pick_selected(&ray), Some(three[2]));
+        assert_eq!(doc.pick_selected_flat(&ray), Some(three[2]));
+    }
 }

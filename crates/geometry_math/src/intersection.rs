@@ -40,11 +40,16 @@ fn handle_polygon_edge_intersection<T: Float>(v0: Vector<T, 3>, v1: Vector<T, 3>
         return EdgeCrossing::OnEdge;
     }
 
-    // Does the Y range this edge covers reach the X axis at all?
-    if (scalar::is_zero(v0.y(), T::ALMOST_ZERO) && scalar::is_zero(v1.y(), T::ALMOST_ZERO))
-        || (v0.y() > T::ZERO && v1.y() > T::ZERO)
-        || (v0.y() < T::ZERO && v1.y() < T::ZERO)
+    // Include horizontal boundary edges, but count crossings on half-open
+    // Y intervals. A ray through a vertex then crosses once, or twice at
+    // a local minimum where the two contributions cancel out.
+    if v0.y() == v1.y()
+        && scalar::is_zero(v0.y(), T::ALMOST_ZERO)
+        && scalar::contains(T::ZERO, v0.x(), v1.x())
     {
+        return EdgeCrossing::OnEdge;
+    }
+    if (v0.y() > T::ZERO) == (v1.y() > T::ZERO) {
         return EdgeCrossing::DoesNotCross;
     }
 

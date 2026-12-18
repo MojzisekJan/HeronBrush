@@ -42,16 +42,21 @@ pub fn apply(
     classes: &mut IndexMap<String, EntityClass>,
     rules: &BTreeMap<String, Rule>,
 ) -> Result<(), String> {
+    if rules.is_empty() {
+        return Ok(());
+    }
+    let solid_classes: std::collections::HashSet<_> = map
+        .entities
+        .iter()
+        .filter(|entity| !entity.brushes.is_empty() || !entity.patches.is_empty())
+        .filter_map(|entity| entity.get("classname"))
+        .collect();
     for (name, rule) in rules {
         if name.is_empty() {
             return Err("Entity binding classname cannot be empty".into());
         }
-        let solid = map.entities.iter().any(|entity| {
-            entity.get("classname") == Some(name.as_str())
-                && (!entity.brushes.is_empty() || !entity.patches.is_empty())
-        });
         let class = classes.entry(name.clone()).or_insert_with(|| EntityClass {
-            kind: if solid {
+            kind: if solid_classes.contains(name.as_str()) {
                 ClassKind::Solid
             } else {
                 ClassKind::Point

@@ -45,31 +45,25 @@ pub fn apply(
     let (y, x, z) = glam::DQuat::from_mat3(&rotation).to_euler(glam::EulerRot::YXZ);
     let origin = entity.get_vec3("origin").unwrap_or(Vec3::ZERO);
     let mut mesh = Mesh::default();
-    // Merge equal materials just as the normal geometry build does.
+    // Keep the first material in slot zero, so a single-material model
+    // needs no hash table allocation. Other names borrow the source mesh.
+    let first = asset.surfaces.first()?.texture.as_str();
+    let mut slots = std::collections::HashMap::<&str, usize>::new();
     for incoming in asset.surfaces.iter() {
-        let index = mesh
-            .surfaces
-            .iter()
-            .position(|s| s.texture == incoming.texture)
-            .unwrap_or_else(|| {
-                mesh.surfaces.push(Surface {
-                    texture: incoming.texture.clone(),
-                    vertices: vec![],
-                    indices: vec![],
-                });
-                mesh.surfaces.len() - 1
+        let key = incoming.texture.as_str();
+        let index = if key == first {
+            0
+        } else {
+            *slots.entry(key).or_insert(mesh.surfaces.len())
+        };
+        if index == mesh.surfaces.len() {
+            mesh.surfaces.push(Surface {
+                texture: key.into(),
+                vertices: Vec::new(),
+                indices: Vec::new(),
             });
-        let surface = &mut mesh.surfaces[index];
-        let offset = surface.vertices.len() as u32;
-        surface.vertices.extend(incoming.vertices.iter().map(|v| {
-            let mut v = *v;
-            v.position = math::to_godot(v.position) * scale_factor;
-            v.normal = math::to_godot(v.normal);
-            v
-        }));
-        surface
-            .indices
-            .extend(incoming.indices.iter().map(|i| i + offset));
+        }
+        mesh.surfaces[index].append_transformed(incoming, |p| math::to_godot(p) * scale_factor);
     }
     geometry.mesh = mesh;
     geometry.origin = origin;
@@ -151,6 +145,47 @@ mod tests {
             assert_eq!(geometry.mesh.triangle_count(), before);
         }
     }
+    #[test]
+    fn material_groups_preserve_first_use_order_and_rebase_each_triangle() {
+        let sources: Vec<_> = (0..256)
+            .chain((0..256).rev())
+            .map(|i| Surface {
+                texture: format!("m{i}"),
+                vertices: [Vec3::ZERO, Vec3::X, Vec3::Y]
+                    .map(|p| crate::geometry::Vertex {
+                        position: p + Vec3::Z * i as f64,
+                        normal: Vec3::Z,
+                        uv: crate::math::Vec2::ONE,
+                    })
+                    .to_vec(),
+                indices: vec![0, 1, 2],
+            })
+            .collect();
+        let mut geometry = SolidGeometry {
+            mesh: Mesh {
+                surfaces: vec![sources[0].clone()],
+            },
+            ..Default::default()
+        };
+        let entity = Entity {
+            external_asset: Some(ModelAsset {
+                surfaces: sources.into(),
+                rotation: glam::DMat3::IDENTITY.to_cols_array_2d(),
+                scale: [1.; 3],
+            }),
+            ..Default::default()
+        };
+        apply(&entity, &mut geometry, 0.5).unwrap();
+        assert_eq!(geometry.mesh.surfaces.len(), 256);
+        for (i, s) in geometry.mesh.surfaces.iter().enumerate() {
+            assert_eq!(s.texture, format!("m{i}"));
+            assert_eq!(s.indices, [0, 1, 2, 3, 4, 5]);
+            assert_eq!(s.vertices[4].position, Vec3::new(0., i as f64, 1.) * 0.5);
+            assert_eq!(s.vertices[4].normal, Vec3::Y);
+            assert_eq!(s.vertices[4].uv, crate::math::Vec2::ONE);
+        }
+    }
+
     #[test]
     fn only_identical_file_bytes_are_aliased() {
         let aliases = aliases(

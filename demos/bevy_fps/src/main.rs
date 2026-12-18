@@ -397,7 +397,6 @@ fn spawn_level(
                     placement,
                     Visibility::default(),
                 ));
-            if let Some(water)=water.clone(){root.insert(water);}
             root.with_children(|solid| {
                     for surface in &entity.surfaces {
                         let Some(material) = surfaces.get(surface.texture.as_str()) else {
@@ -416,7 +415,7 @@ fn spawn_level(
                         } else {
                             material.clone()
                         };
-                        solid.spawn((
+                        let mut visual = solid.spawn((
                             Mesh3d(
                                 assets.load(
                                     GltfAssetLabel::Primitive {
@@ -428,6 +427,9 @@ fn spawn_level(
                             ),
                             MeshMaterial3d(material),
                         ));
+                        if underwater {
+                            visual.insert(PendingWaterSurface);
+                        }
                     }
 
                     // Collision geometry drives Avian and can be inspected with C.
@@ -451,6 +453,9 @@ fn spawn_level(
                         }
                     }
                 });
+            if let Some(water) = water {
+                root.insert(water);
+            }
             if !entity.surfaces.is_empty() {
                 solids += 1;
             }
@@ -805,9 +810,93 @@ fn attach_animations(mut commands:Commands,level:Res<level::Level>,roots:Query<(
     }
 }
 
-fn prepare_water_surfaces(mut commands:Commands,mut meshes:ResMut<Assets<Mesh>>,children:Query<(Entity,&ChildOf,&Mesh3d),Without<heron_water_render::HeronWaterSurface>>,roots:Query<&heron_water::HeronWater>,cameras:Query<Entity,(With<Camera3d>,Without<heron_water_render::HeronWaterCamera>)>){
-    for camera in &cameras {commands.entity(camera).insert(heron_water_render::HeronWaterCamera::default());}
-    for (entity,parent,handle) in &children {let Ok(water)=roots.get(parent.parent())else{continue};if !water.0.surface_material{continue;}let Some(source)=meshes.get(&handle.0)else{continue};let Some(bevy::mesh::VertexAttributeValues::Float32x3(rest))=source.attribute(Mesh::ATTRIBUTE_POSITION)else{continue};let rest=rest.clone();let upward=match source.attribute(Mesh::ATTRIBUTE_NORMAL){Some(bevy::mesh::VertexAttributeValues::Float32x3(normals))=>normals.iter().map(|n|n[1]>0.5).collect(),_=>vec![true;rest.len()]};let copy=source.clone();commands.entity(entity).insert((Mesh3d(meshes.add(copy)),heron_water_render::HeronWaterSurface{data:water.0.clone(),rest,upward}));}
+// Only visible water primitives should be deformed. Sensor meshes are also
+// children of the water root, but must keep their original collision geometry.
+#[derive(Component)]
+struct PendingWaterSurface;
+
+fn prepare_water_surfaces(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    children: Query<(Entity, &ChildOf, &Mesh3d), With<PendingWaterSurface>>,
+    roots: Query<&heron_water::HeronWater>,
+    cameras: Query<Entity, (With<Camera3d>, Without<heron_water_render::HeronWaterCamera>)>,
+) {
+    for camera in &cameras {
+        commands.entity(camera).insert(heron_water_render::HeronWaterCamera::default());
+    }
+    for (entity, parent, handle) in &children {
+        let Ok(water) = roots.get(parent.parent()) else {
+            continue;
+        };
+        let Some(source) = meshes.get(&handle.0) else {
+            continue;
+        };
+        commands.entity(entity).remove::<PendingWaterSurface>();
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(rest)) =
+            source.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            continue;
+        };
+        let rest = rest.clone();
+        let upward = match source.attribute(Mesh::ATTRIBUTE_NORMAL) {
+            Some(bevy::mesh::VertexAttributeValues::Float32x3(normals)) => {
+                normals.iter().map(|n| n[1] > 0.5).collect()
+            }
+            _ => vec![true; rest.len()],
+        };
+        let copy = source.clone();
+        commands.entity(entity).insert((
+            Mesh3d(meshes.add(copy)),
+            heron_water_render::HeronWaterSurface {
+                data: water.0.clone(),
+                rest,
+                upward,
+            },
+        ));
+    }
+}
+
+#[test]
+fn water_surface_preparation_preserves_the_sensor_mesh() {
+    use heron_water_render::HeronWaterSurface;
+
+    let mut app = App::new();
+    app.init_resource::<Assets<Mesh>>()
+        .add_systems(Update, prepare_water_surfaces);
+    let water = heron_water::HeronWater::from_json(
+        r#"{"version":1,"volumes":[],"swim_speed":1,"rise_speed":1,"sink_speed":1,
+            "drag":1,"priority":0,"color":[0,0,1],"opacity":1,"fog_density":0,
+            "wave_height":1,"wave_speed":1,"surface_material":true}"#,
+    )
+    .unwrap();
+    let root = app.world_mut().spawn(water).id();
+    let mesh = Mesh::new(
+        bevy::mesh::PrimitiveTopology::TriangleList,
+        bevy::asset::RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+    );
+    let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+    let visual = app
+        .world_mut()
+        .spawn((ChildOf(root), Mesh3d(handle.clone()), PendingWaterSurface))
+        .id();
+    let sensor = app
+        .world_mut()
+        .spawn((ChildOf(root), Mesh3d(handle.clone()), CollisionView))
+        .id();
+    app.update();
+    assert!(app.world().get::<PendingWaterSurface>(visual).is_none());
+    assert!(app.world().get::<HeronWaterSurface>(visual).is_some());
+    assert!(app.world().get::<HeronWaterSurface>(sensor).is_none());
+    let animated = app.world().get::<Mesh3d>(visual).unwrap().0.id();
+    assert_ne!(animated, handle.id());
+    app.update();
+    assert_eq!(app.world().get::<Mesh3d>(visual).unwrap().0.id(), animated);
+    assert_eq!(app.world().get::<Mesh3d>(sensor).unwrap().0.id(), handle.id());
 }
 
 /// The feature lab's GLBs through Bevy's own glTF loader, without a window or GPU.

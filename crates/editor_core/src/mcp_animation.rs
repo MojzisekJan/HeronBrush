@@ -66,19 +66,13 @@ pub(super) fn definitions() -> Vec<Value> {
 }
 fn target(d: &Document, args: &Value) -> Result<map_model::node::NodeId, String> {
     let id = map_model::node::NodeId(extensions::node_id(&args["entity"])?);
-    if !map_model::node::entities_with_ids(d.tree_world())
-        .iter()
-        .any(|(n, e)| *n == id && e.is_brush_entity())
-    {
+    if !crate::animation_editor::entity_by_id(d, id).is_some_and(|e| e.is_brush_entity()) {
         return Err("entity must identify an existing brush entity".into());
     }
     Ok(id)
 }
 fn read(d: &Document, id: map_model::node::NodeId) -> Result<(Clip, String, Vec3d), String> {
-    let (_, e) = map_model::node::entities_with_ids(d.tree_world())
-        .into_iter()
-        .find(|(n, _)| *n == id)
-        .ok_or("entity no longer exists")?;
+    let e = crate::animation_editor::entity_by_id(d, id).ok_or("entity no longer exists")?;
     let bounds = geometry_math::bbox::Bbox3d::merge_all(
         map_model::node::contents_of(d.tree_world(), id)
             .into_iter()
@@ -90,7 +84,9 @@ fn read(d: &Document, id: map_model::node::NodeId) -> Result<(Clip, String, Vec3
     let clip = if let Some(curves) = e.property("animation_curves").filter(|s| !s.is_empty()) {
         Clip::parse(curves)?
     } else if let Some(keys) = e.property("animation_keys") {
-        Clip::from_legacy(&crate::keyframe_animation::Track::parse(keys, &mode)?)
+        let clip = Clip::from_legacy(&crate::keyframe_animation::Track::parse(keys, &mode)?);
+        clip.validate()?;
+        clip
     } else {
         Clip {
             version: 1,
@@ -238,9 +234,7 @@ pub(super) fn call(
         if frame as f64 > old.duration * old.fps as f64 + 1e-6 || frame > u32::MAX as u64 {
             return Err("frame outside animation duration".into());
         }
-        let track =
-            crate::keyframe_animation::Track::from_properties("", "once", Some(&old.json()))?;
-        let (position, rotation) = track.pose(frame as f64 / old.fps as f64);
+        let (position, rotation) = old.pose(frame as f64 / old.fps as f64);
         let requested = args["show_preview"].as_bool().unwrap_or(false);
         if requested {
             collab.animation_preview = Some((frame as u32, old.fps));
@@ -286,10 +280,10 @@ pub(super) fn call(
             channel,
             args["value"].as_f64().ok_or("Invalid value")? - old.sample(channel, time),
         )?;
-        mode = old_mode.clone();
+        mode = old_mode;
     } else if name == "retime_animation" {
-        clip = old.clone();
-        mode = old_mode.clone();
+        clip = old;
+        mode = old_mode;
         let ids = if let Some(keys) = args["key_ids"].as_array() {
             keys.iter()
                 .map(extensions::node_id)

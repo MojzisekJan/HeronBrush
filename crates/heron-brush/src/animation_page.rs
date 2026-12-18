@@ -1515,25 +1515,22 @@ fn library_action(
 
 fn smooth_keys(clip: &mut editor_core::animation_curves::Clip, selected: &BTreeSet<u64>) {
     for keys in &mut clip.tracks {
-        let old = keys.clone();
-        for (i, key) in keys
-            .iter_mut()
-            .enumerate()
-            .filter(|(_, k)| selected.contains(&k.id))
-        {
-            let a = &old[i.saturating_sub(1)];
-            let b = &old[(i + 1).min(old.len() - 1)];
+        // Slopes use only time and value, which stay unchanged throughout.
+        for i in 0..keys.len() {
+            if !selected.contains(&keys[i].id) {
+                continue;
+            }
+            let a = &keys[i.saturating_sub(1)];
+            let b = &keys[(i + 1).min(keys.len() - 1)];
             let slope = if b.time > a.time {
                 (b.value - a.value) / (b.time - a.time)
             } else {
                 0.0
             };
-            key.incoming = slope;
-            key.outgoing = slope;
-            key.interpolation = Interpolation::Bezier;
-        }
-        for i in 1..keys.len() {
-            if selected.contains(&keys[i].id) {
+            keys[i].incoming = slope;
+            keys[i].outgoing = slope;
+            keys[i].interpolation = Interpolation::Bezier;
+            if i != 0 {
                 keys[i - 1].interpolation = Interpolation::Bezier;
             }
         }
@@ -1676,11 +1673,9 @@ mod tests {
         editor.filters.borrow_mut().animation_frame = Some(45);
         assert!(page.key_event(&key(egui::Key::D, true), &editor));
         let clip = Draft::read(&editor.document.borrow()).unwrap().clip;
-        for axis in 0..3 {
+        for (axis, track) in clip.tracks.iter().take(3).enumerate() {
             assert!(
-                clip.tracks[axis]
-                    .iter()
-                    .any(|k| (k.time - 1.5).abs() < 1e-9),
+                track.iter().any(|k| (k.time - 1.5).abs() < 1e-9),
                 "axis {axis}"
             );
         }

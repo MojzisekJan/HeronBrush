@@ -102,7 +102,12 @@ pub enum SettingKind {
 impl Setting {
     /// The default as a number, for a [`SettingKind::Number`].
     pub fn default_number(&self) -> f64 {
-        self.default.trim().parse().unwrap_or(0.0)
+        self.default
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0)
     }
 
     /// The default as a switch position, for a [`SettingKind::Check`].
@@ -170,8 +175,8 @@ impl Manifest {
                     "label" => setting.label = value,
                     "kind" => setting.kind = SettingKind::named(&value),
                     "default" => setting.default = value,
-                    "min" => setting.min = value.parse().ok(),
-                    "max" => setting.max = value.parse().ok(),
+                    "min" => setting.min = value.parse::<f64>().ok().filter(|v| v.is_finite()),
+                    "max" => setting.max = value.parse::<f64>().ok().filter(|v| v.is_finite()),
                     "choices" => {
                         setting.choices = value
                             .split(',')
@@ -319,6 +324,14 @@ fn unquote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_finite_numeric_settings_have_no_range_and_a_finite_default() {
+        let manifest = Manifest::parse("[[setting]]\nkey = \"copies\"\nkind = \"number\"\nmin = -inf\nmax = inf\ndefault = NaN");
+        let setting = &manifest.settings[0];
+        assert_eq!((setting.min, setting.max), (None, None));
+        assert_eq!(setting.default_number(), 0.0);
+    }
 
     #[test]
     fn a_manifest_reads_its_five_keys() {

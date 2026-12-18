@@ -124,12 +124,13 @@ pub fn prepare(
         );
         files.push((path, mtl.into_bytes()));
     }
-    for mesh in &built.meshes {
+    let mut replacements = std::collections::HashMap::with_capacity(built.meshes.len());
+    for mesh in built.meshes {
         let grouped = String::from_utf8_lossy(&mesh.bytes)
             .replace("\no ", "\ng ")
             .into_bytes();
         let bytes = if settings.generated_materials.is_empty() {
-            grouped.clone()
+            grouped
         } else {
             let mut bytes = format!("mtllib {mtl_name}\n").into_bytes();
             bytes.extend_from_slice(&grouped);
@@ -140,11 +141,10 @@ pub fn prepare(
             (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
         });
         let name = format!("{hash:016x}_{}", mesh.file_name);
-        for entity in &mut built.level.entities {
-            if entity.mesh.as_deref() == Some(&format!("meshes/{}", mesh.file_name)) {
-                entity.mesh = Some(format!("meshes/{name}"));
-            }
-        }
+        replacements.insert(
+            format!("meshes/{}", mesh.file_name),
+            format!("meshes/{name}"),
+        );
         let path = directory.join("meshes").join(name);
         meshes.push(
             path.strip_prefix(root)
@@ -153,6 +153,13 @@ pub fn prepare(
                 .replace('\\', "/"),
         );
         files.push((path, bytes));
+    }
+    for entity in &mut built.level.entities {
+        if let Some(mesh) = &mut entity.mesh {
+            if let Some(path) = replacements.get(mesh) {
+                mesh.clone_from(path);
+            }
+        }
     }
     let path = directory.join("live.json");
     let scene = path
@@ -261,6 +268,9 @@ mod tests {
             )
             .unwrap()
         };
+        let manifest = read(&first);
+        let mesh = manifest["entities"][0]["mesh"].as_str().unwrap();
+        assert!(first.meshes[0].ends_with(mesh));
         assert!(!read(&first)["entities"][0]["shapes"]
             .as_array()
             .unwrap()

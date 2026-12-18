@@ -207,20 +207,16 @@ impl AssetFileSystem {
                 return;
             }
         };
-        let names: Vec<String> = match archive.as_ref() {
-            Archive::Pak(pak) => pak.entries().iter().map(|e| e.name.clone()).collect(),
-            #[cfg(not(target_arch = "wasm32"))]
-            Archive::PakFile(pak) => pak.entries().iter().map(|e| e.name.clone()).collect(),
-            Archive::Zip(zip) => zip.names().map(str::to_owned).collect(),
-        };
-        for (index, raw) in names.into_iter().enumerate() {
-            let Some(name) = normalize(&raw) else {
+        // Borrow directory names while mounting. The archive stays alive
+        // through a shared handle in every effective asset.
+        let mut mount_entry = |index: usize, raw: &str| {
+            let Some(name) = normalize(raw) else {
                 self.warnings
                     .push(format!("{}: invalid asset path {raw:?}", path.display()));
-                continue;
+                return;
             };
             if raw.ends_with('/') {
-                continue;
+                return;
             }
             self.files.insert(
                 name.to_lowercase(),
@@ -230,11 +226,33 @@ impl AssetFileSystem {
                     source: Source::Archive(archive.clone(), index),
                 },
             );
+        };
+        let entries = match archive.as_ref() {
+            Archive::Pak(pak) => pak.entries(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Archive::PakFile(pak) => pak.entries(),
+            Archive::Zip(zip) => {
+                for (index, name) in zip.names().enumerate() {
+                    mount_entry(index, name);
+                }
+                return;
+            }
+        };
+        for (index, entry) in entries.iter().enumerate() {
+            mount_entry(index, &entry.name);
         }
     }
 
     /// Resolves a normalized relative reference; `..` may not escape a root.
     pub fn resolve(&self, name: &str) -> Option<&AssetFile> {
+        // Every key is already normalized and lowercased at mount time.
+        // Look up common game-relative names without allocating even on misses.
+        if name.is_ascii()
+            && !name.bytes().any(|b| b.is_ascii_uppercase() || b == b'\\')
+            && name.split('/').all(|part| !matches!(part, "" | "." | ".."))
+        {
+            return self.files.get(name);
+        }
         self.files.get(&normalize(name)?.to_lowercase())
     }
     /// Reads the resource that wins across all roots and archives.
@@ -278,12 +296,11 @@ fn walk(
 
 /// Normalizes resource references without granting access outside the mounted roots.
 pub fn normalize(name: &str) -> Option<String> {
-    let name = name.replace('\\', "/");
-    if name.starts_with('/') || name.contains(['\0', ':']) {
+    if name.starts_with(['/', '\\']) || name.contains(['\0', ':']) {
         return None;
     }
     let mut components = Vec::new();
-    for part in name.split('/') {
+    for part in name.split(['/', '\\']) {
         match part {
             "" | "." => {}
             ".." => {
@@ -464,6 +481,35 @@ mod tests {
             .display_path()
             .to_string_lossy()
             .contains("pak10.pak!/thing.txt"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn indexed_lookup_matches_normalization_for_canonical_and_aliased_names() {
+        let root = fixture("lookup");
+        std::fs::write(
+            root.join("pak0.pk3"),
+            zip(&[("Models/Skin.PNG", b"one"), ("čaj/žlutý", b"two")], false),
+        )
+        .unwrap();
+        let fs = AssetFileSystem::mount(std::slice::from_ref(&root));
+        for name in [
+            "models/skin.png",
+            "Models/SKIN.png",
+            "models\\skin.png",
+            "models//skin.png",
+            "./models/skin.png",
+            "models/sub/../skin.png",
+            "models/skin.png/",
+            "čaj/žlutý",
+            "ČAJ/ŽLUTÝ",
+            "missing",
+            "../missing",
+            "models/skin.png\0",
+        ] {
+            let expected = normalize(name).and_then(|path| fs.files.get(&path.to_lowercase()));
+            assert_eq!(fs.resolve(name), expected, "{name:?}");
+        }
+        assert_eq!(fs.read("ČAJ/ŽLUTÝ").unwrap(), b"two");
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

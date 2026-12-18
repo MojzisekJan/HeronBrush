@@ -33,6 +33,9 @@ pub fn create_patches(
         || point_rows.is_multiple_of(2)
         || point_columns < 3
         || point_columns.is_multiple_of(2)
+        || point_rows
+            .checked_mul(point_columns)
+            .is_none_or(|n| n > isize::MAX as usize / std::mem::size_of::<PatchControlPoint>())
     {
         return Vec::new();
     }
@@ -124,6 +127,14 @@ fn make_patch(
     }
 
     Patch {
+        subdivisions: None,
+        parameters: face.surface_attributes.map_or([0.; 3], |a| {
+            [
+                f64::from(a.content_flags),
+                f64::from(a.surface_flags),
+                f64::from(a.value),
+            ]
+        }),
         material_name: face.material_name.to_string(),
         // A patch made here is new, so it is given its identity when it reaches the tree.
         id: None,
@@ -246,6 +257,19 @@ mod tests {
     }
 
     #[test]
+    fn converting_a_face_keeps_its_surface_flags() {
+        let (mut face, polygon) = cube_top();
+        face.surface_attributes = Some(crate::uv::SurfaceAttributes {
+            content_flags: 16,
+            surface_flags: -1,
+            value: 128,
+            color: None,
+        });
+        let patches = create_patches(&face, &polygon, 3, 3, size());
+        assert_eq!(patches[0].parameters, [16., -1., 128.]);
+    }
+
+    #[test]
     fn a_finer_grid_gives_more_control_points_on_the_same_plane() {
         let (face, polygon) = cube_top();
         let patches = create_patches(&face, &polygon, 5, 5, size());
@@ -261,6 +285,7 @@ mod tests {
         let (face, polygon) = cube_top();
         assert!(create_patches(&face, &polygon, 2, 3, size()).is_empty());
         assert!(create_patches(&face, &polygon, 4, 3, size()).is_empty());
+        assert!(create_patches(&face, &polygon, usize::MAX, 3, size()).is_empty());
         assert!(create_patches(&face, &polygon[..2], 3, 3, size()).is_empty());
     }
 

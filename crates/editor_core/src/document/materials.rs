@@ -164,6 +164,7 @@ impl Document {
         self.model_store = crate::entity_models::ModelStore::with_assets(path, assets);
         self.models.clear();
         self.sprites.clear();
+        self.models_revision = self.models_revision.wrapping_add(1);
         self.game_asset_key = Some(key);
         true
     }

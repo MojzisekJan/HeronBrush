@@ -2,6 +2,7 @@
 //! entity or picked in a view, the action, the clip, the delay and once, each applied the
 //! moment it changes, and trying the trigger out.
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use crate::editor::Editor;
 use crate::{theme, widgets};
@@ -26,6 +27,8 @@ const ACTION_LABELS: [&str; 7] = [
 
 #[derive(Default)]
 pub struct TriggerPanel {
+    key: Option<(u64, u64)>,
+    view: Option<Rc<View>>,
     /// The trigger being shown, so a change of selection ends a pick in progress.
     source: Option<NodeId>,
     /// What the last change or pick failed with, and the document revision it failed at:
@@ -56,12 +59,20 @@ pub(crate) fn source(document: &Document) -> Option<NodeId> {
 fn read(document: &Document, source: NodeId) -> Option<View> {
     let config = Config::read(document, source).ok()?;
     let entities = node::entities_with_ids(document.tree_world());
+    let mut target = 0;
     let targets: Vec<(NodeId, String)> = entities
         .iter()
         .filter(|(_, e)| {
             e.property("animation_keys").is_some() || e.property("animation_curves").is_some()
         })
-        .map(|(n, e)| {
+        .enumerate()
+        .map(|(i, (n, e))| {
+            if target == 0
+                && !config.target.is_empty()
+                && e.property("targetname") == Some(config.target.as_str())
+            {
+                target = i + 1;
+            }
             let auto = format!("animation_{}", n.0);
             let name = e
                 .property("targetname")
@@ -70,15 +81,6 @@ fn read(document: &Document, source: NodeId) -> Option<View> {
             (*n, format!("{name} · {:06x}", n.0 & 0xff_ffff))
         })
         .collect();
-    let target = targets
-        .iter()
-        .position(|(n, _)| {
-            !config.target.is_empty()
-                && entities.iter().any(|(id, e)| {
-                    id == n && e.property("targetname") == Some(config.target.as_str())
-                })
-        })
-        .map_or(0, |i| i + 1);
     let found = config.targets(document);
     let mut clips = vec![String::new()];
     if let Some(first) = found.as_ref().ok().and_then(|ids| ids.first()) {
@@ -125,10 +127,28 @@ pub(crate) fn pick(
     hit: Option<NodeId>,
 ) -> Result<(), String> {
     let hit = hit.ok_or(translation_key("Click an animated object"))?;
-    let id = node::entities_with_ids(document.tree_world())
-        .into_iter()
-        .find(|(id, _)| *id == hit || node::contents_of(document.tree_world(), *id).contains(&hit))
-        .map(|(id, _)| id)
+    // Keep the first containing entity in tree order, including nested groups.
+    // Looking up every entity's descendants separately rescanned the world.
+    fn owner(nodes: &[node::Node], hit: NodeId, outer: Option<NodeId>) -> Option<NodeId> {
+        nodes.iter().find_map(|node| match &node.kind {
+            node::NodeKind::Entity(entity) => {
+                let id = outer.or(Some(node.id));
+                if node.id == hit {
+                    id
+                } else {
+                    owner(&entity.children, hit, id)
+                }
+            }
+            node::NodeKind::Group(group) => owner(&group.children, hit, outer),
+            node::NodeKind::Layer(layer) => owner(&layer.children, hit, outer),
+            node::NodeKind::Brush(_) | node::NodeKind::Patch(_) => outer.filter(|_| node.id == hit),
+        })
+    }
+    let id = document
+        .tree_world()
+        .layers
+        .iter()
+        .find_map(|layer| owner(&layer.children, hit, None))
         .ok_or(translation_key("Click an animated object"))?;
     let mut config = Config::read(document, source)?;
     config.clip.clear();
@@ -137,19 +157,35 @@ pub(crate) fn pick(
 
 impl TriggerPanel {
     pub fn show(&mut self, ui: &mut egui::Ui, editor: &Editor) {
-        let current = source(&editor.document.borrow());
-        if self.source != current {
-            // A different trigger, or none: a pick for the old one ends.
-            *editor.target_pick.borrow_mut() = Default::default();
-            self.source = current;
-            self.failed = None;
-        }
+        let current = {
+            let d = editor.document.borrow();
+            let key = (d.generation(), d.revision());
+            if self.key != Some(key) {
+                let current = source(&d);
+                if self.source != current
+                    || self.key.is_some_and(|(generation, _)| generation != key.0)
+                {
+                    *editor.target_pick.borrow_mut() = Default::default();
+                    self.failed = None;
+                }
+                self.key = Some(key);
+                self.source = current;
+                self.view = None;
+            }
+            self.source
+        };
         let Some(source) = current else { return };
         self.take_pick(editor, source);
-        let Some(view) = read(&editor.document.borrow(), source) else {
-            return;
+        let view = {
+            let d = editor.document.borrow();
+            let key = (d.generation(), d.revision());
+            if self.view.is_none() || self.key != Some(key) {
+                self.view = read(&d, source).map(Rc::new);
+                self.key = Some(key);
+            }
+            let Some(view) = &self.view else { return };
+            Rc::clone(view)
         };
-
         ui.push_id("animation-trigger", |ui| {
             widgets::section(
                 ui,
@@ -175,9 +211,9 @@ impl TriggerPanel {
                     .size()
                     .x
             }) + 24.0;
-            let mut labels = vec![tr("Choose target").to_string()];
-            labels.extend(view.targets.iter().map(|(_, label)| label.clone()));
-            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let labels: Vec<&str> = std::iter::once(tr("Choose target"))
+                .chain(view.targets.iter().map(|(_, label)| label.as_str()))
+                .collect();
             let response = ui.scope(|ui| {
                 widgets::dropdown(
                     ui,

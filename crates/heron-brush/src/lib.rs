@@ -1541,7 +1541,7 @@ impl App {
             }
             editor_core::complain!(
                 "{}",
-                editor_core::i18n::fill("Could not update the shape: {}", &[&error.to_string()])
+                editor_core::i18n::fill("Could not update the shape: {}", &[&error])
             );
         }
 

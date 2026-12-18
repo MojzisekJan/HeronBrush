@@ -27,7 +27,7 @@ cp "$here/heron_bases.map" "$out/"
 "$tools/vis" "$out/heron_bases.bsp"
 "$tools/light" -basedir "$game" -gamedir "$game/pball" -extra4 "$out/heron_bases.bsp"
 
-mkdir -p "$game/pball/maps"
+mkdir -p "$game/pball/maps" "$game/pball/configs"
 cp "$out/heron_bases.bsp" "$game/pball/maps/"
 cp "$here/playtest.cfg" "$game/pball/configs/"
 echo "Play:      (cd $game && ./paintball2 +map heron_bases)"

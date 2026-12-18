@@ -303,7 +303,7 @@ impl Document {
         });
         let touched = super::ids_under(before);
         node::replace_nodes(&mut self.tree.world, before);
-        self.mark_nodes_changed(touched);
+        self.mark_nodes_changed(touched, selected_only);
         if selected_only {
             self.note_selected_geometry_only(staleness.0, staleness.1);
         }
@@ -442,7 +442,7 @@ impl Document {
         self.note_modification();
         // Only the nodes the edit names (and what is under them) can look different, so
         // only their 3D surfaces are built again.
-        self.mark_nodes_changed(touched_ids(edit));
+        self.mark_nodes_changed(touched_ids(edit), selected_only);
         // A move of the selection leaves every other brush's edges as they were, so the
         // next draw walks only the selection's (and the flat views keep their picture of
         // the rest).
@@ -466,7 +466,7 @@ impl Document {
         node::replace_nodes_owned(&mut self.tree.world, after);
         self.clear_leak_trace();
         self.note_modification();
-        self.mark_nodes_changed(touched);
+        self.mark_nodes_changed(touched, selected_only);
         if selected_only {
             self.note_selected_geometry_only(staleness.0, staleness.1);
         }

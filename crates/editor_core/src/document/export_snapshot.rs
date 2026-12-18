@@ -37,14 +37,11 @@ impl Document {
     /// `resource_base` is the fallback map location for an unsaved document.
     pub fn export_snapshot(&self, resource_base: &Path) -> ExportSnapshot {
         let base = self.path.as_deref().unwrap_or(resource_base);
-        let source = format!(
-            "{}{}",
+        let source = node::write_tree_with_prefix(
+            &self.tree.world,
+            map_model::map_format::MapFormat::LOSSLESS,
+            self.game.clone(),
             self.saved_material_paths(base),
-            write_map(&node::flatten_tree(
-                &self.tree.world,
-                map_model::map_format::MapFormat::LOSSLESS,
-                self.game.clone()
-            ))
         );
         ExportSnapshot {
             version: 1,

@@ -1121,3 +1121,55 @@ fn next_audit_patch_grids_keep_valid_dimensions_and_reject_nonfinite_uvs() {
     assert_ne!(source, invalid);
     assert!(read_map(&invalid, None).is_err());
 }
+
+#[test]
+fn first_entity_keeps_its_id_after_header_comments_in_both_string_modes() {
+    for version in ["", "/* exported */ Version 2\n"] {
+        let source = format!(
+            "{version}// Game: Test\n// heron_brush id 2a\n// entity 0\n{{ \"classname\" \"light\" }}\n{{ \"classname\" \"light\" }}\n"
+        );
+        let map = read(&source);
+        assert_eq!(map.entities[0].id, Some(42));
+        assert_eq!(map.entities[1].id, None);
+        let reopened = read(&write_map(&map));
+        assert_eq!(reopened.entities[0].id, Some(42));
+    }
+}
+
+#[test]
+fn local_planes_are_attached_to_the_brush_not_the_line() {
+    let source = r#"/* v2 */ Version 2
+{ "classname" "func_static" "origin" "100 0 0" "path" "C:\art\" { brushDef3 { ( 1 0 0 -16 ) ( ( 1 0 0 ) ( 0 1 0 ) ) "stone" 0 0 0 } } { ( 0 0 0 ) ( 0 0 1 ) ( 0 1 0 ) stone 0 0 0 1 1 } }"#;
+    let map = read(source);
+    let entity = &map.entities[0];
+    assert_eq!(entity.property("path"), Some("C:\\art\\"));
+    assert_eq!(entity.brushes[0].faces[0].plane.distance, 116.);
+    assert_eq!(entity.brushes[1].faces[0].plane.distance, 0.);
+}
+
+#[test]
+fn all_32_flag_bits_survive_both_decimal_conventions() {
+    let source =
+        STANDARD_SAMPLE.replace("stone 0 0 0 1 1", "stone 0 0 0 1 1 2147483648 4294967295 7");
+    let map = read(&source);
+    let reopened = read(&write_map(&map));
+    for current in [&map, &reopened] {
+        let flags = current.entities[0].brushes[0].faces[0]
+            .surface_attributes
+            .unwrap();
+        assert_eq!(flags.content_flags, i32::MIN);
+        assert_eq!(flags.surface_flags, -1);
+        assert_eq!(flags.value, 7);
+    }
+    assert!(read_map(&source.replace("4294967295", "4294967296"), None).is_err());
+}
+
+#[test]
+fn invalid_axes_and_unrepresentable_offsets_do_not_survive_as_infinity() {
+    for offset in ["1e100", "-1e100", "NaN", "inf"] {
+        let source = STANDARD_SAMPLE.replacen("stone 0", &format!("stone {offset}"), 1);
+        assert!(read_map(&source, None).is_err());
+    }
+    let source = VALVE_SAMPLE.replacen("[ 0 1 0 0 ]", "[ 0 NaN 0 0 ]", 1);
+    assert!(read_map(&source, None).is_err());
+}

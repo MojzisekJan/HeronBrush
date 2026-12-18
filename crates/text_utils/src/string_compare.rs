@@ -64,11 +64,10 @@ pub fn str_contains(haystack: &str, needle: &str, case: CaseSensitivity) -> bool
 
     match case {
         CaseSensitivity::Sensitive => haystack.contains(needle),
-        CaseSensitivity::Insensitive => {
-            let haystack: Vec<char> = haystack.chars().map(|c| c.to_ascii_lowercase()).collect();
-            let needle: Vec<char> = needle.chars().map(|c| c.to_ascii_lowercase()).collect();
-            needle.len() <= haystack.len() && haystack.windows(needle.len()).any(|w| w == needle)
-        }
+        CaseSensitivity::Insensitive => haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle.as_bytes())),
     }
 }
 
@@ -76,12 +75,10 @@ pub fn str_contains(haystack: &str, needle: &str, case: CaseSensitivity) -> bool
 pub fn str_is_prefix(haystack: &str, needle: &str, case: CaseSensitivity) -> bool {
     match case {
         CaseSensitivity::Sensitive => haystack.starts_with(needle),
-        CaseSensitivity::Insensitive => {
-            let mut h = haystack.chars();
-            needle
-                .chars()
-                .all(|n| h.next().is_some_and(|c| case.char_equal(c, n)))
-        }
+        CaseSensitivity::Insensitive => haystack
+            .as_bytes()
+            .get(..needle.len())
+            .is_some_and(|part| part.eq_ignore_ascii_case(needle.as_bytes())),
     }
 }
 
@@ -89,13 +86,10 @@ pub fn str_is_prefix(haystack: &str, needle: &str, case: CaseSensitivity) -> boo
 pub fn str_is_suffix(haystack: &str, needle: &str, case: CaseSensitivity) -> bool {
     match case {
         CaseSensitivity::Sensitive => haystack.ends_with(needle),
-        CaseSensitivity::Insensitive => {
-            let mut h = haystack.chars().rev();
-            needle
-                .chars()
-                .rev()
-                .all(|n| h.next().is_some_and(|c| case.char_equal(c, n)))
-        }
+        CaseSensitivity::Insensitive => haystack
+            .as_bytes()
+            .get(haystack.len().saturating_sub(needle.len())..)
+            .is_some_and(|part| part.eq_ignore_ascii_case(needle.as_bytes())),
     }
 }
 
@@ -119,7 +113,10 @@ pub fn str_compare(s1: &str, s2: &str, case: CaseSensitivity) -> Ordering {
 /// Returns whether the two strings are equal.
 #[inline]
 pub fn str_is_equal(s1: &str, s2: &str, case: CaseSensitivity) -> bool {
-    str_compare(s1, s2, case) == Ordering::Equal
+    match case {
+        CaseSensitivity::Sensitive => s1 == s2,
+        CaseSensitivity::Insensitive => s1.eq_ignore_ascii_case(s2),
+    }
 }
 
 /// Returns whether `s` matches the glob `pattern`.
@@ -136,76 +133,52 @@ pub fn str_is_equal(s1: &str, s2: &str, case: CaseSensitivity) -> bool {
 ///
 /// Any other escape sequence fails the match.
 pub fn str_matches_glob(s: &str, pattern: &str, case: CaseSensitivity) -> bool {
-    let str_chars: Vec<char> = s.chars().collect();
-    let pat_chars: Vec<char> = pattern.chars().collect();
-
-    // A worklist of (string index, pattern index) positions still to try. Using an
-    // explicit stack rather than recursion keeps a pattern full of `*` from blowing the
-    // call stack.
-    let mut tasks = vec![(0usize, 0usize)];
-
-    while let Some((s_i, p_i)) = tasks.pop() {
-        if s_i == str_chars.len() && p_i == pat_chars.len() {
-            return true;
-        }
-        if p_i == pat_chars.len() {
-            // The pattern ran out but the string did not.
-            continue;
-        }
-
-        match pat_chars[p_i] {
-            '\\' if p_i < pat_chars.len() - 1 => {
-                if s_i < str_chars.len() {
-                    let escaped = pat_chars[p_i + 1];
-                    if matches!(escaped, '*' | '?' | '%' | '\\') {
-                        if str_chars[s_i] == escaped {
-                            tasks.push((s_i + 1, p_i + 2));
-                        }
-                    } else {
-                        // An escape sequence that escapes nothing is an error, not a
-                        // literal backslash.
-                        return false;
-                    }
-                }
-            }
-            '*' => {
-                if p_i == pat_chars.len() - 1 {
-                    // A trailing `*` absorbs whatever is left.
-                    return true;
-                }
-                if s_i == str_chars.len() {
-                    tasks.push((s_i, p_i + 1));
-                } else {
-                    // Either the `*` stops here, or it swallows one more character.
-                    tasks.push((s_i, p_i + 1));
-                    tasks.push((s_i + 1, p_i));
-                }
-            }
-            '?' => {
-                if s_i < str_chars.len() {
-                    tasks.push((s_i + 1, p_i + 1));
-                }
-            }
-            '%' => {
-                if p_i < pat_chars.len() - 1 && pat_chars[p_i + 1] == '*' {
-                    // `%*`: any run of digits, including none.
-                    tasks.push((s_i, p_i + 2));
-                    if s_i < str_chars.len() && str_chars[s_i].is_ascii_digit() {
-                        tasks.push((s_i + 1, p_i));
-                    }
-                } else if s_i < str_chars.len() && str_chars[s_i].is_ascii_digit() {
-                    tasks.push((s_i + 1, p_i + 1));
-                }
-            }
-            c => {
-                if s_i < str_chars.len() && case.char_equal(c, str_chars[s_i]) {
-                    tasks.push((s_i + 1, p_i + 1));
-                }
-            }
+    // Literal names and the usual prefix*suffix filter need no scratch storage.
+    if !pattern.contains(['?', '%', '\\']) {
+        let Some((prefix, suffix)) = pattern.split_once('*') else {
+            return str_is_equal(s, pattern, case);
+        };
+        if !suffix.contains('*') {
+            return prefix.len() + suffix.len() <= s.len()
+                && str_is_prefix(s, prefix, case)
+                && str_is_suffix(s, suffix, case);
         }
     }
 
-    false
+    // reachable[i] means the current pattern prefix matches exactly i Unicode
+    // characters. Update each entry once per token, even for overlapping stars.
+    let mut reachable = vec![false; s.chars().count() + 1];
+    reachable[0] = true;
+    let mut tokens = pattern.chars().peekable();
+    while let Some(token) = tokens.next() {
+        let digits = token == '%' && tokens.next_if_eq(&'*').is_some();
+        if token == '*' || digits {
+            for (i, c) in s.chars().enumerate() {
+                reachable[i + 1] |= reachable[i] && (!digits || c.is_ascii_digit());
+            }
+            continue;
+        }
+        let literal = if token == '\\' {
+            match tokens.next() {
+                Some(c @ ('*' | '?' | '%' | '\\')) => c,
+                Some(_) => return false,
+                None => '\\',
+            }
+        } else {
+            token
+        };
+        let mut previous = std::mem::replace(&mut reachable[0], false);
+        for (next, c) in reachable[1..].iter_mut().zip(s.chars()) {
+            let matched = previous
+                && match token {
+                    '?' => true,
+                    '%' => c.is_ascii_digit(),
+                    _ => case.char_equal(c, literal),
+                };
+            previous = std::mem::replace(next, matched);
+        }
+    }
+    reachable[reachable.len() - 1]
 }
 
 /// Case-sensitive comparisons.
@@ -274,4 +247,21 @@ pub mod ci {
     pub fn str_matches_glob(s: &str, pattern: &str) -> bool {
         super::str_matches_glob(s, pattern, CaseSensitivity::Insensitive)
     }
+}
+
+#[test]
+fn filters_keep_utf8_boundaries_and_bound_overlapping_stars() {
+    assert!(ci::str_contains("část/Foo", "st/f"));
+    assert!(!ci::str_contains("část/Foo", "Část"));
+    assert!(!ci::str_is_suffix("é", "xé"));
+    assert!(!ci::str_matches_glob("é", "é*é"));
+    assert!(ci::str_matches_glob("ř123x*", "?%*X\\*"));
+    assert!(!ci::str_matches_glob(
+        &"a".repeat(80),
+        &("*a".repeat(40) + "b")
+    ));
+    assert!(!cs::str_matches_glob(
+        &"1".repeat(80),
+        &("%*".repeat(40) + "x")
+    ));
 }

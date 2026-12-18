@@ -18,20 +18,8 @@ pub fn set_enabled(path: &Path, id: &str, enabled: bool) -> Result<(), String> {
     }
     let parent = path.parent().ok_or("Missing plugin activation directory")?;
     let json = serde_json::to_vec_pretty(&disabled).map_err(|e| e.to_string())?;
-    // The web build's files are in memory, written whole at once; on a disk the new
-    // store replaces the old in one rename, so a crash cannot leave half of it.
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = parent;
-        crate::files::write(path, json).map_err(|e| e.to_string())
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        let pending = path.with_extension("pending");
-        std::fs::write(&pending, json).map_err(|e| e.to_string())?;
-        std::fs::rename(&pending, path).map_err(|e| e.to_string())
-    }
+    crate::files::create_dir_all(parent).map_err(|e| e.to_string())?;
+    crate::files::write_atomic(path, json).map_err(|e| e.to_string())
 }
 #[cfg(test)]
 mod tests {
@@ -41,7 +29,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("plugin-activation-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("state.json");
+        let unrelated = path.with_extension("pending");
+        std::fs::write(&unrelated, "keep").unwrap();
         set_enabled(&path, "builtin:checker", false).unwrap();
+        assert_eq!(std::fs::read_to_string(&unrelated).unwrap(), "keep");
         set_enabled(&path, "user:checker.rhai", false).unwrap();
         set_enabled(&path, "builtin:checker", true).unwrap();
         let disabled = load(&path).unwrap();
@@ -77,22 +68,20 @@ pub fn save_settings(
     id: &str,
     answers: &[(String, crate::plugin_manifest::SettingValue)],
 ) -> Result<(), String> {
+    // serde_json writes non-finite floats as null, which cannot be read back
+    // as SettingValue::Number and would invalidate every plugin's settings.
+    if answers.iter().any(|(_, answer)| matches!(answer, crate::plugin_manifest::SettingValue::Number(n) if !n.is_finite())) {
+        return Err("Plugin settings require finite numbers".into());
+    }
     let mut settings = load_settings(path)?;
     settings.insert(id.to_owned(), answers.iter().cloned().collect());
     let bytes = serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?;
     if bytes.len() > 1024 * 1024 {
         return Err("Plugin settings store exceeds 1 MiB".into());
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        crate::files::write(path, bytes).map_err(|e| e.to_string())
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        std::fs::create_dir_all(path.parent().ok_or("Missing plugin settings directory")?)
-            .map_err(|e| e.to_string())?;
-        crate::godot_live::atomic_write(path, &bytes).map_err(|e| e.to_string())
-    }
+    crate::files::create_dir_all(path.parent().ok_or("Missing plugin settings directory")?)
+        .map_err(|e| e.to_string())?;
+    crate::files::write_atomic(path, bytes).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -116,6 +105,14 @@ mod settings_tests {
             &[("count".into(), SettingValue::Number(9.0))],
         )
         .unwrap();
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(save_settings(
+                &path,
+                "user:custom",
+                &[("count".into(), SettingValue::Number(value))]
+            )
+            .is_err());
+        }
         let restarted = load_settings(&path).unwrap();
         assert_eq!(
             restarted["builtin:bulk-properties"]["value"],

@@ -40,15 +40,17 @@ impl Document {
     }
 
     fn merge_selected(&mut self, faces: Faces) -> Result<usize, &'static str> {
-        let selected: Vec<(NodeId, Brush)> = self
-            .selected_brushes_with_ids()
-            .into_iter()
-            .filter(|(id, _)| self.is_editable(*id))
-            .collect();
+        let mut selected = Vec::new();
+        let open = self.open_group_contents();
+        node::visit_brushes(&self.tree.world, |id, brush, layer| {
+            if self.selection.contains(&id) && self.is_editable_on(id, layer, &open) {
+                selected.push((id, brush.clone()));
+            }
+        });
         if selected.len() < 2 {
             return Err(translation_key("Select brushes first"));
         }
-        let ids: Vec<NodeId> = selected.iter().map(|(id, _)| *id).collect();
+        let ids: HashSet<NodeId> = selected.iter().map(|(id, _)| *id).collect();
         let (replacements, removed) = self.merged_brushes(selected, faces);
         if replacements.is_empty() {
             return Ok(0);
@@ -56,11 +58,11 @@ impl Document {
         self.run_as_one_edit(|document| document.replace_geometry_in_place(replacements));
         // Everything the merge leaves stays selected: the merged brushes, and those that
         // had nothing to merge with, which the replacement alone would drop.
-        let kept: Vec<NodeId> = ids
-            .into_iter()
-            .filter(|id| self.brush(*id).is_some())
-            .collect();
-        self.selection.extend(kept);
+        node::visit_brushes(&self.tree.world, |id, _, _| {
+            if ids.contains(&id) {
+                self.selection.insert(id);
+            }
+        });
         self.mark_selection_changed();
         Ok(removed)
     }

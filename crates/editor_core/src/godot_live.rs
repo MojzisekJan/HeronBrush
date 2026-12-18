@@ -10,7 +10,7 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
-    sync::mpsc,
+    sync::{mpsc, Arc},
 };
 use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -40,7 +40,7 @@ struct State {
     dirty: bool,
     changed: Instant,
     first_change: Instant,
-    last_text: String,
+    last_text: Option<Arc<String>>,
     published: String,
     pending: Option<mpsc::Receiver<Result<Prepared, String>>>,
     defold_pending: Option<mpsc::Receiver<Result<String, String>>>,
@@ -311,7 +311,7 @@ impl LiveLink {
             dirty: true,
             changed: now,
             first_change: now,
-            last_text: String::new(),
+            last_text: None,
             published: String::new(),
             pending: None,
             defold_pending: None,
@@ -371,7 +371,7 @@ impl LiveLink {
             environment_changed = stamp != state.environment_stamp;
             state.environment_stamp = stamp;
             if environment_changed {
-                state.last_text.clear();
+                state.last_text = None;
             }
         }
         if environment_changed
@@ -414,7 +414,7 @@ impl LiveLink {
                                 state.dirty = true;
                                 state.changed = now;
                                 state.first_change = now;
-                                state.last_text.clear();
+                                state.last_text = None;
                                 self.say(
                                     "Defold is publishing another batch. Retrying automatically.",
                                 );
@@ -483,11 +483,12 @@ impl LiveLink {
         {
             state.dirty = false;
             let text = doc.to_map_text();
-            if text != state.last_text
+            if Some(&text) != state.last_text.as_deref()
                 || state.published_materials != Some(state.observed_materials)
             {
                 state.published_materials = Some(state.observed_materials);
-                state.last_text = text.clone();
+                let text = Arc::new(text);
+                state.last_text = Some(Arc::clone(&text));
                 let (classes, warnings) = crate::export::entity_classes(&doc);
                 let settings = state.settings.clone();
                 let materials = doc.materials().clone();
@@ -623,8 +624,8 @@ fn prepare_painted_with(
     document: Option<&Document>,
 ) -> Result<Prepared, String> {
     let mut settings = settings.clone();
-    let (text, images) = crate::export::paint_export::prepare_text(
-        text,
+    let (text, images) = crate::export::paint_export::prepare_text_shared(
+        std::borrow::Cow::Borrowed(text),
         world_bounds,
         materials,
         Path::new(&options.directory),
@@ -726,13 +727,13 @@ fn prepare_with(
             },
         ));
     }
-    for mesh in &built.meshes {
+    for mesh in built.meshes {
         let path = directory.join(&options.name).join(&mesh.file_name);
         if let Some((path, text)) = crate::export::godot_import_defaults(&path) {
             files.push((path, text.into_bytes()));
         }
         meshes.push(res(&path)?);
-        files.push((path, mesh.contents.as_bytes().to_vec()));
+        files.push((path, mesh.contents.into_bytes()));
     }
     let path = directory.join(format!("{}.tscn", options.name));
     let scene = res(&path)?;
@@ -781,8 +782,27 @@ fn publish(prepared: Prepared, root: &Path, source: &str) -> Result<(String, Vec
         .map_err(|e| e.to_string())?;
     Ok((revision, prepared.warnings))
 }
+/// Live updates compare many unchanged meshes. Stop on the first mismatch
+/// and avoid a second copy of the largest file on the UI thread.
+fn same_contents(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    if file.metadata()?.len() != bytes.len() as u64 {
+        return Ok(false);
+    }
+    let mut buffer = [0; 16384];
+    for expected in bytes.chunks(buffer.len()) {
+        let chunk = &mut buffer[..expected.len()];
+        file.read_exact(chunk)?;
+        if chunk != expected {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if std::fs::read(path).ok().as_deref() == Some(bytes) {
+    if same_contents(path, bytes).unwrap_or(false) {
         return Ok(());
     }
     if let Some(parent) = path.parent() {
@@ -817,6 +837,20 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+    #[test]
+    fn live_comparison_checks_the_tail_and_exact_length() {
+        let root = Temp::new("compare");
+        let path = root.0.join("mesh.glb");
+        let mut bytes = vec![1; 32769];
+        atomic_write(&path, &bytes).unwrap();
+        assert!(same_contents(&path, &bytes).unwrap());
+        assert!(!same_contents(&path, &bytes[..32768]).unwrap());
+        bytes[32768] = 2;
+        assert!(!same_contents(&path, &bytes).unwrap());
+        atomic_write(&path, &bytes).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
     #[test]
     fn live_link_uses_the_current_maps_project_profile() {
         let root = std::env::temp_dir().join(format!("heron-live-profile-{}", std::process::id()));

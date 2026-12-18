@@ -185,24 +185,24 @@ pub fn prepare(
     let directory = root.join(FOLDER);
     let mut files = Vec::new();
     let mut meshes = Vec::new();
+    let mut replacements = std::collections::HashMap::with_capacity(built.meshes.len());
     for mesh in built.meshes {
         // Immutable asset paths keep the previous scene intact while the next imports.
         let name = format!(
             "{}.glb",
             crate::export::paint_export::image_name(&mesh.bytes)
         );
-        for entity in &mut built.level.entities {
-            if entity
-                .mesh
-                .as_ref()
-                .is_some_and(|p| p.rsplit('/').next() == Some(mesh.file_name.as_str()))
-            {
-                entity.mesh = Some(format!("preview/{name}"));
-            }
-        }
+        replacements.insert(mesh.file_name, format!("preview/{name}"));
         let path = directory.join("preview").join(&name);
         meshes.push(format!("{FOLDER}/preview/{name}"));
         files.push((path, mesh.bytes));
+    }
+    for entity in &mut built.level.entities {
+        if let Some(mesh) = &mut entity.mesh {
+            if let Some(path) = replacements.get(mesh.rsplit('/').next().unwrap_or(mesh)) {
+                mesh.clone_from(path);
+            }
+        }
     }
     files.push((
         directory.join("preview.json"),

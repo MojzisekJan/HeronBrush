@@ -100,22 +100,24 @@ fn cube_view(texture: &wgpu::Texture, base_mip: u32, mips: Option<u32>) -> wgpu:
 /// The settings the sky's light depends on.
 fn sky_key(s: &RenderSettings) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    s.procedural_sky.hash(&mut hasher);
-    for v in s
-        .sky_color
-        .iter()
-        .chain(&s.horizon_color)
-        .chain(&s.ground_color)
-        .chain(&s.sun_color)
-        .chain(&[s.sun_elevation, s.sun_azimuth])
-    {
-        v.to_bits().hash(&mut hasher);
-    }
+    // fs_capture reads only one source. Showing it behind the scene changes
+    // the sky pass but leaves the light it contributes to surfaces unchanged.
+    s.environment.is_some().hash(&mut hasher);
     if let Some(environment) = &s.environment {
         environment.image.fingerprint().hash(&mut hasher);
-        environment.show_background.hash(&mut hasher);
         environment.rotation_degrees.to_bits().hash(&mut hasher);
         environment.intensity.to_bits().hash(&mut hasher);
+    } else {
+        for v in s
+            .sky_color
+            .iter()
+            .chain(&s.horizon_color)
+            .chain(&s.ground_color)
+            .chain(&s.sun_color)
+            .chain(&[s.sun_elevation, s.sun_azimuth])
+        {
+            v.to_bits().hash(&mut hasher);
+        }
     }
     hasher.finish()
 }
@@ -148,41 +150,64 @@ fn source_texture(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    // Smaller adapters retain the panorama's average radiance instead of failing upload.
-    let mut bytes = Vec::with_capacity((width * height * 8) as usize);
-    for y in 0..height {
-        for x in 0..width {
-            let mut color = [0.0; 4];
-            if let Some(image) = image {
-                let x0 = x * source_width / width;
-                let x1 = ((x + 1) * source_width / width).max(x0 + 1);
-                let y0 = y * source_height / height;
-                let y1 = ((y + 1) * source_height / height).max(y0 + 1);
-                let weight = 1.0 / ((x1 - x0) * (y1 - y0)) as f32;
-                for sy in y0..y1 {
-                    for sx in x0..x1 {
-                        let pixel = image.pixels()[(sy * source_width + sx) as usize];
-                        for channel in 0..4 {
-                            color[channel] += pixel[channel] * weight;
-                        }
-                    }
-                }
-            }
+    // Pack a strip at a time instead of retaining a second 256 MiB panorama.
+    // The usual case is a 1:1 upload, with no resampling at all.
+    const ROWS: u32 = 128;
+    let mut bytes = Vec::with_capacity((width * height.min(ROWS) * 8) as usize);
+    for top in (0..height).step_by(ROWS as usize) {
+        bytes.clear();
+        let bottom = (top + ROWS).min(height);
+        let mut push = |color: [f32; 4]| {
             for value in color {
                 bytes.extend_from_slice(&half::f16::from_f32(value).to_le_bytes());
             }
+        };
+        match image {
+            None => push([0.0; 4]),
+            Some(image) if source_width == width => {
+                for pixel in &image.pixels()[(top * width) as usize..(bottom * width) as usize] {
+                    push(*pixel);
+                }
+            }
+            Some(image) => {
+                for y in top..bottom {
+                    for x in 0..width {
+                        let x0 = x * source_width / width;
+                        let x1 = ((x + 1) * source_width / width).max(x0 + 1);
+                        let y0 = y * source_height / height;
+                        let y1 = ((y + 1) * source_height / height).max(y0 + 1);
+                        let weight = 1.0 / ((x1 - x0) * (y1 - y0)) as f32;
+                        let mut color = [0.0; 4];
+                        for sy in y0..y1 {
+                            for sx in x0..x1 {
+                                let pixel = image.pixels()[(sy * source_width + sx) as usize];
+                                for channel in 0..4 {
+                                    color[channel] += pixel[channel] * weight;
+                                }
+                            }
+                        }
+                        push(color);
+                    }
+                }
+            }
         }
+        let mut copy = texture.as_image_copy();
+        copy.origin.y = top;
+        queue.write_texture(
+            copy,
+            &bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 8),
+                rows_per_image: Some(bottom - top),
+            },
+            wgpu::Extent3d {
+                width,
+                height: bottom - top,
+                depth_or_array_layers: 1,
+            },
+        );
     }
-    queue.write_texture(
-        texture.as_image_copy(),
-        &bytes,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(width * 8),
-            rows_per_image: Some(height),
-        },
-        texture.size(),
-    );
     texture
 }
 

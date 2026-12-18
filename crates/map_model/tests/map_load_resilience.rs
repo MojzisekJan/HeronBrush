@@ -43,21 +43,19 @@ fn excessive_nesting_recovers_every_group_and_survives_save_clone_and_drop() {
                     } else {
                         node::build_tree(&map, &bounds)
                     };
-                    assert!(
-                        tree.warnings
-                            .iter()
-                            .any(|w| matches!(w, node::TreeWarning::GroupDepthLimit { .. }))
-                    );
+                    assert!(tree
+                        .warnings
+                        .iter()
+                        .any(|w| matches!(w, node::TreeWarning::GroupDepthLimit { .. })));
                     assert_eq!(node::brushes(&tree.world).len(), brush_count);
                     let clone = tree.world.clone();
+                    drop(tree.world); // Saving the clone must work independently of the source.
                     let flattened = node::flatten_tree(&clone, map.format, None);
                     assert_eq!(flattened.entities.len(), 15_002, "recovery lost groups");
-                    assert!(
-                        flattened
-                            .entities
-                            .iter()
-                            .any(|e| e.property("targetname") == Some("keep-me"))
-                    );
+                    assert!(flattened
+                        .entities
+                        .iter()
+                        .any(|e| e.property("targetname") == Some("keep-me")));
                     let names: std::collections::HashSet<_> = flattened
                         .entities
                         .iter()

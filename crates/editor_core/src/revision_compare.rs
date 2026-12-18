@@ -5,7 +5,7 @@ use crate::{
 };
 use geometry_math::{bbox::Bbox3d, vec::Vec3d};
 use map_model::io::map_reader::{self, MapFile};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 #[derive(Debug)]
 pub struct Comparison {
@@ -14,12 +14,14 @@ pub struct Comparison {
     pub removed: usize,
     pub changed: usize,
     pub lines: Vec<Marked>,
+    // End offsets of contiguous added/removed/changed runs, before recoloring.
+    runs: Vec<(usize, [f32; 4])>,
     pub(crate) content_revision: u64,
 }
 const ADDED: [f32; 4] = [0.2, 1.0, 0.35, 1.0];
 const REMOVED: [f32; 4] = [1.0, 0.2, 0.2, 1.0];
 const CHANGED: [f32; 4] = [1.0, 0.8, 0.1, 1.0];
-#[derive(Clone, PartialEq)]
+#[derive(PartialEq)]
 enum Value {
     Brush(map_reader::Brush),
     Patch(map_reader::Patch),
@@ -31,108 +33,139 @@ struct Object {
     ordinal: usize,
     value: Value,
     parent: Option<(Option<u64>, usize)>,
-    edges: Vec<(Vec3d, Vec3d)>,
+    children: std::ops::Range<usize>,
+    // The parent and child may both be marked. Reuse emitted geometry then.
+    emitted: std::cell::Cell<(usize, usize)>,
 }
-fn brush_edges(brush: &map_reader::Brush, bounds: &Bbox3d) -> Result<Vec<(Vec3d, Vec3d)>, String> {
-    map_model::brush::Brush::from_faces(bounds, brush.faces.clone())
-        .map(|b| b.edge_positions())
-        .map_err(|e| e.to_string())
+impl Object {
+    fn same_parent(&self, other: &Self) -> bool {
+        match (self.parent, other.parent) {
+            (Some((Some(a), _)), Some((Some(b), _))) => a == b,
+            // A legacy map gets ids when first opened in the editor.
+            (Some((_, a)), Some((_, b))) => a == b,
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    fn outline(
+        &self,
+        lines: &mut Vec<Marked>,
+        color: [f32; 4],
+        bounds: &Bbox3d,
+    ) -> Result<(), String> {
+        let (start, end) = self.emitted.get();
+        let initial = lines.len();
+        if start < end {
+            lines.extend_from_within(start..end);
+            for (_, c) in &mut lines[initial..] {
+                *c = color;
+            }
+            return Ok(());
+        }
+        match &self.value {
+            Value::Brush(brush) => {
+                let solid = map_model::brush::Brush::from_faces(bounds, brush.faces.clone())
+                    .map_err(|e| e.to_string())?;
+                for (a, b) in solid.edge_positions() {
+                    lines.extend([(a, color), (b, color)]);
+                }
+            }
+            Value::Patch(patch) => {
+                for row in 0..patch.rows {
+                    for column in 0..patch.columns {
+                        let index = row * patch.columns + column;
+                        let Some(point) = patch.control_points.get(index) else {
+                            continue;
+                        };
+                        let mut edge = |next: usize| {
+                            if let Some(next) = patch.control_points.get(next) {
+                                lines.extend([(point.position, color), (next.position, color)]);
+                            }
+                        };
+                        if column + 1 < patch.columns {
+                            edge(index + 1);
+                        }
+                        if row + 1 < patch.rows {
+                            edge(index + patch.columns);
+                        }
+                    }
+                }
+            }
+            Value::Properties(properties) => {
+                let property = |name: &str| {
+                    properties
+                        .iter()
+                        .find(|(k, _)| k == name)
+                        .map(|(_, v)| v.as_str())
+                };
+                if property("classname") == Some("worldspawn") {
+                    return Ok(());
+                }
+                let origin = property("origin")
+                    .and_then(|s| {
+                        let mut values = s.split_whitespace();
+                        let mut number =
+                            || values.next()?.parse::<f64>().ok().filter(|v| v.is_finite());
+                        let v = Vec3d::new(number()?, number()?, number()?);
+                        values.next().is_none().then_some(v)
+                    })
+                    .unwrap_or_else(Vec3d::zero);
+                let radius = Vec3d::fill(8.);
+                lines.extend(box_edges(
+                    &Bbox3d::new(origin - radius, origin + radius),
+                    color,
+                ));
+            }
+        }
+        self.emitted.set((initial, lines.len()));
+        Ok(())
+    }
 }
-fn objects(
-    map: MapFile,
-    bounds: &Bbox3d,
-    cancel: &impl Fn() -> Result<(), String>,
-) -> Result<Vec<Object>, String> {
-    let mut result = Vec::new();
+
+fn objects(map: MapFile, cancel: &impl Fn() -> Result<(), String>) -> Result<Vec<Object>, String> {
+    let mut result = Vec::with_capacity(map.entities.len());
     let mut ordinal = [0; 3];
-    for mut entity in map.entities {
+    for entity in map.entities {
         cancel()?;
-        let parent = Some((entity.id, if entity.id.is_some() { 0 } else { ordinal[2] }));
-        let mut entity_edges = Vec::new();
-        for brush in std::mem::take(&mut entity.brushes) {
+        let parent = Some((entity.id, ordinal[2]));
+        let first = result.len();
+        for brush in entity.brushes {
             cancel()?;
-            let edges = brush_edges(&brush, bounds)?;
-            entity_edges.extend_from_slice(&edges);
             result.push(Object {
                 kind: 0,
                 id: brush.id,
                 ordinal: ordinal[0],
                 value: Value::Brush(brush),
                 parent,
-                edges,
+                children: 0..0,
+                emitted: Default::default(),
             });
             ordinal[0] += 1;
         }
-        for patch in std::mem::take(&mut entity.patches) {
+        for patch in entity.patches {
             cancel()?;
-            let mut edges = Vec::new();
-            for row in 0..patch.rows {
-                for column in 0..patch.columns {
-                    let index = row * patch.columns + column;
-                    if let Some(point) = patch.control_points.get(index) {
-                        for next in [
-                            if column + 1 < patch.columns {
-                                Some(index + 1)
-                            } else {
-                                None
-                            },
-                            if row + 1 < patch.rows {
-                                Some(index + patch.columns)
-                            } else {
-                                None
-                            },
-                        ]
-                        .into_iter()
-                        .flatten()
-                        {
-                            if let Some(next) = patch.control_points.get(next) {
-                                edges.push((point.position, next.position));
-                            }
-                        }
-                    }
-                }
-            }
-            entity_edges.extend_from_slice(&edges);
             result.push(Object {
                 kind: 1,
                 id: patch.id,
                 ordinal: ordinal[1],
                 value: Value::Patch(patch),
                 parent,
-                edges,
+                children: 0..0,
+                emitted: Default::default(),
             });
             ordinal[1] += 1;
         }
-        if entity_edges.is_empty() && entity.classname() != Some("worldspawn") {
-            let origin = entity
-                .property("origin")
-                .and_then(|s| {
-                    let values: Vec<f64> = s
-                        .split_whitespace()
-                        .map(str::parse)
-                        .collect::<Result<_, _>>()
-                        .ok()?;
-                    (values.len() == 3 && values.iter().all(|v| v.is_finite()))
-                        .then(|| Vec3d::new(values[0], values[1], values[2]))
-                })
-                .unwrap_or_else(Vec3d::zero);
-            let radius = Vec3d::new(8.0, 8.0, 8.0);
-            entity_edges = box_edges(&Bbox3d::new(origin - radius, origin + radius), CHANGED)
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|p| (p[0].0, p[1].0))
-                .collect();
-        }
         let mut properties = entity.properties;
-        properties.sort();
+        properties.sort_by(|(a, _), (b, _)| a.cmp(b));
         result.push(Object {
             kind: 2,
             id: entity.id,
             ordinal: ordinal[2],
             value: Value::Properties(properties),
             parent: None,
-            edges: entity_edges,
+            children: first..result.len(),
+            emitted: Default::default(),
         });
         ordinal[2] += 1;
     }
@@ -155,6 +188,8 @@ impl Comparison {
             &|| Ok(()),
         )
     }
+    /// Compare parsed content. Only geometry needed for an outline is rebuilt.
+    /// This does not diagnose a malformed solid common to both revisions.
     pub fn build_maps(
         label: &str,
         previous: MapFile,
@@ -163,8 +198,8 @@ impl Comparison {
         content_revision: u64,
         cancel: &impl Fn() -> Result<(), String>,
     ) -> Result<Self, String> {
-        let before = objects(previous, bounds, cancel)?;
-        let after = objects(current, bounds, cancel)?;
+        let before = objects(previous, cancel)?;
+        let after = objects(current, cancel)?;
         let identities: HashMap<_, _> = before
             .iter()
             .enumerate()
@@ -176,13 +211,14 @@ impl Comparison {
             .filter(|(_, o)| o.id.is_none())
             .map(|(i, o)| ((o.kind, o.ordinal), i))
             .collect();
-        let mut matched = HashSet::new();
+        let mut matched = vec![false; before.len()];
         let mut result = Self {
             label: label.into(),
             added: 0,
             removed: 0,
             changed: 0,
             lines: Vec::new(),
+            runs: Vec::new(),
             content_revision,
         };
         for object in &after {
@@ -192,41 +228,72 @@ impl Comparison {
                 .and_then(|id| identities.get(&(object.kind, id)))
                 .or_else(|| legacy.get(&(object.kind, object.ordinal)))
                 .copied();
-            if let Some(index) = old.filter(|index| matched.insert(*index)) {
-                if before[index].value != object.value || before[index].parent != object.parent {
+            if let Some(index) = old.filter(|&index| !matched[index]) {
+                matched[index] = true;
+                if before[index].value != object.value || !before[index].same_parent(object) {
                     result.changed += 1;
-                    result.outline(&before[index], CHANGED);
-                    result.outline(object, CHANGED);
+                    result.outline(&before[index], &before, CHANGED, bounds, cancel)?;
+                    result.outline(object, &after, CHANGED, bounds, cancel)?;
                 }
             } else {
                 result.added += 1;
-                result.outline(object, ADDED);
+                result.outline(object, &after, ADDED, bounds, cancel)?;
             }
         }
         for (index, object) in before.iter().enumerate() {
-            if !matched.contains(&index) {
+            cancel()?;
+            if !matched[index] {
                 result.removed += 1;
-                result.outline(object, REMOVED);
+                result.outline(object, &before, REMOVED, bounds, cancel)?;
             }
         }
         Ok(result)
     }
     pub fn recolor(&mut self, added: [f32; 4], removed: [f32; 4], changed: [f32; 4], opacity: f32) {
-        for (_, color) in &mut self.lines {
-            *color = if *color == ADDED {
+        let opacity = opacity.clamp(0., 1.);
+        let mut start = 0;
+        for &(end, source) in &self.runs {
+            let mut color = if source == ADDED {
                 added
-            } else if *color == REMOVED {
+            } else if source == REMOVED {
                 removed
             } else {
                 changed
             };
-            color[3] *= opacity.clamp(0.0, 1.0);
+            color[3] *= opacity;
+            for (_, c) in &mut self.lines[start..end] {
+                *c = color;
+            }
+            start = end;
         }
     }
-    fn outline(&mut self, object: &Object, color: [f32; 4]) {
-        for (a, b) in &object.edges {
-            self.lines.extend([(*a, color), (*b, color)]);
+
+    fn outline(
+        &mut self,
+        object: &Object,
+        all: &[Object],
+        color: [f32; 4],
+        bounds: &Bbox3d,
+        cancel: &impl Fn() -> Result<(), String>,
+    ) -> Result<(), String> {
+        // Only reconstruct solids that contribute visible outlines. An entity
+        // refers to the contiguous geometry preceding it instead of copying edges.
+        if object.children.is_empty() {
+            object.outline(&mut self.lines, color, bounds)?;
+        } else {
+            for child in &all[object.children.clone()] {
+                cancel()?;
+                child.outline(&mut self.lines, color, bounds)?;
+            }
         }
+        if let Some((end, previous)) = self.runs.last_mut() {
+            if *previous == color {
+                *end = self.lines.len();
+                return Ok(());
+            }
+        }
+        self.runs.push((self.lines.len(), color));
+        Ok(())
     }
 }
 impl Document {
@@ -372,6 +439,64 @@ mod audit_regressions {
 ( 64 64 16 ) ( 64 64 17 ) ( 64 65 16 ) stone 0 0 0 1 1
 }
 ";
+
+    #[test]
+    fn assigning_persistent_ids_to_legacy_geometry_is_not_a_move() {
+        let before = format!("{{\n\"classname\" \"worldspawn\"\n{BRUSH_A}}}\n");
+        let after = format!("// heron_brush id 1\n{{\n\"classname\" \"worldspawn\"\n// heron_brush id 2\n{BRUSH_A}}}\n");
+        let c = Comparison::build(
+            "legacy",
+            &before,
+            &after,
+            &Bbox3d::from_scalars(-16384., 16384.),
+            0,
+        )
+        .unwrap();
+        assert_eq!((c.added, c.removed, c.changed), (0, 0, 0));
+        assert!(c.lines.is_empty());
+    }
+    #[test]
+    fn recoloring_twice_preserves_change_categories() {
+        let before =
+            format!("{{\n\"classname\" \"worldspawn\"\n// heron_brush id 1\n{BRUSH_A}}}\n");
+        let mut c = Comparison::build(
+            "colors",
+            &before,
+            &before.replace("id 1", "id 2"),
+            &Bbox3d::from_scalars(-16384., 16384.),
+            0,
+        )
+        .unwrap();
+        let original = c.lines.clone();
+        assert_eq!((c.added, c.removed, c.changed), (1, 1, 0));
+        c.recolor([0.; 4], [0.; 4], [0.; 4], 0.5);
+        c.recolor(ADDED, REMOVED, CHANGED, 1.);
+        assert_eq!(c.lines, original);
+    }
+
+    #[test]
+    fn changed_entity_reuses_child_geometry_with_the_parent_color() {
+        let before = "{\n\"classname\" \"worldspawn\"\n}\n";
+        let after =
+            format!("{{\n\"classname\" \"worldspawn\"\n\"message\" \"changed\"\n{BRUSH_A}}}\n");
+        let c = Comparison::build(
+            "parent",
+            before,
+            &after,
+            &Bbox3d::from_scalars(-16384., 16384.),
+            0,
+        )
+        .unwrap();
+        assert_eq!((c.added, c.removed, c.changed), (1, 0, 1));
+        let (a, b) = c.lines.split_at(c.lines.len() / 2);
+        assert!(!a.is_empty());
+        assert_eq!(a.len(), b.len());
+        for ((p, ca), (q, cb)) in a.iter().zip(b) {
+            assert_eq!(p, q);
+            assert_eq!(*ca, ADDED);
+            assert_eq!(*cb, CHANGED);
+        }
+    }
 
     #[test]
     fn reparenting_brush_is_a_visible_change() {

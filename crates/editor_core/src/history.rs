@@ -8,6 +8,8 @@
 //! an edit costs is proportional to what it touched. Snapshotting would be simpler, but a
 //! map with a few thousand brushes would make every nudge of one of them expensive.
 
+use std::collections::VecDeque;
+
 use map_model::node::Layer;
 use map_model::node::Node;
 use map_model::node::NodeId;
@@ -59,7 +61,12 @@ fn weigh_node(node: &Node) -> usize {
     let inside = match &node.kind {
         NodeKind::Brush(brush) => {
             let geometry = brush.geometry();
-            std::mem::size_of_val(brush.faces())
+            // Charge a full private copy to each snapshot. A shared buffer
+            // can outlive every other reference while this step is retained.
+            std::mem::size_of_val(geometry)
+                + std::mem::size_of::<Vec<map_model::brush_face::BrushFace>>()
+                + (6 + geometry.face_count()) * std::mem::size_of::<usize>()
+                + std::mem::size_of_val(brush.faces())
                 + std::mem::size_of_val(geometry.vertices())
                 + std::mem::size_of_val(geometry.half_edges())
                 + std::mem::size_of_val(geometry.edges())
@@ -258,16 +265,33 @@ impl Edit {
     }
 }
 
+/// Reversing an edit only swaps its endpoints. Cache the cost once so
+/// Undo, Redo and eviction don't have to walk its entire geometry again.
+#[derive(Debug)]
+struct Step {
+    edit: Edit,
+    bytes: usize,
+}
+
+impl Step {
+    fn new(edit: Edit) -> Self {
+        Self {
+            bytes: edit.weight(),
+            edit,
+        }
+    }
+}
+
 /// The undo and redo stacks.
 #[derive(Debug)]
 pub struct History {
     saved_mark: Option<usize>,
-    undo: Vec<Edit>,
+    undo: VecDeque<Step>,
     /// Number of steps removed from the front; marks remain stable after eviction.
     offset: usize,
     /// Scoped operations retain their pending steps until they can be combined.
     group_depth: usize,
-    redo: Vec<Edit>,
+    redo: Vec<Step>,
     /// What the undo stack weighs, by [`Edit::weight`], kept as steps go on and come off
     /// rather than recomputed -- the estimate walks every node it holds.
     weight: usize,
@@ -281,7 +305,7 @@ impl Default for History {
     fn default() -> Self {
         History {
             saved_mark: Some(0),
-            undo: Vec::new(),
+            undo: VecDeque::new(),
             offset: 0,
             group_depth: 0,
             redo: Vec::new(),
@@ -313,8 +337,9 @@ impl History {
         if self.saved_mark.is_some_and(|saved| saved > self.mark()) {
             self.saved_mark = None;
         }
-        self.weight += edit.weight();
-        self.undo.push(edit);
+        let step = Step::new(edit);
+        self.weight += step.bytes;
+        self.undo.push_back(step);
         self.forget_the_oldest();
         self.redo.clear();
     }
@@ -339,9 +364,9 @@ impl History {
             return;
         }
         while self.undo.len() > 1 && (self.undo.len() > CAPACITY || self.weight > self.budget) {
-            let dropped = self.undo.remove(0);
+            let dropped = self.undo.pop_front().expect("at least two steps");
             self.offset += 1;
-            self.weight = self.weight.saturating_sub(dropped.weight());
+            self.weight = self.weight.saturating_sub(dropped.bytes);
         }
     }
 
@@ -374,18 +399,18 @@ impl History {
     pub fn coalesce_since(&mut self, mark: usize) {
         let end = self.mark();
         let mark = mark.saturating_sub(self.offset).min(self.undo.len());
-        let saved_end = self.saved_mark == Some(end);
+        let saved_ahead = self.saved_mark.and_then(|m| m.checked_sub(end));
         if self
             .saved_mark
             .is_some_and(|saved| saved > self.offset + mark && saved < end)
         {
             self.saved_mark = None;
         }
-        let steps: Vec<Edit> = self.undo.drain(mark..).collect();
-        self.weight = self
-            .weight
-            .saturating_sub(steps.iter().map(Edit::weight).sum());
-        let mut pending: Vec<_> = steps.into_iter().rev().collect();
+        let mut pending = Vec::with_capacity(self.undo.len() - mark);
+        for step in self.undo.drain(mark..).rev() {
+            self.weight = self.weight.saturating_sub(step.bytes);
+            pending.push(step.edit);
+        }
         let mut combined = Vec::new();
         while let Some(edit) = pending.pop() {
             if let Edit::Batch(parts) = edit {
@@ -420,10 +445,12 @@ impl History {
             1 => combined.pop().expect("one edit"),
             _ => Edit::Batch(combined),
         };
-        self.weight += edit.weight();
-        self.undo.push(edit);
-        if saved_end {
-            self.mark_saved();
+        let step = Step::new(edit);
+        self.weight += step.bytes;
+        self.undo.push_back(step);
+        if let Some(distance) = saved_ahead {
+            // A saved state on the redo stack moves with the end of the undo stack.
+            self.saved_mark = Some(self.mark() + distance);
         }
     }
 
@@ -450,9 +477,11 @@ impl History {
             }
         }
         for entry in self.undo.iter_mut().chain(&mut self.redo) {
-            visit_edit(entry, &mut visit);
+            visit_edit(&mut entry.edit, &mut visit);
+            entry.bytes = entry.edit.weight();
         }
-        self.weight = self.undo.iter().map(Edit::weight).sum();
+        self.weight = self.undo.iter().map(|step| step.bytes).sum();
+        self.forget_the_oldest();
     }
 
     /// Replaces the latest insertion while a shape is still being configured.
@@ -465,10 +494,14 @@ impl History {
         nodes: Vec<Node>,
     ) -> bool {
         let invalidates_saved = self.saved_mark.is_some_and(|saved| saved >= self.mark());
-        let Some(Edit::Added {
-            layer: old_layer,
-            nodes: old,
-        }) = self.undo.last_mut()
+        let Some(Step {
+            edit:
+                Edit::Added {
+                    layer: old_layer,
+                    nodes: old,
+                },
+            bytes,
+        }) = self.undo.back_mut()
         else {
             return false;
         };
@@ -478,12 +511,13 @@ impl History {
         {
             return false;
         }
-        let before = weigh(old);
+        let before = *bytes;
         *old = nodes;
         if invalidates_saved {
             self.saved_mark = None;
         }
-        self.weight = self.weight.saturating_sub(before) + weigh(old);
+        *bytes = weigh(old);
+        self.weight = self.weight.saturating_sub(before) + *bytes;
         self.redo.clear();
         self.forget_the_oldest();
         true
@@ -498,11 +532,14 @@ impl History {
 
     /// Keep ownership in the history while the document applies the edit by reference.
     pub(crate) fn undo_with<T>(&mut self, apply: impl FnOnce(&Edit) -> T) -> Option<T> {
-        let edit = self.undo.pop()?;
-        self.weight = self.weight.saturating_sub(edit.weight());
+        let Step { edit, bytes } = self.undo.pop_back()?;
+        self.weight = self.weight.saturating_sub(bytes);
         let inverse = edit.reversed();
         let result = apply(&inverse);
-        self.redo.push(inverse.reversed());
+        self.redo.push(Step {
+            edit: inverse.reversed(),
+            bytes,
+        });
         Some(result)
     }
 
@@ -512,10 +549,10 @@ impl History {
     }
 
     pub(crate) fn redo_with<T>(&mut self, apply: impl FnOnce(&Edit) -> T) -> Option<T> {
-        let edit = self.redo.pop()?;
-        let result = apply(&edit);
-        self.weight += edit.weight();
-        self.undo.push(edit);
+        let step = self.redo.pop()?;
+        let result = apply(&step.edit);
+        self.weight += step.bytes;
+        self.undo.push_back(step);
         self.forget_the_oldest();
         Some(result)
     }
@@ -525,13 +562,13 @@ impl History {
     /// it.
     #[allow(dead_code)]
     pub fn next_undo(&self) -> Option<String> {
-        self.undo.last().map(Edit::description)
+        self.undo.back().map(|s| s.edit.description())
     }
 
     /// Returns what redoing would do, or `None` if there is nothing to redo.
     #[allow(dead_code)]
     pub fn next_redo(&self) -> Option<String> {
-        self.redo.last().map(Edit::description)
+        self.redo.last().map(|s| s.edit.description())
     }
 }
 
@@ -558,7 +595,7 @@ mod tests {
         assert_eq!(before[0].1, "2000");
         assert_eq!(after[0].1, "0");
         assert!(matches!(history.redo(), Some(Edit::WorldChanged { .. })));
-        assert_eq!(history.weight, history.undo[0].weight());
+        assert_eq!(history.weight, history.undo[0].edit.weight());
     }
 
     #[test]
@@ -627,8 +664,44 @@ mod tests {
         assert!(history.redo().is_some());
         assert_eq!(
             history.weight,
-            history.undo.iter().map(Edit::weight).sum::<usize>()
+            history.undo.iter().map(|s| s.edit.weight()).sum::<usize>()
         );
+    }
+
+    #[test]
+    fn coalescing_preserves_a_saved_state_on_the_redo_stack() {
+        let mut h = History::new();
+        for i in 0..3 {
+            h.record(edit(i));
+        }
+        h.mark_saved();
+        h.undo();
+        h.coalesce_since(0);
+        assert!(!h.is_saved());
+        h.redo();
+        assert!(h.is_saved());
+        h.record(edit(3));
+        assert!(!h.is_saved());
+    }
+
+    #[test]
+    fn rebasing_redo_payloads_recomputes_cached_weights() {
+        let mut history = History::new();
+        history.record(Edit::Added {
+            layer: 0,
+            nodes: vec![a_brush_node()],
+        });
+        history.undo();
+        history.visit_nodes_mut(|node| {
+            node.kind = NodeKind::Entity(map_model::node::EntityNode {
+                properties: vec![("name".into(), "m".repeat(4096))],
+                children: Vec::new(),
+            })
+        });
+        let edited = history.redo().unwrap();
+        assert_eq!(history.weight, edited.weight());
+        history.undo();
+        assert_eq!(history.weight, 0);
     }
 
     fn edit(n: usize) -> Edit {
@@ -733,7 +806,7 @@ mod tests {
         }
         assert_eq!(history.undo.len(), CAPACITY);
         // The oldest edits fell off the bottom, so the first one still there is not 0.
-        let Edit::Added { layer, .. } = history.undo[0] else {
+        let Edit::Added { layer, .. } = history.undo[0].edit else {
             panic!("expected an add");
         };
         assert_eq!(layer, 50);
@@ -787,7 +860,7 @@ mod tests {
             history.undo.len()
         );
         // What is left is the newest, in order.
-        let Edit::Added { layer, .. } = history.undo[history.undo.len() - 1] else {
+        let Edit::Added { layer, .. } = history.undo[history.undo.len() - 1].edit else {
             panic!("expected an add");
         };
         assert_eq!(layer, 9);
@@ -816,7 +889,7 @@ mod tests {
             history.weight > history.budget,
             "and it is over the budget on its own"
         );
-        let Edit::Added { layer, .. } = history.undo[0] else {
+        let Edit::Added { layer, .. } = history.undo[0].edit else {
             panic!("expected an add");
         };
         assert_eq!(layer, 1);
@@ -836,7 +909,7 @@ mod tests {
         history.undo();
         assert_eq!(
             history.weight,
-            history.undo.iter().map(Edit::weight).sum::<usize>()
+            history.undo.iter().map(|s| s.edit.weight()).sum::<usize>()
         );
         history.redo();
         history.redo();
@@ -850,7 +923,7 @@ mod tests {
             after: Vec::new(),
         };
         assert!(matches!(
-            original.clone().reversed().reversed(),
+            original.reversed().reversed(),
             Edit::Changed { .. }
         ));
 

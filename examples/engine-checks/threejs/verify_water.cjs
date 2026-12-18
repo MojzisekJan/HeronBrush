@@ -9,5 +9,5 @@ const {chromium}=require('playwright'),fs=require('node:fs'),http=require('node:
  const result=await page.evaluate(code+';runWaterCheck(window.heronPlaytest)');
 
  await page.waitForTimeout(150);await page.screenshot({path:'/tmp/heron-water-three.png'});assert.deepEqual(errors,[]);console.log('WATER_CHECK Three.js PASS',result);
- }finally{if(browser)await browser.close();server.close();}
+ }finally{try { await browser?.close(); } finally { server.close(); }}
 })().catch(e=>{console.error(e);process.exitCode=1;});

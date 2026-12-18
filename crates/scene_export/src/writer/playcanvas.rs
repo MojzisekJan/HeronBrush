@@ -14,7 +14,7 @@
 
 use super::sky::Sky;
 use crate::level::{CollisionMesh, Level};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// The exact PlayCanvas engine build the page loads, from jsDelivr. ammo.js comes
 /// from the engine's repository at the same tag.
@@ -43,32 +43,30 @@ pub fn write_html(
     meshes: &[crate::level::MeshFile],
     sky: Option<&Sky>,
 ) -> String {
-    let embedded: std::collections::BTreeMap<_, _> = level
-        .entities
-        .iter()
-        .filter_map(|entity| {
-            let path = entity.mesh.as_ref()?;
-            let mesh = meshes
-                .iter()
-                .find(|mesh| path.rsplit('/').next() == Some(mesh.file_name.as_str()))?;
-            Some((path.clone(), crate::encode_base64(&mesh.bytes)))
-        })
-        .collect();
-    let mut level_json: Value =
-        serde_json::from_str(&write(level, collision)).expect("serialized level");
-    let mut panorama = Value::Null;
+    let mut level_json = super::babylon::level_data(level, collision);
     if let Some(sky) = sky {
         level_json["environment"] = super::three::environment(sky, None);
+    }
+    write_html_with_data(level, meshes, &level_json, sky, None)
+}
+
+/// Use the exported level and optional authored panorama directly in the page.
+pub fn write_html_with_data(
+    level: &Level,
+    meshes: &[crate::level::MeshFile],
+    level_json: &Value,
+    sky: Option<&Sky>,
+    panorama: Option<&[u8]>,
+) -> String {
+    let sky = panorama.map(crate::encode_base64).or_else(|| {
         let (width, height) = EMBEDDED_SKY;
-        panorama = json!(crate::encode_base64(&sky.panorama_hdr(
+        Some(crate::encode_base64(&sky?.panorama_hdr(
             width,
             height,
             super::sky::playcanvas_panorama_direction,
-        )));
-    }
-    let data = json!({ "level": level_json, "meshes": embedded, "sky": panorama });
-    // JSON lives in a raw-text script element, so map properties must not close it.
-    let json = data.to_string().replace('<', "\\u003c");
+        )))
+    });
+    let json = super::babylon::page_data(level, meshes, level_json, sky);
     include_str!("playcanvas_player.html")
         .replace("__PLAYCANVAS_VERSION__", PLAYCANVAS_VERSION)
         .replace("__RUNTIME__", &super::babylon::inline_module(RUNTIME))

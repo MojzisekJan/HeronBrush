@@ -87,14 +87,9 @@ impl<T: Float, const S: usize> Segment<T, S> {
 
     /// Returns whether the given point lies within `max_distance` of this segment.
     pub fn contains(&self, point: Vector<T, S>, max_distance: T) -> bool {
-        let f = self.distance_to_projected_point(point);
-        // Reject points whose projection falls off either end before doing the more
-        // expensive perpendicular distance check.
-        if f < -max_distance || f * f > self.squared_length() + max_distance * max_distance {
-            return false;
-        }
-        let projected = self.point_at_distance(f);
-        vec::squared_distance(projected, point) <= max_distance * max_distance
+        max_distance >= T::ZERO
+            && crate::distance::squared_distance_segment_point(self, point).distance
+                <= max_distance * max_distance
     }
 }
 

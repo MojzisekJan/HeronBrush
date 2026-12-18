@@ -76,15 +76,19 @@ impl Document {
         }
         let exported = super::omit_faces::export_brushes(brushes.iter());
         let hidden = scene_export::hidden::covered_faces(&exported, |_| false);
-        let mut faces: Vec<_> = brushes.iter().map(|b| b.faces().to_vec()).collect();
+        let mut faces = vec![None; brushes.len()];
         for (brush, face) in hidden {
-            faces[brush][face].export_hidden = true;
-            faces[brush][face].material_name = "skip".into();
+            let changed = faces[brush].get_or_insert_with(|| brushes[brush].faces().to_vec());
+            changed[face].export_hidden = true;
+            changed[face].material_name = "skip".into();
         }
         for (brush, faces) in brushes.iter_mut().zip(faces) {
-            *brush = brush
-                .with_exact_face_attributes(&faces)
-                .expect("Only face attributes changed");
+            if let Some(faces) = faces {
+                let Some(changed) = brush.with_exact_face_attributes(&faces) else {
+                    return Vec::new();
+                };
+                *brush = changed;
+            }
         }
         brushes
     }
@@ -154,12 +158,12 @@ impl Document {
             .into_iter()
             .map(|b| Node::new(NodeKind::Brush(b)))
             .collect();
-        let count = preview.nodes.len();
         if let Some(layer) = self.tree.world.layers.get_mut(preview.layer) {
             layer.children.extend(preview.nodes.iter().cloned());
         } else {
             preview.nodes.clear();
         }
+        let count = preview.nodes.len();
         self.selection = preview.nodes.iter().map(|n| n.id).collect();
         self.face_selection.clear();
         self.text_preview = Some(preview);

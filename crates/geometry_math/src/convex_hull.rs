@@ -65,18 +65,22 @@ pub fn convex_hull<T: Float>(points: &[Vector<T, 3>]) -> Vec<Vector<T, 3>> {
         return Vec::new();
     }
 
-    let mut points = points.to_vec();
-
-    // Find a point not on the line through the first two, so that the set spans a plane.
-    let third = (2..points.len())
-        .find(|&i| !vec::is_colinear(points[0], points[1], points[i], T::COLINEAR_EPSILON));
-    let Some(third) = third else {
+    // Repeated samples, including the first pair, do not define a direction.
+    let first = points[0];
+    let Some(&second) = points[1..].iter().find(|&&p| p != first) else {
+        return Vec::new();
+    };
+    let Some(&third) = points
+        .iter()
+        .find(|&&p| !vec::is_colinear(first, second, p, T::COLINEAR_EPSILON))
+    else {
         return Vec::new();
     };
 
     // Work in the coordinate plane the points' own plane is most aligned with, so the
     // projection cannot collapse them onto a line.
-    let normal = vec::cross(points[third] - points[0], points[1] - points[0]);
+    let normal = vec::cross(third - first, second - first);
+    let mut points = points.to_vec();
     let axis = normal.find_abs_max_component(0);
     for p in &mut points {
         *p = vec::swizzle(*p, axis);
@@ -89,7 +93,7 @@ pub fn convex_hull<T: Float>(points: &[Vector<T, 3>]) -> Vec<Vector<T, 3>> {
         return Vec::new();
     }
 
-    let mut hull = build_hull(&points);
+    let mut hull = build_hull(points);
     for p in &mut hull {
         *p = vec::unswizzle(*p, axis);
     }
@@ -118,40 +122,29 @@ fn sort_and_dedup_by_angle<T: Float>(points: &mut Vec<Vector<T, 3>>) {
     let anchor = points[0];
     points[1..].sort_by(|a, b| less_than_by_angle(anchor, *a, *b));
 
-    let mut kept = vec![points[0]];
-    let mut i = 1;
-    while i < points.len() {
-        let p1 = points[i];
-        kept.push(p1);
-        i += 1;
-        // Everything colinear with the anchor and `p1` sorts after it and is nearer, so
-        // it is inside the hull.
-        while i < points.len() && is_left(anchor, p1, points[i]) == 0 {
-            i += 1;
+    let mut kept = 1;
+    for i in 1..points.len() {
+        let p = points[i];
+        if p != anchor && (kept == 1 || is_left(anchor, points[kept - 1], p) != 0) {
+            points[kept] = p;
+            kept += 1;
         }
     }
-    *points = kept;
+    points.truncate(kept);
 }
 
 /// Runs Graham's scan over the angularly sorted points.
-fn build_hull<T: Float>(points: &[Vector<T, 3>]) -> Vec<Vector<T, 3>> {
-    let mut stack = Vec::with_capacity(points.len());
-    stack.push(points[0]);
-    stack.push(points[1]);
-
-    for &p in &points[2..] {
-        // Drop points that a right turn has made interior.
-        while stack.len() > 1 {
-            let t1 = stack[stack.len() - 2];
-            let t2 = stack[stack.len() - 1];
-            if is_left(t1, t2, p) < 0 {
-                stack.pop();
-            } else {
-                break;
-            }
+fn build_hull<T: Float>(mut points: Vec<Vector<T, 3>>) -> Vec<Vector<T, 3>> {
+    // The stack occupies a prefix of the sorted points.
+    let mut len = 2;
+    for i in 2..points.len() {
+        let p = points[i];
+        while len > 1 && is_left(points[len - 2], points[len - 1], p) <= 0 {
+            len -= 1;
         }
-        stack.push(p);
+        points[len] = p;
+        len += 1;
     }
-
-    stack
+    points.truncate(len);
+    points
 }

@@ -66,7 +66,7 @@ fn transform_imported_entity(
         if !lengths[i].is_finite() || lengths[i] < 1e-9 {
             return None;
         }
-        axes[i] = axes[i] / lengths[i];
+        axes[i] /= lengths[i];
     }
     for (a, b) in [(0, 1), (0, 2), (1, 2)] {
         if geometry_math::vec::dot(axes[a], axes[b]).abs() > 1e-7 {
@@ -86,7 +86,7 @@ fn transform_imported_entity(
     let angles = mat_ext::rotation_matrix_to_euler_angles(&rotation);
     moved.set_property(
         "angles",
-        &format!(
+        format!(
             "{} {} {}",
             -angles[1].to_degrees(),
             angles[2].to_degrees(),
@@ -95,7 +95,7 @@ fn transform_imported_entity(
     );
     moved.set_property(
         "modelscale",
-        &format!("{} {} {}", lengths[0], lengths[1], lengths[2]),
+        format!("{} {} {}", lengths[0], lengths[1], lengths[2]),
     );
     Some(moved)
 }
@@ -168,25 +168,18 @@ impl Document {
         change: impl Fn(&Brush) -> Option<Brush> + Sync,
     ) -> Option<Vec<(NodeId, &Brush, Brush)>> {
         use rayon::prelude::*;
-        let selected: Vec<(NodeId, &Brush)> = node::brushes_with_ids(&self.tree.world)
-            .into_iter()
-            .filter(|(id, _)| self.selection.contains(id))
-            .collect();
-        let changed: Option<Vec<Brush>> = if selected.len() >= 256 {
-            selected
-                .par_iter()
-                .map(|(_, brush)| change(brush))
-                .collect()
+        let mut selected = Vec::with_capacity(self.selection.len());
+        node::visit_brushes(&self.tree.world, |id, brush, _| {
+            if self.selection.contains(&id) {
+                selected.push((id, brush));
+            }
+        });
+        let transform = |(id, brush)| change(brush).map(|now| (id, brush, now));
+        if selected.len() >= 256 {
+            selected.into_par_iter().map(transform).collect()
         } else {
-            selected.iter().map(|(_, brush)| change(brush)).collect()
-        };
-        Some(
-            selected
-                .into_iter()
-                .zip(changed?)
-                .map(|((id, was), now)| (id, was, now))
-                .collect(),
-        )
+            selected.into_iter().map(transform).collect()
+        }
     }
 
     /// Adds brush changes to an edit's two lists. Inside a transaction only the new
@@ -200,6 +193,10 @@ impl Document {
         after: &mut Vec<Node>,
     ) {
         let record = self.transaction.is_none();
+        after.reserve(changes.len());
+        if record {
+            before.reserve(changes.len());
+        }
         for (id, was, now) in changes {
             if record {
                 before.push(brush_node(id, was.clone()));

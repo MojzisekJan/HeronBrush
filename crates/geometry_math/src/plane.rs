@@ -4,8 +4,7 @@
 //! The normal is expected to be normalized; nothing enforces it, but the distance
 //! computations are only in world units if it is.
 
-use crate::mat::Matrix;
-use crate::mat_ext;
+use crate::mat::{Determinant, Matrix};
 use crate::scalar::{self, Float, Num};
 use crate::util::{Axis, PlaneStatus};
 use crate::vec::{self, Vector};
@@ -180,10 +179,14 @@ impl<T: Float> Plane<T, 3> {
 
     /// Returns this plane transformed by the given 4x4 affine transform.
     pub fn transform(&self, transform: &Matrix<T, 4, 4>) -> Self {
-        Self::from_anchor_and_normal(
-            *transform * self.anchor(),
-            vec::normalize(mat_ext::strip_translation(transform) * self.normal),
-        )
+        // Normals transform by the inverse transpose. Normalization removes
+        // the determinant's magnitude, but a reflection still needs its sign.
+        let linear = transform.slice::<3, 3>(0, 0);
+        let mut normal = linear.adjugate().transpose() * self.normal;
+        if linear.determinant() < T::ZERO {
+            normal = -normal;
+        }
+        Self::from_anchor_and_normal(*transform * self.anchor(), vec::normalize(normal))
     }
 }
 

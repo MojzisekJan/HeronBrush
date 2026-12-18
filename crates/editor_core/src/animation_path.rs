@@ -43,31 +43,28 @@ impl Path {
         }
         let keys: Vec<_> = times.iter().map(|t| (*t, position(pose, *t))).collect();
         let mut segments = Vec::new();
-        for pair in times.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            let end = position(pose, b);
+        for pair in keys.windows(2) {
+            let ((a, start), (b, end)) = (pair[0], pair[1]);
             let mut left = end;
             // A hold is a teleport at the next key, not a diagonal travel segment.
             for axis in 0..3 {
                 let track = &pose.clip.tracks[axis];
-                if let Some(k) = track.iter().rev().find(|k| k.time < b - 1e-7) {
+                if let Some(k) = track[..track.partition_point(|k| k.time < b - 1e-7)].last() {
                     if k.interpolation == Interpolation::Hold {
                         left[axis] = pose.pivot[axis] + k.value;
                     }
                 }
             }
             let steps = if pose.clip.tracks[..3].iter().any(|track| {
-                track
-                    .iter()
-                    .rev()
-                    .find(|k| k.time <= a)
+                track[..track.partition_point(|k| k.time <= a)]
+                    .last()
                     .is_some_and(|k| k.interpolation == Interpolation::Bezier)
             }) {
                 16
             } else {
                 1
             };
-            let mut previous = position(pose, a);
+            let mut previous = start;
             for n in 1..=steps {
                 let next = if n == steps {
                     left
@@ -239,8 +236,8 @@ mod tests {
     #[test]
     fn bezier_path_includes_excursions_with_coincident_endpoints() {
         let mut pose = pose();
-        for axis in 0..3 {
-            for key in &mut pose.clip.tracks[axis] {
+        for track in &mut pose.clip.tracks[..3] {
+            for key in track {
                 key.value = 0.0;
             }
         }

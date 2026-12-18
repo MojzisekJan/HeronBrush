@@ -7,7 +7,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from package_linux import verified_files
+from package_linux import package, verified_files
+from package_hash import sha256_file
 
 
 class LinuxPackageManifestCheck(unittest.TestCase):
@@ -15,6 +16,21 @@ class LinuxPackageManifestCheck(unittest.TestCase):
         (root / 'heron-brush').write_bytes(b'owned-fixture-binary')
         (root / 'BUILD.json').write_text(json.dumps({'sha256': {
             'heron-brush': hashlib.sha256(b'owned-fixture-binary').hexdigest()}}))
+
+    def test_output_inside_release_is_rejected_before_staging(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.release(root)
+            with self.assertRaisesRegex(ValueError, 'outside the installed release'):
+                package(root, root / 'build' / 'nested.tar.gz')
+            self.assertFalse((root / 'build').exists())
+
+    def test_chunked_checksums_include_the_last_partial_block(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'archive'
+            for data in (b'', bytes(range(256)) * 2048 + b'end'):
+                path.write_bytes(data)
+                self.assertEqual(sha256_file(path), hashlib.sha256(data).hexdigest())
 
     def test_changed_or_extra_files_are_not_packaged(self):
         with tempfile.TemporaryDirectory() as temporary:

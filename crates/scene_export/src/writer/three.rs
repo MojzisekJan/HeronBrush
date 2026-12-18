@@ -38,7 +38,7 @@
 
 use super::sky::Sky;
 use crate::level::{CollisionMesh, Level};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// Renders `level` as the JSON described in the module docs.
 ///
@@ -46,6 +46,10 @@ use serde_json::{Value, json};
 /// pass `&[]` to leave the collision arrays out (a `collision` object then
 /// still names the shape's kind, with no `triangles`).
 pub fn write(level: &Level, collision: &[CollisionMesh]) -> String {
+    serde_json::to_string_pretty(&level_data(level, collision)).unwrap_or_default()
+}
+
+pub fn level_data(level: &Level, collision: &[CollisionMesh]) -> Value {
     let mut root = serde_json::to_value(level).unwrap_or(Value::Null);
 
     if let Some(entities) = root.get_mut("entities").and_then(Value::as_array_mut) {
@@ -71,21 +75,20 @@ pub fn write(level: &Level, collision: &[CollisionMesh]) -> String {
             };
 
             if !mesh.triangles.is_empty() {
-                let flat: Vec<f32> = mesh.triangles.iter().flat_map(|p| *p).collect();
-                col.insert("triangles".to_string(), json!(flat));
+                col.insert(
+                    "triangles".to_string(),
+                    json!(mesh.triangles.as_flattened()),
+                );
             }
             if !mesh.hulls.is_empty() {
-                let hulls: Vec<Vec<f32>> = mesh
-                    .hulls
-                    .iter()
-                    .map(|hull| hull.iter().flat_map(|p| *p).collect())
-                    .collect();
+                let hulls: Vec<&[f32]> =
+                    mesh.hulls.iter().map(|hull| hull.as_flattened()).collect();
                 col.insert("hulls".to_string(), json!(hulls));
             }
         }
     }
 
-    serde_json::to_string_pretty(&root).unwrap_or_default()
+    root
 }
 
 /// A directly openable FPS playtest page. Meshes and albedo images are embedded;
@@ -281,35 +284,65 @@ pub fn write_html(
     textures: &std::collections::BTreeMap<String, String>,
     sky: Option<&Sky>,
 ) -> String {
-    let embedded: std::collections::BTreeMap<_, _> = level
-        .entities
-        .iter()
-        .filter_map(|entity| {
-            let path = entity.mesh.as_ref()?;
-            let mesh = meshes
-                .iter()
-                .find(|mesh| path.rsplit('/').next() == Some(mesh.file_name.as_str()))?;
-            let preview = preview_mesh(&mesh.bytes, textures);
-            Some((
-                path.clone(),
-                crate::encode_base64(preview.as_deref().unwrap_or(&mesh.bytes)),
-            ))
-        })
-        .collect();
-    let mut level_json =
-        serde_json::from_str::<Value>(&write(level, collision)).expect("serialized level");
+    let mut level_json = level_data(level, collision);
     // The page draws the sky from these few numbers rather than carrying an image, so
     // a playtest's live updates stay small.
     if let Some(sky) = sky {
         level_json["environment"] = environment(sky, None);
     }
-    let data = json!({
-        "level": level_json,
-        "meshes": embedded,
-        "textures": textures,
-    });
-    // JSON lives in a raw-text script element, so map properties must not close it.
-    let json = data.to_string().replace('<', "\\u003c");
+    write_html_with_data(level, meshes, textures, &level_json, None)
+}
+
+pub(super) fn embedded_meshes<'a>(
+    level: &'a Level,
+    meshes: &[crate::level::MeshFile],
+    textures: Option<&std::collections::BTreeMap<String, String>>,
+) -> std::collections::BTreeMap<&'a str, String> {
+    // Multiple entities can instance the same GLB. Encode each path once
+    // and preserve the first matching mesh if names coincide.
+    let mut by_name = std::collections::HashMap::with_capacity(meshes.len());
+    for mesh in meshes {
+        by_name.entry(mesh.file_name.as_str()).or_insert(mesh);
+    }
+    let mut embedded = std::collections::BTreeMap::new();
+    for path in level.entities.iter().filter_map(|e| e.mesh.as_deref()) {
+        if let Some(mesh) = by_name.get(path.rsplit('/').next().unwrap_or(path)) {
+            embedded.entry(path).or_insert_with(|| {
+                let preview = textures.and_then(|t| preview_mesh(&mesh.bytes, t));
+                crate::encode_base64(preview.as_deref().unwrap_or(&mesh.bytes))
+            });
+        }
+    }
+    embedded
+}
+
+/// Embed the exported level, including any editor-provided environment settings.
+pub fn write_html_with_data(
+    level: &Level,
+    meshes: &[crate::level::MeshFile],
+    textures: &std::collections::BTreeMap<String, String>,
+    level_json: &Value,
+    panorama: Option<&[u8]>,
+) -> String {
+    #[derive(serde::Serialize)]
+    struct Preview<'a> {
+        level: &'a Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sky: Option<String>,
+        meshes: std::collections::BTreeMap<&'a str, String>,
+        textures: &'a std::collections::BTreeMap<String, String>,
+    }
+    // Serialize the assembled data directly. Large triangle arrays must not
+    // make a round trip through a pretty-printed JSON document.
+    let data = Preview {
+        level: level_json,
+        meshes: embedded_meshes(level, meshes, Some(textures)),
+        sky: panorama.map(crate::encode_base64),
+        textures,
+    };
+    let json = serde_json::to_string(&data)
+        .expect("serialized level")
+        .replace('<', "\\u003c");
     include_str!("three_player.html")
         .replace(
             "__ANIMATION_RUNTIME__",
@@ -391,9 +424,42 @@ mod tests {
     }
 
     #[test]
+    fn web_pages_embed_the_enriched_export_and_authored_panorama() {
+        let level = level();
+        let meshes = [crate::level::MeshFile {
+            file_name: "worldspawn.glb".into(),
+            bytes: vec![1, 2, 3],
+        }];
+        let mut data = level_data(&level, &[cube()]);
+        data["environment"] = json!({"panorama":"sky.hdr","note":"</script>","shadows":false});
+        let hdr = Some(&[4, 5, 6][..]);
+        for html in [
+            write_html_with_data(&level, &meshes, &Default::default(), &data, hdr),
+            crate::writer::babylon::write_html_with_data(&level, &meshes, &data, None, hdr),
+            crate::writer::playcanvas::write_html_with_data(&level, &meshes, &data, None, hdr),
+        ] {
+            let raw = html
+                .split_once("id=\"level-data\" type=\"application/json\">")
+                .unwrap()
+                .1
+                .split_once("</script>")
+                .unwrap()
+                .0;
+            assert!(!raw.contains('<'));
+            let page: Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(page["level"], data);
+            assert_eq!(page["sky"], "BAUG");
+            assert_eq!(page["meshes"]["arena/worldspawn.glb"], "AQID");
+        }
+    }
+
+    #[test]
     fn html_embeds_meshes_and_escapes_map_properties() {
         let mut level = level();
         level.name = "</script><script>alert(1)</script>".into();
+        let mut instance = level.entities[0].clone();
+        instance.name = "shared".into();
+        level.entities.push(instance);
         let meshes = [crate::level::MeshFile {
             file_name: "worldspawn.glb".into(),
             bytes: vec![0, 1, 2, 255],
@@ -409,6 +475,11 @@ mod tests {
         assert!(!data.contains('<'));
         let parsed: Value = serde_json::from_str(data).unwrap();
         assert_eq!(parsed["level"]["name"], level.name);
+        assert_eq!(parsed["meshes"].as_object().unwrap().len(), 1);
+        assert_eq!(
+            parsed["level"],
+            serde_json::from_str::<Value>(&write(&level, &[cube()])).unwrap()
+        );
         assert_eq!(
             data_encoding::BASE64
                 .decode(
@@ -521,11 +592,9 @@ mod preview_tests {
         assert_eq!(compact["images"].as_array().unwrap().len(), 1);
         assert_eq!(compact["images"][0]["bufferView"], 1);
         assert_eq!(compact["materials"][0]["normalTexture"]["index"], 0);
-        assert!(
-            compact["materials"][0]["pbrMetallicRoughness"]
-                .get("baseColorTexture")
-                .is_none()
-        );
+        assert!(compact["materials"][0]["pbrMetallicRoughness"]
+            .get("baseColorTexture")
+            .is_none());
         assert_eq!(&output[28 + length..32 + length], b"GEOM");
         assert_eq!(&output[32 + length..36 + length], b" NRM");
     }

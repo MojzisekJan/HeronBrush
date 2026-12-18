@@ -12,8 +12,7 @@ struct Scene<'a> {
     options: &'a Options,
     root: Value,
     bin: Vec<u8>,
-    images: Vec<Vec<u8>>,
-    image_cache: HashMap<Vec<u8>, usize>,
+    images: scene_export::indexmap::IndexSet<Vec<u8>>,
     model_meshes: HashMap<String, (usize, usize)>,
     texture_cache: HashMap<(usize, bool), usize>,
     materials: HashMap<String, usize>,
@@ -43,6 +42,7 @@ impl Scene<'_> {
     }
     fn data(&mut self, values: &[f32], width: usize, bounds: bool) -> usize {
         let start = self.bin.len();
+        self.bin.reserve(std::mem::size_of_val(values));
         for v in values {
             self.bin.extend_from_slice(&v.to_le_bytes());
         }
@@ -52,40 +52,27 @@ impl Scene<'_> {
         );
         let mut accessor = json!({"bufferView":view,"componentType":5126,"count":values.len()/width,"type":format!("VEC{width}")});
         if bounds {
-            let min: Vec<f32> = (0..width)
-                .map(|i| {
-                    values
-                        .chunks_exact(width)
-                        .map(|v| v[i])
-                        .fold(f32::INFINITY, f32::min)
-                })
-                .collect();
-            let max: Vec<f32> = (0..width)
-                .map(|i| {
-                    values
-                        .chunks_exact(width)
-                        .map(|v| v[i])
-                        .fold(f32::NEG_INFINITY, f32::max)
-                })
-                .collect();
+            let mut min = vec![f32::INFINITY; width];
+            let mut max = vec![f32::NEG_INFINITY; width];
+            for v in values.chunks_exact(width) {
+                for (i, &component) in v.iter().enumerate() {
+                    min[i] = min[i].min(component);
+                    max[i] = max[i].max(component);
+                }
+            }
             accessor["min"] = json!(min);
             accessor["max"] = json!(max);
         }
         self.push("accessors", accessor)
     }
-    fn image(&mut self, width: u32, height: u32, pixels: Vec<u8>, repeat: bool) -> usize {
+    fn image(&mut self, width: u32, height: u32, pixels: &[u8], repeat: bool) -> usize {
         // Editor images, including textures loaded from WADs, are all 8-bit RGBA.
-        let png = crate::assets::encode_png(width, height, &pixels)
+        let png = crate::assets::encode_png(width, height, pixels)
             .expect("RGBA pixels of the stated size encode");
-        let image = if let Some(index) = self.image_cache.get(&png) {
-            *index
-        } else {
-            let index = self.images.len();
-            self.image_cache.insert(png.clone(), index);
-            self.images.push(png);
+        let (image, added) = self.images.insert_full(png);
+        if added {
             self.push("images", json!({}));
-            index
-        };
+        }
         if let Some(index) = self.texture_cache.get(&(image, repeat)) {
             return *index;
         }
@@ -164,42 +151,41 @@ impl Scene<'_> {
         if let Some(id) = self.materials.get(&key) {
             return *id;
         }
-        let material = self.document.materials().get(name);
-        let (image, alpha) = if let Some(pixels) = material
-            .and_then(|m| Some((m, m.pixels()?)))
-            .map(|(m, p)| (m, p[..(m.width * m.height * 4) as usize].to_vec()))
-        {
-            let (m, pixels) = pixels;
-            let alpha = pixels.as_chunks::<4>().0.iter().any(|p| p[3] < 255);
-            (Some(self.image(m.width, m.height, pixels, true)), alpha)
-        } else {
-            let warning = format!(
+        let document = self.document;
+        let material = document.materials().get(name);
+        let (image, alpha) =
+            if let Some((m, pixels)) = material.and_then(|m| Some((m, m.pixels()?))) {
+                let pixels = &pixels[..m.width as usize * m.height as usize * 4];
+                let alpha = pixels.as_chunks::<4>().0.iter().any(|p| p[3] < 255);
+                (Some(self.image(m.width, m.height, pixels, true)), alpha)
+            } else {
+                let warning = format!(
                 "Texture '{name}' is not loaded in the editor; exported with a neutral material."
             );
-            // One warning a texture, however many surface or sidedness variants use it.
-            if name != "__TB_empty" && !self.report.warnings.contains(&warning) {
-                self.report.warnings.push(warning);
-            }
-            (None, false)
-        };
+                // One warning a texture, however many surface or sidedness variants use it.
+                if name != "__TB_empty" && !self.report.warnings.contains(&warning) {
+                    self.report.warnings.push(warning);
+                }
+                (None, false)
+            };
         let id = self.material(name, None, image, alpha, double, surface);
         // The companion normal map, in the glTF (OpenGL +Y) convention.
         let normal = material
             .and_then(|m| m.normal_map.as_ref())
             .filter(|_| image.is_some());
         if let Some((normal, pixels)) = normal.and_then(|n| Some((n, n.pixels()?))) {
-            let mut rgba = pixels[..(normal.width * normal.height * 4) as usize].to_vec();
+            let mut rgba = pixels[..(normal.width as usize * normal.height as usize * 4)].to_vec();
             for p in rgba.as_chunks_mut::<4>().0 {
                 if normal.flip_y {
                     p[1] = 255 - p[1];
                 }
                 p[3] = 255;
             }
-            let texture = self.image(normal.width, normal.height, rgba, true);
+            let texture = self.image(normal.width, normal.height, &rgba, true);
             self.root["materials"][id]["normalTexture"] = json!({"index":texture});
             self.normal_materials.insert(id);
         }
-        if let Some(pbr) = material.and_then(|m| m.model_pbr.clone()) {
+        if let Some(pbr) = material.and_then(|m| m.model_pbr.as_ref()) {
             self.root["materials"][id]["pbrMetallicRoughness"]["roughnessFactor"] =
                 json!(pbr.roughness);
             self.root["materials"][id]["pbrMetallicRoughness"]["metallicFactor"] =
@@ -232,7 +218,7 @@ impl Scene<'_> {
                     ("sheenRoughnessTexture", &pbr.sheen_roughness_texture),
                 ] {
                     if let Some(map) = map {
-                        let texture = self.image(map.width, map.height, map.pixels.clone(), true);
+                        let texture = self.image(map.width, map.height, &map.pixels, true);
                         self.root["materials"][id]["extensions"]["KHR_materials_sheen"][slot] =
                             json!({"index": texture});
                     }
@@ -265,7 +251,7 @@ impl Scene<'_> {
                 ("emissiveTexture", &pbr.emissive),
             ] {
                 if let Some(map) = map {
-                    let texture = self.image(map.width, map.height, map.pixels.clone(), true);
+                    let texture = self.image(map.width, map.height, &map.pixels, true);
                     if slot == "metallicRoughnessTexture" {
                         self.root["materials"][id]["pbrMetallicRoughness"][slot] =
                             json!({"index":texture});
@@ -350,7 +336,7 @@ impl Scene<'_> {
             })
             .collect();
         let alpha = baked.pixels.as_chunks::<4>().0.iter().any(|p| p[3] < 255);
-        let image = self.image(baked.width, baked.height, baked.pixels, false);
+        let image = self.image(baked.width, baked.height, &baked.pixels, false);
         let id = self.material(
             "Face paint",
             None,
@@ -380,9 +366,10 @@ impl Scene<'_> {
         uv: &[[f32; 2]],
         material: usize,
     ) -> Value {
-        let mut positions = Vec::new();
-        let mut normals = Vec::new();
-        let mut texcoords = Vec::new();
+        let count = points.len().saturating_sub(2) * 3;
+        let mut positions = Vec::with_capacity(count * 3);
+        let mut normals = Vec::with_capacity(count * 3);
+        let mut texcoords = Vec::with_capacity(count * 2);
         for i in 1..points.len() - 1 {
             let cross = geometry_math::vec::cross(points[i] - points[0], points[i + 1] - points[0]);
             let backwards = geometry_math::vec::dot(cross, normal) < 0.0;
@@ -764,8 +751,7 @@ pub(super) fn build(
         options,
         root: json!({"asset":{"version":"2.0","generator":"Heron Brush"},"scene":0,"scenes":[],"nodes":[],"meshes":[],"materials":[],"accessors":[],"bufferViews":[],"buffers":[],"images":[],"textures":[],"samplers":[{"wrapS":10497,"wrapT":10497,"magFilter":9729,"minFilter":9729},{"wrapS":33071,"wrapT":33071,"magFilter":9729,"minFilter":9729}]}),
         bin: vec![],
-        images: vec![],
-        image_cache: HashMap::new(),
+        images: Default::default(),
         model_meshes: HashMap::new(),
         texture_cache: HashMap::new(),
         materials: HashMap::new(),
@@ -796,13 +782,16 @@ pub(super) fn build(
         scene.report.warnings.push("Portable glTF preserves individual brushes and face paint. Physics generation and mesh optimisations are not applied; skip, clip and origin faces are omitted.".into());
     }
     let mut files = Vec::new();
-    for (i, image) in scene.images.clone().into_iter().enumerate() {
+    if scene.images.is_empty() {
+        scene.root.as_object_mut().unwrap().remove("samplers");
+    }
+    for (i, image) in std::mem::take(&mut scene.images).into_iter().enumerate() {
         if options.target == Target::Glb {
             while !scene.bin.len().is_multiple_of(4) {
                 scene.bin.push(0);
             }
             let start = scene.bin.len();
-            scene.bin.extend(&image);
+            scene.bin.extend_from_slice(&image);
             let view = scene.push(
                 "bufferViews",
                 json!({"buffer":0,"byteOffset":start,"byteLength":image.len()}),
@@ -833,9 +822,6 @@ pub(super) fn build(
         if scene.root[key].as_array().is_some_and(|a| a.is_empty()) {
             scene.root.as_object_mut().unwrap().remove(key);
         }
-    }
-    if scene.images.is_empty() {
-        scene.root.as_object_mut().unwrap().remove("samplers");
     }
     if options.target == Target::Glb {
         let json = serde_json::to_vec(&scene.root).unwrap();
@@ -911,7 +897,8 @@ fn pack(mut json: Vec<u8>, mut bin: Vec<u8>) -> Vec<u8> {
         bin.push(0);
     }
     let total = 20 + json.len() + if bin.is_empty() { 0 } else { 8 + bin.len() };
-    let mut out = b"glTF".to_vec();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF");
     out.extend(2u32.to_le_bytes());
     out.extend((total as u32).to_le_bytes());
     out.extend((json.len() as u32).to_le_bytes());

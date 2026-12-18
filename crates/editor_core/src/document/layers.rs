@@ -246,7 +246,7 @@ impl Document {
 
     /// Whether the node is drawn: on a visible layer and not individually hidden.
     #[inline]
-    pub(super) fn node_is_drawn(&self, id: NodeId, layer: usize) -> bool {
+    pub(crate) fn node_is_drawn(&self, id: NodeId, layer: usize) -> bool {
         // The emptiness check first: this is asked per node per walk, and hiding is rare.
         self.layer_is_visible(layer) && (self.hidden_nodes.is_empty() || !self.is_hidden(id))
     }

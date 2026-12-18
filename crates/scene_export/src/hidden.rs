@@ -106,26 +106,40 @@ pub fn covered_faces(brushes: &[Brush], is_tool: impl Fn(&str) -> bool) -> Vec<(
         .collect()
 }
 
-/// Brushes swallowed whole by another brush of the same solid. No amount of
-/// skip saves a crate left inside a pillar, so the whole thing goes.
+/// Brushes swallowed whole by another brush of the same solid. Callers with
+/// mixed tool materials must first exclude brushes that leave an opening.
 pub fn swallowed(brushes: &[Brush]) -> Vec<usize> {
-    // One brush's corners have nothing to do with any other's.
+    swallowed_where(brushes, |_| true)
+}
+
+/// Exclude both the cover and the candidate when their material has a separate
+/// role. A clip volume cannot hide its contents, and an enclosed pivot matters.
+pub(crate) fn swallowed_where(
+    brushes: &[Brush],
+    eligible: impl Fn(&Brush) -> bool + Sync,
+) -> Vec<usize> {
+    if brushes.len() < 2 {
+        return Vec::new();
+    }
+    let corners = |brush: &Brush| {
+        if eligible(brush) {
+            crate::overlap::corners_of(&brush.planes())
+        } else {
+            Vec::new()
+        }
+    };
     let corners: Vec<Vec<Vec3>> = if brushes.len() >= 64 {
-        brushes
-            .par_iter()
-            .map(|brush| crate::overlap::corners_of(&brush.planes()))
-            .collect()
+        brushes.par_iter().map(corners).collect()
     } else {
-        brushes
-            .iter()
-            .map(|brush| crate::overlap::corners_of(&brush.planes()))
-            .collect()
+        brushes.iter().map(corners).collect()
     };
     let boxes: Vec<(Vec3, Vec3)> = corners.iter().map(|points| bounds_of(points)).collect();
 
     // Swept, so brushes nowhere near each other are never compared. Without it
     // ten thousand brushes spend seconds asking every brush about every other.
-    let mut order: Vec<usize> = (0..brushes.len()).collect();
+    let mut order: Vec<usize> = (0..brushes.len())
+        .filter(|&i| corners[i].len() >= 4)
+        .collect();
     order.sort_by(|a, b| {
         boxes[*a]
             .0
@@ -136,13 +150,7 @@ pub fn swallowed(brushes: &[Brush]) -> Vec<usize> {
 
     let mut gone = vec![false; brushes.len()];
     for (place, &i) in order.iter().enumerate() {
-        if corners[i].len() < 4 {
-            continue;
-        }
         for &j in order.iter().skip(place + 1) {
-            if corners[j].len() < 4 {
-                continue;
-            }
             // Past the end of this one in x, and so is everything after it.
             if boxes[j].0.x > boxes[i].1.x + ON_THE_PLANE {
                 break;

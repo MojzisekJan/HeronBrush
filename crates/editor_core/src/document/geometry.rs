@@ -5,6 +5,8 @@ use super::{
     HashSet, Node, NodeId, NodeKind, Plane3d, Polyhedron, Ray3d, Vec2f, Vec3d, EXTRUDE_EPSILON,
 };
 
+type SourceFaceGroups<'a> = HashMap<NodeId, (&'a Brush, Vec<usize>)>;
+
 impl Document {
     /// Builds one edit that replaces objects in their existing parents. Containers
     /// emptied by the replacements disappear; unrelated empty point entities remain.
@@ -553,41 +555,30 @@ impl Document {
         if self.in_transaction() {
             return Err("Finish the current drag first.".into());
         }
-        let mut seen = HashSet::new();
-        let unique: Vec<_> = faces
-            .iter()
-            .copied()
-            .filter(|face| seen.insert(*face))
-            .collect();
-        let faces = unique.as_slice();
-        let mut groups: HashMap<NodeId, Vec<usize>> = HashMap::new();
-        for face in faces {
-            groups.entry(face.node).or_default().push(face.face);
-        }
+        let groups = self.source_face_groups(faces)?;
         let mut seams = Vec::new();
         if region {
             let mut edges = std::collections::BTreeMap::<
                 [[i64; 3]; 2],
                 Vec<(NodeId, Plane3d, Vec3d, Vec3d)>,
             >::new();
-            for face in faces {
-                let brush = self
-                    .brush(face.node)
-                    .ok_or("A selected brush no longer exists.")?;
-                let polygon = brush
-                    .face_polygon(face.face)
-                    .ok_or("A selected face no longer exists.")?;
-                let plane = brush.faces()[face.face].plane;
-                for (&a, &b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
-                    let mut key = [a, b].map(|p| {
-                        [
-                            (p[0] * 1e6).round() as i64,
-                            (p[1] * 1e6).round() as i64,
-                            (p[2] * 1e6).round() as i64,
-                        ]
-                    });
-                    key.sort();
-                    edges.entry(key).or_default().push((face.node, plane, a, b));
+            for (&id, (brush, indices)) in &groups {
+                for &index in indices {
+                    let polygon = brush
+                        .face_polygon(index)
+                        .ok_or("A selected face no longer exists.")?;
+                    let plane = brush.faces()[index].plane;
+                    for (&a, &b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+                        let mut key = [a, b].map(|p| {
+                            [
+                                (p[0] * 1e6).round() as i64,
+                                (p[1] * 1e6).round() as i64,
+                                (p[2] * 1e6).round() as i64,
+                            ]
+                        });
+                        key.sort();
+                        edges.entry(key).or_default().push((id, plane, a, b));
+                    }
                 }
             }
             for edge in edges.values() {
@@ -603,13 +594,7 @@ impl Document {
         }
         let mut replacements = HashMap::new();
         let mut count = 0;
-        for (id, mut indices) in groups {
-            if !self.is_editable(id) {
-                return Err("Every selected face must be editable.".into());
-            }
-            let brush = self.brush(id).ok_or("A selected brush no longer exists.")?;
-            indices.sort_unstable();
-            indices.dedup();
+        for (id, (brush, indices)) in groups {
             count += indices.len();
             let result=if region {brush.bevel_face_region_with_seams(&indices,inset,depth,&seams)} else {
                 let mut working=brush.clone();
@@ -639,68 +624,76 @@ impl Document {
             return 0;
         }
 
-        let faces: Vec<FaceRef> = faces.to_vec();
-        let mut added = Vec::new();
-        let mut carved_before = Vec::new();
-        let mut carved_after = Vec::new();
-
-        for face in faces {
-            let Some(brush) = self.brush(face.node).cloned() else {
-                continue;
-            };
-            let Ok(panel) = brush.panel_on_face(face.face, inset, depth) else {
-                continue;
-            };
-
-            if depth > 0.0 {
-                added.push(Node::new(NodeKind::Brush(panel)));
-                continue;
-            }
-            // A recess: what is left of the brush once the shape is taken out of it.
-            let left = map_model::csg::subtract(&brush, &panel);
-            if left.is_empty() {
-                continue;
-            }
-            carved_before.push(brush_node(face.node, brush));
-            carved_after.push(left);
-        }
-
-        let count = added.len() + carved_before.len();
-        if count == 0 {
+        if self.in_transaction() {
             return 0;
         }
-
-        let mut parts = Vec::new();
-        if !carved_before.is_empty() {
-            // The brush goes and its pieces take its place, which is what a carve is.
-            parts.push(Edit::Removed {
-                layer: self.current_layer,
-                nodes: carved_before,
-            });
-            parts.push(Edit::Added {
-                layer: self.current_layer,
-                nodes: carved_after
-                    .into_iter()
-                    .flatten()
-                    .map(|piece| Node::new(NodeKind::Brush(piece)))
-                    .collect(),
-            });
+        let Ok(groups) = self.source_face_groups(faces) else {
+            return 0;
+        };
+        let mut replacements = HashMap::new();
+        let mut count = 0;
+        for (id, (brush, indices)) in groups {
+            let panels: Vec<_> = indices
+                .into_iter()
+                .filter_map(|index| brush.panel_on_face(index, inset, depth).ok())
+                .collect();
+            if panels.is_empty() {
+                continue;
+            }
+            let n = panels.len();
+            // Apply all recesses to one solid, or the overlapping copies would
+            // fill each other's holes and duplicate the original on undo.
+            let parts = if depth > 0.0 {
+                std::iter::once(brush.clone()).chain(panels).collect()
+            } else {
+                map_model::csg::subtract_all(brush, &panels)
+            };
+            if !parts.is_empty() {
+                replacements.insert(id, parts);
+                count += n;
+            }
         }
-        if !added.is_empty() {
-            parts.push(Edit::Added {
-                layer: self.current_layer,
-                nodes: added,
-            });
+        if count > 0 {
+            self.replace_geometry_in_place(replacements);
         }
-
-        self.face_selection.clear();
-        self.apply_and_record(if parts.len() == 1 {
-            parts.remove(0)
-        } else {
-            Edit::Batch(parts)
-        });
-        self.mark_changed();
         count
+    }
+
+    /// Convert visual face IDs once, before any operation changes face order.
+    fn source_face_groups(&self, faces: &[FaceRef]) -> Result<SourceFaceGroups<'_>, String> {
+        let open = self.open_group_contents();
+        let mut groups = HashMap::new();
+        let mut requested = HashMap::<NodeId, Vec<usize>>::new();
+        for face in faces {
+            requested.entry(face.node).or_default().push(face.face);
+        }
+        let mut error = None;
+        node::visit_brushes(&self.tree.world, |id, brush, layer| {
+            let Some(mut indices) = requested.remove(&id) else {
+                return;
+            };
+            if !self.is_editable_on(id, layer, &open) {
+                error = Some("Every selected face must be editable.");
+                return;
+            }
+            for index in &mut indices {
+                let Some(source) = brush.source_face_index(*index) else {
+                    error = Some("A selected face no longer exists.");
+                    return;
+                };
+                *index = source;
+            }
+            indices.sort_unstable();
+            indices.dedup();
+            groups.insert(id, (brush, indices));
+        });
+        if let Some(reason) = error {
+            return Err(reason.into());
+        }
+        if !requested.is_empty() {
+            return Err("A selected brush no longer exists.".into());
+        }
+        Ok(groups)
     }
 
     /// Takes the given corners off every selected brush that has them.
@@ -862,7 +855,7 @@ impl Document {
         let mut wanted: Vec<(NodeId, Vec<(Vec3d, Vec3d)>)> = Vec::new();
         for (id, brush) in node::brushes_with_ids(&self.tree.world) {
             let mut edges: Vec<(Vec3d, Vec3d)> = Vec::new();
-            for index in 0..brush.faces().len() {
+            for index in 0..brush.geometry().face_count() {
                 let reference = FaceRef {
                     node: id,
                     face: index,
@@ -870,9 +863,10 @@ impl Document {
                 if !self.is_face_selected(reference) {
                     continue;
                 }
-                if let Some(face) = brush.geometry_face_of(index) {
-                    edges.extend(map_model::fillet::face_edges(brush, face));
-                }
+                edges.extend(map_model::fillet::face_edges(
+                    brush,
+                    map_model::polyhedron::FaceId(index as u32),
+                ));
             }
             if !edges.is_empty() {
                 wanted.push((id, edges));
@@ -1144,11 +1138,13 @@ impl Document {
 
     /// The selected brushes with the ids they are stored under.
     pub(crate) fn selected_brushes_with_ids(&self) -> Vec<(NodeId, Brush)> {
-        node::brushes_with_ids(&self.tree.world)
-            .into_iter()
-            .filter(|(id, _)| self.selection.contains(id))
-            .map(|(id, brush)| (id, brush.clone()))
-            .collect()
+        let mut selected = Vec::new();
+        node::visit_brushes(&self.tree.world, |id, brush, _| {
+            if self.selection.contains(&id) {
+                selected.push((id, brush.clone()));
+            }
+        });
+        selected
     }
 
     /// Replaces every selected brush with what the given change makes of it.
@@ -1438,71 +1434,74 @@ impl Document {
     /// Converts selected faces to patches with `points` control points per axis. The new patches
     /// are selected in one undo step.
     pub fn convert_selection_to_patches(&mut self, points: usize) -> usize {
-        let refs: Vec<FaceRef> = self.face_selection.iter().copied().collect();
-        if refs.is_empty() {
+        if self.face_selection.is_empty() {
             return 0;
         }
-
-        let mut sources: Vec<(map_model::brush_face::BrushFace, Vec<Vec3d>)> = Vec::new();
-        let mut doomed_ids: HashSet<NodeId> = HashSet::new();
-        for reference in &refs {
-            let Some(brush) = self.brush(reference.node) else {
-                continue;
-            };
-            let polygon = brush
-                .geometry()
-                .face_positions(map_model::polyhedron::FaceId(reference.face as u32));
-            let Some(face) = brush
-                .source_face_index(reference.face)
-                .and_then(|index| brush.faces().get(index))
-            else {
-                continue;
-            };
-            sources.push((face.clone(), polygon));
-            doomed_ids.insert(reference.node);
+        let mut selected = HashMap::<NodeId, Vec<usize>>::new();
+        for face in &self.face_selection {
+            selected.entry(face.node).or_default().push(face.face);
         }
-
-        let layer = self.current_layer();
-        let mut patch_nodes: Vec<Node> = Vec::new();
-        for (face, polygon) in &sources {
-            // The patch keeps the map format's UV coordinates, which count copies of the
-            // material rather than texels, so the converter needs its size.
-            let size = self
-                .materials
-                .get(&face.material_name)
-                .map(|m| Vec2f::new(m.width.max(1) as f32, m.height.max(1) as f32))
-                .unwrap_or(Vec2f::new(64.0, 64.0));
-            for patch in
-                map_model::face_to_patch::create_patches(face, polygon, points, points, size)
-            {
-                patch_nodes.push(Node::new(NodeKind::Patch(patch)));
+        let open = self.open_group_contents();
+        let mut replacements = HashMap::new();
+        let mut new_ids = HashSet::new();
+        node::visit_brushes(&self.tree.world, |id, brush, layer| {
+            let Some(faces) = selected.get_mut(&id) else {
+                return;
+            };
+            if !self.is_editable_on(id, layer, &open) {
+                return;
             }
-        }
-        if patch_nodes.is_empty() {
+            // Stable face order, even when the selection hash seed changes.
+            faces.sort_unstable();
+            let mut patches = Vec::new();
+            for &index in faces.iter() {
+                if index >= brush.geometry().face_count() {
+                    return;
+                }
+                let Some(face) = brush
+                    .source_face_index(index)
+                    .and_then(|i| brush.faces().get(i))
+                else {
+                    return;
+                };
+                let polygon = brush
+                    .geometry()
+                    .face_positions(map_model::polyhedron::FaceId(index as u32));
+                let size = self
+                    .materials
+                    .get(&face.material_name)
+                    .map(|m| Vec2f::new(m.width.max(1) as f32, m.height.max(1) as f32))
+                    .unwrap_or(Vec2f::new(64.0, 64.0));
+                let converted =
+                    map_model::face_to_patch::create_patches(face, &polygon, points, points, size);
+                if converted.is_empty() {
+                    return;
+                }
+                patches.extend(
+                    converted
+                        .into_iter()
+                        .map(|patch| Node::new(NodeKind::Patch(patch))),
+                );
+            }
+            new_ids.extend(patches.iter().map(|node| node.id));
+            replacements.insert(id, patches);
+        });
+        // Never consume a brush if any selected face could not be converted.
+        if replacements.len() != selected.len() {
             return 0;
         }
-
-        let count = patch_nodes.len();
-        let new_ids: Vec<NodeId> = patch_nodes.iter().map(|node| node.id).collect();
-        let doomed: Vec<Node> = doomed_ids
-            .iter()
-            .filter_map(|id| node::find_node(&self.tree.world, *id).cloned())
-            .collect();
-
-        self.apply_and_record(Edit::Batch(vec![
-            Edit::Removed {
-                layer: 0,
-                nodes: doomed,
-            },
-            Edit::Added {
-                layer,
-                nodes: patch_nodes,
-            },
-        ]));
-
+        let Some(edit) = self.object_replacement_edit(&replacements, None) else {
+            return 0;
+        };
+        let revision = self.revision();
+        self.apply_and_record(edit);
+        if self.revision() == revision {
+            return 0;
+        }
+        let count = new_ids.len();
         self.face_selection.clear();
-        self.selection = new_ids.into_iter().collect();
-        self.mark_changed();
+        self.selection = new_ids;
+        self.mark_selection_changed();
         count
     }
 }

@@ -254,8 +254,8 @@ pub fn translation_matrix_2d<T: Float>(delta: Vector<T, 2>) -> Matrix<T, 3, 3> {
 /// rotation and scaling stripped out.
 pub fn translation_part<T: Float, const S: usize>(m: &Matrix<T, S, S>) -> Matrix<T, S, S> {
     let mut result = Matrix::identity();
-    for i in 0..S - 1 {
-        result.v[S - 1].v[i] = m.v[S - 1].v[i];
+    if let Some(last) = S.checked_sub(1) {
+        result.v[last].v[..last].copy_from_slice(&m.v[last].v[..last]);
     }
     result
 }
@@ -263,8 +263,8 @@ pub fn translation_part<T: Float, const S: usize>(m: &Matrix<T, S, S>) -> Matrix
 /// Returns the given transform with its translation removed.
 pub fn strip_translation<T: Float, const S: usize>(m: &Matrix<T, S, S>) -> Matrix<T, S, S> {
     let mut result = *m;
-    for i in 0..S - 1 {
-        result.v[S - 1].v[i] = T::ZERO;
+    if let Some(last) = S.checked_sub(1) {
+        result.v[last].v[..last].fill(T::ZERO);
     }
     result
 }

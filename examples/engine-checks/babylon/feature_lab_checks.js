@@ -27,7 +27,8 @@ async function sourcePixels(url) {
 }
 // A texture's level 0 as RGBA bytes, rows in the image's own order.
 async function texturePixels(texture) {
-  return new Uint8Array((await texture.readPixels()).buffer);
+  const data = await texture.readPixels();
+  return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
 }
 function surfaces(record) {
   return record.meshes.filter(mesh => mesh.getTotalVertices() > 0).map(mesh => ({mesh, material: mesh.material}));
@@ -78,14 +79,23 @@ function average(image, cx, cy, half = 4) {
 export async function checkBabylon(base, poses, canvas) {
   const B = window.BABYLON;
   const engine = new B.Engine(canvas, true, {preserveDrawingBuffer: true, stencil: true});
-  const scene = new B.Scene(engine);
-  scene.useRightHandedSystem = true;
-  scene.enablePhysics(new B.Vector3(0, -9.81, 0), new B.HavokPlugin(true, await HavokPhysics()));
-  // The check steps physics itself.
-  scene.physicsEnabled = false;
-  const physics = scene.getPhysicsEngine(), plugin = physics.getPhysicsPlugin();
-  const {loadLevel} = await import(base + 'heron_babylon.js');
-  const level = await loadLevel(B, scene, base + 'feature_lab.json');
+  let level;
+  try {
+    const scene = new B.Scene(engine);
+    scene.useRightHandedSystem = true;
+    scene.enablePhysics(new B.Vector3(0, -9.81, 0), new B.HavokPlugin(true, await HavokPhysics()));
+    // The check steps physics itself.
+    scene.physicsEnabled = false;
+    const physics = scene.getPhysicsEngine(), plugin = physics.getPhysicsPlugin();
+    const {loadLevel} = await import(base + 'heron_babylon.js');
+    level = await loadLevel(B, scene, base + 'feature_lab.json');
+    return await checkLoaded(B, scene, canvas, level, base, poses, physics, plugin);
+  } finally {
+    try { level?.dispose(); } finally { engine.dispose(); }
+  }
+}
+
+async function checkLoaded(B, scene, canvas, level, base, poses, physics, plugin) {
   const results = {};
   const at = name => level.entities.find(record => record.targetname === name);
   const camera = new B.UniversalCamera('check', new B.Vector3(-20, 16, -8), scene);
@@ -99,10 +109,11 @@ export async function checkBabylon(base, poses, canvas) {
   // Textures: the GLB's own images, repeating, sRGB, with the face's UV span.
   {
     const problems = [];
-    let checked = 0;
+    const missing = new Set(Object.keys(TEXTURE_SPANS));
     for (const {mesh, material} of surfaces(at('fl_textures'))) {
       const span = TEXTURE_SPANS[material.name];
-      if (!span) continue;
+      if (!Object.hasOwn(TEXTURE_SPANS, material.name)) continue;
+      if (!missing.delete(material.name)) problems.push(`duplicate texture ${material.name}`);
       const map = material.albedoTexture;
       if (!map) { problems.push(`${material.name} has no albedoTexture`); continue; }
       if (map.wrapU !== B.Texture.WRAP_ADDRESSMODE || map.wrapV !== B.Texture.WRAP_ADDRESSMODE) problems.push(`${material.name} does not repeat`);
@@ -112,9 +123,9 @@ export async function checkBabylon(base, poses, canvas) {
       if (!near(got[0], span[0], 1e-3) || !near(got[1], span[1], 1e-3)) problems.push(`${material.name} UV span ${got.map(v => v.toFixed(3))}, want ${span.map(v => v.toFixed(3))}`);
       const source = await sourcePixels(base + `textures/${material.name}.png`), loaded = await texturePixels(map);
       if (source.length !== loaded.length || source.some((v, i) => v !== loaded[i])) problems.push(`${material.name} pixels differ from textures/${material.name}.png`);
-      checked++;
     }
-    results.textures = problems.length || checked !== 6 ? FAIL(problems.join('; ') || `${checked} of 6 faces`)
+    for (const name of missing) problems.push(`missing texture ${name}`);
+    results.textures = problems.length ? FAIL(problems.join('; '))
       : PASS('6 glTF-loader albedo maps repeat, are sRGB textures, keep the source pixels (read back from the GPU) and the face UV spans (1, 2 by 1/2, sqrt 2 at 45 degrees, 1/2)');
   }
 
@@ -242,8 +253,15 @@ export async function checkBabylon(base, poses, canvas) {
   const posedProbe = (name, point) => B.Vector3.TransformCoordinates(B.Vector3.TransformCoordinates(B.Vector3.FromArray(point), rest.get(name)), at(name).node.computeWorldMatrix(true));
   const compare = (name, clip) => {
     const animation = at(name).animation;
+    // feature_lab_poses.py emits a pivot and three axis probes per sample.
+    if (!poses[name]?.length) throw Error(`No reference poses for ${name}`);
     let worst = 0;
     for (const sample of poses[name]) {
+      if (!Number.isFinite(sample.time) || ![sample.rest, sample.posed].every(points =>
+        Array.isArray(points) && points.length === 4 && points.every(p =>
+          Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)))) {
+        throw Error(`Invalid reference pose for ${name}`);
+      }
       if (clip) animation.play(clip);
       animation.seek(sample.time); animation.update(0);
       sample.rest.forEach((point, i) => { worst = Math.max(worst, posedProbe(name, point).subtract(B.Vector3.FromArray(sample.posed[i])).length()); });

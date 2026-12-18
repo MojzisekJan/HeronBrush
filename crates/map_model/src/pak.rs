@@ -288,8 +288,7 @@ pub const MAX_MEMBER_BYTES: usize = 256 << 20;
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub struct FilePak {
-    file: std::sync::Mutex<std::fs::File>,
-    stamp: (u64, Option<std::time::SystemTime>),
+    file: crate::archive_file::ArchiveFile,
     entries: Vec<Entry>,
 }
 
@@ -333,8 +332,7 @@ impl FilePak {
             return Err("PAK changed while mounting; reload game assets".into());
         }
         Ok(Self {
-            file: std::sync::Mutex::new(file),
-            stamp,
+            file: crate::archive_file::ArchiveFile::new(file, stamp, "PAK"),
             entries: parse_entries(&directory, file_length),
         })
     }
@@ -344,27 +342,13 @@ impl FilePak {
         &self.entries
     }
 
-    /// Copies only the requested member, with bounded allocation and serialized seeks.
+    /// Copies only the requested member, with bounded allocation.
     pub fn read_index(&self, index: usize) -> Result<Vec<u8>, String> {
-        use std::io::{Read, Seek, SeekFrom};
         let entry = self.entries.get(index).ok_or("missing PAK entry")?;
         if entry.length.max(entry.stored_length()) > MAX_MEMBER_BYTES {
             return Err("PAK member exceeds 256 MiB".into());
         }
-        let mut file = self.file.lock().map_err(|_| "PAK read lock is poisoned")?;
-        let unchanged = |file: &std::fs::File| -> Result<(), String> {
-            let metadata = file.metadata().map_err(|e| e.to_string())?;
-            if (metadata.len(), metadata.modified().ok()) != self.stamp {
-                return Err("PAK changed since mounting; reload game assets".into());
-            }
-            Ok(())
-        };
-        unchanged(&file)?;
-        file.seek(SeekFrom::Start(entry.offset as u64))
-            .map_err(|e| e.to_string())?;
-        let mut bytes = vec![0; entry.stored_length()];
-        file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
-        unchanged(&file)?;
+        let bytes = self.file.read(entry.offset, entry.stored_length())?;
         match entry.stored {
             None => Ok(bytes),
             Some(_) => expand(&bytes, entry.length),

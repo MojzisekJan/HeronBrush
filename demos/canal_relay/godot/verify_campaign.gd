@@ -1,5 +1,6 @@
 extends SceneTree
 var game: Node3D
+var test_save := ""
 func _initialize() -> void:
 	call_deferred("run")
 func settle(count := 5) -> void:
@@ -12,11 +13,18 @@ func check(condition: bool, note := "Campaign check failed") -> bool:
 		push_error(note)
 		quit(1)
 	return condition
-func run() -> void:
-	if FileAccess.file_exists("user://canal-relay.json"):
-		DirAccess.remove_absolute(ProjectSettings.globalize_path("user://canal-relay.json"))
+func _finalize() -> void:
+	if not test_save.is_empty() and FileAccess.file_exists(test_save):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(test_save))
+func new_game() -> void:
 	game = load("res://main.tscn").instantiate()
+	game.save_path = test_save
 	root.add_child(game)
+func run() -> void:
+	var slot := "user://verify-relay-%d-%d.json" % [OS.get_process_id(), Time.get_ticks_usec()]
+	if not check(not FileAccess.file_exists(slot), "Test slot already occupied"): return
+	test_save = slot
+	new_game()
 	await settle()
 	if not check(game.level_name == "courtyard"): return
 	if not check(not game.try_exit("relay", "pumphouse")): return
@@ -68,8 +76,7 @@ func run() -> void:
 		var energy: int = game.energy
 		game.queue_free()
 		await settle()
-		game = load("res://main.tscn").instantiate()
-		root.add_child(game)
+		new_game()
 		await settle()
 		if not check(game.level_name == chapter and game.energy == energy): return
 		if not check(group("relay_cells").is_empty()): return
@@ -90,5 +97,15 @@ func run() -> void:
 		await settle(10)
 	if not check(game.won): return
 	if not check(game.energy == 1, "Optional beacon bonus survives the campaign"): return
+	game.queue_free()
+	await settle()
+	new_game()
+	await settle()
+	if not check(game.won and game.hud.text.contains(game.VICTORY), "Restore victory"): return
+	Input.action_press("restart")
+	await settle(2)
+	Input.action_release("restart")
+	if not check(not game.won and game.level_name == "courtyard" and game.energy == 0, "Restart after victory"): return
+	if not check(game.hud.text.contains(game.INTRO), "Restart instructions"): return
 	print("PASS: three chapters, locked exits, native pickups and F interaction, powered gates, per-chapter save/restart, exit sensors and victory.")
 	quit()

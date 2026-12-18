@@ -1,9 +1,7 @@
 //! Select loop: every brush joined to a brush through overlaps or Join corner joints.
 
-use super::{node, Bbox3d, Brush, Document, HashMap, HashSet, NodeId};
-
-/// The side of the cells brushes are filed under for finding their neighbours.
-const CELL: f64 = 64.0;
+use super::bounds_index::BoundsIndex;
+use super::{node, Brush, Document, NodeId};
 
 impl Document {
     /// Every editable brush connected to `start`, `start` included: two brushes are
@@ -13,55 +11,47 @@ impl Document {
     /// Touching along an edge or at a corner does not connect, and neither does a wall
     /// standing on a floor. Followed both ways round a room, and down a T's stem.
     pub fn loop_of(&self, start: NodeId) -> Vec<NodeId> {
-        let brushes: Vec<(NodeId, &Brush)> = node::brushes_with_ids(self.tree_world())
-            .into_iter()
-            .filter(|(id, _)| self.is_editable(*id))
-            .collect();
-        let Some(first) = brushes.iter().position(|(id, _)| *id == start) else {
-            return Vec::new();
-        };
-        let bounds: Vec<Bbox3d> = brushes.iter().map(|(_, b)| b.bounds()).collect();
-        // Cells of `CELL` units, each listing the brushes whose bounds reach into it, so
-        // a brush is only compared with the few near it.
-        let cells_of = |b: &Bbox3d| {
-            let low = [0, 1, 2].map(|a| (b.min[a] / CELL).floor() as i64);
-            let high = [0, 1, 2].map(|a| (b.max[a] / CELL).floor() as i64);
-            let mut out = Vec::new();
-            for x in low[0]..=high[0] {
-                for y in low[1]..=high[1] {
-                    for z in low[2]..=high[2] {
-                        out.push([x, y, z]);
-                    }
-                }
+        self.loops_from(|id| id == start)
+    }
+
+    fn loops_from(&self, seed: impl Fn(NodeId) -> bool) -> Vec<NodeId> {
+        let open = self.open_group_contents();
+        let mut brushes = Vec::new();
+        let mut bounds = Vec::new();
+        let mut queue = Vec::new();
+        let mut found = Vec::new();
+        let mut seen = Vec::new();
+        node::visit_brushes(self.tree_world(), |id, brush, layer| {
+            if !self.is_editable_on(id, layer, &open) {
+                return;
             }
-            out
-        };
-        let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
-        for (index, b) in bounds.iter().enumerate() {
-            for cell in cells_of(&b.expand(1e-3)) {
-                grid.entry(cell).or_default().push(index);
+            let start = seed(id);
+            if start {
+                queue.push(brushes.len());
+                found.push(id);
             }
+            seen.push(start);
+            brushes.push((id, brush));
+            bounds.push(brush.bounds());
+        });
+        if queue.is_empty() || queue.len() == brushes.len() {
+            return found;
         }
-        let mut seen: HashSet<usize> = HashSet::from([first]);
-        let mut queue = vec![first];
-        let mut found = vec![start];
+        let index = BoundsIndex::build((0..bounds.len()).collect(), &|i| bounds[i]);
+        let mut near = Vec::new();
         while let Some(current) = queue.pop() {
-            let near: HashSet<usize> = cells_of(&bounds[current].expand(1e-3))
-                .iter()
-                .filter_map(|cell| grid.get(cell))
-                .flatten()
-                .copied()
-                .collect();
-            let mut near: Vec<usize> = near.into_iter().collect();
+            near.clear();
+            let region = bounds[current].expand(1e-3);
+            index.query(&region, &mut near);
             near.sort_unstable();
-            for other in near {
-                if seen.contains(&other)
-                    || !bounds[current].expand(1e-3).intersects(&bounds[other])
+            for &other in &near {
+                if seen[other]
+                    || !region.intersects(&bounds[other])
                     || !connected(brushes[current].1, brushes[other].1)
                 {
                     continue;
                 }
-                seen.insert(other);
+                seen[other] = true;
                 queue.push(other);
                 found.push(brushes[other].0);
             }
@@ -72,24 +62,11 @@ impl Document {
     /// Selects [`Document::loop_of`] every selected brush, or of `start` when given.
     /// Returns how many brushes are selected.
     pub fn select_loop(&mut self, start: Option<NodeId>) -> usize {
-        let starts: Vec<NodeId> = match start {
-            Some(id) => vec![id],
-            None => self
-                .selection
-                .iter()
-                .copied()
-                .filter(|id| self.brush(*id).is_some())
-                .collect(),
-        };
-        let mut all: Vec<NodeId> = Vec::new();
-        for id in starts {
-            if all.contains(&id) {
-                continue;
-            }
-            all.extend(self.loop_of(id));
-        }
+        let mut all = self.loops_from(|id| {
+            start.map_or_else(|| self.selection.contains(&id), |start| id == start)
+        });
         all.sort();
-        all.dedup();
+
         if all.is_empty() || self.select_nodes(&all).is_err() {
             return 0;
         }
@@ -129,6 +106,7 @@ fn connected(a: &Brush, b: &Brush) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Bbox3d;
     use super::*;
     use geometry_math::vec::Vec3d;
 
@@ -168,6 +146,22 @@ mod tests {
         d.select_all();
         let draft = d.preview_corner_join().unwrap();
         d.join_corner(draft.revision).unwrap();
+    }
+
+    #[test]
+    fn multiple_seeds_reach_disjoint_sets_even_with_a_world_sized_brush() {
+        let mut d = boxes(&[
+            ([-4096.; 3], [0.; 3]),
+            ([-8.; 3], [8.; 3]),
+            ([128.; 3], [192.; 3]),
+            ([160.; 3], [208.; 3]),
+            ([512.; 3], [576.; 3]),
+        ]);
+        let list = ids(&d);
+        d.select_nodes(&[list[0], list[2]]).unwrap();
+        assert_eq!(d.select_loop(None), 4);
+        assert!(!d.is_selected(list[4]));
+        assert_eq!(d.loop_of(list[0]), vec![list[0], list[1]]);
     }
 
     #[test]

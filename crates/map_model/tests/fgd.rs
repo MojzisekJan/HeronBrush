@@ -637,3 +637,25 @@ fn a_broken_file_reports_where() {
     let error = read_fgd("@NotAClass = x").expect_err("unknown class type");
     assert!(error.to_string().contains("NotAClass"), "{error}");
 }
+
+#[test]
+fn high_spawnflag_bits_survive_inheritance_with_class_precedence() {
+    let definitions = read_fgd(r#"
+@BaseClass = Base [ spawnflags(flags) = [ 1 : "Base" : 0 2147483648 : "Base high" : 0 ] ]
+@PointClass base(Base) = custom [ spawnflags(flags) = [ 16777216 : "Another" : 0 2147483648 : "Override" : 1 ] ]
+"#).unwrap();
+    let property = definitions
+        .find("custom")
+        .unwrap()
+        .property("spawnflags")
+        .unwrap();
+    let PropertyType::Flags(bits) = &property.kind else {
+        panic!("expected flags")
+    };
+    assert_eq!(
+        bits.iter().map(|b| b.value).collect::<Vec<_>>(),
+        [1, 16777216, 2147483648]
+    );
+    assert_eq!(bits[2].description, "Override");
+    assert!(bits[2].set_by_default);
+}

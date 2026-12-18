@@ -10,9 +10,24 @@ pub struct Frame {
     pub peers: HashMap<u32, Edges>,
     pub ghosts: Vec<(bool, u8, Edges)>,
 }
+impl Frame {
+    fn edges(&mut self, selected: bool, locked: bool, peer: Option<u32>) -> &mut Edges {
+        if locked {
+            &mut self.locked
+        } else if selected {
+            &mut self.selected
+        } else if let Some(peer) = peer {
+            self.peers.entry(peer).or_default()
+        } else {
+            &mut self.plain
+        }
+    }
+}
+
 struct Source {
     edges: Edges,
-    motion: Option<Motion>,
+    start: usize,
+    motion: Motion,
     selected: bool,
     locked: bool,
     peer: Option<u32>,
@@ -57,30 +72,41 @@ impl Document {
         {
             let mut motions = self.preview_motions();
             let hidden = self.brushes_hidden_by_tags();
-            cache.sources = node::brushes_by_layer(&self.tree.world)
-                .into_iter()
-                .filter_map(|(id, brush, layer)| {
-                    if !self.node_is_drawn(id, layer) || hidden.contains(&id) {
-                        return None;
-                    }
-                    Some(Source {
-                        edges: filters.brush_edges(brush),
-                        motion: motions.remove(&id),
-                        selected: self.selection.contains(&id),
-                        locked: !self.layer_is_editable(layer),
-                        peer: self
-                            .peer_selection
-                            .iter()
-                            .find(|(_, ids)| ids.contains(&id))
-                            .map(|(p, _)| *p),
-                    })
-                })
-                .collect();
+            // Keep drawing order stable. Only animated brushes need a second
+            // copy of the edges and a range to update on subsequent frames.
+            let mut frame = Frame::default();
+            let mut sources = Vec::with_capacity(motions.len());
+            node::visit_brushes(&self.tree.world, |id, brush, layer| {
+                if !self.node_is_drawn(id, layer) || hidden.contains(&id) {
+                    return;
+                }
+                let selected = self.selection.contains(&id);
+                let locked = !self.layer_is_editable(layer);
+                let peer = self
+                    .peer_selection
+                    .iter()
+                    .find(|(_, ids)| ids.contains(&id))
+                    .map(|(p, _)| *p);
+                let edges = filters.brush_edges(brush);
+                let target = frame.edges(selected, locked, peer);
+                let start = target.len();
+                target.extend_from_slice(&edges);
+                if let Some(motion) = motions.remove(&id) {
+                    sources.push(Source {
+                        edges,
+                        start,
+                        motion,
+                        selected,
+                        locked,
+                        peer,
+                    });
+                }
+            });
+            cache.sources = sources;
+            cache.frame = frame;
             cache.revision = Some(self.revision());
             cache.show_export_hidden = filters.show_export_hidden;
             cache.key = None;
-            // Do not retain buffers for removed objects or departed peers.
-            cache.frame = Frame::default();
         }
         let key = (
             if playing {
@@ -105,81 +131,60 @@ impl Document {
                 key.0 as f64 / key.1 as f64
             };
             let mut frame = std::mem::take(&mut cache.frame);
-            frame.plain.clear();
-            frame.selected.clear();
-            frame.locked.clear();
-            frame.ghosts.clear();
-            for edges in frame.peers.values_mut() {
-                edges.clear();
-            }
+            let mut ghosts = 0;
             for source in &cache.sources {
-                let target = if source.locked {
-                    &mut frame.locked
-                } else if source.selected {
-                    &mut frame.selected
-                } else if let Some(peer) = source.peer {
-                    frame.peers.entry(peer).or_default()
-                } else {
-                    &mut frame.plain
-                };
-                if source.motion.is_none() {
-                    target.extend_from_slice(&source.edges);
+                let target = frame.edges(source.selected, source.locked, source.peer);
+                let target = &mut target[source.start..source.start + source.edges.len()];
+                if !playing && filters.animation_frame.is_none() {
+                    target.copy_from_slice(&source.edges);
                     continue;
                 }
-                target.extend(source.edges.iter().map(|(a, b)| {
-                    let transform = |p| match &source.motion {
-                        Some(
-                            Motion::Keyframes { pivot, track, .. }
-                            | Motion::Playback {
-                                pivot,
-                                authored: track,
-                                ..
-                            },
-                        ) if !playing && filters.animation_frame.is_some() => {
-                            track.transform_clamped(p, *pivot, now, false)
+                let pose = source.motion.prepare(now, !playing);
+                for (out, &(a, b)) in target.iter_mut().zip(&source.edges) {
+                    *out = (pose.apply(a, false), pose.apply(b, false));
+                }
+                if !source.selected || source.locked || key.2 == 0 {
+                    continue;
+                }
+                let track = match &source.motion {
+                    Motion::Keyframes { track, .. }
+                    | Motion::Playback {
+                        authored: track, ..
+                    } => track,
+                    _ => continue,
+                };
+                let end = track.keys.last().map_or(0.0, |k| k.time);
+                for offset in 1..=key.2 {
+                    for past in [true, false] {
+                        let time = now
+                            + if past { -1.0 } else { 1.0 } * offset as f64 * key.3 as f64
+                                / key.1 as f64;
+                        if time < 0. || time > end {
+                            continue;
                         }
-                        Some(motion) if playing || filters.animation_frame.is_some() => {
-                            motion.transform(p, now, false)
+                        let pose = source.motion.prepare(time, true);
+                        if ghosts == frame.ghosts.len() {
+                            frame.ghosts.push((
+                                past,
+                                offset,
+                                Vec::with_capacity(source.edges.len()),
+                            ));
                         }
-                        Some(_) => p,
-                        None => p,
-                    };
-                    (transform(*a), transform(*b))
-                }));
-                if source.selected && !source.locked {
-                    if let Some(
-                        Motion::Keyframes { pivot, track, .. }
-                        | Motion::Playback {
-                            pivot,
-                            authored: track,
-                            ..
-                        },
-                    ) = &source.motion
-                    {
-                        for offset in 1..=key.2 {
-                            for past in [true, false] {
-                                let time = now
-                                    + if past { -1.0 } else { 1.0 } * offset as f64 * key.3 as f64
-                                        / key.1 as f64;
-                                if time < 0.0 || time > track.keys.last().map_or(0.0, |k| k.time) {
-                                    continue;
-                                }
-                                let edges = source
-                                    .edges
-                                    .iter()
-                                    .map(|(a, b)| {
-                                        (
-                                            track.transform_clamped(*a, *pivot, time, false),
-                                            track.transform_clamped(*b, *pivot, time, false),
-                                        )
-                                    })
-                                    .collect();
-                                frame.ghosts.push((past, offset, edges));
-                            }
-                        }
+                        let ghost = &mut frame.ghosts[ghosts];
+                        ghost.0 = past;
+                        ghost.1 = offset;
+                        ghost.2.clear();
+                        ghost.2.extend(
+                            source
+                                .edges
+                                .iter()
+                                .map(|&(a, b)| (pose.apply(a, false), pose.apply(b, false))),
+                        );
+                        ghosts += 1;
                     }
                 }
             }
+            frame.ghosts.truncate(ghosts);
             cache.frame = frame;
             cache.key = Some(key);
         }
@@ -236,6 +241,45 @@ mod tests {
     }
 
     #[test]
+    fn only_animated_edges_change_between_scrubbed_frames() {
+        let mut d = Document::new(Default::default());
+        let brush = |start: f64| {
+            map_model::shapes::create_cuboid(
+                &Bbox3d::from_scalars(-16384., 16384.),
+                &Bbox3d::from_scalars(start, start + 8.),
+                "stone",
+            )
+            .unwrap()
+        };
+        d.add_brushes(vec![brush(100.)]);
+        d.clear_selection();
+        d.add_brushes(vec![brush(0.)]);
+        let id = d.create_brush_entity("func_animate").unwrap();
+        d.set_entity_property(id, "animation_keys", "0 0 0 0 0 0 0; 2 32 0 0 0 0 0");
+        d.clear_selection();
+        let mut f = ViewFilters {
+            animation_frame: Some(0),
+            animation_fps: 30,
+            ..Default::default()
+        };
+        let rest = d.animation_wireframe(&f).plain.clone();
+        assert_eq!(d.animation_wireframe.borrow().sources.len(), 1);
+        f.animation_frame = Some(30);
+        let frame = d.animation_wireframe(&f);
+        assert_eq!(rest.len(), frame.plain.len());
+        assert!(rest.iter().any(|(a, _)| a.x() >= 100.));
+        assert!(rest.iter().any(|(a, _)| a.x() < 100.));
+        for (&(a, b), &(m, n)) in rest.iter().zip(&frame.plain) {
+            let delta = if a.x() >= 100. {
+                Vec3d::zero()
+            } else {
+                Vec3d::new(16., 0., 0.)
+            };
+            assert_eq!((a + delta, b + delta), (m, n));
+        }
+    }
+
+    #[test]
     fn wireframe_frames_share_cache_preserve_document_and_follow_selection() {
         let mut d = Document::new(Default::default());
         let bounds = Bbox3d::from_scalars(0.0, 16.0);
@@ -262,6 +306,7 @@ mod tests {
             assert_eq!(*b, *rb + Vec3d::new(32.0, 16.0, 8.0));
         }
         assert_eq!(frame.ghosts.len(), 2);
+        let ghost = frame.ghosts[0].2.as_ptr();
         let pointer = frame.selected.as_ptr();
         drop(frame);
         assert_eq!(d.animation_wireframe(&f).selected.as_ptr(), pointer);
@@ -271,6 +316,7 @@ mod tests {
         assert_eq!(frame.selected, rest);
         assert_eq!(frame.selected.as_ptr(), pointer);
         assert_eq!(frame.ghosts.len(), 1);
+        assert_eq!(frame.ghosts[0].2.as_ptr(), ghost);
         assert!(!frame.ghosts[0].0);
         drop(frame);
         assert_eq!(d.animation_wireframe.borrow().sources.as_ptr(), sources);

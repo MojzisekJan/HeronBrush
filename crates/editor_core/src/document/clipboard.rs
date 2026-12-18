@@ -454,6 +454,8 @@ mod audit_tests {
         use map_model::io::map_reader::{Patch, PatchControlPoint};
         let mut source_doc = Document::new(crate::world::WorldBounds::new(128.));
         let patch = Patch {
+            subdivisions: None,
+            parameters: [0.; 3],
             material_name: "stone".into(),
             rows: 3,
             columns: 3,

@@ -2,9 +2,13 @@
 //! ([`editor_core::autosave::recovery`]) as the preferences say, and at start offers
 //! the copies an editor left behind when it stopped without saving.
 
-use crate::{dialog, theme};
+use crate::dialog;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::theme;
 use editor_core::document::Document;
-use editor_core::i18n::{fill, tr};
+#[cfg(not(target_arch = "wasm32"))]
+use editor_core::i18n::fill;
+use editor_core::i18n::tr;
 use eframe::egui;
 use web_time::Duration;
 
@@ -31,23 +35,33 @@ pub struct RecoveryState {
     /// Answered "Later": not asked again until the next start.
     later: bool,
     /// The preferences version last read.
+    #[cfg(not(target_arch = "wasm32"))]
     preferences: u64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn options() -> (bool, Duration) {
-    let preferences = editor_core::preferences::current();
-    (
-        preferences.recovery_enabled,
-        Duration::from_secs_f32(preferences.recovery_interval.clamp(5.0, 600.0)),
-    )
+    editor_core::preferences::pref(|preferences| {
+        let seconds = preferences.recovery_interval;
+        let interval = if seconds.is_finite() {
+            seconds.clamp(5.0, 600.0)
+        } else {
+            30.0
+        };
+        (
+            preferences.recovery_enabled,
+            Duration::from_secs_f32(interval),
+        )
+    })
 }
 
 impl RecoveryState {
     /// Copies for `document`, nothing offered yet.
     pub fn new(document: &Document) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
         let (enabled, interval) = options();
         #[cfg(target_arch = "wasm32")]
-        let _ = (document, enabled, interval);
+        let _ = document;
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             keeper: editor_core::autosave::recovery::Recovery::new(
@@ -58,6 +72,7 @@ impl RecoveryState {
             ),
             offer: Vec::new(),
             later: false,
+            #[cfg(not(target_arch = "wasm32"))]
             preferences: editor_core::preferences::version(),
         }
     }
@@ -114,11 +129,9 @@ impl RecoveryState {
     }
 
     /// Takes over a restored copy's files.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn adopt(&mut self, orphan: &Orphan) {
-        #[cfg(not(target_arch = "wasm32"))]
         self.keeper.adopt(orphan);
-        #[cfg(target_arch = "wasm32")]
-        let _ = orphan;
     }
 
     /// The offer, one copy at a time: Restore, Discard or Later.

@@ -44,5 +44,5 @@ const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),
       return {formats:['glTF','GLB','OBJ'],triangles:12,typedExtras:true,authoredOverride:true,bounds:{min:bounds.min.toArray(),max:bounds.max.toArray()}};
     });
     assert.deepEqual(errors,[]);console.log(JSON.stringify(result));console.log('HERON_INTERCHANGE_CUSTOM_GAME_OK');
-  }finally{if(browser)await browser.close();await new Promise(resolve=>server.close(resolve));}
+  }finally{try { await browser?.close(); } finally { await new Promise(resolve=>server.close(resolve)); }}
 })().catch(error=>{console.error(error);process.exitCode=1;});

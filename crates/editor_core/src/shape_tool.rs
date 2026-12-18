@@ -345,10 +345,10 @@ pub fn create_brushes(
         ));
     }
     let brushes: Vec<_> = brushes
-        .iter()
+        .into_iter()
         .map(|brush| {
             if brush.vertices_are_on_grid(grid) {
-                return Ok(brush.clone());
+                return Ok(brush);
             }
             brush.snap_vertices(grid).map_err(|_| {
                 ShapeError::InvalidParameter(
@@ -560,12 +560,10 @@ mod grid_tests {
                 assert!(brush.vertices_are_on_grid(1.0), "{kind:?}");
                 assert!(world.contains(&brush.bounds()));
                 assert!(brush.volume() > 0.0);
-                assert!(
-                    brush
-                        .faces()
-                        .iter()
-                        .all(|face| face.material_name == "stone" || face.material_name == "skip")
-                );
+                assert!(brush
+                    .faces()
+                    .iter()
+                    .all(|face| face.material_name == "stone" || face.material_name == "skip"));
             }
         }
     }
@@ -587,10 +585,8 @@ mod grid_tests {
                     for (i, a) in brushes.iter().enumerate() {
                         assert!(a.vertices_are_on_grid(grid_size));
                         for b in &brushes[..i] {
-                            assert!(
-                                map_model::csg::intersect(a, b)
-                                    .is_none_or(|overlap| overlap.volume() < 1e-6)
-                            );
+                            assert!(map_model::csg::intersect(a, b)
+                                .is_none_or(|overlap| overlap.volume() < 1e-6));
                         }
                     }
                 }

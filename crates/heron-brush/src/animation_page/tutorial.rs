@@ -246,9 +246,8 @@ impl AnimationPage {
                 Step::Play => tr("Click Playback to watch your animation. The timeline interpolates between the two positions; the original brush geometry stays in place."),
                 Step::Done => tr("Your first animation is ready. Finish returns to map editing. The keys remain editable and are saved with the map; Undo reverses your edits."),
             });
-            if step == Step::Pose && !editor.filters.borrow().animation_auto_key {
-                if button(ui, tr("Enable Auto Key"), true).clicked() { self.set_auto_key(true, editor); }
-            }
+            if step == Step::Pose && !editor.filters.borrow().animation_auto_key
+                && button(ui, tr("Enable Auto Key"), true).clicked() { self.set_auto_key(true, editor); }
             if ready && step != Step::Done { ui.label(egui::RichText::new(tr("Step completed" )).color(theme::accent_text())); }
         });
         if stop {

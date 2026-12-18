@@ -11,7 +11,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent
 POINT = r'\([^)]*\)'
-FACE = re.compile(r'^(\s*'+POINT+r'\s*'+POINT+r'\s*'+POINT+r'\s+)(\S+)(.*)$')
+FACE = re.compile(r'^(\s*'+POINT+r'\s*'+POINT+r'\s*'+POINT+r'\s+)("(?:\\.|[^"\\])*"|\S+)(.*)$')
 
 
 def area(poly):
@@ -88,29 +88,45 @@ def shared_face_hidden(index,face,prepared):
     return False
 
 
-def hidden_faces(brushes):
+def hidden_faces(brushes, progress=None):
     # A small inward margin retains uncertain edge seams instead of opening cracks.
     prepared=[]
     for b in brushes:
         planes=[(np.array(f['normal']),float(np.array(f['normal'])@np.array(f['vertices'][0])) - 1e-6) for f in b['faces']]
         prepared.append((np.array(b['min']),np.array(b['max']),planes,opaque(b),[face_boundary(f) for f in b['faces']]))
+    # Compute potential neighbours only once per brush. The margin covers both
+    # the coplanar tolerance and the outward nudge used for volume tests.
+    lower = np.array([b['min'] for b in brushes])
+    upper = np.array([b['max'] for b in brushes])
+    margin = 1e-4 + CONTACT_EPSILON
     hidden=[]
     for i,b in enumerate(brushes):
+        overlap = np.all(upper >= lower[i] - margin, axis=1)
+        overlap &= np.all(lower <= upper[i] + margin, axis=1)
+        overlap[i] = False
+        nearby = [prepared[j] for j in np.flatnonzero(overlap) if prepared[j][3]]
+        if not nearby:
+            if progress is not None:
+                progress(i, len(hidden))
+            continue
+        local = [prepared[i], *nearby]
         for f in b['faces']:
             if f['material'].lower().rsplit('/',1)[-1] in ('skip','clip','origin'):continue
-            if shared_face_hidden(i,f,prepared):
+            if shared_face_hidden(0,f,local):
                 hidden.append((b['id'],f.get('source_face',f['face'])));continue
             normal=np.array(f['normal']);poly=[np.array(v)+normal*1e-4 for v in f['vertices']]
             if area(poly)<1e-10:continue
             lo=np.min(poly,axis=0);hi=np.max(poly,axis=0)
             pieces=[poly]
-            for j,(blo,bhi,planes,is_opaque,_) in enumerate(prepared):
-                if i==j or not is_opaque or np.any(hi<blo-1e-8) or np.any(lo>bhi+1e-8):continue
+            for blo,bhi,planes,_,_ in nearby:
+                if np.any(hi<blo-1e-8) or np.any(lo>bhi+1e-8):continue
                 pieces=[part for piece in pieces for part in subtract(piece,planes)]
                 if not pieces:
                     hidden.append((b['id'],f.get('source_face',f['face'])));break
                 # Conservatively stop if highly fragmented; never guess coverage.
                 if len(pieces)>256:break
+        if progress is not None:
+            progress(i, len(hidden))
     return hidden
 
 
@@ -148,7 +164,7 @@ def optimize_file(editor,path):
     if not hidden:return 0
     lines=source.splitlines(keepends=True);bid=None;face=0;changed=0
     for i,line in enumerate(lines):
-        if line.startswith('// heron_brush id '):
+        if line.lstrip().startswith('// heron_brush id '):
             bid=str(int(line.split()[-1],16));face=0
         match=FACE.match(line.rstrip('\n'))
         if match:

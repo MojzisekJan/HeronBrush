@@ -667,11 +667,11 @@ fn build_engine(
             move |handle: i64, key: &str| -> Result<Dynamic, Box<EvalAltResult>> {
                 let id = handles.borrow().node_of(handle)?;
                 let doc = document.borrow();
-                let entity = map_model::node::entities_with_ids(doc.tree_world())
-                    .into_iter()
-                    .find(|(eid, _)| *eid == id)
-                    .ok_or_else(|| runtime("Handle is not an entity".into()))?
-                    .1;
+                let Some(map_model::node::NodeKind::Entity(entity)) =
+                    map_model::node::find_node(doc.tree_world(), id).map(|n| &n.kind)
+                else {
+                    return Err(runtime("Handle is not an entity".into()));
+                };
                 Ok(entity
                     .property(key)
                     .map(|value| Dynamic::from(value.to_owned()))
@@ -680,8 +680,6 @@ fn build_engine(
         );
     }
     {
-        let document = document.clone();
-        let handles = handles.clone();
         engine.register_fn(
             "set_property",
             move |handle: i64, key: &str, value: &str| -> Result<bool, Box<EvalAltResult>> {
@@ -694,10 +692,10 @@ fn build_engine(
                 }
                 let id = handles.borrow().node_of(handle)?;
                 let mut doc = document.borrow_mut();
-                if !map_model::node::entities_with_ids(doc.tree_world())
-                    .iter()
-                    .any(|(eid, _)| *eid == id)
-                {
+                if !matches!(
+                    map_model::node::find_node(doc.tree_world(), id).map(|n| &n.kind),
+                    Some(map_model::node::NodeKind::Entity(_))
+                ) {
                     return Err(runtime("Handle is not an entity".into()));
                 }
                 Ok(doc.set_entity_property(id, key, value))

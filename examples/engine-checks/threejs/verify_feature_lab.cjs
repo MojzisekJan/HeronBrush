@@ -159,7 +159,6 @@ const CDN = 'https://cdn.jsdelivr.net/npm/three@0.186.0/';
     console.log(failed ? 'FEATURE_LAB three.js FAIL' : 'FEATURE_LAB three.js PASS', output);
     process.exitCode = failed ? 1 : 0;
   } finally {
-    if (browser) await browser.close();
-    server.close();
+    try { await browser?.close(); } finally { server.close(); }
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -170,7 +170,15 @@ try {
   const velocity = new THREE.Vector3();
   const loader = new GLTFLoader(), textureLoader = new THREE.TextureLoader();
   const models = new Map(), pictures = new Map(), collisionShapes = new Map();
-  const metrics = {meshDecodes:0,textureLoads:0,updates:0,collisionBuildMs:0,lastUpdateMs:0};
+  // Unchanged patch fields retain their identity. Cache their expensive
+  // content keys weakly so removed collision arrays can be collected.
+  const collisionKeys = new WeakMap();
+  function collisionKey(collision) {
+    let key=collisionKeys.get(collision);
+    if(key===undefined) {key=JSON.stringify(collision);collisionKeys.set(collision,key);}
+    return key;
+  }
+  const metrics = {staticTreeReuses:0,meshDecodes:0,textureLoads:0,updates:0,collisionBuildMs:0,lastUpdateMs:0};
   const recordTimings = () => {document.documentElement.dataset.heronPlaytestTiming=JSON.stringify(metrics);};
   async function model(path, encoded) {
     if (!encoded) throw new Error('Missing embedded mesh: ' + path);
@@ -198,11 +206,11 @@ try {
   function trianglesGeometry(triangles) {
     const geometry = new THREE.BufferGeometry();
     // Exported collision triangles use Godot's clockwise winding; Three.js uses CCW.
-    const ccw = triangles.slice();
+    const ccw = new Float32Array(triangles);
     for (let i = 0; i < ccw.length; i += 9) {
       for (let axis = 0; axis < 3; axis++) [ccw[i+3+axis], ccw[i+6+axis]] = [ccw[i+6+axis], ccw[i+3+axis]];
     }
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(ccw, 3));
+    geometry.setAttribute('position', new THREE.BufferAttribute(ccw, 3));
     return geometry;
   }
   async function assemble(data) {
@@ -210,6 +218,7 @@ try {
     const visuals=new THREE.Group(), colliders=new THREE.Group(),staticColliders=new THREE.Group(),movingColliders=new THREE.Group();
     colliders.add(staticColliders,movingColliders);
     const textures=new Map(await Promise.all(Object.entries(data.textures).map(async([name,uri])=>[name,await picture(name,uri)])));
+    const surfaces = new Map(level.textures.map(t=>[t.name,t.surface]));
     // Baked paint clamps at its edges, as the GLBs' samplers say; everything else repeats.
     for(const t of level.textures){const texture=textures.get(t.name),wrap=t.clamp?THREE.ClampToEdgeWrapping:THREE.RepeatWrapping;if(texture&&texture.wrapS!==wrap){texture.wrapS=texture.wrapT=wrap;texture.needsUpdate=true;}}
     const animations=new Map(),triggers=[],animatedColliders=[],waters=[];
@@ -231,7 +240,7 @@ try {
         if (!object.isMesh) return;
         for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
           material.map = textures.get(material.name) || material.map;
-          const surface = level.textures.find(t => t.name === material.name)?.surface;
+          const surface = surfaces.get(material.name);
           if (surface) {
             material.roughness = surface[0];
             material.metalness = surface[1];
@@ -247,7 +256,7 @@ try {
     }
     const collision = entity.collision;
     if (!collision || collision.sensor) continue;
-    const shapeKey=JSON.stringify(collision);
+    const shapeKey=collisionKey(collision);
     let shape=collisionShapes.get(shapeKey);
     if(!shape) {
     const group = new THREE.Group();
@@ -448,7 +457,7 @@ try {
     const paths=new Set(next.level.entities.map(e=>e.mesh).filter(Boolean));
     for(const [path,entry] of models) if(!paths.has(path) || entry.encoded!==next.meshes[path]) {release(entry.scene,keep);models.delete(path);}
     for(const [name,entry] of pictures) if(entry.uri!==next.textures[name]) {if(!keep.textures.has(entry.texture)) {entry.texture.dispose();entry.texture.image?.close?.();} pictures.delete(name);}
-    const shapes=new Set(next.level.entities.filter(e=>e.collision && !e.collision.sensor).map(e=>JSON.stringify(e.collision)));
+    const shapes=new Set(next.level.entities.filter(e=>e.collision && !e.collision.sensor).map(e=>collisionKey(e.collision)));
     for(const [key,shape] of collisionShapes) if(!shapes.has(key)) {release(shape,keep);collisionShapes.delete(key);}
   }
   let updateTicket=0,updateTail=Promise.resolve();
@@ -465,7 +474,9 @@ try {
         // Read clocks at commit, after asynchronous loads; the old world stayed playable.
         const saved=snapshot(),oldVisuals=visuals,oldColliders=colliders,hadCollision=hasCollision;
         restoreClocks(saved,staged);
-        const nextStatic=buildCollisionTree(staged.staticColliders),nextMoving=buildCollisionTree(staged.movingColliders);
+        const reuseStatic=sameStaticColliders(staticColliders,staged.staticColliders);
+        const nextStatic=reuseStatic ? staticWorld : buildCollisionTree(staged.staticColliders);
+        const nextMoving=buildCollisionTree(staged.movingColliders);
         renderer.compile(staged.visuals,camera,scene);
         ({visuals,colliders,staticColliders,movingColliders,animations,triggers,animatedColliders,waters}=staged);
         data=next;level=next.level;staticWorld=nextStatic;movingWorld=nextMoving;
@@ -488,6 +499,7 @@ try {
         document.getElementById('level-data').textContent=JSON.stringify(next).replaceAll('<','\\u003c');
         metrics.lastUpdateMs=performance.now()-updateStarted;
         metrics.lastCollisionBuildMs=metrics.collisionBuildMs-collisionStarted;
+        if(reuseStatic) metrics.staticTreeReuses++;
         metrics.updates++;recordTimings();return true;
       } catch(error) {
         const keep=resources(visuals);for(const geometry of resources(colliders).geometry) keep.geometry.add(geometry);

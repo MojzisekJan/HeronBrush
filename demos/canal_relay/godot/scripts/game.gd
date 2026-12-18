@@ -2,6 +2,10 @@ extends Node3D
 const CHAPTERS := ["courtyard", "pumphouse", "beacon"]
 const TITLES := ["The copper courtyard", "The pump house", "The beacon"]
 const SAVE := "user://canal-relay.json"
+const INTRO := "Collect cells, face a relay station and press F."
+const VICTORY := "The canal beacon is lit. Campaign complete! Press R to play again."
+# Tests supply a private slot before _ready. An empty path disables persistence.
+var save_path := SAVE
 var player: CharacterBody3D
 var level: Node3D
 var level_name := "courtyard"
@@ -10,9 +14,13 @@ var claimed: Dictionary = {}
 var powered: Dictionary = {}
 var won := false
 var elapsed := 0.0
-var message := "Collect cells, face a relay station and press F."
+var message := INTRO
 var hud: Label
 var loading := false
+var hud_tenths := -1
+var hud_energy := -1
+var hud_level := ""
+var hud_message := ""
 func _ready() -> void:
 	add_to_group("relay_game")
 	for entry in [["forward", KEY_W], ["back", KEY_S], ["left", KEY_A], ["right", KEY_D], ["jump", KEY_SPACE], ["use", KEY_F], ["restart", KEY_R]]:
@@ -54,7 +62,7 @@ func _ready() -> void:
 	panel.add_child(hud)
 	read_save()
 	load_level(level_name)
-	if DisplayServer.get_name() != "headless":
+	if not won and DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
@@ -68,7 +76,10 @@ func _physics_process(dt: float) -> void:
 		use_nearest_station()
 	if Input.is_action_just_pressed("restart"):
 		energy = 0; claimed.clear(); powered.clear(); won = false; elapsed = 0
+		message = INTRO
 		load_level("courtyard")
+		if DisplayServer.get_name() != "headless":
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		save_progress()
 	refresh_hud()
 func token(id: String) -> String:
@@ -161,7 +172,7 @@ func advance(next_level: String) -> void:
 		won = true
 		player.enabled = false
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		message = "The canal beacon is lit. Campaign complete! Press R to play again."
+		message = VICTORY
 	else:
 		if not load_level(next_level):
 			push_error("Unknown campaign chapter: " + next_level)
@@ -170,16 +181,25 @@ func advance(next_level: String) -> void:
 	save_progress()
 func refresh_hud() -> void:
 	if hud:
+		var tenths := roundi(elapsed * 10.0)
+		if hud_tenths == tenths and hud_energy == energy and hud_level == level_name and hud_message == message:
+			return
+		hud_tenths = tenths
+		hud_energy = energy
+		hud_level = level_name
+		hud_message = message
 		var index := CHAPTERS.find(level_name)
-		hud.text = "CANAL RELAY  /  %d of 3  /  %s\nEnergy: %d    Time: %.1fs\n%s\nWASD move  ·  Mouse look  ·  Space jump  ·  F use  ·  Esc release  ·  R restart" % [index + 1, TITLES[index], energy, elapsed, message]
+		hud.text = "CANAL RELAY  /  %d of 3  /  %s\nEnergy: %d    Time: %.1fs\n%s\nWASD move  ·  Mouse look  ·  Space jump  ·  F use  ·  Esc release  ·  R restart" % [index + 1, TITLES[index], energy, tenths / 10.0, message]
 func save_progress() -> void:
-	var file := FileAccess.open(SAVE, FileAccess.WRITE)
+	if save_path.is_empty():
+		return
+	var file := FileAccess.open(save_path, FileAccess.WRITE)
 	if file:
 		file.store_string(JSON.stringify({"version":1,"level":level_name,"energy":energy,"claimed":claimed,"powered":powered,"won":won,"elapsed":elapsed}))
 func read_save() -> void:
-	if not FileAccess.file_exists(SAVE):
+	if save_path.is_empty() or not FileAccess.file_exists(save_path):
 		return
-	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(SAVE))
+	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(save_path))
 	if not data is Dictionary or data.get("version") != 1 or data.get("level") not in CHAPTERS:
 		return
 	level_name = data.level
@@ -187,4 +207,6 @@ func read_save() -> void:
 	claimed = data.get("claimed", {}) if data.get("claimed") is Dictionary else {}
 	powered = data.get("powered", {}) if data.get("powered") is Dictionary else {}
 	won = bool(data.get("won", false))
+	if won:
+		message = VICTORY
 	elapsed = maxf(0, float(data.get("elapsed", 0)))

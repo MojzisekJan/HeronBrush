@@ -100,7 +100,7 @@ pub struct SessionPage {
     /// What this editor joined, so a dropped link can be dialled again.
     joined: Option<String>,
     sent: Option<web_time::Instant>,
-    join_revision: Option<u64>,
+    join_revision: Option<(u64, u64)>,
     state: FrontendState,
     /// The header bar's label, while a session runs or connects.
     indicator: Option<String>,
@@ -129,6 +129,11 @@ impl Default for SessionPage {
     }
 }
 
+fn map_version(editor: &Editor) -> (u64, u64) {
+    let document = editor.document.borrow();
+    (document.generation(), document.revision())
+}
+
 impl SessionPage {
     /// What the header bar shows while a session runs or connects, such as "Live:
     /// hosting (2)"; `None` while there is none.
@@ -145,7 +150,13 @@ impl SessionPage {
         if editor.document.borrow().in_transaction() {
             return;
         }
-        if let Some(result) = self.pending.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        if let Some(result) = self.pending.as_ref().and_then(|rx| match rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Err(tr("Session stopped").to_owned()))
+            }
+        }) {
             self.pending = None;
             let connecting = self.connecting.take();
             let result = match result {
@@ -154,11 +165,11 @@ impl SessionPage {
                     editor_core::say!("{}", tr("The live session is ready. The connection details are in Live session. Waiting for guests"));
                 }),
                 Ok(Connected::Guest(session)) => {
-                    let changed = self.join_revision.take().is_some_and(|revision| revision != editor.document.borrow().revision());
+                    let changed = self.join_revision.take().is_some_and(|revision| revision != map_version(editor));
                     if connecting == Some(Connecting::Join) && changed && !crate::app_actions::can_leave(&mut editor.document.borrow_mut()) {
                         Err(tr("Cancelled").to_owned())
                     } else {
-                        let peer = session.peer().to_string();
+                        let peer = session.peer();
                         state.join_frontend(&mut editor.document.borrow_mut(), self.name.trim().to_string(), *session).map(|()| {
                             editor_core::say!("{}", fill("Joined the live session at {}", &[&peer]));
                         })
@@ -219,6 +230,7 @@ impl SessionPage {
     /// Back to no session, saying `message`.
     fn idle(&mut self, message: String) {
         self.pending = None;
+        self.join_revision = None;
         self.connecting = None;
         self.message = message;
         if self.mode == 0 {
@@ -395,7 +407,7 @@ impl SessionPage {
             return;
         }
         self.remember_name();
-        self.join_revision = Some(editor.document.borrow().revision());
+        self.join_revision = Some(map_version(editor));
         self.joined = Some(target.clone());
         self.connecting = Some(Connecting::Join);
         self.start(move || connect(&target).map(|session| Connected::Guest(Box::new(session))));
@@ -456,6 +468,17 @@ fn connect(target: &str) -> Result<Session, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_maps_while_connecting_invalidates_the_leave_check() {
+        let context = egui::Context::default();
+        let editor = Editor::open(&context, None);
+        *editor.document.borrow_mut() = editor_core::document::Document::new(Default::default());
+        let before = map_version(&editor);
+        *editor.document.borrow_mut() = editor_core::document::Document::new(Default::default());
+        assert_eq!(before.1, map_version(&editor).1);
+        assert_ne!(before, map_version(&editor));
+    }
 
     /// The buttons follow the mode and whether a session runs.
     #[test]

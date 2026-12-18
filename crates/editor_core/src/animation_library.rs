@@ -62,9 +62,7 @@ impl Library {
         Ok(())
     }
     pub fn read(d: &Document, id: NodeId) -> Result<(Self, String), String> {
-        let (_, e) = map_model::node::entities_with_ids(d.tree_world())
-            .into_iter()
-            .find(|(n, _)| *n == id)
+        let e = crate::animation_editor::entity_by_id(d, id)
             .ok_or(crate::i18n::translation_key("Entity no longer exists"))?;
         let mut library = Self::parse(e.property("animation_library").unwrap_or(""))?;
         let name = e
@@ -80,10 +78,7 @@ impl Library {
             &mode,
             e.property("animation_curves"),
         )?;
-        let clip = track
-            .curves
-            .clone()
-            .unwrap_or_else(|| Clip::from_legacy(&track));
+        let clip: Clip = track.into_clip();
         library.clips.insert(name.clone(), Entry { clip, mode });
         library.validate()?;
         Ok((library, name))

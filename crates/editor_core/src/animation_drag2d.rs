@@ -29,11 +29,8 @@ fn triangle_hit(p: Vec2d, a: Vec2d, b: Vec2d, c: Vec2d) -> bool {
 
 /// Whether plane point `p` lies on one of the entity's brushes in their animated pose.
 pub fn hit(d: &Document, pose: &Pose, camera: Camera2d, p: Vec2d) -> bool {
-    let Ok(track) =
-        crate::keyframe_animation::Track::from_properties("", "once", Some(&pose.clip.json()))
-    else {
-        return false;
-    };
+    let (offset, rotation) = pose.clip.pose(pose.time);
+    let transform = crate::keyframe_animation::PoseTransform::new(pose.pivot, offset, rotation);
     map_model::node::contents_of(d.tree_world(), pose.entity)
         .into_iter()
         .any(|id| {
@@ -41,28 +38,36 @@ pub fn hit(d: &Document, pose: &Pose, camera: Camera2d, p: Vec2d) -> bool {
                 return false;
             };
             brush.geometry_faces().any(|(_, points)| {
-                let v: Vec<_> = points
+                let mut vertices = points
                     .into_iter()
-                    .map(|v| {
-                        camera
-                            .plane
-                            .project(track.transform_clamped(v, pose.pivot, pose.time, false))
-                    })
-                    .collect();
-                (1..v.len().saturating_sub(1)).any(|i| triangle_hit(p, v[0], v[i], v[i + 1]))
+                    .map(|v| camera.plane.project(transform.apply(v, false)));
+                let (Some(first), Some(mut previous)) = (vertices.next(), vertices.next()) else {
+                    return false;
+                };
+                vertices.any(|current| {
+                    let hit = triangle_hit(p, first, previous, current);
+                    previous = current;
+                    hit
+                })
             })
         })
 }
 
 /// The pose's clip with the position keyed `delta` further along each moved axis.
 pub fn translated(pose: &Pose, delta: Vec3d) -> Result<Clip, String> {
-    let mut draft = pose.clone();
-    for axis in 0..3 {
-        if delta[axis].abs() > 1e-10 {
-            draft.clip = draft.keyed(axis, delta[axis])?;
-        }
+    let mut clip = pose.clip.clone();
+    if delta.v.iter().any(|d| d.abs() > 1e-10 || !d.is_finite()) {
+        let position = std::array::from_fn(|axis| {
+            let value = pose.clip.sample(axis, pose.time);
+            if delta[axis].abs() <= 1e-10 {
+                value
+            } else {
+                value + delta[axis]
+            }
+        });
+        clip.insert_position(pose.time, position)?;
     }
-    Ok(draft.clip)
+    Ok(clip)
 }
 
 /// Snaps the visible world coordinates, preserving the hidden axis even off grid.
@@ -78,7 +83,8 @@ pub fn snapped_position(start: Vec3d, plane: ViewPlane, delta: Vec2d, grid: &Gri
 
 /// The pivot moved so the pose centre lands on the grid of the visible axes.
 pub fn snapped_pivot(pose: &Pose, plane: ViewPlane, delta: Vec2d, grid: &Grid) -> Vec3d {
-    pose.pivot + snapped_position(pose.centre(), plane, delta, grid) - pose.centre()
+    let centre = pose.centre();
+    pose.pivot + snapped_position(centre, plane, delta, grid) - centre
 }
 
 /// Accumulates the angle swept about the centre, so a drag can turn more than once.

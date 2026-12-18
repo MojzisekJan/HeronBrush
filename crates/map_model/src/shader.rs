@@ -165,14 +165,21 @@ impl<'a> Words<'a> {
     /// the line ends first.
     fn next_on_line(&mut self) -> Option<String> {
         let (word, next) = self.scan(self.at, false)?;
+        if matches!(word, "{" | "}") {
+            return None;
+        }
         self.at = next;
         Some(word.to_string())
     }
 
-    /// Throws away whatever is left of the current line.
+    /// Ignore extra arguments without swallowing a closing brace or another stage.
     fn skip_line(&mut self) {
-        let rest = &self.text[self.at..];
-        self.at += rest.find('\n').map_or(rest.len(), |at| at + 1);
+        while let Some((word, next)) = self.scan(self.at, false) {
+            if matches!(word, "{" | "}") {
+                break;
+            }
+            self.at = next;
+        }
     }
 
     /// Scans a word from `from`. With `across_lines` off it stops at the end of the line.
@@ -182,7 +189,7 @@ impl<'a> Words<'a> {
         let mut at = from;
         loop {
             // Whitespace, and the line ends when the caller says they matter.
-            while at < bytes.len() && (bytes[at] as char).is_whitespace() {
+            while at < bytes.len() && bytes[at].is_ascii_whitespace() {
                 if !across_lines && bytes[at] == b'\n' {
                     return None;
                 }
@@ -214,8 +221,8 @@ impl<'a> Words<'a> {
         }
         let start = at;
         while at < bytes.len() {
-            let c = bytes[at] as char;
-            if c.is_whitespace() || c == '{' || c == '}' {
+            let c = bytes[at];
+            if c.is_ascii_whitespace() || c == b'{' || c == b'}' {
                 break;
             }
             at += 1;
@@ -327,6 +334,15 @@ textures/common/caulk
         let shaders = read(text);
         assert_eq!(shaders.len(), 2);
         assert_eq!(shaders[0].name, "textures/a/b");
+    }
+
+    #[test]
+    fn one_line_stages_and_multibyte_names_do_not_hide_later_shaders() {
+        let shaders = read("textures/Šedá { { map Šedá.tga } }\ntextures/b { surfaceparm nodraw }");
+        assert_eq!(shaders.len(), 2);
+        assert_eq!(shaders[0].name, "textures/Šedá");
+        assert_eq!(shaders[0].stage_maps, ["Šedá.tga"]);
+        assert!(shaders[1].is_nodraw());
     }
 
     #[test]

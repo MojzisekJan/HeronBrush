@@ -37,7 +37,7 @@ fn sample(channel:&Channel,t:f64)->f64 {
 fn advance(mut q:Query<(&mut HeronAnimation,&mut Transform)>,time:Res<Time>){
     for(mut a,mut transform) in &mut q {
         let rest=*a.rest.get_or_insert(*transform);
-        if a.playing{a.time+=time.delta_secs_f64();let c=&a.data.clips[a.clip];let duration=c.duration;let mode=c.mode.clone();if mode=="once"&&a.time>=duration{a.time=duration;a.playing=false;}else if mode!="once"{a.time%=duration*if mode=="pingpong"{2.}else{1.};}}
+        if a.playing{a.time+=time.delta_secs_f64();let c=&a.data.clips[a.clip];let duration=c.duration;let once=c.mode=="once";let pingpong=c.mode=="pingpong";if once&&a.time>=duration{a.time=duration;a.playing=false;}else if !once{a.time%=duration*if pingpong{2.}else{1.};}}
         if !a.posed{*transform=rest;continue;}
         let c=&a.data.clips[a.clip];let mut t=if c.mode=="once"{a.time.min(c.duration)}else{a.time%(c.duration*if c.mode=="pingpong"{2.}else{1.})};if t>c.duration{t=2.*c.duration-t;}
         let v:[f64;6]=std::array::from_fn(|i|sample(&c.channels[i],t));

@@ -106,10 +106,8 @@ impl<T: Float> Polygon<T, 2> {
 /// Compares the given polygons vertex by vertex, treating components that differ by at
 /// most `epsilon` as equal.
 ///
-/// Fewer vertices sorts first. When the first vertices match but the second do not, the
-/// comparison first tries matching the remaining vertices in reverse: a polygon and its
-/// inversion have the same vertices in opposite order, and this makes them compare equal
-/// rather than being ordered by an accident of winding.
+/// Fewer vertices sort first. Compare each polygon in its lexicographically
+/// smaller winding so reversing one also preserves its order relative to others.
 pub fn compare<T: Num, const S: usize>(
     lhs: &Polygon<T, S>,
     rhs: &Polygon<T, S>,
@@ -136,21 +134,16 @@ pub fn compare<T: Num, const S: usize>(
         return Ordering::Equal;
     }
 
-    let forward = || vec::compare_all(&lhs_verts[2..], &rhs_verts[2..], epsilon);
-
-    if vec::compare(&lhs_verts[1], &rhs_verts[1], epsilon) == Ordering::Equal {
-        return forward();
-    }
-
-    // The second vertices differ, so try matching the rest in reverse order.
-    let reversed_matches = lhs_verts[1..]
-        .iter()
-        .enumerate()
-        .all(|(k, v)| vec::compare(v, &rhs_verts[count - (k + 1)], epsilon) == Ordering::Equal);
-    if reversed_matches {
-        Ordering::Equal
-    } else {
-        forward()
+    let reversed = |tail: &[Vector<T, S>]| {
+        vec::compare_all(tail, tail.iter().rev(), epsilon) == Ordering::Greater
+    };
+    let lhs = &lhs_verts[1..];
+    let rhs = &rhs_verts[1..];
+    match (reversed(lhs), reversed(rhs)) {
+        (false, false) => vec::compare_all(lhs, rhs, epsilon),
+        (false, true) => vec::compare_all(lhs, rhs.iter().rev(), epsilon),
+        (true, false) => vec::compare_all(lhs.iter().rev(), rhs, epsilon),
+        (true, true) => vec::compare_all(lhs.iter().rev(), rhs.iter().rev(), epsilon),
     }
 }
 

@@ -59,13 +59,7 @@ impl Gpu {
     }
 }
 
-/// The framebuffer the renderer draws into.
-struct Target {
-    framebuffer: glow::Framebuffer,
-    color: glow::Renderbuffer,
-    depth: glow::Renderbuffer,
-    size: (i32, i32),
-}
+use crate::gl_glue::{Framebuffers, Target};
 
 /// The buttons a view is being dragged with, and where each press began.
 #[derive(Default)]
@@ -231,7 +225,7 @@ impl View3d {
                     Err(why) => {
                         let why = editor_core::i18n::fill(
                             "The 3D view cannot run on this GPU: {}. The 2D views work.",
-                            &[&why.to_string()],
+                            &[&why],
                         );
                         editor_core::complain!("{why}");
                         Backend::Unavailable(why)
@@ -697,7 +691,7 @@ impl View3d {
         match self.backend {
             Backend::Gl(mut view) => {
                 if let Some(target) = view.target.take() {
-                    view.delete_target(target);
+                    target.destroy(&view.gl);
                 }
                 if let Some(timer) = view.gpu_timer.take() {
                     timer.destroy(&view.gl);
@@ -753,12 +747,7 @@ impl GlView {
         unsafe {
             // In WebGL the bound framebuffer may be egui's, which this context cannot name;
             // egui draws to the canvas there, so that is what goes back.
-            #[cfg(not(target_arch = "wasm32"))]
-            let previous = self
-                .gl
-                .get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
-            #[cfg(target_arch = "wasm32")]
-            let previous = None;
+            let previous = Framebuffers::current(&self.gl);
             self.gl
                 .bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
             if let Some(timer) = &mut self.gpu_timer {
@@ -768,7 +757,7 @@ impl GlView {
             if let Some(timer) = &mut self.gpu_timer {
                 self.gpu_ms = timer.end(&self.gl);
             }
-            self.gl.bind_framebuffer(glow::FRAMEBUFFER, previous);
+            previous.restore(&self.gl);
         }
         if scene.wants_frame(&self.renderer) {
             ui.ctx().request_repaint();
@@ -833,68 +822,11 @@ impl GlView {
         // A new framebuffer holds nothing yet.
         self.drawn.set(None);
         if let Some(old) = self.target.take() {
-            self.delete_target(old);
+            old.destroy(&self.gl);
         }
-        let gl = &self.gl;
-        // SAFETY: Only `show` calls this, inside egui's update with the context current. The
-        // objects are made here, and the previous draw binding is restored before the end.
-        unsafe {
-            let (Ok(framebuffer), Ok(color), Ok(depth)) = (
-                gl.create_framebuffer(),
-                gl.create_renderbuffer(),
-                gl.create_renderbuffer(),
-            ) else {
-                eprintln!("3D view: could not create a framebuffer");
-                return;
-            };
-            #[cfg(not(target_arch = "wasm32"))]
-            let previous = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
-            #[cfg(target_arch = "wasm32")]
-            let previous = None;
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
-            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, width, height);
-            gl.framebuffer_renderbuffer(
-                glow::FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::RENDERBUFFER,
-                Some(color),
-            );
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
-            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH_COMPONENT24, width, height);
-            gl.framebuffer_renderbuffer(
-                glow::FRAMEBUFFER,
-                glow::DEPTH_ATTACHMENT,
-                glow::RENDERBUFFER,
-                Some(depth),
-            );
-            let complete =
-                gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
-            gl.bind_renderbuffer(glow::RENDERBUFFER, None);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, previous);
-            let target = Target {
-                framebuffer,
-                color,
-                depth,
-                size: (width, height),
-            };
-            if complete {
-                self.target = Some(target);
-            } else {
-                eprintln!("3D view: framebuffer {width}x{height} is incomplete");
-                self.delete_target(target);
-            }
-        }
-    }
-
-    fn delete_target(&self, target: Target) {
-        // SAFETY: `resize` and `destroy` call this, both with the GL context current (see their
-        // docs). The names were made by `self.gl`, and `target` is moved in, so nothing uses
-        // them afterwards.
-        unsafe {
-            self.gl.delete_framebuffer(target.framebuffer);
-            self.gl.delete_renderbuffer(target.color);
-            self.gl.delete_renderbuffer(target.depth);
+        self.target = Target::create(&self.gl, (width, height));
+        if self.target.is_none() {
+            eprintln!("3D view: could not create framebuffer {width}x{height}");
         }
     }
 }

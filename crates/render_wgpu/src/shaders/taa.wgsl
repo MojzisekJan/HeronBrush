@@ -123,13 +123,13 @@ fn fs_taa(in: FullscreenOut) -> TaaOut {
     var farthest = 1.0;
     for (var y = -1; y <= 1; y += 1) {
         for (var x = -1; x <= 1; x += 1) {
-            let q = p + vec2<i32>(x, y);
+            let q = clamp(p + vec2<i32>(x, y), vec2<i32>(0), size - 1);
             let light = scene_at(q, size).rgb;
             let c = encode(light);
             m1 += c;
             m2 += c * c;
             blurred += light * f32((2 - abs(x)) * (2 - abs(y)));
-            let d = textureLoad(depth_texture, clamp(q, vec2<i32>(0), size - 1), 0);
+            let d = textureLoad(depth_texture, q, 0);
             if (d > nearest) {
                 nearest = d;
                 nearest_at = q;

@@ -22,10 +22,7 @@ pub fn prepare(level: &mut Level, warnings: &mut Vec<String>) {
                 mode,
                 get("animation_curves"),
             )?;
-            let clip = track
-                .curves
-                .clone()
-                .unwrap_or_else(|| Clip::from_legacy(&track));
+            let clip: Clip = track.into_clip();
             let selected = get("animation_name")
                 .filter(|s| !s.is_empty())
                 .unwrap_or("default");

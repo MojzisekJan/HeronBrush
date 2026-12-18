@@ -18,16 +18,19 @@ use crate::brush::{Brush, ClipOutcome};
 /// in front of one of the tool's faces, so every point of the target outside the tool
 /// belongs to exactly one piece.
 pub fn subtract(target: &Brush, tool: &Brush) -> Vec<Brush> {
-    // Brushes that are nowhere near each other cannot cut each other.
-    if !target.bounds().intersects(&tool.bounds()) {
-        return vec![target.clone()];
-    }
-
     let mut pieces = Vec::new();
-    // What is left after taking off the parts already known to be outside the tool.
-    let mut remainder = target.clone();
+    subtract_into(target.clone(), tool, &mut pieces);
+    pieces
+}
 
-    for plane in tool.face_planes() {
+// Consume the target so a sequence of tools can pass unchanged pieces on
+// without copying their faces, half-edges and materials on every step.
+fn subtract_into(mut remainder: Brush, tool: &Brush, pieces: &mut Vec<Brush>) {
+    if !remainder.bounds().intersects(&tool.bounds()) {
+        pieces.push(remainder);
+        return;
+    }
+    for plane in tool.geometry().faces().iter().map(|face| face.plane) {
         // The part of the remainder in front of this face is outside the tool for good.
         if let ClipOutcome::Clipped(piece) = remainder.clip(&flip(&plane)) {
             pieces.push(piece);
@@ -41,13 +44,12 @@ pub fn subtract(target: &Brush, tool: &Brush) -> Vec<Brush> {
             // Everything is in front of it, so the whole remainder is outside the tool.
             ClipOutcome::Empty => {
                 pieces.push(remainder);
-                return pieces;
+                return;
             }
         }
     }
 
     // Whatever is still in the remainder is inside the tool, and is what was subtracted.
-    pieces
 }
 
 /// Returns the part the two brushes have in common, or `None` if they do not overlap.
@@ -57,8 +59,8 @@ pub fn intersect(a: &Brush, b: &Brush) -> Option<Brush> {
     }
 
     let mut result = a.clone();
-    for plane in b.face_planes() {
-        match result.clip(&plane) {
+    for face in b.geometry().faces() {
+        match result.clip(&face.plane) {
             ClipOutcome::Clipped(clipped) => result = clipped,
             ClipOutcome::Unchanged => {}
             ClipOutcome::Empty => return None,
@@ -73,11 +75,15 @@ pub fn intersect(a: &Brush, b: &Brush) -> Option<Brush> {
 /// all of the tools taken out of it.
 pub fn subtract_all(target: &Brush, tools: &[Brush]) -> Vec<Brush> {
     let mut pieces = vec![target.clone()];
+    let mut next = Vec::new();
     for tool in tools {
-        pieces = pieces
-            .iter()
-            .flat_map(|piece| subtract(piece, tool))
-            .collect();
+        if !target.bounds().intersects(&tool.bounds()) {
+            continue;
+        }
+        for piece in pieces.drain(..) {
+            subtract_into(piece, tool, &mut next);
+        }
+        std::mem::swap(&mut pieces, &mut next);
         if pieces.is_empty() {
             break;
         }

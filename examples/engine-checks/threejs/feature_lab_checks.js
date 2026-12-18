@@ -136,10 +136,11 @@ export async function checkThree(base, poses) {
   // Textures: the GLB's own images, repeating, with the face's UV span.
   {
     const problems = [];
-    let checked = 0;
+    const missing = new Set(Object.keys(TEXTURE_SPANS));
     for (const {mesh, material} of materials(at('fl_textures').root)) {
       const span = TEXTURE_SPANS[material.name];
-      if (!span) continue;
+      if (!Object.hasOwn(TEXTURE_SPANS, material.name)) continue;
+      if (!missing.delete(material.name)) problems.push(`duplicate texture ${material.name}`);
       const map = material.map;
       if (!map) { problems.push(`${material.name} has no map`); continue; }
       if (map.wrapS !== THREE.RepeatWrapping || map.wrapT !== THREE.RepeatWrapping) problems.push(`${material.name} does not repeat`);
@@ -148,9 +149,9 @@ export async function checkThree(base, poses) {
       if (!near(got[0], span[0], 1e-3) || !near(got[1], span[1], 1e-3)) problems.push(`${material.name} UV span ${got.map(v => v.toFixed(3))}, want ${span.map(v => v.toFixed(3))}`);
       const source = pixels(await picture(base + `textures/${material.name}.png`)), loaded = pixels(map.image);
       if (source.length !== loaded.length || source.some((v, i) => v !== loaded[i])) problems.push(`${material.name} pixels differ from textures/${material.name}.png`);
-      checked++;
     }
-    results.textures = problems.length || checked !== 6 ? FAIL(problems.join('; ') || `${checked} of 6 faces`) : PASS('6 GLTFLoader maps repeat, keep the source pixels and the face UV spans (1, 2 by 1/2, sqrt 2 at 45 degrees, 1/2)');
+    for (const name of missing) problems.push(`missing texture ${name}`);
+    results.textures = problems.length ? FAIL(problems.join('; ')) : PASS('6 GLTFLoader maps repeat, keep the source pixels and the face UV spans (1, 2 by 1/2, sqrt 2 at 45 degrees, 1/2)');
   }
 
   // Face colours: five exact colours and the translucent paint over wood, clamped.
@@ -251,8 +252,15 @@ export async function checkThree(base, poses) {
   const posedProbe = (root, rest, point) => new THREE.Vector3(...point).applyMatrix4(rest).applyMatrix4(root.matrixWorld);
   const compare = (name, animation, clip) => {
     const {root} = at(name);
+    // feature_lab_poses.py emits a pivot and three axis probes per sample.
+    if (!poses[name]?.length) throw Error(`No reference poses for ${name}`);
     let worst = 0;
     for (const sample of poses[name]) {
+      if (!Number.isFinite(sample.time) || ![sample.rest, sample.posed].every(points =>
+        Array.isArray(points) && points.length === 4 && points.every(p =>
+          Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)))) {
+        throw Error(`Invalid reference pose for ${name}`);
+      }
       if (clip) animation.play(clip);
       animation.seek(sample.time); animation.update(0);
       root.updateMatrixWorld(true);
@@ -377,20 +385,28 @@ export async function checkThree(base, poses) {
 export function render(scene, camera, size = [1280, 720]) {
   const canvas = document.createElement('canvas');
   const renderer = new THREE.WebGLRenderer({canvas, antialias: true, preserveDrawingBuffer: true});
-  renderer.setSize(...size, false);
-  renderer.toneMapping = THREE.AgXToneMapping;
-  renderer.setClearColor(0x91a8bb);
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.5));
-  const sun = new THREE.DirectionalLight(0xffffff, 2.5); sun.position.set(5, 10, 3); scene.add(sun);
-  renderer.render(scene, camera);
-  let tangents = null;
-  scene.traverse(o => {
-    if (o.isMesh && o.material.normalMap && o.geometry.attributes.tangent && tangents === null) {
-      const program = renderer.properties.get(o.material).currentProgram;
-      tangents = program ? 'tangent' in program.getAttributes() : null;
-    }
-  });
-  return {png: canvas.toDataURL('image/png'), tangents};
+  const fill = new THREE.HemisphereLight(0xffffff, 0x444444, 1.5);
+  const sun = new THREE.DirectionalLight(0xffffff, 2.5);
+  try {
+    renderer.setSize(...size, false);
+    renderer.toneMapping = THREE.AgXToneMapping;
+    renderer.setClearColor(0x91a8bb);
+    scene.add(fill);
+    sun.position.set(5, 10, 3); scene.add(sun);
+    renderer.render(scene, camera);
+    let tangents = null;
+    scene.traverse(o => {
+      if (o.isMesh && o.material.normalMap && o.geometry.attributes.tangent && tangents === null) {
+        const program = renderer.properties.get(o.material).currentProgram;
+        tangents = program ? 'tangent' in program.getAttributes() : null;
+      }
+    });
+    return {png: canvas.toDataURL('image/png'), tangents};
+  } finally {
+    scene.remove(fill, sun);
+    sun.dispose();
+    renderer.dispose();
+  }
 }
 
 // The portable GLB or glTF through GLTFLoader alone, as any glTF tool would read it.
@@ -407,8 +423,12 @@ export async function checkPortable(url) {
   const mats = name => materials(byName(name));
   const problems = [];
   // Textures: maps repeat and keep the source's pixels.
-  for (const {material} of mats('fl_textures')) {
-    if (!material.map || material.map.wrapS !== THREE.RepeatWrapping) problems.push(`texture ${material.name} map or wrap`);
+  const textures = mats('fl_textures');
+  if (textures.length !== 6) problems.push(`${textures.length} of 6 textured faces`);
+  for (const {material} of textures) {
+    if (!material.map || material.map.wrapS !== THREE.RepeatWrapping || material.map.wrapT !== THREE.RepeatWrapping) {
+      problems.push(`texture ${material.name} map or wrap`);
+    }
   }
   results.textures = problems.length ? FAIL(problems.join('; ')) : PASS('every textured face has a repeating map');
   // Colours: solid paint is a named colour factor.
@@ -419,8 +439,8 @@ export async function checkPortable(url) {
   results.colours = exact && named.length === 5 && translucent?.map.wrapS === THREE.ClampToEdgeWrapping
     ? PASS(`5 exact colour factors named ${named.map(m => m.name).join(', ')}; the translucent face is a clamped baked map`)
     : FAIL(JSON.stringify({exact, names: colours.map(m => m.name), clamp: translucent?.map.wrapS}));
-  const gradientImages = mats('fl_gradients').map(({material}) => material.map).filter(Boolean);
-  const gradientsOk = Object.values(GRADIENTS).every(stops => gradientImages.some(map => stopsFound(pixels(map.image), stops)));
+  const gradientImages = mats('fl_gradients').map(({material}) => material.map).filter(Boolean).map(map => pixels(map.image));
+  const gradientsOk = Object.values(GRADIENTS).every(stops => gradientImages.some(data => stopsFound(data, stops)));
   results.gradients = gradientsOk ? PASS('4 gradients with all their stops in the baked maps') : FAIL('a gradient lacks a stop');
   const surface = mats('fl_surface').map(({material}) => material);
   const surfaceOk = SURFACES.every(([r, m, e]) => surface.some(x => near(x.roughness, r, 1e-3) && near(x.metalness, m, 1e-3) && (!e || near(x.emissiveIntensity, e, 1e-3))));

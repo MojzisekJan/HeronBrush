@@ -445,8 +445,9 @@ pub fn update_playtest(ctx: &egui::Context, document: &editor_core::document::Do
             return;
         }
         let delay = web_time::Duration::from_millis(300);
-        if state.changed.elapsed() < delay {
-            ctx.request_repaint_after(delay - state.changed.elapsed());
+        let elapsed = state.changed.elapsed();
+        if elapsed < delay {
+            ctx.request_repaint_after(delay - elapsed);
             return;
         }
         let settings = editor_core::export_settings::Settings::for_map(document.path.as_deref());
@@ -486,14 +487,12 @@ pub fn update_playtest(ctx: &egui::Context, document: &editor_core::document::Do
             state.worker_epoch = epoch;
             state.file_revision = 0;
         }
-        let mut preferences_changed = false;
-        if state.file_revision > 0 {
-            let preferences = editor_core::preferences::config_dir().join("preferences");
-            editor_core::files::visit_changes_since(state.file_revision, |path, _| {
-                preferences_changed |= path == preferences;
-            });
-        }
-        if preferences_changed {
+        if state.file_revision > 0
+            && editor_core::files::changed_since(
+                &editor_core::preferences::config_dir().join("preferences"),
+                state.file_revision,
+            )
+        {
             // A worker may have cached process-wide preferences. Rebootstrap it
             // after configuration changes so game mounts and models stay current.
             cancel_playtest_export(true);

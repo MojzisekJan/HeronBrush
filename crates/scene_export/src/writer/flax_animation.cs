@@ -87,12 +87,12 @@ namespace Game
             if(!_posed){Actor.LocalPosition=_restPosition;Actor.LocalOrientation=_restRotation;return;}
             double t=_clip.mode=="once"?Math.Min(_time,_clip.duration):_time%(_clip.duration*(_clip.mode=="pingpong"?2:1));
             if(t>_clip.duration)t=2*_clip.duration-t;
-            var v=_clip.channels.Select(channel=>Sample(channel,t)).ToArray();
+            var channels=_clip.channels;
             const double radians=Math.PI/180;
-            var q=Quaternion.RotationAxis(Float3.UnitY,(float)(-v[5]*radians))*
-                  Quaternion.RotationAxis(Float3.UnitX,(float)(-v[4]*radians))*
-                  Quaternion.RotationAxis(Float3.UnitZ,(float)(v[3]*radians));
-            Actor.LocalPosition=Vector3.Transform(_restPosition-_pivot,q)+_pivot+Convert(v[1],v[2],v[0],100/_data.scale);
+            var q=Quaternion.RotationAxis(Float3.UnitY,(float)(-Sample(channels[5],t)*radians))*
+                  Quaternion.RotationAxis(Float3.UnitX,(float)(-Sample(channels[4],t)*radians))*
+                  Quaternion.RotationAxis(Float3.UnitZ,(float)(Sample(channels[3],t)*radians));
+            Actor.LocalPosition=Vector3.Transform(_restPosition-_pivot,q)+_pivot+Convert(Sample(channels[1],t),Sample(channels[2],t),Sample(channels[0],t),100/_data.scale);
             Actor.LocalOrientation=q*_restRotation;
         }
     }

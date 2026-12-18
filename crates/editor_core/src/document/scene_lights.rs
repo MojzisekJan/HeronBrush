@@ -31,34 +31,38 @@ fn number(entity: &EntityNode, key: &str) -> Option<f32> {
 }
 
 fn triple(entity: &EntityNode, key: &str) -> Option<[f32; 3]> {
-    let values: Vec<f32> = entity
+    let mut numbers = entity
         .property(key)?
         .split_whitespace()
-        .filter_map(|t| t.parse().ok())
-        .collect();
-    match values[..] {
-        [a, b, c, ..] if [a, b, c].iter().all(|v| v.is_finite()) => Some([a, b, c]),
-        _ => None,
-    }
+        .map(str::parse::<f32>);
+    let values = [
+        numbers.next()?.ok()?,
+        numbers.next()?.ok()?,
+        numbers.next()?.ok()?,
+    ];
+    values.iter().all(|v| v.is_finite()).then_some(values)
 }
 
 /// GoldSrc stores RGB and brightness together; all four components must be valid.
 fn half_life_light(entity: &EntityNode) -> Option<[f32; 4]> {
-    let values = entity
+    let mut numbers = entity
         .property("_light")?
         .split_whitespace()
-        .map(str::parse::<f32>)
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    let values: [f32; 4] = values.try_into().ok()?;
-    values.iter().all(|v| v.is_finite()).then_some(values)
+        .map(str::parse::<f32>);
+    let values = [
+        numbers.next()?.ok()?,
+        numbers.next()?.ok()?,
+        numbers.next()?.ok()?,
+        numbers.next()?.ok()?,
+    ];
+    (numbers.next().is_none() && values.iter().all(|v| v.is_finite())).then_some(values)
 }
 
 /// The display colour, 0..1: `light_color` is 0..255; `_color` is 0..1 in Quake tools and
 /// 0..255 in some tools. Half-Life `_light` stores RGB plus brightness and takes
 /// precedence over editor defaults from another game profile.
-fn color(entity: &EntityNode) -> [f32; 3] {
-    if let Some([r, g, b, _]) = half_life_light(entity) {
+fn color(entity: &EntityNode, half_life: Option<[f32; 4]>) -> [f32; 3] {
+    if let Some([r, g, b, _]) = half_life {
         return [r, g, b].map(|v| (v / 255.).clamp(0., 1.));
     }
 
@@ -108,7 +112,11 @@ fn facing(entity: &EntityNode) -> Vec3d {
 /// The light an entity gives, if it is a point or spot light. Suns and environment
 /// lights are not: the view's own sun stands for them.
 pub(super) fn light(id: u64, entity: &EntityNode) -> Option<SceneLight> {
-    let class = entity.classname()?.to_ascii_lowercase();
+    let class = entity.classname()?;
+    if !class.get(..5)?.eq_ignore_ascii_case("light") {
+        return None;
+    }
+    let class = class.to_ascii_lowercase();
     let is_light = class == "light" || class.starts_with("light_");
     if !is_light
         || ["sun", "environment", "directional"]
@@ -117,18 +125,21 @@ pub(super) fn light(id: u64, entity: &EntityNode) -> Option<SceneLight> {
     {
         return None;
     }
-    let position = entity.origin()?;
+    let position = entity
+        .origin()
+        .filter(|v| v.v.iter().all(|x| x.is_finite()))?;
     let spot = class.contains("spot");
     let units = MAP_UNITS_PER_METRE as f32;
     // Quake's `light` is a brightness that also says how far the light reaches, in map
     // units (300 is a bright lamp lighting a few metres round it).
-    let quake = half_life_light(entity)
+    let half_life = half_life_light(entity);
+    let quake = half_life
         .map(|c| c[3].max(0.))
         .or_else(|| number(entity, "light"))
         .or_else(|| number(entity, "_light"))
         .filter(|v| *v >= 0.0);
     let range_key = if spot { "spot_range" } else { "omni_range" };
-    let godot = half_life_light(entity).is_none()
+    let godot = half_life.is_none()
         && (entity.property("light_energy").is_some() || entity.property(range_key).is_some());
     let (energy, range) = match (godot, quake) {
         (false, Some(value)) => (value / 100.0, value),
@@ -166,7 +177,10 @@ pub(super) fn light(id: u64, entity: &EntityNode) -> Option<SceneLight> {
     // Engines multiply a light's energy by pi so that energy 1 at a metre lights a white
     // wall about as brightly as a sun of energy 1; the view's sun is calibrated the same
     // way, so the two balance as they will in Godot.
-    let linear = color(entity).map(|c| to_linear(c) * energy * std::f32::consts::PI);
+    let linear = color(entity, half_life).map(|c| to_linear(c) * energy * std::f32::consts::PI);
+    if !range.is_finite() || linear.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
     let shadows = number(entity, "shadow_enabled").is_none_or(|v| v != 0.0);
     Some(SceneLight {
         id,
@@ -183,37 +197,45 @@ impl super::Document {
     /// The point and spot lights of the drawn light entities, for a renderer with dynamic
     /// lights. Hidden entities and those on hidden layers give none.
     pub fn scene_lights(&self) -> Vec<SceneLight> {
-        let entities = node::point_entities_by_layer(&self.tree.world);
+        let mut lights = Vec::new();
         let mut targets = std::collections::HashMap::new();
-        for (_, entity, _) in &entities {
-            if let (Some(name), Some(origin)) = (entity.property("targetname"), entity.origin()) {
-                if !name.is_empty() {
+        let mut aimed = Vec::new();
+        node::visit_point_entities(&self.tree.world, |id, entity, layer| {
+            if let Some(name) = entity
+                .property("targetname")
+                .filter(|name| !name.is_empty())
+            {
+                if let Some(origin) = entity.origin() {
                     targets.entry(name).or_insert(origin);
                 }
             }
-        }
-        entities
-            .into_iter()
-            .filter(|(id, _, layer)| self.node_is_drawn(*id, *layer))
-            .filter_map(|(id, entity, _)| {
-                let mut light = light(id.0, entity)?;
-                if let Some(target) = entity.property("target").and_then(|name| targets.get(name)) {
-                    let delta = *target - light.position;
-                    let length = geometry_math::vec::length(delta);
-                    if length.is_finite() && length > 1e-9 {
-                        let d = delta / length;
-                        // A targeted Quake light is also a spotlight.
-                        let spot =
-                            light
-                                .spot
-                                .get_or_insert(([0.; 3], 45f32.to_radians().cos(), 1.));
-                        spot.0 = [d.x() as f32, d.y() as f32, d.z() as f32];
-                    }
+            if !self.node_is_drawn(id, layer) {
+                return;
+            }
+            if let Some(light) = light(id.0, entity).filter(|l| l.color.iter().any(|c| *c > 0.0)) {
+                if let Some(name) = entity.property("target") {
+                    aimed.push((lights.len(), name));
                 }
-                Some(light)
-            })
-            .filter(|l| l.color.iter().any(|c| *c > 0.0))
-            .collect()
+                lights.push(light);
+            }
+        });
+        // Targets may appear later in the file. The first matching name wins.
+        for (index, name) in aimed {
+            let light = &mut lights[index];
+            if let Some(target) = targets.get(name) {
+                let delta = *target - light.position;
+                let length = geometry_math::vec::length(delta);
+                if length.is_finite() && length > 1e-9 {
+                    let d = delta / length;
+                    // A targeted Quake light is also a spotlight.
+                    let spot = light
+                        .spot
+                        .get_or_insert(([0.; 3], 45f32.to_radians().cos(), 1.));
+                    spot.0 = [d.x() as f32, d.y() as f32, d.z() as f32];
+                }
+            }
+        }
+        lights
     }
 }
 
@@ -231,6 +253,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn light_targets_use_the_first_name_even_when_it_follows_the_light() {
+        let mut doc = crate::document::Document::new(Default::default());
+        let source = doc.create_point_entity("LIGHT", Vec3d::new(0., 0., 0.));
+        doc.set_entity_property(source, "target", "same");
+        for x in [16., -16.] {
+            let id = doc.create_point_entity("info_target", Vec3d::new(x, 0., 0.));
+            doc.set_entity_property(id, "targetname", "same");
+        }
+        let lights = doc.scene_lights();
+        assert_eq!(lights.len(), 1);
+        assert_eq!(lights[0].spot.unwrap().0, [1., 0., 0.]);
+        assert!(light(1, &entity(&[("classname", "light"), ("origin", "NaN 1 2")])).is_none());
+        assert!(light(
+            1,
+            &entity(&[
+                ("classname", "light"),
+                ("origin", "0 1 2"),
+                ("omni_range", "3e38")
+            ])
+        )
+        .is_none());
+    }
     #[test]
     fn godot_keys_give_range_in_engine_units_and_a_coloured_light() {
         let l = light(

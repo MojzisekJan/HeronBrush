@@ -212,15 +212,14 @@ pub fn fillet_edges(
             .ok_or(FilletError::EdgeIsFlat { from, to })?;
         let edge = geometry.edge(edge);
         let sources = [edge.first, edge.second].map(|half| {
-            let normal = geometry.face_plane(geometry.half_edge(half).face).normal;
-            brush
-                .faces()
-                .iter()
-                .find(|face| vec::length(face.normal() - normal) < 1e-7)
-                .unwrap()
-                .clone()
+            let face = geometry.half_edge(half).face;
+            let source = brush
+                .source_face_index(face.index())
+                .expect("each geometry face has a source");
+            &brush.faces()[source]
         });
-        strips.push((sources, arc.clone(), from));
+        let start = planes.len();
+        strips.push((sources, start..start + arc.len(), from));
         planes.extend(arc);
     }
 
@@ -235,36 +234,30 @@ pub fn fillet_edges(
     }
 
     let mut rounded = brush.clone();
-    for plane in planes {
-        match rounded.clip(&plane) {
+    for plane in &planes {
+        match rounded.clip(plane) {
             ClipOutcome::Clipped(brush) => rounded = brush,
             ClipOutcome::Unchanged => {}
             ClipOutcome::Empty => return Err(FilletError::RadiusTooLarge { given: radius }),
         }
     }
     let mut attrs = rounded.faces().to_vec();
-    for (sources, arc, from) in strips {
+    for (sources, range, from) in strips {
+        let arc = &planes[range];
         let same = sources[0].material_name == sources[1].material_name;
         for reverse in [false, true] {
             if same && reverse {
                 continue;
             }
             let mut previous = sources[usize::from(reverse)].clone();
-            let planes: Vec<_> = if reverse {
-                arc.iter().rev().collect()
-            } else {
-                arc.iter().collect()
-            };
-            let indices: Vec<_> = planes
-                .iter()
-                .filter_map(|p| {
-                    attrs.iter().position(|f| {
-                        vec::length(f.normal() - p.normal) < 1e-7
-                            && (f.plane.distance - p.distance).abs() < 1e-6
-                    })
-                })
-                .collect();
-            for index in indices {
+            for step in 0..arc.len() {
+                let p = &arc[if reverse { arc.len() - 1 - step } else { step }];
+                let Some(index) = attrs.iter().position(|f| {
+                    vec::length(f.normal() - p.normal) < 1e-7
+                        && (f.plane.distance - p.distance).abs() < 1e-6
+                }) else {
+                    continue;
+                };
                 if !same && attrs[index].material_name != previous.material_name {
                     continue;
                 }

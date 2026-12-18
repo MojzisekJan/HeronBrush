@@ -337,7 +337,7 @@ fn check_brushes(document: &Document, issues: &mut Vec<Issue>) {
         .iter()
         .any(|m| !m.path.starts_with("builtin/special"));
 
-    for (id, brush) in map_model::node::brushes_with_ids(document.tree_world()) {
+    map_model::node::visit_brushes(document.tree_world(), |id, brush, _| {
         // `WorldBoundsValidator`.
         let bounds = brush.bounds();
         if !world_bounds.contains(&bounds) {
@@ -417,7 +417,7 @@ fn check_brushes(document: &Document, issues: &mut Vec<Issue>) {
                 && face.color.is_none()
                 && face.material_name.as_str() != map_model::shapes::DEFAULT_MATERIAL
                 && materials.get(&face.material_name).is_none()
-                && missing_materials.insert(face.material_name.clone())
+                && missing_materials.insert(face.material_name.as_str())
             {
                 issues.push(Issue {
                     severity: Severity::Warning,
@@ -430,7 +430,7 @@ fn check_brushes(document: &Document, issues: &mut Vec<Issue>) {
                 });
             }
         }
-    }
+    });
 }
 
 #[cfg(test)]
