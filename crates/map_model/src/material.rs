@@ -11,7 +11,11 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
+
+/// Shared decoded RGBA data. Keeping the Vec header in the Arc allows its pixel
+/// allocation to be freed when only a material's weak cache entry remains.
+pub type PixelBytes = Arc<Vec<u8>>;
 
 /// One material: a name and the image behind it.
 ///
@@ -68,7 +72,7 @@ impl NormalMap {
             path,
             width,
             height,
-            pixels: Pixels::memory(pixels),
+            pixels: Pixels::memory(width, height, pixels),
             flip_y,
         }
     }
@@ -86,8 +90,8 @@ impl NormalMap {
 
     /// The pixels, `width * height * 4` bytes, decoded now if nobody holds them;
     /// `None` when the file no longer decodes to that size.
-    pub fn pixels(&self) -> Option<Arc<[u8]>> {
-        self.pixels.get(rgba_bytes(self.width, self.height)?)
+    pub fn pixels(&self) -> Option<PixelBytes> {
+        self.pixels.get((self.width, self.height))
     }
 }
 
@@ -104,9 +108,40 @@ pub struct PixelInfo {
 impl PixelInfo {
     /// Works the alpha class and average colour out of RGBA pixels.
     pub fn of(name: &str, pixels: &[u8]) -> Self {
+        // Combine colour and alpha in one pass. A fixed stride can sample
+        // exclusively the black (or white) columns of a striped texture.
+        static LINEAR: LazyLock<[f64; 256]> =
+            LazyLock::new(|| std::array::from_fn(|c| f64::from(srgb_to_linear(c as u8))));
+        let linear = &*LINEAR;
+        let texels = pixels.as_chunks::<4>().0;
+        let mut sum = [0f64; 4];
+        // Quake marks a masked texture by a leading '{'.
+        let mut clear = name.starts_with('{');
+        let mut partial = false;
+        for &[r, g, b, a] in texels {
+            sum[0] += linear[r as usize];
+            sum[1] += linear[g as usize];
+            sum[2] += linear[b as usize];
+            sum[3] += f64::from(a);
+            clear |= a == 0;
+            partial |= a != 0 && a != 255;
+        }
+        let count = texels.len().max(1) as f64;
+        let colour = |c: usize| linear_to_srgb((sum[c] / count) as f32);
         PixelInfo {
-            alpha: classify_alpha(name, pixels),
-            average: average_color(pixels),
+            alpha: if partial {
+                Alpha::Blended
+            } else if clear {
+                Alpha::Masked
+            } else {
+                Alpha::Opaque
+            },
+            average: [
+                colour(0),
+                colour(1),
+                colour(2),
+                (sum[3] / count).round() as u8,
+            ],
         }
     }
 }
@@ -120,15 +155,26 @@ struct PixelsInner {
     palette: Option<Arc<[u8; 768]>>,
     /// The last decode, kept while any caller holds it, so two users of one image share
     /// a copy, and it goes away once neither needs it.
-    resident: Mutex<Option<Weak<[u8]>>>,
+    resident: Mutex<Option<Resident>>,
     /// Known after the first decode, or from a cache of earlier ones.
     info: OnceLock<PixelInfo>,
     /// The file's header said it has no alpha channel, so it is opaque whatever else.
     opaque: bool,
 }
 
+struct Resident {
+    size: (u32, u32),
+    bytes: Weak<Vec<u8>>,
+}
+
+impl Resident {
+    fn get(&self, size: (u32, u32)) -> Option<PixelBytes> {
+        (self.size == size).then(|| self.bytes.upgrade()).flatten()
+    }
+}
+
 enum Source {
-    Memory(Arc<[u8]>),
+    Memory((u32, u32), PixelBytes),
     File(PathBuf),
     Asset(crate::asset_fs::AssetFile),
 }
@@ -136,7 +182,7 @@ enum Source {
 impl std::fmt::Debug for Pixels {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.0.source {
-            Source::Memory(bytes) => write!(f, "Pixels({} bytes in memory)", bytes.len()),
+            Source::Memory(_, bytes) => write!(f, "Pixels({} bytes in memory)", bytes.len()),
             Source::File(path) => write!(f, "Pixels({})", path.display()),
             Source::Asset(asset) => write!(f, "Pixels({})", asset.display_path().display()),
         }
@@ -148,7 +194,7 @@ impl PartialEq for Pixels {
         Arc::ptr_eq(&self.0, &other.0)
             || self.0.palette == other.0.palette
                 && match (&self.0.source, &other.0.source) {
-                    (Source::Memory(a), Source::Memory(b)) => a == b,
+                    (Source::Memory(sa, a), Source::Memory(sb, b)) => sa == sb && a == b,
                     (Source::File(a), Source::File(b)) => a == b,
                     (Source::Asset(a), Source::Asset(b)) => a == b,
                     _ => false,
@@ -159,9 +205,9 @@ impl PartialEq for Pixels {
 impl Eq for Pixels {}
 
 impl Pixels {
-    fn memory(pixels: Vec<u8>) -> Self {
+    fn memory(width: u32, height: u32, pixels: Vec<u8>) -> Self {
         Pixels(Arc::new(PixelsInner {
-            source: Source::Memory(pixels.into()),
+            source: Source::Memory((width, height), Arc::new(pixels)),
             palette: None,
             resident: Mutex::new(None),
             info: OnceLock::new(),
@@ -200,58 +246,64 @@ impl Pixels {
         }))
     }
 
-    fn resident(&self) -> Option<Arc<[u8]>> {
+    fn resident(&self, size: (u32, u32)) -> Option<PixelBytes> {
         match &self.0.source {
-            Source::Memory(bytes) => Some(bytes.clone()),
+            Source::Memory(stored, bytes) => (*stored == size
+                && bytes.len() == rgba_bytes(size.0, size.1)?)
+            .then(|| bytes.clone()),
             Source::File(_) | Source::Asset(_) => {
-                self.0.resident.try_lock().ok()?.as_ref()?.upgrade()
+                self.0.resident.try_lock().ok()?.as_ref()?.get(size)
             }
         }
     }
 
-    /// The pixels, `len` bytes, decoding the file if nobody holds them.
-    fn get(&self, len: usize) -> Option<Arc<[u8]>> {
-        let bytes = match &self.0.source {
-            Source::Memory(bytes) => bytes.clone(),
-            source @ (Source::File(_) | Source::Asset(_)) => {
-                // Held across the decode, so two threads asking at once decode once.
-                let mut resident = self.0.resident.lock().ok()?;
-                match resident.as_ref().and_then(Weak::upgrade) {
-                    Some(bytes) => bytes,
-                    None => {
-                        let (encoded, path) = match source {
-                            Source::File(path) => (file_store::read(path).ok()?, path.clone()),
-                            Source::Asset(asset) => {
-                                (asset.read().ok()?, PathBuf::from(&asset.name))
-                            }
-                            Source::Memory(_) => unreachable!(),
-                        };
-                        let bytes: Arc<[u8]> = if is_wal(&path) {
-                            crate::wal::read(&encoded, self.0.palette.as_deref())
-                                .ok()?
-                                .pixels
-                                .into()
-                        } else if is_m8(&path) {
-                            crate::m8::read(&encoded).ok()?.pixels.into()
-                        } else if is_pcx(&path) {
-                            crate::pcx::read(&encoded).ok()?.pixels.into()
-                        } else {
-                            let decoded = image::ImageFormat::from_path(&path)
-                                .ok()
-                                .and_then(|format| {
-                                    image::load_from_memory_with_format(&encoded, format).ok()
-                                })
-                                .or_else(|| image::load_from_memory(&encoded).ok())?;
-                            decoded.to_rgba8().into_raw().into()
-                        };
-                        *resident = Some(Arc::downgrade(&bytes));
-                        keep_recent(&bytes);
-                        bytes
-                    }
-                }
+    /// Check both dimensions before publishing. A changed aspect ratio can
+    /// preserve the byte count while changing the stride of every row.
+    fn get(&self, size: (u32, u32)) -> Option<PixelBytes> {
+        if matches!(self.0.source, Source::Memory(..)) {
+            return self.resident(size);
+        }
+        let len = rgba_bytes(size.0, size.1)?;
+        // Serialize only this image's decode, including concurrent first requests.
+        let mut resident = self.0.resident.lock().ok()?;
+        if let Some(last) = resident.as_ref() {
+            if let Some(bytes) = last.bytes.upgrade() {
+                return (last.size == size).then_some(bytes);
+            }
+        }
+        let (encoded, path) = match &self.0.source {
+            Source::File(path) => (file_store::read(path).ok()?, path.as_path()),
+            Source::Asset(asset) => (asset.read().ok()?, Path::new(&asset.name)),
+            Source::Memory(..) => unreachable!(),
+        };
+        let skin = if is_wal(path) {
+            crate::wal::read(&encoded, self.0.palette.as_deref()).ok()?
+        } else if is_m8(path) {
+            crate::m8::read(&encoded).ok()?
+        } else if is_pcx(path) {
+            crate::pcx::read(&encoded).ok()?
+        } else {
+            let decoded = image::ImageFormat::from_path(path)
+                .ok()
+                .and_then(|format| image::load_from_memory_with_format(&encoded, format).ok())
+                .or_else(|| image::load_from_memory(&encoded).ok())?;
+            crate::entity_model::Skin {
+                width: decoded.width(),
+                height: decoded.height(),
+                pixels: decoded.into_rgba8().into_raw(),
             }
         };
-        (bytes.len() >= len).then_some(bytes)
+        if (skin.width, skin.height) != size || skin.pixels.len() != len {
+            return None;
+        }
+        let bytes = Arc::new(skin.pixels);
+        *resident = Some(Resident {
+            size,
+            bytes: Arc::downgrade(&bytes),
+        });
+        drop(resident);
+        keep_recent(&bytes);
+        Some(bytes)
     }
 }
 
@@ -267,28 +319,28 @@ fn rgba_bytes(width: u32, height: u32) -> Option<usize> {
 }
 
 struct Recent {
-    images: std::collections::VecDeque<Arc<[u8]>>,
+    images: std::collections::VecDeque<PixelBytes>,
     bytes: usize,
 }
 
 impl Recent {
-    fn insert(&mut self, bytes: &Arc<[u8]>, limit: usize) {
-        if bytes.len() > limit || bytes.is_empty() {
+    fn insert(&mut self, bytes: &PixelBytes, limit: usize) {
+        if bytes.capacity() > limit || bytes.is_empty() {
             return;
         }
         // Limit metadata too, even for thousands of one-pixel textures.
-        while self.bytes > limit - bytes.len() || self.images.len() >= 4096 {
+        while self.bytes > limit - bytes.capacity() || self.images.len() >= 4096 {
             let Some(old) = self.images.pop_front() else {
                 break;
             };
-            self.bytes -= old.len();
+            self.bytes -= old.capacity();
         }
-        self.bytes += bytes.len();
+        self.bytes += bytes.capacity();
         self.images.push_back(bytes.clone());
     }
 }
 
-fn keep_recent(bytes: &Arc<[u8]>) {
+fn keep_recent(bytes: &PixelBytes) {
     static RECENT: Mutex<Recent> = Mutex::new(Recent {
         images: std::collections::VecDeque::new(),
         bytes: 0,
@@ -296,33 +348,6 @@ fn keep_recent(bytes: &Arc<[u8]>) {
     if let Ok(mut recent) = RECENT.lock() {
         recent.insert(bytes, RECENT_BYTES);
     }
-}
-
-/// The mean of RGBA pixels: colour averaged in linear light, alpha plainly.
-fn average_color(pixels: &[u8]) -> [u8; 4] {
-    let texels = pixels.as_chunks::<4>().0;
-    if texels.is_empty() {
-        return [0, 0, 0, 0];
-    }
-    let lut: [f32; 256] = std::array::from_fn(|c| srgb_to_linear(c as u8));
-    let mut sum = [0f64; 4];
-    // A strided sample of a big image is as good an average as every texel.
-    let step = (texels.len() / 65_536).max(1);
-    let mut count = 0.0;
-    for texel in texels.iter().step_by(step) {
-        for c in 0..3 {
-            sum[c] += f64::from(lut[texel[c] as usize]);
-        }
-        sum[3] += f64::from(texel[3]);
-        count += 1.0;
-    }
-    let colour = |c: usize| linear_to_srgb((sum[c] / count) as f32);
-    [
-        colour(0),
-        colour(1),
-        colour(2),
-        (sum[3] / count).round() as u8,
-    ]
 }
 
 /// An sRGB-encoded byte in linear light, 0 to 1.
@@ -387,36 +412,12 @@ pub enum Alpha {
     Blended,
 }
 
-/// Classifies an RGBA image by its alpha channel. A name beginning `{` is the
-/// Quake-lineage mark for a masked texture and counts as masked whatever the pixels say.
-fn classify_alpha(name: &str, pixels: &[u8]) -> Alpha {
-    let mut any_clear = name.starts_with('{');
-    let mut any_partial = false;
-    for chunk in pixels.as_chunks::<4>().0 {
-        match chunk[3] {
-            255 => {}
-            0 => any_clear = true,
-            _ => {
-                any_partial = true;
-                break;
-            }
-        }
-    }
-    if any_partial {
-        Alpha::Blended
-    } else if any_clear {
-        Alpha::Masked
-    } else {
-        Alpha::Opaque
-    }
-}
-
 impl Material {
     /// A material from an RGBA image in memory, its alpha class worked out from the name
     /// and the pixels.
     pub fn rgba(name: String, path: PathBuf, width: u32, height: u32, pixels: Vec<u8>) -> Self {
         let info = PixelInfo::of(&name, &pixels);
-        let pixels = Pixels::memory(pixels);
+        let pixels = Pixels::memory(width, height, pixels);
         let _ = pixels.0.info.set(info);
         Material {
             name,
@@ -522,19 +523,19 @@ impl Material {
     ///
     /// Decoding also settles [`Material::info`]. Hold the result only as long as it is
     /// needed: that is what keeps unused images out of memory.
-    pub fn pixels(&self) -> Option<Arc<[u8]>> {
-        let pixels = self.pixels.get(rgba_bytes(self.width, self.height)?)?;
-        if self.pixels.0.info.get().is_none() {
-            let _ = self.pixels.0.info.set(PixelInfo::of(&self.name, &pixels));
-        }
+    pub fn pixels(&self) -> Option<PixelBytes> {
+        let pixels = self.pixels.get((self.width, self.height))?;
+        self.pixels
+            .0
+            .info
+            .get_or_init(|| PixelInfo::of(&self.name, &pixels));
         Some(pixels)
     }
 
     /// The pixels if they are in memory now (held by someone, or never on disk), without
     /// decoding anything.
-    pub fn resident_pixels(&self) -> Option<Arc<[u8]>> {
-        let len = rgba_bytes(self.width, self.height)?;
-        self.pixels.resident().filter(|p| p.len() >= len)
+    pub fn resident_pixels(&self) -> Option<PixelBytes> {
+        self.pixels.resident(self.size())
     }
 
     /// Whether the pixels come from a file and are decoded on demand.
@@ -1695,7 +1696,7 @@ mod tests {
             bytes: 0,
         };
         for n in [8, 6, 9, 0, 45, 2] {
-            recent.insert(&Arc::from(vec![0; n]), 16);
+            recent.insert(&Arc::new(vec![0; n]), 16);
             assert!(recent.bytes <= 16);
             assert_eq!(
                 recent.bytes,
@@ -1703,7 +1704,7 @@ mod tests {
             );
         }
         assert_eq!(recent.bytes, 11);
-        let tiny: Arc<[u8]> = Arc::from([0u8]);
+        let tiny = Arc::new(vec![0u8]);
         for _ in 0..5000 {
             recent.insert(&tiny, 65536);
         }
@@ -1721,6 +1722,75 @@ mod tests {
         invalid.height = u32::MAX;
         assert!(invalid.resident_pixels().is_none());
         assert!(invalid.pixels().is_none());
+    }
+
+    #[test]
+    fn resident_weak_entry_releases_pixels_on_last_owner_after_eviction() {
+        let mut recent = Recent {
+            images: Default::default(),
+            bytes: 0,
+        };
+        let mut pixels = Vec::with_capacity(16);
+        pixels.extend([1, 2, 3, 4]);
+        let address = pixels.as_ptr();
+        let held = Arc::new(pixels);
+        let last = Resident {
+            size: (1, 1),
+            bytes: Arc::downgrade(&held),
+        };
+        recent.insert(&held, 16);
+        assert_eq!(recent.bytes, 16);
+        recent.insert(&Arc::new(vec![0; 4]), 16);
+        assert_eq!(recent.images.len(), 1);
+        assert_eq!(last.get((1, 1)).unwrap().as_ptr(), address);
+        drop(held);
+        assert!(last.get((1, 1)).is_none());
+    }
+
+    #[test]
+    fn lazy_pixels_validate_both_dimensions_before_caching() {
+        let path = temp_dir("lazy-shape").join("pixels.png");
+        write_png(&path, 16, 16, [1, 2, 3, 255]);
+        let mut material = Material::lazy("m".into(), path.clone(), 8, 32, false);
+        assert!(material.pixels().is_none());
+        assert!(material.info().is_none());
+        material.height = 8;
+        assert!(material.pixels().is_none());
+        assert!(NormalMap::lazy(path.clone(), 8, 32, false)
+            .pixels()
+            .is_none());
+        material.width = 16;
+        material.height = 16;
+        let bytes = std::thread::scope(|scope| {
+            let parallel = scope.spawn(|| material.pixels().unwrap());
+            let bytes = material.pixels().unwrap();
+            assert!(Arc::ptr_eq(&bytes, &parallel.join().unwrap()));
+            bytes
+        });
+        assert!(Arc::ptr_eq(&bytes, &material.resident_pixels().unwrap()));
+        material.width = 8;
+        material.height = 32;
+        assert!(material.pixels().is_none());
+        assert!(material.resident_pixels().is_none());
+        let indexed = path.with_extension("m8");
+        std::fs::write(&indexed, crate::m8::tests::fixture()).unwrap();
+        assert!(Material::lazy("m".into(), indexed, 4, 8, false)
+            .pixels()
+            .is_none());
+    }
+
+    #[test]
+    fn stripe_phase_does_not_change_average_colour_or_alpha() {
+        for step in [1, 512] {
+            for phase in [0, 1] {
+                let pixels: Vec<u8> = (0..512 * 512)
+                    .flat_map(|i| [if (i / step + phase) % 2 == 0 { 0 } else { 255 }; 4])
+                    .collect();
+                let info = PixelInfo::of("stripes", &pixels);
+                assert_eq!(info.average, [188, 188, 188, 128]);
+                assert_eq!(info.alpha, Alpha::Masked);
+            }
+        }
     }
 
     /// Writes a solid-colour PNG, so the tests do not need any files checked in.

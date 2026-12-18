@@ -953,14 +953,10 @@ impl ExportPage {
                     0.0
                 };
                 let width = (ui.available_width() - button).max(60.0);
-                let current = field.value(&mut self.options).clone();
-                if let Some(text) = widgets::field(
-                    ui,
-                    ui.scope_id().with("text"),
-                    &current,
-                    &placeholder,
-                    width,
-                ) {
+                let current = field.value(&mut self.options);
+                if let Some(text) =
+                    widgets::field(ui, ui.scope_id().with("text"), current, &placeholder, width)
+                {
                     *field.value(&mut self.options) = text.trim().to_string();
                 }
                 if folder {
@@ -976,23 +972,23 @@ impl ExportPage {
     /// every frame the row shows, since an in-app chooser answers frames later.
     fn choose_folder(&mut self, field: Text, open: bool) {
         let resource = field != Text::ProjectDir;
-        let root = || {
-            if !self.options.project_dir.is_empty() {
-                Some(PathBuf::from(&self.options.project_dir))
+        let root = |options: &Options| {
+            if !options.project_dir.is_empty() {
+                Some(PathBuf::from(&options.project_dir))
             } else {
-                scene_export::materials::find_project_root(Path::new(&self.options.directory))
+                scene_export::materials::find_project_root(Path::new(&options.directory))
             }
         };
         let mut chooser = FileDialog::new()
             .id(&format!("export-folder-{field:?}"))
             .set_title(tr("Choose"));
         if open {
-            let root = root();
-            let current = field.value(&mut self.options.clone()).clone();
+            let root = root(&self.options);
+            let current = field.value(&mut self.options).as_str();
             let initial = if let Some(relative) = current.strip_prefix("res://") {
                 root.as_ref().map(|root| root.join(relative))
             } else if !current.is_empty() {
-                Some(PathBuf::from(&current))
+                Some(PathBuf::from(current))
             } else {
                 root
             };
@@ -1004,7 +1000,8 @@ impl ExportPage {
             return;
         };
         let value = if resource {
-            let root = root().or_else(|| scene_export::materials::find_project_root(&path));
+            let root =
+                root(&self.options).or_else(|| scene_export::materials::find_project_root(&path));
             match resource_path(&path, root.as_deref()) {
                 Some(value) => value,
                 None => {

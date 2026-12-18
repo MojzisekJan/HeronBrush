@@ -6,7 +6,7 @@ type V = Vec3d;
 struct Texture {
     width: u32,
     height: u32,
-    pixels: Arc<[u8]>,
+    pixels: map_model::material::PixelBytes,
     emission: [f32; 3],
 }
 struct Node {
@@ -614,11 +614,11 @@ mod tests {
         snapshot.textures = vec![Some(Texture {
             width: 1,
             height: 1,
-            pixels: Arc::from([255, 0, 0, 127]),
+            pixels: Arc::new(vec![255, 0, 0, 127]),
             emission: [0.; 3],
         })];
         assert!(!snapshot.blocked(origin, V::new(0., 0., 1.), 128.));
-        snapshot.textures[0].as_mut().unwrap().pixels = Arc::from([255, 0, 0, 128]);
+        snapshot.textures[0].as_mut().unwrap().pixels = Arc::new(vec![255, 0, 0, 128]);
         assert!(snapshot.blocked(origin, V::new(0., 0., 1.), 128.));
     }
 }

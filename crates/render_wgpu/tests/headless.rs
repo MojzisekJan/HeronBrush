@@ -1294,11 +1294,18 @@ fn textures_stream_in_and_are_evicted_over_budget() {
         "MatCap does not need the material textures"
     );
     renderer.render(&params);
-    assert!(
-        renderer.streaming(),
-        "the first frame asks for its textures"
-    );
+    // The first shaded frame discovers the visible materials. The next frame
+    // starts streaming them, using the previous frame's visibility list.
+    assert!(renderer.streaming(), "the view needs another frame");
     assert_eq!(renderer.scene.texture_stats.resident, 0);
+    assert_eq!(renderer.scene.texture_stats.waiting, 0);
+    renderer.render(&params);
+    // A worker can return while the other jobs are still being queued.
+    // Whether already resident or still in flight, all three must be requested.
+    let first = &renderer.scene.texture_stats;
+    assert_eq!(first.waiting + first.resident, 3);
+    assert_eq!(first.uploaded, first.resident);
+    assert_eq!(first.uploaded_bytes, first.resident_bytes);
     let start = std::time::Instant::now();
     while renderer.streaming() {
         assert!(start.elapsed().as_secs() < 20, "the textures never arrived");
@@ -1306,7 +1313,8 @@ fn textures_stream_in_and_are_evicted_over_budget() {
         renderer.render(&params);
     }
     assert_eq!(renderer.scene.texture_stats.resident, 3);
-    assert!(renderer.scene.texture_stats.resident_bytes > 3 * 64 * 64 * 4);
+    let mip_bytes = 4 * (64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1);
+    assert_eq!(renderer.scene.texture_stats.resident_bytes, 3 * mip_bytes);
     // The decode settled each material's average colour, the next placeholder.
     assert_eq!(
         document.materials().get("m1").unwrap().average_color(),
@@ -2758,6 +2766,26 @@ fn camera_grading_changes_display_without_baking_it_into_linear_hdr() {
     draw(&mut renderer, &settings);
     let neutral = renderer.read_output().unwrap();
     let linear = renderer.read_hdr().unwrap();
+    // A cancelled read must not feed its completion into the next request.
+    drop(renderer.begin_readback(true).unwrap());
+    for hdr in [false, true] {
+        let mut read = renderer.begin_readback(hdr).unwrap();
+        let start = std::time::Instant::now();
+        let image = loop {
+            if let std::task::Poll::Ready(result) = read.poll() {
+                break result.unwrap();
+            }
+            assert!(start.elapsed().as_secs() < 20, "mapping timed out");
+            std::thread::yield_now();
+        };
+        match image {
+            render_wgpu::ReadbackImage::Display(w, h, data) if !hdr => {
+                assert_eq!((w, h, data), neutral)
+            }
+            render_wgpu::ReadbackImage::Hdr(w, h, data) if hdr => assert_eq!((w, h, data), linear),
+            _ => panic!("readback returned the wrong format"),
+        }
+    }
     assert_eq!((linear.0, linear.1), (37, 19));
     for pixel in linear.2.as_chunks::<4>().0 {
         assert!((pixel[0] - 4.0).abs() < 0.01);

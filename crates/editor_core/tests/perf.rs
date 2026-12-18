@@ -212,7 +212,9 @@ fn perf_selection_and_transforms() {
     for n in sizes() {
         let runs = runs_for(n);
         let path = write_map(&scratch.0, &format!("m{n}"), &MapSpec::brushes(n));
-        let mut document = open(&path);
+        // The synthetic map can reach the default world boundary. A drag
+        // of the entire selection must not time rejected transformations.
+        let mut document = Document::open(&path, WorldBounds::new(65_536.0)).unwrap();
         rows.push(bench::measure_on(
             &format!("{n}: select all"),
             runs,
@@ -243,9 +245,9 @@ fn perf_selection_and_transforms() {
                 |_| {
                     document.begin_transaction();
                     for _ in 0..60 {
-                        document.translate_selection(Vec3d::new(8.0, 0.0, 0.0));
+                        assert!(document.translate_selection(Vec3d::new(8.0, 0.0, 0.0)));
                     }
-                    document.commit_transaction();
+                    assert!(document.commit_transaction());
                 },
             ));
             rows.push(bench::measure(
@@ -255,25 +257,39 @@ fn perf_selection_and_transforms() {
                 |_| {
                     document.begin_transaction();
                     for _ in 0..60 {
-                        document.translate_selection(Vec3d::new(8.0, 0.0, 0.0));
+                        assert!(document.translate_selection(Vec3d::new(8.0, 0.0, 0.0)));
                         std::hint::black_box(document.edges().len());
                         std::hint::black_box(document.preview_mesh(&filters).triangles.len());
                     }
-                    document.commit_transaction();
+                    assert!(document.commit_transaction());
                 },
             ));
-            rows.push(bench::measure(
-                &format!("{n}: undo the {selected}-brush move"),
-                runs,
-                || (),
-                |_| document.undo(),
-            ));
-            rows.push(bench::measure(
-                &format!("{n}: redo the {selected}-brush move"),
-                runs,
-                || (),
-                |_| document.redo(),
-            ));
+            // Each measurement must also work in isolation under
+            // HERON_BENCH_ONLY. Seed an equivalent move outside the timer.
+            for redo in [false, true] {
+                let action = if redo { "redo" } else { "undo" };
+                let mut first = true;
+                rows.push(bench::measure_on(
+                    &format!("{n}: {action} the {selected}-brush move"),
+                    runs,
+                    &mut document,
+                    |d| {
+                        if first {
+                            assert!(d.translate_selection(Vec3d::new(480.0, 0.0, 0.0)));
+                            first = false;
+                        } else if !redo {
+                            d.redo().expect("restore the move");
+                        }
+                        if redo {
+                            d.undo().expect("prepare redo");
+                        }
+                    },
+                    |d| if redo { d.redo() } else { d.undo() }.expect("a real history step"),
+                ));
+                if redo && !first {
+                    document.undo().expect("restore the starting positions");
+                }
+            }
             let centre = document.selection_bounds().unwrap().center();
             rows.push(bench::measure(
                 &format!("{n}: rotate {selected} selected, 60-step drag (model)"),
@@ -289,7 +305,7 @@ fn perf_selection_and_transforms() {
                             step as f64 * 1.5,
                         );
                     }
-                    document.commit_transaction();
+                    assert!(document.commit_transaction());
                 },
             ));
             let start = document.selection_bounds().unwrap();
@@ -309,7 +325,7 @@ fn perf_selection_and_transforms() {
                             &start, &grown,
                         ));
                     }
-                    document.commit_transaction();
+                    assert!(document.commit_transaction());
                 },
             ));
         }
@@ -320,11 +336,11 @@ fn perf_selection_and_transforms() {
             &mut document,
             |document| {
                 select_middle(document, 1);
-                document.translate_selection(Vec3d::new(0.0, 8.0, 0.0));
+                assert!(document.translate_selection(Vec3d::new(0.0, 8.0, 0.0)));
             },
             |document| {
-                document.undo();
-                document.redo();
+                document.undo().expect("a real edit");
+                document.redo().expect("the same edit");
             },
         ));
     }

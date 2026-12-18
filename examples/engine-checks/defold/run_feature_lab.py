@@ -16,6 +16,9 @@ needs DISPLAY (for Xephyr), xwd, stdbuf and Pillow; without a display, use
 --no-run to stop after the Bob build.
 """
 import argparse
+from contextlib import contextmanager
+import queue
+import threading
 import os
 import shutil
 import struct
@@ -112,6 +115,57 @@ def check_screenshots(evidence):
     return failures
 
 
+@contextmanager
+def running(*args, **kwargs):
+    """Stop only the process started here, including on timeout or capture failure."""
+    process = subprocess.Popen(*args, **kwargs)
+    try:
+        yield process
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        if process.stdout is not None:
+            process.stdout.close()
+
+
+def capture(process, env, evidence, lines, timeout=60):
+    # The deadline also applies to a silent process or a partial line. A wait()
+    # timeout after iterating stdout would only start once the pipe had closed.
+    output = queue.Queue()
+
+    def collect():
+        try:
+            for line in process.stdout:
+                output.put(line)
+        finally:
+            output.put(None)
+
+    deadline = time.monotonic() + timeout
+    threading.Thread(target=collect, daemon=True).start()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(process.args, timeout)
+        try:
+            line = output.get(timeout=remaining)
+        except queue.Empty:
+            raise subprocess.TimeoutExpired(process.args, timeout) from None
+        if line is None:
+            return process.wait(timeout=max(0, deadline - time.monotonic()))
+        lines.append(line)
+        print(line, end="")
+        if "VIEW " in line:
+            name = line.split("VIEW ", 1)[1].strip()
+            dump = subprocess.run(["xwd", "-silent", "-root"], env=env, capture_output=True,
+                                  timeout=min(remaining, 10), check=True)
+            xwd_to_png(dump.stdout, evidence / f"{name}.png")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -166,31 +220,30 @@ def main():
     # dmengine runs in its own nested X server, so a screenshot holds only the game
     # and never another window that happens to cover it.
     display = f":{args.xephyr_display}"
-    xephyr = subprocess.Popen(["Xephyr", display, "-screen", "1280x720", "-ac", "-br", "-noreset"],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     env = dict(os.environ, DISPLAY=display)
-    for _ in range(50):
-        if subprocess.run(["xwininfo", "-root"], env=env, capture_output=True).returncode == 0:
-            break
-        time.sleep(0.1)
     lines = []
-    # stdbuf: dmengine buffers a piped stdout, and a late VIEW line would miss its view.
-    process = subprocess.Popen(["stdbuf", "-oL", "-eL", str(engine), "./game.projectc"],
-                               cwd=project / "build/default", env=env,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-    for line in process.stdout:
-        lines.append(line)
-        print(line, end="")
-        if "VIEW " in line:
-            name = line.split("VIEW ", 1)[1].strip()
-            dump = subprocess.run(["xwd", "-silent", "-root"], env=env, capture_output=True)
-            if dump.returncode == 0:
-                xwd_to_png(dump.stdout, evidence / f"{name}.png")
-            else:
-                print(f"xwd failed for {name}: {dump.stderr.decode().strip()}")
-    status = process.wait(timeout=60)
-    xephyr.terminate()
-    (evidence / "runtime.txt").write_text("".join(lines))
+    with running(["Xephyr", display, "-screen", "1280x720", "-ac", "-br", "-noreset"],
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as xephyr:
+        for _ in range(50):
+            if xephyr.poll() is not None:
+                raise RuntimeError("Xephyr stopped during startup")
+            if subprocess.run(["xwininfo", "-root"], env=env, capture_output=True,
+                              timeout=5).returncode == 0:
+                break
+            time.sleep(0.1)
+        else:
+            raise TimeoutError("Xephyr did not start")
+
+        # stdbuf: a late VIEW line would miss its view.
+        with running(["stdbuf", "-oL", "-eL", str(engine), "./game.projectc"],
+                     cwd=project / "build/default", env=env,
+                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1) as process:
+            try:
+                status = capture(process, env, evidence, lines)
+            finally:
+                (evidence / "runtime.txt").write_text("".join(lines))
+    if status or not any(line.rstrip().endswith("FEATURE_LAB_DONE 0") for line in lines):
+        raise SystemExit(f"dmengine did not report success (status {status}), see {evidence}")
     passes = sum("SCRIPT: PASS" in line for line in lines)
     print(f"dmengine status {status}; {passes} passes; evidence in {evidence}")
     failures = check_screenshots(evidence)

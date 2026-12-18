@@ -97,6 +97,9 @@ impl Library {
     }
     pub fn edit(&mut self, current: &str, action: &str, name: &str) -> Result<String, String> {
         valid_name(name)?;
+        if !self.clips.contains_key(current) {
+            return Err(crate::i18n::translation_key("Animation does not exist").into());
+        }
         let mut next = self.clone();
         let selected = match action {
             "select" => {
@@ -142,18 +145,13 @@ impl Library {
         // The door preset uses a smooth curve, so reversing has no discontinuities.
         let mut close = clip.clone();
         for keys in &mut close.tracks {
-            let original = keys.clone();
-            *keys = original
-                .iter()
-                .rev()
-                .map(|k| {
-                    let mut n = k.clone();
-                    n.time = clip.duration - k.time;
-                    n.incoming = -k.outgoing;
-                    n.outgoing = -k.incoming;
-                    n
-                })
-                .collect();
+            // The open clip still owns the original keys. Reuse the one
+            // independent copy that the closing animation actually needs.
+            keys.reverse();
+            for key in keys {
+                key.time = clip.duration - key.time;
+                (key.incoming, key.outgoing) = (-key.outgoing, -key.incoming);
+            }
         }
         Self {
             version: 1,
@@ -181,6 +179,12 @@ impl Library {
 mod tests {
     use super::*;
     use geometry_math::{bbox::Bbox3d, vec::Vec3d};
+    #[test]
+    fn save_as_rejects_a_stale_current_clip_without_creating_a_copy() {
+        let mut library = Library::parse("").unwrap();
+        assert!(library.edit("gone", "save_as", "new").is_err());
+        assert!(library.clips.is_empty());
+    }
     #[test]
     fn named_clips_switch_without_losing_edits_and_undo() {
         let mut d = Document::new(crate::world::WorldBounds::default());

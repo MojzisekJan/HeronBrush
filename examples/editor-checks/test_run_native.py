@@ -25,6 +25,9 @@ class EvidenceTests(unittest.TestCase):
                 (root / f"{name}.json").write_text(json.dumps({"map": value}))
             with self.assertRaisesRegex(AssertionError, "Missing shot"):
                 run_native.validate(script, root)
+            (root / "edited.png").write_bytes(b"")
+            with self.assertRaisesRegex(AssertionError, "Empty shot"):
+                run_native.validate(script, root)
             (root / "edited.png").write_bytes(b"fixture")
             with self.assertRaisesRegex(AssertionError, "One Undo"):
                 run_native.validate(script, root)

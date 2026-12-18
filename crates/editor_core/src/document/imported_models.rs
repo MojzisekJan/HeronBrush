@@ -76,11 +76,13 @@ impl Document {
         entity.set_origin(origin);
         let node = Node::new(NodeKind::Entity(entity));
         let id = node.id;
-        self.selection = std::iter::once(id).collect();
-        self.apply_and_record(Edit::Added {
+        if !self.apply_and_record(Edit::Added {
             layer: 0,
             nodes: vec![node],
-        });
+        }) {
+            return Err("Model insertion exceeds the live session limit".into());
+        }
+        self.select_only(id);
         // apply_and_record already refreshes the model set for an insertion.
         Ok(id)
     }

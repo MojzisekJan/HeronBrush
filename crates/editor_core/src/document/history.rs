@@ -24,12 +24,13 @@ impl Document {
             })
             .map(|(_, mark, ..)| *mark)
             .unwrap_or_else(|| self.history.mark());
-        self.history.begin_group();
-        let changed = if picked.is_empty() {
-            self.set_face_color(color)
-        } else {
-            self.set_face_color_on(picked, color)
-        };
+        let changed = self.grouped_since(mark, |doc| {
+            if picked.is_empty() {
+                doc.set_face_color(color)
+            } else {
+                doc.set_face_color_on(picked, color)
+            }
+        });
         if changed > 0 {
             session.state = Some((
                 self.revision(),
@@ -39,7 +40,6 @@ impl Document {
                 web_time::Instant::now(),
             ));
         }
-        self.history.end_group(mark);
         changed
     }
 
@@ -58,11 +58,7 @@ impl Document {
         picked: &[super::FaceRef],
         mark: usize,
     ) -> usize {
-        let current = self.history.begin_group();
-        let changed = self.set_face_color_on(picked, color);
-        self.history
-            .end_group(if changed > 0 { mark } else { current });
-        changed
+        self.grouped_since(mark, |doc| doc.set_face_color_on(picked, color))
     }
 
     pub fn set_surface_material_live(
@@ -83,12 +79,13 @@ impl Document {
             })
             .map(|(_, mark, ..)| *mark)
             .unwrap_or_else(|| self.history.mark());
-        self.history.begin_group();
-        let changed = if picked.is_empty() {
-            self.set_surface_material(color)
-        } else {
-            self.set_surface_material_on(picked, color)
-        };
+        let changed = self.grouped_since(mark, |doc| {
+            if picked.is_empty() {
+                doc.set_surface_material(color)
+            } else {
+                doc.set_surface_material_on(picked, color)
+            }
+        });
         if changed > 0 {
             session.state = Some((
                 self.revision(),
@@ -98,7 +95,6 @@ impl Document {
                 web_time::Instant::now(),
             ));
         }
-        self.history.end_group(mark);
         changed
     }
 
@@ -108,23 +104,28 @@ impl Document {
     /// the transaction records the whole of it as one step. Outside one, an edit that
     /// touches a linked group carries the rebuild of its siblings into the same step, so
     /// linked groups keep in step without the menu action -- `updateLinkedGroups`.
-    pub(super) fn apply_and_record(&mut self, edit: Edit) {
+    pub(super) fn apply_and_record(&mut self, edit: Edit) -> bool {
         if self.transaction.is_some() {
             self.apply_owned(edit);
-            return;
+            return true;
         }
         // In a live session a change the others could not receive is not made at all,
         // so no one falls out of step.
         if !self.fits_session(&edit) {
-            return;
+            return false;
         }
         let pre = self.linked_contents_snapshot();
+        let was_modified = self.modified;
         self.apply(&edit);
         let full = match pre {
             Some(pre) => self.with_linked_propagation(edit, Some(&pre)),
             None => edit,
         };
-        self.record_edit(full);
+        if !self.record_edit(full) {
+            self.modified = was_modified;
+            return false;
+        }
+        true
     }
 
     /// Wraps an edit that has just been applied with the linked-group rebuild it sets
@@ -250,12 +251,11 @@ impl Document {
                 }
                 _ => false,
             });
-        if changed {
-            self.record_edit(Edit::Changed { before, after });
-        } else {
-            self.modified = self.transaction_was_modified;
+        if changed && self.record_edit(Edit::Changed { before, after }) {
+            return true;
         }
-        changed
+        self.modified = self.transaction_was_modified;
+        false
     }
 
     pub fn begin_transaction(&mut self) {
@@ -280,11 +280,23 @@ impl Document {
     /// undoes in a single press. Used by the plugin runner, whose script makes many small
     /// edits that are one action to the person who pressed the button.
     pub fn run_as_one_edit<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> R {
-        let mark = self.history.begin_group();
-        let result = run(self);
-        self.history.end_group(mark);
+        let result = self.grouped_since(self.history.mark(), run);
         self.mark_changed();
         result
+    }
+
+    /// Keep a group balanced even when a host callback unwinds through it.
+    pub(super) fn grouped_since<R>(&mut self, mark: usize, run: impl FnOnce(&mut Self) -> R) -> R {
+        let start = self.history.begin_group();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(self)));
+        // A no-op must not coalesce unrelated history. In particular a rejected
+        // edit can still reach this point during a live paint gesture.
+        self.history.end_group(if self.history.mark() > start {
+            mark
+        } else {
+            start
+        });
+        result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
     }
 
     /// Puts the brushes back as they were when the transaction began, keeping it open.
@@ -294,6 +306,11 @@ impl Document {
     /// is now and not on the path it took.
     pub fn rollback_transaction(&mut self) {
         self.gesture_repeat.clear();
+        if let Some((ids, selection)) = self.pending_slabs.take() {
+            self.remove_nodes_by_id(&ids);
+            self.restore_selection(&selection);
+            self.mark_nodes_changed(ids, false);
+        }
         let Some(before) = &self.transaction else {
             return;
         };
@@ -317,7 +334,16 @@ impl Document {
             return false;
         };
 
-        let after = self.transaction_nodes();
+        let slabs = self.pending_slabs.take();
+        // A stamp selects only the new slabs, a split adds them to the selection.
+        // Match the original roots by id in both cases. Additions need their own
+        // edit because replacing an existing id can neither insert nor remove it.
+        let after = if slabs.is_some() {
+            let roots = before.iter().map(|n| n.id).collect();
+            self.snapshot_roots(&roots, &HashSet::new())
+        } else {
+            self.transaction_nodes()
+        };
         // Nothing to record if everything came back to where it started.
         let unchanged = before.len() == after.len()
             && before.iter().zip(&after).all(|(was, now)| {
@@ -328,7 +354,7 @@ impl Document {
                         _ => true,
                     }
             });
-        if unchanged {
+        if unchanged && slabs.is_none() {
             self.gesture_repeat.clear();
             self.cancel_copy_preview();
             self.modified = self.transaction_was_modified;
@@ -336,18 +362,48 @@ impl Document {
         }
 
         let mut edit = Edit::Changed { before, after };
-        if let Some((copy, _)) = self.pending_duplicate.take() {
-            self.remember_repeatable(Repeatable::Duplicate {
-                delta: super::Vec3d::zero(),
-                keep_links: true,
-            });
+        let slab_selection = if let Some((ids, selection)) = slabs {
+            let ids: HashSet<_> = ids.into_iter().collect();
+            let nodes = self.tree.world.layers[0]
+                .children
+                .iter()
+                .filter(|node| ids.contains(&node.id))
+                .cloned()
+                .collect();
+            let addition = Edit::Added { layer: 0, nodes };
+            edit = if unchanged {
+                addition
+            } else {
+                Edit::Batch(vec![edit, addition])
+            };
+            Some(selection)
+        } else {
+            None
+        };
+        let original = if let Some((copy, selection)) = self.pending_duplicate.take() {
             edit = Edit::Batch(vec![copy, edit]);
-        }
+            Some(selection)
+        } else {
+            None
+        };
         let full = match self.linked_contents_snapshot() {
             Some(pre) => self.with_linked_propagation(edit, Some(&pre)),
             None => edit,
         };
-        self.record_edit(full);
+        if !self.record_edit(full) {
+            if let Some(selection) = original.or(slab_selection) {
+                self.restore_selection(&selection);
+            }
+            self.gesture_repeat.clear();
+            self.modified = self.transaction_was_modified;
+            return false;
+        }
+        if original.is_some() {
+            self.remember_repeatable(Repeatable::Duplicate {
+                delta: super::Vec3d::zero(),
+                keep_links: true,
+            });
+        }
         for action in std::mem::take(&mut self.gesture_repeat) {
             self.remember_repeatable(action);
         }
@@ -384,11 +440,15 @@ impl Document {
     /// the command touches; with brushes alone, a dragged entity was never put back
     /// before the next step and ran away from the pointer, and its move was not recorded.
     fn transaction_nodes(&self) -> Vec<Node> {
-        use super::NodeKind;
         let mut selected = self.selection.clone();
         selected.extend(self.face_selection.iter().map(|f| f.node));
         selected.extend(self.selected_group_placements().iter().map(|n| n.id));
 
+        self.snapshot_roots(&selected, &self.selection)
+    }
+
+    fn snapshot_roots(&self, selected: &HashSet<NodeId>, objects: &HashSet<NodeId>) -> Vec<Node> {
+        use super::NodeKind;
         // Stop at a selected ancestor. Its snapshot already contains all descendants.
         fn collect(
             nodes: &[Node],
@@ -415,7 +475,7 @@ impl Document {
 
         let mut nodes = Vec::new();
         for layer in &self.tree.world.layers {
-            collect(&layer.children, &selected, &self.selection, &mut nodes);
+            collect(&layer.children, selected, objects, &mut nodes);
         }
         nodes.sort_unstable_by_key(|n| n.id);
         nodes
@@ -562,13 +622,19 @@ impl Document {
         self.reset_trigger_preview();
         // Applying a step changes the world without recording another step.
         // Move the stacks out briefly so applying can borrow the edit in place.
+        // Do not call a view while the undo/redo stacks are displaced.
+        let notify = self.on_changed.take();
         let mut history = std::mem::take(&mut self.history);
+        let mut failure = None;
         let apply = |edit: &Edit| {
             let description = edit.description();
             self.apply(edit);
             self.forget_vanished_selection();
             if let Some(on_edit) = self.on_edit.clone() {
-                on_edit(edit, &self.layer_ids());
+                failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    on_edit(edit, &self.layer_ids())
+                }))
+                .err();
             }
             description
         };
@@ -578,9 +644,16 @@ impl Document {
             history.undo_with(apply)
         };
         self.history = history;
+        self.on_changed = notify;
         let description = result?;
         self.modified = !self.history.is_saved();
         self.clear_repeatable();
+        if let Some(payload) = failure {
+            std::panic::resume_unwind(payload);
+        }
+        if let Some(notify) = &self.on_changed {
+            notify();
+        }
         Some(description)
     }
 
@@ -668,19 +741,22 @@ impl Document {
 
     /// Records an edit on the undo stack and hands it to the `on_edit` callback, if a
     /// live session set one.
-    pub(super) fn record_edit(&mut self, edit: Edit) {
+    pub(super) fn record_edit(&mut self, edit: Edit) -> bool {
         // A drag shows its change as it goes, and a linked-group rebuild adds to an edit
         // after it is checked: one that has outgrown the session is taken back here,
         // before anyone is sent it, and leaves the map as it was.
         if !self.fits_session(&edit) {
             self.apply(&edit.reversed());
             self.forget_vanished_selection();
-            return;
+            return false;
         }
-        if let Some(on_edit) = self.on_edit.clone() {
-            on_edit(&edit, &self.layer_ids());
-        }
+        // Store the step before calling out. A panicking listener must not
+        // leave an applied edit without a matching undo step.
         self.history.record(edit);
+        if let Some(on_edit) = &self.on_edit {
+            on_edit(self.history.last_recorded(), &self.layer_ids());
+        }
+        true
     }
 
     /// Whether `edit` can go to a live session's other participants; always outside one.
@@ -707,6 +783,7 @@ impl Document {
         // The snapshot belongs to the previous world and must never roll back this one.
         self.transaction = None;
         self.pending_duplicate = None;
+        self.pending_slabs = None;
         self.gesture_repeat.clear();
         self.text_preview = None;
         self.current_layer = 0;
@@ -968,5 +1045,92 @@ mod adopt_tests {
         assert!(!d.in_transaction());
         d.cancel_transaction();
         assert_eq!(d.bounds().unwrap().min.x(), 64.);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod recovery_tests {
+    use crate::{document::Document, history::CAPACITY, world::WorldBounds};
+    use geometry_math::{bbox::Bbox3d, vec::Vec3d};
+    use std::{
+        panic::{catch_unwind, AssertUnwindSafe},
+        rc::Rc,
+    };
+    fn cube(d: &mut Document) {
+        let b = map_model::shapes::create_cuboid(
+            &d.world_bounds(),
+            &Bbox3d::from_scalars(-8., 8.),
+            "stone",
+        )
+        .unwrap();
+        d.add_brushes(vec![b]);
+    }
+    #[test]
+    fn rejected_drag() {
+        let mut d = Document::new(WorldBounds::default());
+        cube(&mut d);
+        d.select_all();
+        let file =
+            std::env::temp_dir().join(format!("heron-rejected-drag-{}.map", std::process::id()));
+        assert!(!file.exists());
+        d.save_as(&file).unwrap();
+        std::fs::remove_file(file).unwrap();
+        let before = d.to_map_text();
+        let steps = d.history_mark();
+        d.set_on_edit(Rc::new(|_, _| panic!("unexpected send")));
+        let old = crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.replace(256));
+        d.begin_transaction();
+        assert!(d.translate_selection(Vec3d::new(32., 0., 0.)));
+        assert_ne!(before, d.to_map_text());
+        let result = d.commit_transaction();
+        crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.set(old));
+        assert_eq!(before, d.to_map_text());
+        assert_eq!(steps, d.history_mark());
+        assert!(!d.can_repeat());
+        assert!(
+            !result && !d.is_modified(),
+            "refused gesture must not appear committed or dirty"
+        );
+    }
+    #[test]
+    fn nested_groups() {
+        let mut d = Document::new(WorldBounds::default());
+        let e = catch_unwind(AssertUnwindSafe(|| {
+            d.run_as_one_edit(|d| d.run_as_one_edit(|_| panic!("intentional")))
+        }));
+        assert!(e.is_err());
+        for i in 0..CAPACITY + 7 {
+            assert!(d.set_entity_property_on(&[Document::WORLDSPAWN], "message", &i.to_string()));
+        }
+        let mut n = 0;
+        while d.undo().is_some() {
+            n += 1;
+        }
+        assert_eq!(n, CAPACITY);
+    }
+    #[test]
+    fn callback_unwind() {
+        let mut d = Document::new(WorldBounds::default());
+        cube(&mut d);
+        cube(&mut d);
+        let steps = d.history_mark();
+        d.set_on_edit(Rc::new(|_, _| panic!("intentional callback unwind")));
+        let panic = catch_unwind(AssertUnwindSafe(|| d.undo())).is_err();
+        d.clear_on_edit();
+        let after = d.history_mark();
+        assert_eq!(d.brush_count(), 1);
+        let redo = d.redo().is_some();
+        assert!(panic && after == steps - 1 && redo);
+    }
+
+    #[test]
+    fn changed_listener_panic_after_undo_keeps_redo() {
+        let mut d = Document::new(WorldBounds::default());
+        cube(&mut d);
+        d.set_on_changed(Rc::new(|| panic!("intentional change callback")));
+        assert!(catch_unwind(AssertUnwindSafe(|| d.undo())).is_err());
+        d.set_on_changed(Rc::new(|| {}));
+        assert!(d.redo().is_some());
+        assert_eq!(d.brush_count(), 1);
     }
 }

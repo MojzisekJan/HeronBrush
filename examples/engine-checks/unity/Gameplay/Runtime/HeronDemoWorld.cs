@@ -30,9 +30,18 @@ namespace HeronBrush.Demo {
             var data=JsonUtility.FromJson<LevelData>(definition.text);
             if(data==null || data.version!=1 || data.entities==null) throw new InvalidOperationException("Unsupported Heron Brush gameplay data.");
             UnitsPerMetre=Mathf.Max(.001f,data.scale);
+            // Preserve the first direct child for duplicate names, just like
+            // FirstOrDefault, without crossing into Unity for every pair.
+            var nodes=new Dictionary<string,Transform>(mapRoot.childCount,StringComparer.Ordinal);
+            foreach(Transform child in mapRoot) {
+                var name=child.name;
+                if(!nodes.ContainsKey(name)) nodes.Add(name,child);
+            }
             foreach(var e in data.entities) {
-                var node=mapRoot.Cast<Transform>().FirstOrDefault(t=>t.name==e.name);
-                if(!node) {Debug.LogWarning("Missing demo entity: "+e.name,this);continue;}
+                if(e.name==null || !nodes.TryGetValue(e.name,out var node)) {
+                    Debug.LogWarning("Missing demo entity: "+e.name,this);
+                    continue;
+                }
                 var behavior=node.gameObject.AddComponent<HeronDemoEntity>();
                 behavior.Configure(this,e);Entities.Add(e.name,behavior);
             }

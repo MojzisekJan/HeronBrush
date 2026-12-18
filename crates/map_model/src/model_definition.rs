@@ -47,6 +47,26 @@ impl ModelSpecification {
     }
 }
 
+/// A model expression evaluated for one entity. A caller may first look up
+/// the model and only read the scale if the file is available.
+pub struct EvaluatedModel {
+    context: EvaluationContext,
+    value: expression_lang::Value,
+}
+
+impl EvaluatedModel {
+    /// Extracts the path, skin and frame from the evaluated value.
+    pub fn specification(&mut self) -> ModelSpecification {
+        convert_to_model(&mut self.context, &self.value)
+    }
+
+    /// Reads the model scale or the game's fallback in the same context.
+    /// Invalid scales default to one, as in [`ModelDefinition::resolve_scale`].
+    pub fn scale(mut self, fallback: Option<&ExpressionNode>) -> Vec3d {
+        evaluated_scale(&mut self.context, &self.value, fallback).unwrap_or_else(|_| Vec3d::one())
+    }
+}
+
 /// The `model(...)` expression for one entity class.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelDefinition {
@@ -102,7 +122,17 @@ impl ModelDefinition {
     /// [`ModelDefinition::model_specification`] against an entity's property list, so a
     /// caller need not build a variable store.
     pub fn resolve(&self, properties: &[(String, String)]) -> Result<ModelSpecification, String> {
-        self.model_specification(&variable_table(properties))
+        Ok(self.evaluate(properties)?.specification())
+    }
+
+    /// Evaluates a model definition once for both file lookup and scale.
+    pub fn evaluate(&self, properties: &[(String, String)]) -> Result<EvaluatedModel, String> {
+        let mut context = EvaluationContext::from_table(variable_table(properties));
+        let value = self
+            .expression
+            .evaluate(&mut context)
+            .map_err(expression_lang::ElError::into_message)?;
+        Ok(EvaluatedModel { context, value })
     }
 
     /// [`safe_get_model_scale`] against an entity's property list. `1, 1, 1` unless the
@@ -112,7 +142,9 @@ impl ModelDefinition {
         properties: &[(String, String)],
         default_scale_expression: Option<&ExpressionNode>,
     ) -> Vec3d {
-        safe_get_model_scale(self, &variable_table(properties), default_scale_expression)
+        self.evaluate(properties)
+            .map(|model| model.scale(default_scale_expression))
+            .unwrap_or_else(|_| Vec3d::one())
     }
 
     /// Evaluates the expression with no variables, swallowing evaluation errors -- what
@@ -140,26 +172,34 @@ impl ModelDefinition {
             .evaluate(&mut context)
             .map_err(expression_lang::ElError::into_message)?;
 
-        if value.value_type() == ValueType::Map {
-            let scale_value = value
-                .at_or_default_key(&context, keys::SCALE, expression_lang::Value::null())
-                .map_err(expression_lang::ElError::into_message)?;
-            if let Some(scale) = convert_to_scale(&mut context, &scale_value)? {
-                return Ok(scale);
-            }
-        }
-
-        if let Some(expression) = default_scale_expression {
-            let default_value = expression
-                .evaluate(&mut context)
-                .map_err(expression_lang::ElError::into_message)?;
-            if let Some(scale) = convert_to_scale(&mut context, &default_value)? {
-                return Ok(scale);
-            }
-        }
-
-        Ok(Vec3d::new(1.0, 1.0, 1.0))
+        evaluated_scale(&mut context, &value, default_scale_expression)
     }
+}
+
+fn evaluated_scale(
+    context: &mut EvaluationContext,
+    value: &expression_lang::Value,
+    default_scale_expression: Option<&ExpressionNode>,
+) -> Result<Vec3d, String> {
+    if value.value_type() == ValueType::Map {
+        let scale_value = value
+            .at_or_default_key(context, keys::SCALE, expression_lang::Value::null())
+            .map_err(expression_lang::ElError::into_message)?;
+        if let Some(scale) = convert_to_scale(context, &scale_value)? {
+            return Ok(scale);
+        }
+    }
+
+    if let Some(expression) = default_scale_expression {
+        let default_value = expression
+            .evaluate(context)
+            .map_err(expression_lang::ElError::into_message)?;
+        if let Some(scale) = convert_to_scale(context, &default_value)? {
+            return Ok(scale);
+        }
+    }
+
+    Ok(Vec3d::new(1.0, 1.0, 1.0))
 }
 
 /// [`ModelDefinition::scale`], or `1, 1, 1` if anything goes wrong. `safeGetModelScale`.
@@ -284,16 +324,15 @@ fn convert_to_model(
 // --- reading an evaluated value as a scale ----------------------------------------
 
 fn parse_vec3(string: &str) -> Option<Vec3d> {
-    let parts: Vec<f64> = string
+    let mut parts = string
         .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|part| !part.is_empty())
-        .map(str::parse)
-        .collect::<Result<_, _>>()
-        .ok()?;
-    match parts[..] {
-        [x, y, z] => Some(Vec3d::new(x, y, z)),
-        _ => None,
-    }
+        .filter(|part| !part.is_empty());
+    let v = Vec3d::new(
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    );
+    parts.next().is_none().then_some(v)
 }
 
 fn scale_value(

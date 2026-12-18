@@ -468,6 +468,8 @@ pub struct Document {
     transaction_was_modified: bool,
     // A copy drag is provisional until the pointer is released.
     pending_duplicate: Option<(Edit, SelectionSnapshot)>,
+    // Split and stamp create provisional slabs outside the drag's original nodes.
+    pending_slabs: Option<(Vec<NodeId>, SelectionSnapshot)>,
     gesture_repeat: Vec<Repeatable>,
     shape_preview: Option<shape_preview::ShapePreview>,
     text_preview: Option<text::TextPreview>,
@@ -1583,6 +1585,7 @@ impl Document {
             transaction: None,
             transaction_was_modified: false,
             pending_duplicate: None,
+            pending_slabs: None,
             gesture_repeat: Vec::new(),
             shape_preview: None,
             text_preview: None,
@@ -2072,18 +2075,15 @@ impl Document {
         }
         let classname = entity.classname()?;
         let definition = self.definitions.as_ref()?.find(classname)?.model.as_ref()?;
-        let spec = definition.resolve(&entity.properties).ok()?;
-        let named = Self::definition_model_key(&spec);
+        let mut evaluated = definition.evaluate(&entity.properties).ok()?;
+        let named = Self::definition_model_key(&evaluated.specification());
         let model = self.models.get(&named)?.clone();
         let material = model
             .skins()
             .enumerate()
             .map(|(i, _)| self.materials.index_of(&Self::model_skin_name(&named, i)))
             .collect();
-        let scale = definition.resolve_scale(
-            &entity.properties,
-            self.model_scale.as_ref().map(|m| m.expression()),
-        );
+        let scale = evaluated.scale(self.model_scale.as_ref().map(|m| m.expression()));
         if scale.v.iter().any(|v| !v.is_finite() || v.abs() < 1e-9) {
             return None;
         }
@@ -2958,7 +2958,10 @@ impl Document {
                 .into_iter()
                 .map(|(id, _, a)| brush_node(id, a))
                 .collect();
-            self.apply_and_record(Edit::Changed { before, after });
+            if !self.apply_and_record(Edit::Changed { before, after }) {
+                report.refused += report.snapped;
+                report.snapped = 0;
+            }
         }
         report
     }

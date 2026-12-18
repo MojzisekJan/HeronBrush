@@ -14,7 +14,7 @@
 //! See docs/android.md.
 
 use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 
 use eframe::egui;
@@ -33,15 +33,13 @@ pub fn run(app: AndroidApp) {
     );
     std::panic::set_hook(Box::new(|info| log::error!("panic: {info}")));
 
-    let files = app
-        .internal_data_path()
-        .unwrap_or_else(|| PathBuf::from("/data/local/tmp/heron-brush"));
+    // NativeActivity already runs inside a multi-threaded JVM. Do not change
+    // process-wide TMPDIR here. The file store stages writes beside their target.
+    let Some(files) = app.internal_data_path() else {
+        log::error!("Android did not provide the app's private files directory");
+        return;
+    };
     let install = files.join("bundle");
-    let temporary = files.join("tmp");
-    let _ = std::fs::create_dir_all(&temporary);
-    // `std::env::temp_dir` is /data/local/tmp otherwise, which an app cannot write. Set
-    // before any other thread starts.
-    std::env::set_var("TMPDIR", &temporary);
     unpack_bundle(&app, &install);
     editor_core::preferences::set_platform_directories(files.join("config"), install);
     let maps = files.join("maps");

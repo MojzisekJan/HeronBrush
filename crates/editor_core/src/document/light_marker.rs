@@ -9,11 +9,13 @@ use render::Triangle;
 fn light_color(entity: &EntityNode) -> [f32; 3] {
     for (key, scale) in [("light_color", 255.0), ("_color", 1.0)] {
         if let Some(text) = entity.property(key) {
-            let values: Vec<_> = text.split_whitespace().map(str::parse::<f32>).collect();
-            if let [Ok(r), Ok(g), Ok(b)] = values.as_slice() {
+            let mut parts = text.split_whitespace().map(str::parse::<f32>);
+            if let (Some(Ok(r)), Some(Ok(g)), Some(Ok(b)), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            {
                 if [r, g, b].iter().all(|v| v.is_finite()) {
                     // A dark light still needs a readable editor symbol.
-                    return [*r, *g, *b].map(|v| 0.18 + 0.82 * (v / scale).clamp(0.0, 1.0));
+                    return [r, g, b].map(|v| 0.18 + 0.82 * (v / scale).clamp(0.0, 1.0));
                 }
             }
         }

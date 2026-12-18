@@ -195,7 +195,10 @@ impl Edit {
             Edit::WorldChanged { before, after } => {
                 properties_weight(before) + properties_weight(after)
             }
-            Edit::Batch(parts) => parts.iter().map(Edit::weight).sum(),
+            Edit::Batch(parts) => parts
+                .capacity()
+                .saturating_mul(std::mem::size_of::<Edit>())
+                .saturating_add(parts.iter().map(Edit::weight).sum::<usize>()),
         }
     }
 
@@ -342,6 +345,11 @@ impl History {
         self.undo.push_back(step);
         self.forget_the_oldest();
         self.redo.clear();
+    }
+
+    /// The newest step is retained even when it exceeds the budget by itself.
+    pub(crate) fn last_recorded(&self) -> &Edit {
+        &self.undo.back().expect("a step was just recorded").edit
     }
 
     pub(crate) fn mark_saved(&mut self) {
@@ -960,4 +968,18 @@ mod tests {
         history.record(edit);
         assert_eq!(history.undo.len(), 1);
     }
+}
+
+#[test]
+fn batch_weight_includes_the_allocation_for_inline_edits() {
+    let v: Vec<Edit> = (0..16)
+        .map(|_| Edit::Reordered {
+            layer: 0,
+            before: vec![map_model::node::NodeId(1), map_model::node::NodeId(2)],
+            after: vec![map_model::node::NodeId(2), map_model::node::NodeId(1)],
+        })
+        .collect();
+    let lower = std::mem::size_of_val(v.as_slice());
+    let w = Edit::Batch(v).weight();
+    assert!(w >= lower);
 }

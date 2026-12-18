@@ -9,6 +9,11 @@ for name, args in [("import", ["--editor", "--import"])] + [("verify_"+t, ["--ma
     with (base/"evidence"/(name+".log")).open("w") as log:
         result = subprocess.run([godot, "--headless", "--path", str(base), *args], stdout=log, stderr=subprocess.STDOUT, timeout=120)
     output = (base/"evidence"/(name+".log")).read_text()
-    if result.returncode or (name != "import" and "ALL CHECKS PASSED" not in output):
+    # A Godot script can still print its success marker after a failed resource
+    # load. The editor import also attempts to start a local debug server.
+    failed = "SCRIPT ERROR:" in output or "UID duplicate detected" in output
+    if name != "import":
+        failed |= "ALL CHECKS PASSED" not in output or "ERROR:" in output
+    if result.returncode or failed:
         raise SystemExit(f"{name} failed: inspect evidence/{name}.log")
     print(name + ": passed")

@@ -128,9 +128,8 @@ fn write_importer(
     collision: &[CollisionMesh],
     live: bool,
 ) -> Vec<FlaxFile> {
-    let manifest = super::three::write(level, collision);
-    let metadata_root: serde_json::Value =
-        serde_json::from_str(&manifest).expect("serialized level");
+    let metadata_root = super::three::level_data(level, collision);
+    let manifest = serde_json::to_string_pretty(&metadata_root).expect("level JSON");
     let probe_helper = include_str!("flax_probes.cs");
     let probe_json = options
         .probes
@@ -711,17 +710,20 @@ pub fn live_importer() -> String {
 
 /// Flax-native placement values plus complete neutral metadata/collision geometry.
 pub fn live_snapshot(level: &Level, collision: &[CollisionMesh]) -> String {
-    let metadata: serde_json::Value =
-        serde_json::from_str(&super::three::write(level, collision)).expect("serialized level");
+    let mut metadata = super::three::level_data(level, collision);
     let placements: Vec<_> = level.entities.iter().enumerate().map(|(i,e)| {
         let t = &e.transform;
         let q = glam::DQuat::from_euler(glam::EulerRot::YXZ, t.rotation_yxz[1], t.rotation_yxz[0], t.rotation_yxz[2]);
-        serde_json::json!({ "name": e.name, "classname": e.classname,
+        let mut placement = serde_json::json!({ "name": e.name, "classname": e.classname,
             "mesh": e.mesh.as_ref().filter(|_| !e.surfaces.is_empty()).map(|p| asset_path(p, "HeronBrushLive/preview")),
             "position": [t.translation[0]*100.0, t.translation[1]*100.0, -t.translation[2]*100.0],
-            "orientation": [-q.x, -q.y, q.z, q.w], "scale": t.scale, "metadata": metadata["entities"][i] })
+            "orientation": [-q.x, -q.y, q.z, q.w], "scale": t.scale });
+        placement["metadata"] = metadata["entities"][i].take();
+        placement
     }).collect();
-    serde_json::json!({"version":1, "placements":placements}).to_string()
+    let mut snapshot = serde_json::json!({"version":1});
+    snapshot["placements"] = serde_json::Value::Array(placements);
+    snapshot.to_string()
 }
 
 /// Convert complete exported metadata without losing collision or imported model data.

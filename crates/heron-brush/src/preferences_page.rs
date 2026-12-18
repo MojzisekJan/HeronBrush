@@ -720,12 +720,7 @@ fn field(settings: &mut Preferences, name: &str, action: Action) -> bool {
 /// The defaults as the current colour scheme has them: the view colours that follow the
 /// scheme are on its side, so they do not read as changed in the light scheme.
 fn scheme_defaults() -> Preferences {
-    let saved = preferences::current();
-    preferences::set_current(Preferences::default());
-    preferences::follow_color_scheme(theme::is_dark());
-    let defaults = preferences::current();
-    preferences::set_current(saved);
-    defaults
+    preferences::scheme_defaults(theme::is_dark())
 }
 
 /// Takes the tags and face-flag names of `game` and reloads the entity models after a

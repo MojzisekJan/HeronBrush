@@ -32,6 +32,12 @@ def artifacts(script):
     return result
 
 
+def require(condition, message):
+    # This script is also used with PYTHONOPTIMIZE, which removes assertions.
+    if not condition:
+        raise AssertionError(message)
+
+
 def validate(script, output, working=None):
     output = Path(output)
     snapshots = {}
@@ -39,98 +45,101 @@ def validate(script, output, working=None):
         path = output / f"{name}.{'json' if kind == 'snapshot' else 'png'}"
         if not path.is_file():
             raise AssertionError(f"Missing {kind}: {path}")
+        if kind == "shot" and path.stat().st_size == 0:
+            raise AssertionError(f"Empty shot: {path}")
         if kind == "snapshot":
             value = json.loads(path.read_text())
             if not isinstance(value.get("map"), str):
                 raise AssertionError(f"Snapshot has no map: {path}")
             snapshots[name] = value
     if {"base", "changed", "undo"} <= snapshots.keys():
-        assert snapshots["base"]["map"] != snapshots["changed"]["map"], "GUI edit did not change the map"
-        assert snapshots["base"]["map"] == snapshots["undo"]["map"], "One Undo did not restore the map"
+        require(snapshots["base"]["map"] != snapshots["changed"]["map"], "GUI edit did not change the map")
+        require(snapshots["base"]["map"] == snapshots["undo"]["map"], "One Undo did not restore the map")
     if Path(script).name == "native-basics.script":
         for left, right in [("base", "dup_undo"), ("base", "base_again"),
                             ("duplicated", "move_undo"), ("duplicated", "dup_redo"),
                             ("changed", "redo"), ("changed", "delete_undo"),
                             ("changed", "cut_undo"), ("changed", "saved")]:
-            assert snapshots[left]["map"] == snapshots[right]["map"], f"{right} differs from {left}"
-        assert snapshots["base"]["brushes"] == 1
-        assert snapshots["duplicated"]["brushes"] == 2
-        assert snapshots["moved"]["map"] != snapshots["duplicated"]["map"]
-        assert snapshots["changed"]["brushes"] == 2
-        assert snapshots["deleted"]["brushes"] == 0
-        assert snapshots["cut"]["brushes"] == 0
+            require(snapshots[left]["map"] == snapshots[right]["map"], f"{right} differs from {left}")
+        require(snapshots["base"]["brushes"] == 1, "Open one brush")
+        require(snapshots["duplicated"]["brushes"] == 2, "Duplicate must add one brush")
+        require(snapshots["moved"]["map"] != snapshots["duplicated"]["map"], "Move must change the map")
+        require(snapshots["changed"]["brushes"] == 2, "Edit must keep both brushes")
+        require(snapshots["deleted"]["brushes"] == 0, "Delete left brushes")
+        require(snapshots["cut"]["brushes"] == 0, "Cut left brushes")
     if Path(script).stem in {"native-material", "native-material-handles"}:
         faces = [line for line in snapshots["changed"]["map"].splitlines() if line.startswith("( ")]
-        assert len(faces) == 6
-        assert sum("brick_wall" in line for line in faces) == 1, "Material must change exactly one face"
-        assert sum(" stone " in line for line in faces) == 5, "Other face materials changed"
-        assert snapshots["changed"]["map"] == snapshots["redo"]["map"]
-        assert snapshots["changed"]["map"] == snapshots["saved"]["map"]
+        require(len(faces) == 6, "Expected six faces")
+        require(sum("brick_wall" in line for line in faces) == 1, "Material must change exactly one face")
+        require(sum(" stone " in line for line in faces) == 5, "Other face materials changed")
+        require(snapshots["changed"]["map"] == snapshots["redo"]["map"], "Redo did not restore the material")
+        require(snapshots["changed"]["map"] == snapshots["saved"]["map"], "Save changed the material")
     if Path(script).stem == "native-fillet-grid":
-        assert snapshots["preview"]["map"] == snapshots["base"]["map"], "Preview must not edit the map"
+        require(snapshots["preview"]["map"] == snapshots["base"]["map"], "Preview must not edit the map")
         faces = [line for line in snapshots["changed"]["map"].splitlines() if line.startswith("( ")]
-        assert len(faces) > 6, "Fillet must add rounded faces"
+        require(len(faces) > 6, "Fillet must add rounded faces")
         for face in faces:
             for point in face.split(")")[:3]:
                 for coordinate in point.strip(" (").split():
                     value = float(coordinate)
-                    assert abs(value / 2.0 - round(value / 2.0)) < 1e-6, "Fillet UI must use the selected Grid 2"
+                    require(abs(value / 2.0 - round(value / 2.0)) < 1e-6, "Fillet UI must use the selected Grid 2")
     if Path(script).stem == "native-fillet":
-        assert snapshots["preview"]["map"] == snapshots["base"]["map"], "Preview changed the map before apply"
-        assert snapshots["preview"]["modified"] == snapshots["base"]["modified"]
+        require(snapshots["preview"]["map"] == snapshots["base"]["map"], "Preview changed the map before apply")
+        require(snapshots["preview"]["modified"] == snapshots["base"]["modified"], "Preview changed the modified flag")
     if Path(script).stem == "native-uv":
-        assert snapshots["selected"]["face_selection"] == 1
+        require(snapshots["selected"]["face_selection"] == 1, "Expected one selected face")
         before = [line for line in snapshots["base"]["map"].splitlines() if line.startswith("( ")]
         after = [line for line in snapshots["changed"]["map"].splitlines() if line.startswith("( ")]
-        assert len(before) == len(after) == 6
-        assert sum(left != right for left, right in zip(before, after)) == 1, "UV must change exactly one face"
-        assert snapshots["redo"]["map"] == snapshots["changed"]["map"]
+        require(len(before) == len(after) == 6, "UV edit changed the face count")
+        require(sum(left != right for left, right in zip(before, after)) == 1, "UV must change exactly one face")
+        require(snapshots["redo"]["map"] == snapshots["changed"]["map"], "Redo did not restore UVs")
     if Path(script).stem.startswith(("native-texture-copy", "native-texture-transfer")):
         faces = [line for line in snapshots["changed"]["map"].splitlines() if line.startswith("( ")]
-        assert len(faces) == 6
-        assert sum("brick_wall" in line for line in faces) == 2, "Source and target must both have brick"
-        assert sum(" stone " in line for line in faces) == 4, "Other faces changed"
-        assert snapshots["changed"]["map"].count("// heron_brush color ") == 4, "Paint still hides the copied texture"
-        assert snapshots["changed"]["map"] == snapshots["redo"]["map"]
-        assert snapshots["changed"]["map"] == snapshots["saved"]["map"]
+        require(len(faces) == 6, "Expected six faces")
+        require(sum("brick_wall" in line for line in faces) == 2, "Source and target must both have brick")
+        require(sum(" stone " in line for line in faces) == 4, "Other faces changed")
+        require(snapshots["changed"]["map"].count("// heron_brush color ") == 4, "Paint still hides the copied texture")
+        require(snapshots["changed"]["map"] == snapshots["redo"]["map"], "Redo did not restore the texture")
+        require(snapshots["changed"]["map"] == snapshots["saved"]["map"], "Save changed the texture")
         if Path(script).stem.endswith("-handles"):
-            assert snapshots["base"]["face_selection"] == 0, "Stale explicit face overrides the handle"
-            assert snapshots["changed"]["face_selection"] == 0
-            assert snapshots["changed"]["selection"] == 1
+            require(snapshots["base"]["face_selection"] == 0, "Stale explicit face overrides the handle")
+            require(snapshots["changed"]["face_selection"] == 0, "An explicit face selection remains")
+            require(snapshots["changed"]["selection"] == 1, "Expected one selected brush")
     if Path(script).stem == "native-fillet-selection":
         counts = {"base":0, "picked_2d":1, "added_2d":2, "removed_2d":1,
                   "selected_two":2, "cleared":0, "picked_3d":1, "added_3d":2,
                   "removed_3d":1, "kept_on_ctrl_empty":1, "cleared_again":0}
         for name, count in counts.items():
-            assert snapshots[name]["selection"] == count, f"Wrong brush selection at {name}"
-            assert snapshots[name]["map"] == snapshots["base"]["map"], f"Selecting brushes edited geometry at {name}"
-        assert all(value["tool"] == "Fillet" and value["brushes"] == 2 for value in snapshots.values())
-        assert snapshots["preview"]["map"] == snapshots["base"]["map"]
-        assert snapshots["preview"]["modified"] is False
+            require(snapshots[name]["selection"] == count, f"Wrong brush selection at {name}")
+            require(snapshots[name]["map"] == snapshots["base"]["map"], f"Selecting brushes edited geometry at {name}")
+        require(all(value["tool"] == "Fillet" and value["brushes"] == 2 for value in snapshots.values()), "Fillet tool or brush count changed")
+        require(snapshots["preview"]["map"] == snapshots["base"]["map"], "Preview changed the map")
+        require(snapshots["preview"]["modified"] is False, "Preview marked the map modified")
     if Path(script).stem in {"native-paint-drag", "native-paint-drag-2d"}:
         faces=[line for line in snapshots["changed"]["map"].splitlines() if line.startswith("( ")]
-        assert len(faces)==(12 if Path(script).stem.endswith("-2d") else 6)
-        assert sum("brick_wall" in line for line in faces)==2, "One drag must paint both crossed faces"
-        assert snapshots["changed"]["map"]==snapshots["redo"]["map"]==snapshots["saved"]["map"]
-        assert snapshots["base"]["selection"]==snapshots["changed"]["selection"]==0
-        assert snapshots["base"]["camera_position"]==snapshots["changed"]["camera_position"]
+        require(len(faces)==(12 if Path(script).stem.endswith("-2d") else 6), "Unexpected face count")
+        require(sum("brick_wall" in line for line in faces)==2, "One drag must paint both crossed faces")
+        require(snapshots["changed"]["map"] == snapshots["redo"]["map"] == snapshots["saved"]["map"],
+                "Redo or save changed the paint")
+        require(snapshots["base"]["selection"]==snapshots["changed"]["selection"]==0, "Paint changed the selection")
+        require(snapshots["base"]["camera_position"]==snapshots["changed"]["camera_position"], "Paint moved the camera")
         if "eyedropper" in snapshots:
-            assert snapshots["eyedropper"]["map"]==snapshots["changed"]["map"]
+            require(snapshots["eyedropper"]["map"]==snapshots["changed"]["map"], "Eyedropper edited the map")
     if Path(script).stem=="native-middle-material":
         for name in ["changed","pasted_2d"]:
             faces=[line for line in snapshots[name]["map"].splitlines() if line.startswith("( ")]
-            assert len(faces)==6 and sum("brick_wall" in line for line in faces)==2
-            assert snapshots[name]["face_selection"]==snapshots["base"]["face_selection"]==1
-        assert snapshots["changed"]["camera_position"]==snapshots["base"]["camera_position"]
-        assert snapshots["panned"]["camera_position"]!=snapshots["base"]["camera_position"], "Middle drag must pan"
+            require(len(faces)==6 and sum("brick_wall" in line for line in faces)==2, "Expected two brick faces on a cube")
+            require(snapshots[name]["face_selection"]==snapshots["base"]["face_selection"]==1, "Expected one selected face")
+        require(snapshots["changed"]["camera_position"]==snapshots["base"]["camera_position"], "Applying material moved the camera")
+        require(snapshots["panned"]["camera_position"]!=snapshots["base"]["camera_position"], "Middle drag must pan")
         for name in ["panned","undo_2d","panned_2d","saved"]:
-            assert snapshots[name]["map"]==snapshots["base"]["map"], "Middle pan or Undo changed scene"
+            require(snapshots[name]["map"]==snapshots["base"]["map"], "Middle pan or Undo changed scene")
     if "saved" in snapshots and working is not None:
-        assert snapshots["saved"].get("modified") is False, "Save left unsaved changes"
+        require(snapshots["saved"].get("modified") is False, "Save left unsaved changes")
         # to_map_text serializes scene data; save also writes a separate resource header.
         scene = lambda text: "".join(line for line in text.splitlines(keepends=True)
                                     if not line.startswith("// heron material-sources "))
-        assert scene(Path(working).read_text()) == scene(snapshots["saved"]["map"]), "Saved file differs from the editor"
+        require(scene(Path(working).read_text()) == scene(snapshots["saved"]["map"]), "Saved file differs from the editor")
     return snapshots
 
 

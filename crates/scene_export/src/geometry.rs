@@ -30,10 +30,13 @@ impl TextureSizes {
     }
 
     pub fn get(&self, texture: &str) -> Vec2 {
-        self.sizes
-            .get(&texture.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(self.fallback)
+        if texture.bytes().any(|b| b.is_ascii_uppercase()) {
+            self.sizes.get(&texture.to_ascii_lowercase())
+        } else {
+            self.sizes.get(texture)
+        }
+        .copied()
+        .unwrap_or(self.fallback)
     }
 }
 
@@ -1389,10 +1392,10 @@ pub fn build_solid(
 
     if options.build_visuals {
         // One surface per texture, in first-seen order so rebuilds stay stable.
-        let mut surfaces: IndexMap<String, Surface> = IndexMap::new();
+        let mut surfaces: IndexMap<&str, Surface> = IndexMap::new();
         for incoming in &entity.external_surfaces {
             let target = surfaces
-                .entry(incoming.texture.clone())
+                .entry(incoming.texture.as_str())
                 .or_insert_with(|| Surface {
                     texture: incoming.texture.clone(),
                     vertices: Vec::new(),
@@ -1416,7 +1419,7 @@ pub fn build_solid(
                 }
                 let size = textures.get(&face.texture);
                 let surface = surfaces
-                    .entry(face.texture.clone())
+                    .entry(face.texture.as_str())
                     .or_insert_with(|| Surface {
                         texture: face.texture.clone(),
                         vertices: Vec::new(),
@@ -1445,7 +1448,7 @@ pub fn build_solid(
                 continue;
             }
             let surface = surfaces
-                .entry(patch.texture.clone())
+                .entry(patch.texture.as_str())
                 .or_insert_with(|| Surface {
                     texture: patch.texture.clone(),
                     vertices: Vec::new(),

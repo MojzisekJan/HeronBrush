@@ -78,6 +78,14 @@ fn select_middle(document: &mut Document, count: usize) {
     document.preview_marquee(&empty, &caught, false);
 }
 
+struct RestoreAlignment(bool);
+
+impl Drop for RestoreAlignment {
+    fn drop(&mut self) {
+        set_alignment_lock(self.0);
+    }
+}
+
 fn set_alignment_lock(on: bool) {
     editor_core::preferences::edit(|p| p.alignment_lock = on);
 }
@@ -220,14 +228,22 @@ fn perf_groups() {
             document.commit_transaction();
         },
     ));
+    // HERON_BENCH_ONLY can skip the rotation above. Seed exactly one
+    // rotation outside the timer, then redo it between measurements.
+    let mut first = true;
     rows.push(bench::measure_on(
         "5k groups: undo that (redo between runs)",
         runs,
         &mut document,
         |d| {
-            d.redo();
+            if first {
+                assert!(d.rotate_selection_about(centre, Vec3d::new(0.0, 0.0, 1.0), 102.0));
+                first = false;
+            } else {
+                d.redo().expect("restore the rotation");
+            }
         },
-        |d| d.undo(),
+        |d| d.undo().expect("undo the rotation"),
     ));
 
     // Grouping and ungrouping a big selection of loose brushes.
@@ -345,14 +361,22 @@ fn perf_linked_groups() {
             d.commit_transaction()
         },
     ));
+    let mut first = true;
     rows.push(bench::measure_on(
         "500 linked x 50: undo the synced edit (redo between runs)",
         runs,
         &mut document,
         |d| {
-            d.redo();
+            if first {
+                let member = member_of(d, 10_250);
+                d.select_only(member);
+                assert!(d.translate_selection(Vec3d::new(240.0, 0.0, 0.0)));
+                first = false;
+            } else {
+                d.redo().expect("restore the linked move");
+            }
         },
-        |d| d.undo(),
+        |d| d.undo().expect("undo the linked move"),
     ));
     document.close_group();
     rows.push(bench::measure_on(
@@ -408,6 +432,7 @@ fn perf_linked_groups() {
 #[test]
 #[ignore]
 fn perf_big_transforms() {
+    let _restore = RestoreAlignment(editor_core::preferences::pref(|p| p.alignment_lock));
     let scratch = Scratch::new("transforms");
     let mut rows: Vec<Stats> = Vec::new();
     let filters = ViewFilters::default();
@@ -778,7 +803,11 @@ fn perf_history_growth() {
     let mut times = Vec::new();
     for i in 0..500 {
         let t = Instant::now();
-        document.translate_selection(Vec3d::new(if i % 2 == 0 { 8.0 } else { -8.0 }, 0.0, 0.0));
+        assert!(document.translate_selection(Vec3d::new(
+            if i % 2 == 0 { 8.0 } else { -8.0 },
+            0.0,
+            0.0
+        )));
         times.push(t.elapsed());
     }
     let total = start.elapsed();
@@ -795,10 +824,18 @@ fn perf_history_growth() {
         (after as f64 - before as f64) / 1e3 / 500.0
     );
     let t = Instant::now();
-    for _ in 0..500 {
-        document.undo();
+    // Both the step and byte limits may evict old edits. Count only
+    // successful undos instead of timing empty calls as history traversal.
+    let mut undone = 0;
+    while document.undo().is_some() {
+        undone += 1;
     }
-    println!("undo all 500: {:.0} ms", bench::ms(t.elapsed()));
+    let elapsed = t.elapsed();
+    assert!((1..=editor_core::history::CAPACITY).contains(&undone));
+    println!(
+        "undo {undone} retained edits of 500: {:.0} ms",
+        bench::ms(elapsed)
+    );
 }
 
 /// Adding a small folder of textures after a big one: the big one is not decoded again.
@@ -831,7 +868,12 @@ fn perf_material_folders() {
         &format!("{count} textures loaded: add a folder of 10"),
         3,
         &mut document,
-        |_| (),
+        |d| {
+            if d.material_sources().len() == 2 {
+                assert!(d.remove_material_source(1));
+            }
+            assert_eq!(d.material_sources().len(), 1);
+        },
         |d| d.load_materials(&small.0).unwrap(),
     ));
     rows.push(bench::measure_on(
@@ -841,7 +883,7 @@ fn perf_material_folders() {
         |d| {
             d.load_materials(&small.0).unwrap();
         },
-        |d| d.remove_material_source(1),
+        |d| assert!(d.remove_material_source(1)),
     ));
     bench::print_table("Material folders", &rows);
 }

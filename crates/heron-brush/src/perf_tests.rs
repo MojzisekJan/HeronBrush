@@ -16,7 +16,12 @@ use crate::editor::Editor;
 fn sizes() -> Vec<usize> {
     std::env::var("HERON_BENCH_SIZES")
         .ok()
-        .map(|s| s.split(',').filter_map(|n| n.trim().parse().ok()).collect())
+        .map(|s| {
+            s.split(',')
+                .filter_map(|n| n.trim().parse().ok())
+                .filter(|n| *n > 0)
+                .collect()
+        })
         .unwrap_or_else(|| vec![1_000, 10_000, 50_000])
 }
 
@@ -88,11 +93,7 @@ fn perf_egui_flat_view() {
             geometry_math::vec::Vec2d::new(600.0, 400.0),
             (1200.0, 800.0),
         );
-        let start = Instant::now();
-        let output = ctx.run_ui(input(), |ui| pane.show(ui, rect));
-        let zoomed_shapes = output.shapes.len();
-        drop(output);
-        let _ = start;
+        let zoomed_shapes = ctx.run_ui(input(), |ui| pane.show(ui, rect)).shapes.len();
         rows.push(bench::measure(
             &format!("{n}: Top view, zoomed 16x: draw + tessellate ({zoomed_shapes} shapes)"),
             runs,

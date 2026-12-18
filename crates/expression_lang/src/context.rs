@@ -156,6 +156,15 @@ impl EvaluationContext {
         }
     }
 
+    /// Takes ownership of a freshly constructed variable table without cloning
+    /// its tree or the names stored in it.
+    pub fn from_table(variables: VariableTable) -> Self {
+        Self {
+            variables: Box::new(variables),
+            trace: HashMap::new(),
+        }
+    }
+
     /// A context over a copy of the given variable store.
     pub fn with_variables(variables: &dyn VariableStore) -> Self {
         Self {

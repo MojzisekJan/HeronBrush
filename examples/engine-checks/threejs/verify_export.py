@@ -5,6 +5,7 @@ from pathlib import Path
 BASE=Path(__file__).resolve().parent
 level=json.loads((BASE/'assets/demo.json').read_text())
 entities={e['name']:e for e in level['entities']}
+assert len(entities)==len(level['entities']), 'duplicate entity name in JSON'
 ray=BASE.parent/'raylib'
 sidecar=json.loads((ray/'assets/maps/demo.json').read_text())
 assert [e['properties'] for e in sidecar['entities']]==[e['properties'] for e in level['entities']]
@@ -15,6 +16,7 @@ for line in (ray/'assets/maps/demo.level').read_text().splitlines():
  if not parts or parts[0].startswith('#'):continue
  key=parts[0]
  if key=='entity':
+  assert parts[2] not in flat, f'duplicate entity {parts[2]}'
   current={'classname':parts[1],'properties':{},'values':{},'targets':[],'triangles':0,'boxes':0,'hulls':[]};flat[parts[2]]=current
  elif key=='texture':textures[parts[1]]=parts[2]
  elif key=='prop':
@@ -41,10 +43,12 @@ for name,e in entities.items():
   if kind=='string':assert actual==expected.replace('\n',' ').replace('\r',' '),(name,key)
   elif kind in ('int','float','bool'):assert abs(float(actual)-float(expected))<1e-5,(name,key)
   elif kind in ('vec2','vec3','color'):
-   assert all(abs(a-b)<1e-5 for a,b in zip(map(float,actual.split()),expected)),(name,key)
+   values=list(map(float,actual.split()))
+   assert len(values)==len(expected) and all(abs(a-b)<1e-5 for a,b in zip(values,expected)),(name,key)
  assert f['targets']==e.get('targets',[]),name
  assert all(t in entities for t in f['targets'])
  for a,b in [('pos','translation'),('rot','rotation_yxz'),('scale','scale')]:
+  assert len(f[a])==len(e['transform'][b])==3,(name,a)
   assert all(abs(x-y)<1e-5 for x,y in zip(f[a],e['transform'][b]))
  c=e.get('collision') or {}
  if c.get('triangles'):assert f['triangles']==len(c['triangles'])//9

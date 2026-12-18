@@ -40,11 +40,18 @@ pub(crate) struct Decoded {
     pub info: Option<PixelInfo>,
 }
 
+pub(crate) fn first_fitting_level(mips: &[Mip], limit: u32) -> usize {
+    mips.iter()
+        .position(|(w, h, _)| *w <= limit && *h <= limit)
+        .unwrap_or(mips.len().saturating_sub(1))
+}
+
 impl Decoded {
-    /// GPU bytes the texture will take.
-    pub fn bytes(&self) -> u64 {
+    /// Count only levels that fit the device and will actually be uploaded.
+    pub fn bytes(&self, limit: u32) -> u64 {
         let size = |mips: &Vec<Mip>| {
-            mips.iter()
+            mips[first_fitting_level(mips, limit)..]
+                .iter()
                 .map(|(_, _, data)| data.len() as u64)
                 .sum::<u64>()
         };
@@ -94,7 +101,7 @@ pub(crate) fn decode(generation: u64, index: usize, material: &Material) -> Deco
             .filter(|skin| skin.has_rgba_pixels())
             .unwrap_or(&white);
         (
-            mip_chain(orm.width, orm.height, &orm.pixels, false),
+            mip_owned(orm.width, orm.height, orm.pixels, false),
             mip_chain(e.width, e.height, &e.pixels, true),
         )
     });
@@ -108,7 +115,7 @@ pub(crate) fn decode(generation: u64, index: usize, material: &Material) -> Deco
             .model_pbr
             .as_ref()
             .and_then(|p| p.preview_sheen())
-            .map(|skin| mip_chain(skin.width, skin.height, &skin.pixels, true)),
+            .map(|skin| mip_owned(skin.width, skin.height, skin.pixels, true)),
         info: material.info(),
     }
 }
@@ -251,10 +258,16 @@ impl Drop for Workers {
 /// Box-filtered mips with alpha kept straight; averaged in linear light when the texels
 /// are sRGB, plainly otherwise.
 pub(crate) fn mip_chain(width: u32, height: u32, pixels: &[u8], srgb: bool) -> Vec<Mip> {
-    use map_model::material::{linear_to_srgb, srgb_to_linear};
     // The material owns at least this many bytes (possibly with trailing data).
     let len = width as usize * height as usize * 4;
-    let mut out = vec![(width, height, pixels[..len].to_vec())];
+    mip_owned(width, height, pixels[..len].to_vec(), srgb)
+}
+
+/// The packed preview maps already own exactly the required number of bytes.
+fn mip_owned(width: u32, height: u32, pixels: Vec<u8>, srgb: bool) -> Vec<Mip> {
+    use map_model::material::{linear_to_srgb, srgb_to_linear};
+    debug_assert_eq!(pixels.len(), width as usize * height as usize * 4);
+    let mut out = vec![(width, height, pixels)];
     if width == 1 && height == 1 {
         return out;
     }
@@ -333,6 +346,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn owned_base_is_moved_and_gpu_budget_ignores_skipped_levels() {
+        let pixels: Vec<u8> = (0..5 * 3 * 4).collect();
+        let base = pixels.as_ptr();
+        let chain = mip_owned(5, 3, pixels.clone(), false);
+        assert_eq!(chain, mip_chain(5, 3, &pixels, false));
+        let moved = mip_owned(5, 3, pixels, true);
+        assert_eq!(moved[0].2.as_ptr(), base);
+        let done = Decoded {
+            generation: 1,
+            index: 0,
+            info: None,
+            albedo: Some(chain.clone()),
+            normal: Some((chain.clone(), true)),
+            pbr: Some((chain, mip_chain(1, 1, &[255; 4], true))),
+            sheen: Some(moved),
+        };
+        // 5x3, 2x1, 1x1 for four maps, plus a single white pixel.
+        assert_eq!(done.bytes(5), 4 * (60 + 8 + 4) + 4);
+        assert_eq!(done.bytes(2), 4 * (8 + 4) + 4);
+        assert_eq!(done.bytes(1), 4 * 4 + 4);
+    }
+
+    #[test]
     fn mips_average_in_linear_light() {
         // Black and white texels average to linear grey 0.5, sRGB 188 -- not 128.
         let pixels = [
@@ -364,7 +400,7 @@ mod tests {
         for (w, h) in [(0, 0), (1, 0), (3, 1), (u32::MAX, u32::MAX)] {
             let material = Material::rgba("m".into(), "m.png".into(), w, h, vec![0; 4]);
             let done = decode(1, 0, &material);
-            assert_eq!(done.bytes(), 0);
+            assert_eq!(done.bytes(8192), 0);
             assert!(done.albedo.is_none());
         }
     }

@@ -205,13 +205,18 @@ impl Guard {
     /// reader should stop.
     fn deliver(&self, inbox: &Sender<String>, line: String) -> bool {
         if !self.incoming.push(line.len()) {
+            self.incoming.pop(line.len());
             self.drop_peer(format!(
                 "sent more than {MAX_QUEUED_MESSAGES} messages or {} MiB faster than they could be applied",
                 MAX_QUEUED_BYTES >> 20
             ));
             return false;
         }
-        inbox.send(line).is_ok()
+        if let Err(mpsc::SendError(line)) = inbox.send(line) {
+            self.incoming.pop(line.len());
+            return false;
+        }
+        true
     }
 
     /// Counts a line out for sending, unless the peer has fallen too far behind to take
@@ -257,7 +262,12 @@ enum Teardown {
     Tcp(TcpStream),
     /// The browser's socket, closed when the link goes.
     #[cfg(target_arch = "wasm32")]
-    WebSocket(web_sys::WebSocket),
+    WebSocket {
+        socket: web_sys::WebSocket,
+        _message: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::MessageEvent)>,
+        _open: wasm_bindgen::closure::Closure<dyn FnMut()>,
+        _close: wasm_bindgen::closure::Closure<dyn FnMut()>,
+    },
     /// Only built by the iroh transport, so it only exists where that is compiled.
     #[cfg(feature = "iroh")]
     Iroh(tokio::sync::oneshot::Sender<()>),
@@ -285,7 +295,12 @@ impl Drop for Link {
                 let _ = stream.shutdown(std::net::Shutdown::Both);
             }
             #[cfg(target_arch = "wasm32")]
-            Teardown::WebSocket(socket) => {
+            Teardown::WebSocket { socket, .. } => {
+                // Detach every JS handler before dropping its Rust closure.
+                socket.set_onmessage(None);
+                socket.set_onopen(None);
+                socket.set_onerror(None);
+                socket.set_onclose(None);
                 let _ = socket.close();
             }
             // Teardown::Iroh drops its oneshot sender here, which the runtime thread is
@@ -487,7 +502,10 @@ impl Link {
             inbox: in_rx,
             send_line: Box::new(move |line| {
                 if sender.queue_out(line) {
-                    let _ = out_tx.send(line.to_string());
+                    if out_tx.send(line.to_string()).is_err() {
+                        sender.outgoing.pop(line.len() + 1);
+                        sender.closed.store(true, Ordering::Relaxed);
+                    }
                 }
             }),
             peer,
@@ -530,24 +548,27 @@ impl Link {
             }
         });
         socket.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
-        on_message.forget();
         let on_open = Closure::<dyn FnMut()>::new({
-            let (socket, waiting) = (socket.clone(), Rc::clone(&waiting));
+            let (socket, waiting, limits) = (socket.clone(), Rc::clone(&waiting), guard.clone());
             move || {
                 for line in waiting.borrow_mut().drain(..) {
-                    let _ = socket.send_with_str(&line);
+                    limits.outgoing.pop(line.len() + 1);
+                    if !limits.closed.load(Ordering::Relaxed)
+                        && socket.send_with_str(&line).is_err()
+                    {
+                        limits.drop_peer("could not send queued message".into());
+                        let _ = socket.close();
+                    }
                 }
             }
         });
         socket.set_onopen(Some(on_open.as_ref().unchecked_ref()));
-        on_open.forget();
         let on_close = Closure::<dyn FnMut()>::new({
             let closed = Arc::clone(&guard.closed);
             move || closed.store(true, Ordering::Relaxed)
         });
         socket.set_onclose(Some(on_close.as_ref().unchecked_ref()));
         socket.set_onerror(Some(on_close.as_ref().unchecked_ref()));
-        on_close.forget();
 
         let sender = socket.clone();
         let limits = guard.clone();
@@ -555,18 +576,30 @@ impl Link {
             role: Role::Guest,
             inbox: in_rx,
             send_line: Box::new(move |line| {
-                // The browser keeps its own outgoing buffer; only the size is checked here.
-                if line.len() > frame_limit(line.as_bytes()) {
-                    limits.queue_out(line);
-                } else if sender.ready_state() == web_sys::WebSocket::OPEN {
-                    let _ = sender.send_with_str(line);
-                } else {
+                if limits.closed.load(Ordering::Relaxed) || !limits.queue_out(line) {
+                    return;
+                }
+                if sender.ready_state() == web_sys::WebSocket::CONNECTING {
                     waiting.borrow_mut().push(line.to_string());
+                    return;
+                }
+                // The browser owns its send buffer once send_with_str returns.
+                limits.outgoing.pop(line.len() + 1);
+                if sender.ready_state() != web_sys::WebSocket::OPEN
+                    || sender.send_with_str(line).is_err()
+                {
+                    limits.drop_peer("could not send message".into());
+                    let _ = sender.close();
                 }
             }),
             peer: url.to_string(),
             guard,
-            _teardown: Teardown::WebSocket(socket),
+            _teardown: Teardown::WebSocket {
+                socket,
+                _message: on_message,
+                _open: on_open,
+                _close: on_close,
+            },
         })
     }
 
@@ -643,7 +676,10 @@ impl Link {
             inbox: in_rx,
             send_line: Box::new(move |line| {
                 if sender.queue_out(line) {
-                    let _ = out_tx.send(line.to_string());
+                    if out_tx.send(line.to_string()).is_err() {
+                        sender.outgoing.pop(line.len() + 1);
+                        sender.closed.store(true, Ordering::Relaxed);
+                    }
                 } else if sender.closed.load(Ordering::Relaxed) {
                     let _ = shut.shutdown(std::net::Shutdown::Both);
                 }
@@ -738,6 +774,19 @@ mod over_the_internet {
         serde_json::from_slice(&json).map_err(|_| io_err("that session token is malformed"))
     }
 
+    /// Incoming links and the lifetime of the accepting endpoint. A host that
+    /// leaves before any peer connects must wake the accept loop as well.
+    pub struct IrohInbox {
+        pub(crate) links: Receiver<std::io::Result<Link>>,
+        pub(crate) stop: tokio::sync::oneshot::Sender<()>,
+    }
+    impl std::ops::Deref for IrohInbox {
+        type Target = Receiver<std::io::Result<Link>>;
+        fn deref(&self) -> &Self::Target {
+            &self.links
+        }
+    }
+
     /// Binds an iroh endpoint and, once it is reachable, returns a token for the other editor
     /// to join with, plus a receiver that yields the link when a peer dials the token.
     ///
@@ -745,7 +794,8 @@ mod over_the_internet {
     /// the network went out from under it -- the same token keeps working, and the receiver
     /// yields a fresh link when someone dials it again. The endpoint closes when the
     /// receiver is dropped.
-    pub fn host_iroh() -> std::io::Result<(String, Receiver<std::io::Result<Link>>)> {
+    pub fn host_iroh() -> std::io::Result<(String, IrohInbox)> {
+        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
         let (ticket_tx, ticket_rx) = mpsc::sync_channel::<std::io::Result<String>>(1);
         let (link_tx, link_rx) = mpsc::channel::<std::io::Result<Link>>();
 
@@ -781,8 +831,15 @@ mod over_the_internet {
                     // task of its own: a second guest joins while the first is still linked --
                     // the hub holds them all -- and the same token stays good throughout.
                     loop {
-                        let connection = match endpoint.accept().await {
-                            Some(incoming) => match incoming.await {
+                        let incoming = tokio::select! {
+                            _ = &mut stopped => break,
+                            incoming = endpoint.accept() => incoming,
+                        };
+                        let connection = match incoming {
+                            Some(incoming) => match tokio::select! {
+                                _ = &mut stopped => break,
+                                result = async {incoming.await} => result,
+                            } {
                                 Ok(connection) => connection,
                                 Err(error) => {
                                     if link_tx.send(Err(io_err(error))).is_err() {
@@ -807,7 +864,13 @@ mod over_the_internet {
             })?;
 
         match ticket_rx.recv() {
-            Ok(Ok(ticket)) => Ok((ticket, link_rx)),
+            Ok(Ok(ticket)) => Ok((
+                ticket,
+                IrohInbox {
+                    links: link_rx,
+                    stop,
+                },
+            )),
             Ok(Err(error)) => Err(error),
             Err(_) => Err(io_err("the iroh host thread stopped before binding")),
         }
@@ -959,7 +1022,10 @@ mod over_the_internet {
             inbox: in_rx,
             send_line: Box::new(move |line| {
                 if sender.queue_out(line) {
-                    let _ = out_tx.send(line.to_string());
+                    if out_tx.send(line.to_string()).is_err() {
+                        sender.outgoing.pop(line.len() + 1);
+                        sender.closed.store(true, Ordering::Relaxed);
+                    }
                 }
             }),
             peer,
@@ -984,12 +1050,22 @@ mod over_the_internet {
 }
 
 #[cfg(feature = "iroh")]
-pub use over_the_internet::{host_iroh, join_iroh};
+pub use over_the_internet::{host_iroh, join_iroh, IrohInbox};
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use web_time::{Duration, Instant};
+
+    #[test]
+    fn failed_delivery_releases_queue_reservation() {
+        let guard = Guard::default();
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        assert!(!guard.deliver(&tx, "gone".into()));
+        assert_eq!(guard.incoming.bytes.load(Ordering::Relaxed), 0);
+        assert_eq!(guard.incoming.messages.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn edit_size_preflight_counts_escaped_and_unicode_bytes() {

@@ -3,6 +3,73 @@
 use super::*;
 use crate::world::WorldBounds;
 
+/// Tests can run concurrently in different test processes. Only delete a
+/// directory that this fixture actually created.
+pub(super) struct FixtureFolder(PathBuf);
+
+impl FixtureFolder {
+    pub(super) fn new(name: &str) -> Self {
+        for attempt in 0u64.. {
+            let path = std::env::temp_dir().join(format!(
+                "heron-document-{name}-{}-{attempt}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("could not create fixture directory: {e}"),
+            }
+        }
+        unreachable!()
+    }
+}
+
+impl std::ops::Deref for FixtureFolder {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for FixtureFolder {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for FixtureFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct RestorePreferences(crate::preferences::Preferences);
+
+impl Drop for RestorePreferences {
+    fn drop(&mut self) {
+        crate::preferences::set_current(std::mem::take(&mut self.0));
+    }
+}
+
+#[test]
+fn test_fixtures_are_isolated_and_restore_preferences_on_unwind() {
+    let _restore = RestorePreferences(crate::preferences::current());
+    crate::preferences::edit(|p| p.game = "fixture-original".into());
+    let first = FixtureFolder::new("isolation");
+    let other = FixtureFolder::new("isolation");
+    let path = other.0.clone();
+    assert!(std::panic::catch_unwind(move || {
+        let _folder = other;
+        let _restore = RestorePreferences(crate::preferences::current());
+        crate::preferences::edit(|p| p.game = "temporary".into());
+        panic!("simulated test failure");
+    })
+    .is_err());
+    assert_eq!(crate::preferences::current().game, "fixture-original");
+    assert!(first.is_dir());
+    assert!(!path.exists());
+}
+
 /// Isolate the 2D refill used during a drag, sampling across the tree.
 #[test]
 #[ignore = "set HERON_PROFILE_MAP to the map to measure"]
@@ -46,6 +113,8 @@ fn profile_map_interaction() {
         .into_iter()
         .map(|(id, _)| id)
         .collect();
+    let selected_samples = ids.len().min(20) as u32;
+    assert!(selected_samples > 0, "profiling selection requires a brush");
     let ray = Ray3d::new(
         bounds.center() + Vec3d::new(0.0, 0.0, bounds.max.z() - bounds.min.z()),
         Vec3d::new(0.0, 0.0, -1.0),
@@ -59,7 +128,7 @@ fn profile_map_interaction() {
     for id in ids.iter().take(20) {
         document.select_only(*id);
     }
-    eprintln!("select {:?}", start.elapsed() / 20);
+    eprintln!("select {:?}", start.elapsed() / selected_samples);
     let filters = crate::view_filters::ViewFilters::default();
     let start = Instant::now();
     for _ in 0..5 {
@@ -72,13 +141,16 @@ fn profile_map_interaction() {
         document.select_only(*id);
         black_box(document.preview_mesh(&filters));
     }
-    eprintln!("select + cached preview {:?}", start.elapsed() / 20);
+    eprintln!(
+        "select + cached preview {:?}",
+        start.elapsed() / selected_samples
+    );
     let start = Instant::now();
     for id in ids.iter().take(20) {
         document.select_only(*id);
         black_box(document.edges());
     }
-    eprintln!("select + edges {:?}", start.elapsed() / 20);
+    eprintln!("select + edges {:?}", start.elapsed() / selected_samples);
     let start = Instant::now();
     for _ in 0..20 {
         black_box(document.selection_bounds());
@@ -622,10 +694,8 @@ fn translating_nothing_does_nothing() {
 /* ========== materials ========== */
 
 /// Writes a directory holding one solid-colour image, so the tests need no fixtures.
-fn material_dir(name: &str) -> std::path::PathBuf {
-    let directory = std::env::temp_dir().join(format!("heron-document-materials-{name}"));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).expect("a directory");
+fn material_dir(name: &str) -> FixtureFolder {
+    let directory = FixtureFolder::new(name);
     image::RgbaImage::from_pixel(32, 16, image::Rgba([180, 90, 60, 255]))
         .save(directory.join("brick.png"))
         .expect("a written png");
@@ -695,9 +765,6 @@ fn material_priority_survives_deferred_sources_and_explicit_reapproval() {
         opened.material_sources()[initial + 1].path(),
         last.canonicalize().unwrap()
     );
-    for dir in [first, project, last, defaults] {
-        std::fs::remove_dir_all(dir).unwrap();
-    }
 }
 
 #[test]
@@ -715,7 +782,6 @@ fn removing_nested_material_source_restores_the_parent_image() {
     assert!(doc.remove_material_source(1));
     assert_eq!(doc.materials().get("brick").unwrap().width, 32);
     assert_eq!(doc.materials().get("child/brick").unwrap().width, 8);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -741,8 +807,6 @@ fn material_rebuild_shares_one_entry_limit_even_across_cached_folders() {
     doc.rebuild_materials_with_limit(2);
     assert!(doc.materials().get("brick").is_some());
     assert!(doc.materials().get("stone").is_some());
-    std::fs::remove_dir_all(first).unwrap();
-    std::fs::remove_dir_all(last).unwrap();
 }
 
 #[test]
@@ -766,8 +830,6 @@ fn external_material_folders_wait_for_local_approval_and_survive_resaving() {
     assert!(reopened.deferred_materials.is_empty());
     let approved = Document::open(&map, Default::default()).unwrap();
     assert!(approved.materials().get("brick").is_some());
-    std::fs::remove_dir_all(external).unwrap();
-    std::fs::remove_dir_all(project).unwrap();
 }
 
 #[cfg(unix)]
@@ -780,8 +842,6 @@ fn project_textures_symlink_outside_the_project_is_not_implicitly_approved() {
     std::fs::write(&map, one_box().to_map_text()).unwrap();
     let opened = Document::open(&map, Default::default()).unwrap();
     assert!(opened.project_material_folder().is_none());
-    std::fs::remove_dir_all(outside).unwrap();
-    std::fs::remove_dir_all(project).unwrap();
 }
 
 #[test]
@@ -854,9 +914,9 @@ fn replacing_the_collection_is_visible_to_the_renderer() {
 #[test]
 fn a_source_that_is_taken_away_takes_its_materials_with_it() {
     let bricks = material_dir("sources-bricks");
-    let tiles = std::env::temp_dir().join("heron-document-materials-sources-tiles");
-    let _ = std::fs::remove_dir_all(&tiles);
-    std::fs::create_dir_all(&tiles).expect("a directory");
+    let folder = FixtureFolder::new("sources");
+    let tiles = folder.join("heron-document-materials-sources-tiles");
+    std::fs::create_dir(&tiles).expect("a directory");
     image::RgbaImage::from_pixel(8, 8, image::Rgba([40, 90, 160, 255]))
         .save(tiles.join("tile.png"))
         .expect("a written png");
@@ -2619,7 +2679,8 @@ fn undoing_forgets_what_would_be_repeated() {
 
 #[test]
 fn a_point_file_can_be_walked_from_one_end_to_the_other() {
-    let path = std::env::temp_dir().join("heron-document-point-file.pts");
+    let folder = FixtureFolder::new("heron-document-point-file");
+    let path = folder.join("heron-document-point-file.pts");
     std::fs::write(&path, "0 0 0\n0 0 64\n128 0 64\n").expect("a written point file");
 
     let mut document = Document::new(WorldBounds::default());
@@ -2762,7 +2823,8 @@ fn an_export_for_other_games_keeps_groups_and_layers() {
 
 #[test]
 fn the_class_defaults_can_be_put_back_or_filled_in() {
-    let fgd = std::env::temp_dir().join("heron-document-defaults.fgd");
+    let folder = FixtureFolder::new("heron-document-defaults");
+    let fgd = folder.join("heron-document-defaults.fgd");
     std::fs::write(
         &fgd,
         "@PointClass size(-8 -8 -8, 8 8 8) = thing : \"A thing\" [\n\
@@ -2808,7 +2870,8 @@ fn the_class_defaults_can_be_put_back_or_filled_in() {
 /// TrenchBroom does for each.
 #[test]
 fn new_entities_get_their_class_defaults_only_when_the_game_asks() {
-    let fgd = std::env::temp_dir().join("heron-document-new-defaults.fgd");
+    let folder = FixtureFolder::new("heron-document-new-defaults");
+    let fgd = folder.join("heron-document-new-defaults.fgd");
     std::fs::write(
         &fgd,
         "@PointClass size(-8 -8 -8, 8 8 8) = lamp : \"A lamp\" [\n\
@@ -3345,8 +3408,8 @@ fn a_brush_tag_hides_the_brushes_of_the_entity_it_matches() {
 #[test]
 fn a_class_with_a_model_is_drawn_as_it_rather_than_as_a_box() {
     // A game directory holding one model, and a definition naming it.
-    let game = std::env::temp_dir().join("heron-document-entity-model");
-    let _ = std::fs::remove_dir_all(&game);
+    let game = FixtureFolder::new("entity-model");
+    let _restore = RestorePreferences(crate::preferences::current());
     std::fs::create_dir_all(game.join("id1/progs")).expect("a game directory");
     std::fs::write(
         game.join("id1/progs/thing.mdl"),
@@ -3388,15 +3451,12 @@ fn a_class_with_a_model_is_drawn_as_it_rather_than_as_a_box() {
         ..filters
     });
     assert_eq!(boxes.len(), 12);
-
-    crate::preferences::edit(|preferences| preferences.game_path = String::new());
-    let _ = std::fs::remove_dir_all(&game);
 }
 
 #[test]
 fn a_class_with_an_iconsprite_is_drawn_as_a_sprite_not_a_box() {
-    let game = std::env::temp_dir().join("heron-document-sprite");
-    let _ = std::fs::remove_dir_all(&game);
+    let game = FixtureFolder::new("sprite");
+    let _restore = RestorePreferences(crate::preferences::current());
     std::fs::create_dir_all(game.join("id1/sprites")).expect("a game directory");
     // A Half-Life sprite carries its own palette.
     let mut spr = Vec::new();
@@ -3456,9 +3516,6 @@ fn a_class_with_an_iconsprite_is_drawn_as_a_sprite_not_a_box() {
         ..filters
     });
     assert_eq!(boxes.len(), 12);
-
-    crate::preferences::edit(|p| p.game_path = String::new());
-    let _ = std::fs::remove_dir_all(&game);
 }
 
 #[test]
@@ -3498,7 +3555,8 @@ fn a_class_with_a_builtin_icon_keeps_its_see_through_box_and_outline() {
 
 #[test]
 fn a_portal_file_is_read_and_can_be_put_away() {
-    let path = std::env::temp_dir().join("heron-document-portals.prt");
+    let folder = FixtureFolder::new("heron-document-portals");
+    let path = folder.join("heron-document-portals.prt");
     std::fs::write(
         &path,
         "PRT1\n6\n1\n4 1 4 (0 0 0 ) (0 64 0 ) (0 64 64 ) (0 0 64 )\n",
@@ -4615,7 +4673,8 @@ fn a_group_can_be_saved_and_read_back() {
     let mut document = two_boxes();
     document.group_selection("Doorway");
 
-    let path = std::env::temp_dir().join("heron-group-roundtrip.map");
+    let folder = FixtureFolder::new("heron-group-roundtrip");
+    let path = folder.join("heron-group-roundtrip.map");
     let _ = std::fs::remove_file(&path);
     document.save_as(&path).expect("it saves");
 
@@ -4750,8 +4809,6 @@ fn a_group_has_an_outline_around_everything_in_it() {
 /* ========== patches ========== */
 
 /// A map holding one flat 3x3 patch and nothing else.
-// The file is named after the test using it: the tests run in parallel, and one
-// fixed name would have them writing over each other's map.
 fn document_with_a_patch(name: &str) -> Document {
     let source = r#"
 {
@@ -4770,7 +4827,8 @@ common/caulk
 }
 }
 "#;
-    let path = std::env::temp_dir().join(format!("heron-patch-document-{name}.map"));
+    let folder = FixtureFolder::new(name);
+    let path = folder.join("patch.map");
     std::fs::write(&path, source).expect("a written map");
     Document::open(&path, WorldBounds::default()).expect("it opens")
 }
@@ -6464,6 +6522,7 @@ fn game_asset_fixture(file: &str) -> PathBuf {
 
 #[test]
 fn game_and_mod_materials_models_dependencies_shaders_and_reload_share_the_same_winners() {
+    let _restore = RestorePreferences(crate::preferences::current());
     let root =
         std::env::temp_dir().join(format!("heron-shared-game-assets-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -6621,12 +6680,12 @@ fn game_and_mod_materials_models_dependencies_shaders_and_reload_share_the_same_
         "{:?}",
         doc.game_asset_warnings()
     );
-    crate::preferences::set_current(Default::default());
     std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn shared_game_texture_pixels_survive_portable_engine_and_obj_exports_without_unpacking() {
+    let _restore = RestorePreferences(crate::preferences::current());
     let root =
         std::env::temp_dir().join(format!("heron-shared-assets-export-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -6705,21 +6764,19 @@ fn shared_game_texture_pixels_survive_portable_engine_and_obj_exports_without_un
         !root.join("mod/textures").exists(),
         "archives were never unpacked into the game"
     );
-    crate::preferences::set_current(Default::default());
     std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn md2_entity_preview_uses_archive_skin_class_scale_and_entity_placement() {
-    let root = std::env::temp_dir().join("heron-md2-document");
-    let _ = std::fs::remove_dir_all(&root);
+    let root = FixtureFolder::new("md2");
     std::fs::create_dir_all(root.join("baseq2")).unwrap();
     std::fs::write(
         root.join("baseq2/pak0.pk3"),
         include_bytes!("../../../../examples/editor-checks/fixtures/md2/models.pk3"),
     )
     .unwrap();
-    let before = crate::preferences::pref(Clone::clone);
+    let _restore = RestorePreferences(crate::preferences::current());
     crate::preferences::edit(|p| {
         p.game = "Quake 2".into();
         p.game_path = root.to_string_lossy().into_owned();
@@ -6748,8 +6805,6 @@ fn md2_entity_preview_uses_archive_skin_class_scale_and_entity_placement() {
         .len(),
         12
     );
-    crate::preferences::edit(|p| *p = before);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -6768,7 +6823,7 @@ fn md3_entity_preview_uses_quake_three_archive_surfaces_scale_and_normals() {
         include_bytes!("../../../../examples/editor-checks/fixtures/md3/models.pk3"),
     )
     .unwrap();
-    let before = crate::preferences::pref(Clone::clone);
+    let _restore = RestorePreferences(crate::preferences::current());
     crate::preferences::edit(|p| {
         p.game = "Quake 3".into();
         p.game_path = root.to_string_lossy().into_owned();
@@ -6818,13 +6873,13 @@ fn md3_entity_preview_uses_quake_three_archive_surfaces_scale_and_normals() {
         12
     );
     assert!(!root.join("baseq3/models").exists());
-    crate::preferences::edit(|p| *p = before);
     std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn water_volume_contract_and_runtime_adapters_export_to_all_five_targets() {
     use crate::export::{self, Target};
+    // Also consumed by examples/engine-checks/prepare_water.py after this test.
     let dir = std::env::temp_dir().join("heron-water-check");
     std::fs::create_dir_all(&dir).unwrap();
     let mut doc = Document::new(WorldBounds::default());
@@ -7205,7 +7260,7 @@ fn quake_two_wal_uses_profile_palette_mod_override_and_exports_decoded_pixels() 
         wal.extend(vec![1; (8 >> level) * (8 >> level)]);
     }
     std::fs::write(root.join("baseq2/textures/base/wall.wal"), wal).unwrap();
-    let before = crate::preferences::pref(Clone::clone);
+    let _restore = RestorePreferences(crate::preferences::current());
     crate::preferences::edit(|p| {
         p.game = "Quake 2".into();
         p.game_path = root.to_string_lossy().into_owned();
@@ -7290,7 +7345,6 @@ fn quake_two_wal_uses_profile_palette_mod_override_and_exports_decoded_pixels() 
             );
         }
     }
-    crate::preferences::edit(|p| *p = before);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -7305,7 +7359,7 @@ fn pending_primitive_uv_survives_save_and_reopen_until_material_discovery() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&root).unwrap();
-    let before = crate::preferences::pref(Clone::clone);
+    let _restore = RestorePreferences(crate::preferences::current());
     crate::preferences::edit(|p| {
         p.game = "heron_brush".into();
         p.game_path.clear();
@@ -7385,7 +7439,6 @@ fn pending_primitive_uv_survives_save_and_reopen_until_material_discovery() {
             );
         }
     }
-    crate::preferences::edit(|p| *p = before);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -8049,7 +8102,7 @@ fn entity_model_angles_update_preview_render_and_history() {
         include_bytes!("../../../../examples/editor-checks/fixtures/md3/models.pk3"),
     )
     .unwrap();
-    let before = crate::preferences::pref(Clone::clone);
+    let _restore = RestorePreferences(crate::preferences::current());
     crate::preferences::edit(|p| {
         p.game = "Quake 3".into();
         p.game_path = root.to_string_lossy().into_owned();
@@ -8098,7 +8151,6 @@ fn entity_model_angles_update_preview_render_and_history() {
         assert_eq!(doc.triangles(&filters)[0].positions, changed[0].positions);
         doc.undo().unwrap();
     }
-    crate::preferences::edit(|p| *p = before);
     std::fs::remove_dir_all(root).unwrap();
 }
 

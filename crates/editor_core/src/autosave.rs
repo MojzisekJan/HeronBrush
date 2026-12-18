@@ -374,36 +374,30 @@ pub mod recovery {
         })
     }
 
-    /// Marks this editor as running in `dir`, once per process and folder:
-    /// `instance-<pid>` holding the token. Stale marks of editors no longer running are
-    /// removed.
-    fn register(dir: &Path) {
-        static DONE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
-        let Ok(mut done) = DONE.lock() else {
-            return;
-        };
-        if done.iter().any(|d| d == dir) {
-            return;
+    /// Recreate the marker after failed registration, a deleted directory or
+    /// unregistering and opening another editor in this process.
+    fn register(dir: &Path) -> std::io::Result<()> {
+        let (pid, token) = instance();
+        let marker = dir.join(format!("instance-{pid}"));
+        if crate::files::read_to_string(&marker).is_ok_and(|held| held == *token) {
+            return Ok(());
         }
-        done.push(dir.to_path_buf());
-        {
-            let _ = crate::files::create_dir_all(dir);
-            let (pid, token) = instance();
-            let _ = crate::files::write_atomic(&dir.join(format!("instance-{pid}")), token);
-            for path in crate::files::read_dir(dir).unwrap_or_default() {
-                let Some(other) = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .and_then(|n| n.strip_prefix("instance-"))
-                    .and_then(|n| n.parse::<u32>().ok())
-                else {
-                    continue;
-                };
-                if other != *pid && !alive(other) {
-                    let _ = crate::files::remove_file(&path);
-                }
+        crate::files::create_dir_all(dir)?;
+        crate::files::write_atomic(&marker, token)?;
+        for path in crate::files::read_dir(dir).unwrap_or_default() {
+            let Some(other) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_prefix("instance-"))
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if other != *pid && !alive(other) {
+                let _ = crate::files::remove_file(&path);
             }
         }
+        Ok(())
     }
 
     /// Unregisters this editor at a clean exit.
@@ -501,7 +495,7 @@ pub mod recovery {
         /// Copies for `document` in `dir`, on or off, every `interval` at most.
         pub fn new(dir: PathBuf, document: &Document, enabled: bool, interval: Duration) -> Self {
             if enabled {
-                register(&dir);
+                let _ = register(&dir);
             }
             let stem = Self::stem_for(document);
             Self {
@@ -576,7 +570,7 @@ pub mod recovery {
         /// Turns copies on or off and sets the interval, as the preferences say.
         pub fn set_options(&mut self, enabled: bool, interval: Duration) {
             if enabled && !self.enabled {
-                register(&self.dir);
+                let _ = register(&self.dir);
             }
             if !enabled && self.enabled {
                 self.discard();
@@ -668,7 +662,9 @@ pub mod recovery {
             self.writer = Some((
                 count,
                 std::thread::spawn(move || {
-                    crate::files::create_dir_all(&dir)?;
+                    // A previous attempt at registration may have failed. Never
+                    // publish recovery metadata without a live instance marker.
+                    register(&dir)?;
                     crate::files::write_atomic(&copy, snapshot())?;
                     crate::files::write_atomic(&meta_file, meta)
                 }),
@@ -1539,4 +1535,35 @@ mod tests {
             document.to_map_text()
         );
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn recovery_retries_failed_registration() {
+    use crate::{autosave::recovery::*, document::Document, world::WorldBounds};
+    use std::time::Duration;
+    let tmp = std::env::temp_dir().join(format!("heron-recovery-retry-{}", std::process::id()));
+    std::fs::create_dir(&tmp).unwrap();
+    let folder = tmp.join("data");
+    std::fs::write(&folder, b"fixture").unwrap();
+    let mut d = Document::new(WorldBounds::default());
+    assert!(d.set_entity_property_on(&[Document::WORLDSPAWN], "message", "changed"));
+    let t = Duration::ZERO;
+    let mut r = Recovery::new(folder.clone(), &d, true, t).with_quiet(t, t);
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+
+    let p = r.tick(&d).unwrap();
+    r.settle();
+    assert!(p.is_file());
+    let count = orphans(&folder).len();
+    let marker = folder
+        .join(format!("instance-{}", std::process::id()))
+        .exists();
+    r.discard();
+    unregister(&folder);
+    std::fs::remove_dir(&folder).unwrap();
+    std::fs::remove_dir(tmp).unwrap();
+    assert!(marker);
+    assert_eq!(count, 0);
 }

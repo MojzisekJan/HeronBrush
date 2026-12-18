@@ -1,5 +1,6 @@
 //! Document operations for layers.
 
+use super::node;
 use super::Document;
 use super::Edit;
 use super::HashSet;
@@ -7,7 +8,6 @@ use super::LayerSummary;
 use super::Node;
 use super::NodeId;
 use super::NodeKind;
-use super::node;
 
 impl Document {
     /// A summary of every layer, for the panel to show.
@@ -105,8 +105,7 @@ impl Document {
             });
         }
         parts.push(Edit::LayerRemoved { index, layer });
-        self.apply_and_record(Edit::Batch(parts));
-        true
+        self.apply_and_record(Edit::Batch(parts))
     }
 
     /// Renames a layer, as one undo step.
@@ -136,8 +135,7 @@ impl Document {
             index,
             before,
             after,
-        });
-        true
+        })
     }
 
     /// Sets whether a layer is drawn.
@@ -203,8 +201,7 @@ impl Document {
             index,
             before,
             after,
-        });
-        true
+        })
     }
 
     /// Drops everything on the given layer from the selection.
@@ -397,7 +394,9 @@ impl Document {
             // Taking the nodes out deselects them; they are the same nodes, so they stay
             // selected.
             let selected = self.selection.clone();
-            self.apply_and_record(Edit::Batch(parts));
+            if !self.apply_and_record(Edit::Batch(parts)) {
+                return 0;
+            }
             self.selection = selected;
         }
         moved
@@ -506,14 +505,12 @@ mod tests {
         let mut d = Document::new(Default::default());
         for x in [0.0, 64.0] {
             let bounds = Bbox3d::new(Vec3d::new(x, 0.0, 0.0), Vec3d::new(x + 32.0, 32.0, 32.0));
-            d.add_brushes(vec![
-                map_model::shapes::create_cuboid(
-                    &d.world_bounds(),
-                    &bounds,
-                    map_model::shapes::DEFAULT_MATERIAL,
-                )
-                .expect("a box"),
-            ]);
+            d.add_brushes(vec![map_model::shapes::create_cuboid(
+                &d.world_bounds(),
+                &bounds,
+                map_model::shapes::DEFAULT_MATERIAL,
+            )
+            .expect("a box")]);
         }
         let ids: Vec<NodeId> = node::brushes_with_ids(&d.tree.world)
             .into_iter()

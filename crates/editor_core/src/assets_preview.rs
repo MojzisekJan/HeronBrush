@@ -13,7 +13,7 @@ struct Fragment {
 struct Texture {
     width: u32,
     height: u32,
-    pixels: Arc<[u8]>,
+    pixels: map_model::material::PixelBytes,
     translucent: bool,
 }
 impl Texture {

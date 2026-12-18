@@ -625,6 +625,8 @@ impl Renderer {
                 .create_vertex_array()
                 .map_err(|e| format!("could not create a vertex array: {e}"))?;
 
+            pending.objects.push(GlObject::VertexArray(fullscreen));
+
             // Each of these is an improvement on the picture, not a requirement for it, so
             // a failure to set one up is reported and stepped over.
             let shadow = ShadowTarget::new(&gl, shadow_size(&settings))

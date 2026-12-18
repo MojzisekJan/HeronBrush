@@ -1102,10 +1102,7 @@ fn upload(
 /// an oversized image is drawn from its largest level that fits rather than failing
 /// texture validation. The last level is kept whatever its size.
 fn fitting_mips(mut mips: Vec<(u32, u32, Vec<u8>)>, limit: u32) -> Vec<(u32, u32, Vec<u8>)> {
-    let fits = mips
-        .iter()
-        .position(|(w, h, _)| *w <= limit && *h <= limit)
-        .unwrap_or(mips.len().saturating_sub(1));
+    let fits = textures::first_fitting_level(&mips, limit);
     mips.drain(..fits);
     mips
 }
@@ -1650,9 +1647,11 @@ impl RenderScene {
             {
                 continue;
             }
-            stats.uploaded_bytes += done.bytes();
-            stats.uploaded += 1;
-            changed |= self.make_resident(done);
+            if let Some(bytes) = self.make_resident(done) {
+                stats.uploaded_bytes += bytes;
+                stats.uploaded += 1;
+                changed = true;
+            }
         }
         if !offline {
             changed |= self.evict(&mut stats);
@@ -1683,13 +1682,13 @@ impl RenderScene {
         })
     }
 
-    /// Puts a finished decode on the GPU. Returns whether anything drawn changed.
-    fn make_resident(&mut self, done: Decoded) -> bool {
+    /// Puts a finished decode on the GPU. Returns the bytes actually uploaded.
+    fn make_resident(&mut self, done: Decoded) -> Option<u64> {
         let m = done.index;
-        let bytes = done.bytes();
+        let bytes = done.bytes(self.device.limits().max_texture_dimension_2d);
         let Some(albedo) = done.albedo else {
             self.textures[m] = Residency::Failed;
-            return false;
+            return None;
         };
         let flip = done.normal.as_ref().map(|(_, flip)| *flip);
         let texture = make_texture(
@@ -1731,7 +1730,7 @@ impl RenderScene {
             }
         }
         self.refresh_instances(m);
-        true
+        Some(bytes)
     }
 
     /// Drops the least recently drawn textures (never one drawn this frame) until the

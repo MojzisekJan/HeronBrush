@@ -668,3 +668,23 @@ fn polygon_comparison_includes_the_second_vertex_and_is_consistent_under_reversa
     assert_eq!(left.cmp(&right), left.invert().cmp(&right));
     assert_ne!(Polygon3d::new(vec![a, b]), Polygon3d::new(vec![a, c]));
 }
+
+#[test]
+fn nearly_repeated_hull_vertices_do_not_hide_the_plane() {
+    for size in [0.0001, 128., 16384.] {
+        let mut points = [
+            Vec3d::zero(),
+            Vec3d::new(size * 1e-8, 0., 0.),
+            Vec3d::new(size, 0., 0.),
+            Vec3d::new(size, size, 0.),
+            Vec3d::new(0., size, 0.),
+        ];
+        let near = points[1];
+        for _ in 0..points.len() {
+            let hull = convex_hull(&points);
+            assert_eq!(hull.len(), 4);
+            assert!(!hull.contains(&near));
+            points.rotate_left(1);
+        }
+    }
+}

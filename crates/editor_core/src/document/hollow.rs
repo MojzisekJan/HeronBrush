@@ -74,11 +74,10 @@ impl Document {
             };
             edit
         };
-        let revision = self.revision();
-        self.apply_and_record(edit);
-        if self.revision() != revision
-            && (self.selection != selected || !self.face_selection.is_empty())
-        {
+        if !self.apply_and_record(edit) {
+            return;
+        }
+        if self.selection != selected || !self.face_selection.is_empty() {
             self.selection = selected;
             self.face_selection.clear();
             // The edit already invalidated the views and queued a redraw. They

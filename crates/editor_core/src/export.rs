@@ -576,6 +576,7 @@ fn build(
     let mut map = scene_export::map::parse(&text, &options.name)
         .map_err(|why| Error::Map(why.to_string()))?;
 
+    drop(text);
     if options.target != Target::Obj {
         paint_files.extend(prepare_imported(
             document,
@@ -792,7 +793,7 @@ fn build(
                     scene_export::builder::MeshFormat::Glb
                 },
             };
-            let mut built = builder::build_level(&map, &classes, &settings, &level_options);
+            let mut built = builder::build_level_owned(map, &classes, &settings, &level_options);
             if matches!(
                 target,
                 Target::Defold
@@ -3234,12 +3235,14 @@ mod tests {
         std::fs::create_dir_all(&output).unwrap();
         let mut d = one_cube();
         d.save_as(root.join("level.map")).unwrap();
-        let profile = project_path(d.path.as_deref().unwrap());
+        // TMPDIR may be inside another project. Never write into its profile.
+        let profile = root.join(".heron-brush/exports.json");
         let mut settings = Settings::default();
         let mut options = settings.for_target(Target::Godot);
         options.directory = output.display().to_string();
         options.export_on_save = true;
         settings.set_in(Target::Godot, options.clone(), &profile);
+        assert_eq!(project_path(d.path.as_deref().unwrap()), profile);
         let settings = Settings::for_map(d.path.as_deref());
         assert!(export_on_save(&d, &settings)[0].is_err());
         assert!(!output.join("level.tscn").exists());

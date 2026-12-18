@@ -169,6 +169,21 @@ fn execute(
         document,
         Document::new(WorldBounds::default()),
     )));
+    // Declared before the engine. Its callbacks and their temporary borrows
+    // are gone before this guard restores the document, even on unwind.
+    struct Restore<'a> {
+        owner: &'a mut Document,
+        shared: Rc<RefCell<Document>>,
+    }
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            std::mem::swap(self.owner, &mut *self.shared.borrow_mut());
+        }
+    }
+    let restore = Restore {
+        owner: document,
+        shared: Rc::clone(&shared),
+    };
     let said: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let handles: Rc<RefCell<Handles>> = Rc::new(RefCell::new(Handles::default()));
 
@@ -241,14 +256,11 @@ fn execute(
         },
     );
     let result = engine.run_ast(ast);
-    // The engine's registered closures each hold a handle on the shared state; dropping
-    // it is what lets the document be taken back out.
+    // Release the registered closures before reading their shared output.
     drop(engine);
 
-    let recovered = Rc::try_unwrap(shared)
-        .unwrap_or_else(|_| panic!("the engine kept a handle on the document"))
-        .into_inner();
-    *document = recovered;
+    drop(restore);
+    drop(shared);
     let said = Rc::try_unwrap(said)
         .unwrap_or_else(|_| panic!("the engine kept a handle"))
         .into_inner();
@@ -539,13 +551,16 @@ fn build_engine(
                 let world = document.world_bounds();
                 let brush = map_model::shapes::create_cuboid(&world, &bounds, &name)
                     .map_err(|error| runtime(format!("could not build the cuboid: {error}")))?;
-                document.add_brushes(vec![brush]);
-                // `add_brushes` leaves the new brush the whole selection.
+                if !document.try_add_brushes(vec![brush]) {
+                    return Err(runtime("the cuboid was not added".into()));
+                }
+                // The insertion selects only the new node. Do not enumerate
+                // the entire map, or hand back an old selection on refusal.
                 let id = document
-                    .selectable_brushes()
-                    .into_iter()
-                    .map(|(id, _)| id)
-                    .find(|id| document.is_selected(*id))
+                    .selection_ids()
+                    .iter()
+                    .next()
+                    .copied()
                     .ok_or_else(|| runtime("the cuboid was not added".into()))?;
                 Ok(handles.borrow_mut().handle_of(id))
             },
@@ -931,6 +946,64 @@ mod tests {
         assert!(handles.node_of(10000).is_err());
     }
 
+    #[test]
+    fn unwinding_a_host_call_returns_the_original_document() {
+        let mut d = cube_with_colours();
+        d.clear_selection();
+        let original = d.to_map_text();
+        let old = d.history_mark();
+        let generation = d.generation();
+        d.set_on_changed(std::rc::Rc::new(|| panic!("intentional change callback")));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_with(&mut d, "select(brushes());", &[])
+        }));
+        assert!(
+            result.is_err()
+                && generation == d.generation()
+                && original == d.to_map_text()
+                && old == d.history_mark()
+        );
+    }
+    #[test]
+    fn script_error_preserves_undoable_edits() {
+        let mut d = cube_with_colours();
+        let orig = d.generation();
+        let result = d.run_as_one_edit(|d| {
+            run_with(
+                d,
+                r#"add_cuboid([0,0,0], [8,8,8], "new"); throw "stop";"#,
+                &[],
+            )
+        });
+        let n = d.brush_count();
+        let _ = d.undo();
+        assert!(result.is_err() && orig == d.generation() && n == 2 && d.brush_count() == 1);
+    }
+    #[test]
+    fn refused_cuboid_does_not_return_a_handle_to_the_previous_selection() {
+        let mut d = cube_with_colours();
+        let selection = d.selection_snapshot();
+        let before = d.to_map_text();
+        d.set_on_edit(std::rc::Rc::new(|_, _| panic!("unexpected send")));
+        let old = crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.replace(256));
+        let result = run_with(&mut d, r#"add_cuboid([0,0,0],[8,8,8],"new");"#, &[]);
+        crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.set(old));
+        assert!(result.is_err());
+        assert_eq!(before, d.to_map_text());
+        assert!(d.selection_snapshot() == selection);
+    }
+
+    #[test]
+    fn denied_translation_is_not_repeatable() {
+        let mut d = cube_with_colours();
+        d.clear_repeatable();
+        d.set_on_edit(std::rc::Rc::new(|_, _| panic!("unexpected send")));
+        let text = d.to_map_text();
+        let old = crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.replace(256));
+        let result = d.translate_selection(Vec3d::new(32., 0., 0.));
+        crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.set(old));
+        assert!(!result && text == d.to_map_text() && !d.can_repeat());
+    }
     fn cube_with_colours() -> Document {
         let mut document = Document::new(WorldBounds::default());
         let world = document.world_bounds();

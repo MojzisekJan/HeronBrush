@@ -866,7 +866,7 @@ mod tests {
                 project_dir: root.to_string_lossy().into_owned(),
                 ..Default::default()
             },
-            &crate::export_settings::project_path(&map),
+            &root.join(".heron-brush/exports.json"),
         );
         let mut document = Document::new(WorldBounds::default());
         document.path = Some(map);

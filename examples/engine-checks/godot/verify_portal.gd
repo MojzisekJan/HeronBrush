@@ -74,7 +74,16 @@ func _process(_delta: float) -> bool:
 
 		print("")
 		print("ALL CHECKS PASSED" if failures == 0 else "%d CHECKS FAILED" % failures)
+		# Let the audio server release active players before stopping the tree.
 		main.free()
+		get_root().get_node("Audio").queue.clear()
+		for stream in get_root().get_node("Audio").get_children():
+			stream.stop()
+		frames = 0
+		stage = 4
+		return false
+
+	if stage == 4 and frames >= 8:
 		quit(failures)
 		return true
 

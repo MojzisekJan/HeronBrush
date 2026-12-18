@@ -1,5 +1,6 @@
 #include "glb.h"
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +28,18 @@ static void ws(Parser *p) {
 
 static int value(Parser *p, int depth) {
     ws(p);
-    if (p->pos >= p->len || p->n >= p->cap || depth > 64) return -1;
+    if (p->pos >= p->len || depth > 64) return -1;
+    // Grow with token count, not the number of bytes in strings and arrays.
+    // Recursive calls can move the array. Only indices survive those calls.
+    if (p->n == p->cap) {
+        if (p->cap > INT_MAX / 2) return -1;
+        int cap = p->cap ? p->cap * 2 : 128;
+        if ((size_t)cap > SIZE_MAX / sizeof(Tok)) return -1;
+        Tok *tokens = realloc(p->t, (size_t)cap * sizeof(Tok));
+        if (!tokens) return -1;
+        p->t = tokens;
+        p->cap = cap;
+    }
     int at = p->n++;
     Tok *t = &p->t[at];
     char c = p->js[p->pos];
@@ -41,7 +53,7 @@ static int value(Parser *p, int depth) {
             p->pos++;
         } else {
             for (;;) {
-                if (t->type == J_OBJ) {
+                if (c == '{') {
                     int key = value(p, depth + 1);
                     if (key < 0 || p->t[key].type != J_STR) return -1;
                     ws(p);
@@ -66,6 +78,7 @@ static int value(Parser *p, int depth) {
         t->next = p->n;
         return at;
     } else {
+        if (strchr(",}]", c)) return -1;
         t->type = J_PRIM;
         while (p->pos < p->len && !strchr(",}] \t\r\n", p->js[p->pos])) p->pos++;
     }
@@ -125,8 +138,10 @@ bool HeronBrushReadGlbInfo(const char *path, HeronBrushGlbInfo *out) {
     }
     uint32_t header[5] = {0};
     bool ok = fread(header, sizeof(uint32_t), 5, f) == 5 && header[0] == 0x46546C67u &&
+              header[1] == 2 && header[2] >= sizeof(header) &&
+              header[3] > 0 && header[3] < INT_MAX && header[3] <= header[2] - sizeof(header) &&
               header[4] == 0x4E4F534Au; // "glTF", first chunk "JSON"
-    char *js = ok ? malloc(header[3] + 1) : NULL;
+    char *js = ok ? malloc(header[3]) : NULL;
     ok = js && fread(js, 1, header[3], f) == header[3];
     fclose(f);
     if (!ok) {
@@ -135,10 +150,10 @@ bool HeronBrushReadGlbInfo(const char *path, HeronBrushGlbInfo *out) {
         return false;
     }
 
-    Parser p = {.js = js, .len = (int)header[3], .cap = (int)header[3] + 1};
-    p.t = malloc(sizeof(Tok) * (size_t)p.cap);
-    int root = p.t ? value(&p, 0) : -1;
-    if (root < 0) {
+    Parser p = {.js = js, .len = (int)header[3]};
+    int root = value(&p, 0);
+    ws(&p);
+    if (root < 0 || p.t[root].type != J_OBJ || p.pos != p.len) {
         fprintf(stderr, "glb: %s has unreadable JSON\n", path);
         free(p.t);
         free(js);
@@ -146,9 +161,9 @@ bool HeronBrushReadGlbInfo(const char *path, HeronBrushGlbInfo *out) {
     }
 
     int materials = get(&p, root, "materials");
-    for (int i = 0; i < HERON_BRUSH_GLB_MAX_MATERIALS; i++) {
-        int m = at(&p, materials, i);
-        if (m < 0) break;
+    for (int m = at(&p, materials, 0);
+         m >= 0 && m < p.t[materials].next && out->materialCount < HERON_BRUSH_GLB_MAX_MATERIALS;
+         m = p.t[m].next) {
         HeronBrushGlbMaterial *mat = &out->materials[out->materialCount++];
         *mat = (HeronBrushGlbMaterial){
             .baseColor = {1, 1, 1, 1}, .metallic = 1, .roughness = 1,
@@ -184,9 +199,9 @@ bool HeronBrushReadGlbInfo(const char *path, HeronBrushGlbInfo *out) {
     }
 
     int prims = get(&p, at(&p, get(&p, root, "meshes"), 0), "primitives");
-    for (int i = 0; i < HERON_BRUSH_GLB_MAX_MATERIALS * 4; i++) {
-        int prim = at(&p, prims, i);
-        if (prim < 0) break;
+    for (int prim = at(&p, prims, 0);
+         prim >= 0 && prim < p.t[prims].next && out->primitiveCount < HERON_BRUSH_GLB_MAX_MATERIALS * 4;
+         prim = p.t[prim].next) {
         int mat = (int)num(&p, get(&p, prim, "material"), -1);
         out->primitiveMaterial[out->primitiveCount] = mat < out->materialCount ? mat : -1;
         out->primitiveHasTangent[out->primitiveCount] =

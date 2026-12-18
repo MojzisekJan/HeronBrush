@@ -1086,19 +1086,29 @@ pub fn edit(change: impl FnOnce(&mut Preferences)) {
 /// Only a colour still on one of the two sides is moved: one the user has picked out for
 /// themselves is theirs, and stays put through a scheme change.
 pub fn follow_color_scheme(dark: bool) {
-    edit(|preferences| {
-        for (colour, sides) in [
-            (&mut preferences.background_color, BACKGROUND_SIDES),
-            (&mut preferences.edge_color, EDGE_SIDES),
-            (&mut preferences.grid_color_2d, GRID_SIDES),
-            (&mut preferences.portal_file_color, PORTAL_SIDES),
-        ] {
-            let (dark_side, light_side) = sides;
-            if *colour == dark_side || *colour == light_side {
-                *colour = if dark { dark_side } else { light_side };
-            }
+    edit(|preferences| apply_scheme(preferences, dark));
+}
+
+/// Default settings for the requested theme without touching live settings
+/// or invalidating the cached viewport.
+pub fn scheme_defaults(dark: bool) -> Preferences {
+    let mut defaults = Preferences::default();
+    apply_scheme(&mut defaults, dark);
+    defaults
+}
+
+fn apply_scheme(preferences: &mut Preferences, dark: bool) {
+    for (colour, sides) in [
+        (&mut preferences.background_color, BACKGROUND_SIDES),
+        (&mut preferences.edge_color, EDGE_SIDES),
+        (&mut preferences.grid_color_2d, GRID_SIDES),
+        (&mut preferences.portal_file_color, PORTAL_SIDES),
+    ] {
+        let (dark_side, light_side) = sides;
+        if *colour == dark_side || *colour == light_side {
+            *colour = if dark { dark_side } else { light_side };
         }
-    });
+    }
 }
 
 /// What a view clears to, dark and light.
@@ -1249,7 +1259,7 @@ mod tests {
         // as a difference rather than passing by accident.
         let written = Preferences {
             use_system_accent: false,
-            custom_accent: Color::rgb(0.6,0.2,0.8),
+            custom_accent: Color::rgb(0.6, 0.2, 0.8),
             git_executable: "/tools/git".into(),
             git_local_timeout: 60,
             git_network_timeout: 600,
@@ -1259,9 +1269,9 @@ mod tests {
             git_reserve_mib: 2048,
             git_copy_directory: "/copies".into(),
             git_comparison_opacity: 0.5,
-            git_added_color: Color::rgb(0.1,0.2,0.3),
-            git_removed_color: Color::rgb(0.3,0.4,0.5),
-            git_changed_color: Color::rgb(0.6,0.7,0.8),
+            git_added_color: Color::rgb(0.1, 0.2, 0.3),
+            git_removed_color: Color::rgb(0.3, 0.4, 0.5),
+            git_changed_color: Color::rgb(0.6, 0.7, 0.8),
             git_trusted_projects: "[\"/project\"]".into(),
             git_no_hooks_projects: "[\"/project\"]".into(),
             drag_occluded_vertices_2d: false,
@@ -1345,5 +1355,24 @@ mod tests {
         assert_eq!(defaults.grid_alpha, 0.5);
         assert!(defaults.alignment_lock);
         assert!(!defaults.uv_lock);
+    }
+}
+
+#[test]
+fn themed_defaults_do_not_invalidate_the_view() {
+    let before = current();
+    let revision = version();
+    for dark in [false, true] {
+        let defaults = scheme_defaults(dark);
+        assert!(
+            defaults.background_color
+                == if dark {
+                    BACKGROUND_SIDES.0
+                } else {
+                    BACKGROUND_SIDES.1
+                }
+        );
+        assert!(before == current());
+        assert_eq!(version(), revision);
     }
 }

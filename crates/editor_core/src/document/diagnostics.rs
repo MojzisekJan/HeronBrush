@@ -48,11 +48,10 @@ impl Document {
                 }
                 let changed = map_model::brush::Brush::from_faces(&self.world_bounds, faces)
                     .map_err(|e| e.to_string())?;
-                self.apply_and_record(Edit::Changed {
+                Ok(self.apply_and_record(Edit::Changed {
                     before: vec![brush_node(id, brush)],
                     after: vec![brush_node(id, changed)],
-                });
-                Ok(true)
+                }))
             }
             "empty property key" => {
                 let before = node::find_node(&self.tree.world, id)
@@ -62,14 +61,13 @@ impl Document {
                     return Ok(false);
                 };
                 entity.properties.retain(|(key, _)| !key.is_empty());
-                self.apply_and_record(Edit::Changed {
+                Ok(self.apply_and_record(Edit::Changed {
                     before: vec![before],
                     after: vec![Node {
                         id,
                         kind: NodeKind::Entity(entity),
                     }],
-                });
-                Ok(true)
+                }))
             }
             _ => Ok(false),
         }

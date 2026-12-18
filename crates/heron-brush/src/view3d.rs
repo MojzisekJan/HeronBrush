@@ -766,8 +766,7 @@ impl GlView {
         // The picture never leaves the GPU: the paint callback blits it into egui's target.
         #[cfg(target_arch = "wasm32")]
         let callback = {
-            let key = Rc::as_ptr(&self.gl) as usize as u64;
-            crate::gl_glue::publish(key, &self.gl, target.framebuffer);
+            let key = crate::gl_glue::publish(target, &self.gl);
             egui_glow::CallbackFn::new(move |info, _| {
                 crate::gl_glue::blit(key, width, height, info.viewport_in_pixels())
             })

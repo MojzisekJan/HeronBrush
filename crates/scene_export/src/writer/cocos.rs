@@ -39,8 +39,9 @@ const FACES: [&str; 6] = ["right", "left", "top", "bottom", "front", "back"];
 
 /// Writes the level JSON, the sky's faces and the loader component.
 pub fn write(level: &Level, collision: &[CollisionMesh], options: &CocosOptions) -> Vec<CocosFile> {
-    let mut json: serde_json::Value =
-        serde_json::from_str(&crate::writer::three::write(level, collision)).expect("level JSON");
+    // Keep the neutral numbers intact. A text round trip can shift the last
+    // bit of a transform and re-parses every collision vertex.
+    let mut json = super::three::level_data(level, collision);
     for (entity, value) in level
         .entities
         .iter()
@@ -149,6 +150,32 @@ mod tests {
         assert!((q * point - expected).length() < 1e-12);
         let neutral: serde_json::Value =
             serde_json::from_str(&crate::writer::three::write(&level, &[])).unwrap();
+        assert_eq!(json, neutral);
+    }
+
+    #[test]
+    fn fractions_and_typed_properties_match_the_neutral_manifest() {
+        let mut level = level();
+        level.entities[0].transform.translation = [1. / 7., -0.331, 1.2345678901234567e20];
+        level.entities[0].properties.insert(
+            "weights".into(),
+            crate::level::Value::Vec3([1. / 9., 1e-40, f64::MIN_POSITIVE]),
+        );
+        let collision = [CollisionMesh {
+            triangles: (1..=99)
+                .map(|i| [i as f32 / 7., i as f32 / 0.331, -0.1])
+                .collect(),
+            hulls: vec![vec![[f32::MIN_POSITIVE, f32::MAX, -0.0]; 4]],
+            ..Default::default()
+        }];
+        let files = write(&level, &collision, &CocosOptions::default());
+        let mut json: serde_json::Value = serde_json::from_slice(&files[0].contents).unwrap();
+        json["entities"][0]["transform"]
+            .as_object_mut()
+            .unwrap()
+            .remove("rotation_quaternion");
+        let neutral: serde_json::Value =
+            serde_json::from_str(&crate::writer::three::write(&level, &collision)).unwrap();
         assert_eq!(json, neutral);
     }
 

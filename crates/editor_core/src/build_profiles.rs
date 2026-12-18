@@ -338,27 +338,68 @@ pub mod runner {
             .map_err(|e| e.to_string())?;
         crate::godot_live::atomic_write(path, bytes).map_err(|e| e.to_string())
     }
+
+    #[test]
+    fn log_preserves_multibyte_text_across_reads() {
+        let (tx, rx) = mpsc::sync_channel(4);
+        let text = format!("{}ě", "a".repeat(4095));
+        output(std::io::Cursor::new(text.clone().into_bytes()), tx, "out")
+            .join()
+            .unwrap();
+        let got: String = rx
+            .into_iter()
+            .map(|e| match e {
+                Event::Log(s) => s[5..].to_string(),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(got, text);
+    }
     fn output(
         mut stream: impl Read + Send + 'static,
         send: mpsc::SyncSender<Event>,
         label: &'static str,
     ) -> thread::JoinHandle<()> {
         thread::spawn(move || {
-            let mut bytes = [0; 4096];
+            // One read plus up to three bytes of an unfinished UTF-8 scalar.
+            let mut bytes = [0; 4096 + 3];
+            let mut kept = 0;
             loop {
-                let size = match stream.read(&mut bytes) {
-                    Ok(0) | Err(_) => break,
+                let n = match stream.read(&mut bytes[kept..kept + 4096]) {
                     Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => 0,
                 };
-                if send
-                    .send(Event::Log(format!(
-                        "{label}: {}",
-                        String::from_utf8_lossy(&bytes[..size])
-                    )))
-                    .is_err()
+                let end = n + kept;
+                let mut split = end;
+                if n != 0 {
+                    for i in (end.saturating_sub(3)..end).rev() {
+                        if bytes[i] & 0xc0 == 0x80 {
+                            continue;
+                        }
+                        if std::str::from_utf8(&bytes[i..end])
+                            .is_err_and(|e| e.error_len().is_none())
+                        {
+                            split = i;
+                        }
+                        break;
+                    }
+                }
+                if split > 0
+                    && send
+                        .send(Event::Log(format!(
+                            "{label}: {}",
+                            String::from_utf8_lossy(&bytes[..split])
+                        )))
+                        .is_err()
                 {
                     break;
                 }
+                if n == 0 {
+                    break;
+                }
+                bytes.copy_within(split..end, 0);
+                kept = end - split;
             }
         })
     }

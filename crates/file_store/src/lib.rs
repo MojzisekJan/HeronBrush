@@ -239,7 +239,8 @@ pub fn create_dir_all(path: &Path) -> io::Result<()> {
 
 #[cfg(target_arch = "wasm32")]
 pub use web::{
-    changed_since, changes_since, preload, set_fallback, set_write_hook, store, visit_changes_since,
+    changed_since, changes_since, preload, set_fallback, set_write_hook, snapshot_required, store,
+    visit_changes_since,
 };
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -257,7 +258,11 @@ mod web {
     /// Files changed since a revision, each with its contents, or `None` if it was removed.
     type Changes = Vec<(PathBuf, Option<Vec<u8>>)>;
 
+    // Bound paths of files which no longer exist. Readers older than a
+    // compaction must start from a fresh worker and receive a full snapshot.
+    const MAX_DELETIONS: usize = 4096;
     thread_local! {
+        static COMPACTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
         static FILES: RefCell<BTreeMap<PathBuf, super::SharedBytes>> = const { RefCell::new(BTreeMap::new()) };
         static CHANGED: RefCell<BTreeMap<PathBuf, u64>> = const { RefCell::new(BTreeMap::new()) };
         static REVISION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -303,16 +308,36 @@ mod web {
             version.set(next);
             next
         });
-        CHANGED.with(|files| files.borrow_mut().insert(path.to_path_buf(), revision));
+        CHANGED.with(|files| {
+            let mut versions = files.borrow_mut();
+            versions.insert(path.to_path_buf(), revision);
+            FILES.with(|all| {
+                let live = all.borrow();
+                // Every live path has a revision. The remainder are tombstones.
+                if versions.len().saturating_sub(live.len()) > MAX_DELETIONS {
+                    versions.retain(|name, _| live.contains_key(name));
+                    COMPACTED.with(|floor| floor.set(revision));
+                }
+            });
+        });
+    }
+
+    /// True if the receiver's mirror must be reset before requesting changes.
+    /// Revision zero always describes an empty mirror.
+    pub fn snapshot_required(since: u64) -> bool {
+        since == 0 || since < COMPACTED.with(std::cell::Cell::get)
     }
 
     /// Whether this path was written or removed since the given revision.
+    /// Conservatively true for revisions older than the retained change log.
     pub fn changed_since(path: &Path, since: u64) -> bool {
-        CHANGED.with(|files| files.borrow().get(path).is_some_and(|&v| v > since))
+        since < COMPACTED.with(std::cell::Cell::get)
+            || CHANGED.with(|files| files.borrow().get(path).is_some_and(|&v| v > since))
     }
 
     /// A coalesced snapshot of files changed after `since`, including deletions.
-    /// Revision zero sends all current files; unchanged large images are not copied.
+    /// When [`snapshot_required`] is true, replace the mirror with all current files.
+    /// Otherwise unchanged large images are not copied.
     pub fn changes_since(since: u64) -> (u64, Changes) {
         let mut changes = Vec::new();
         let revision = visit_changes_since(since, |path, bytes| {
@@ -321,11 +346,20 @@ mod web {
         (revision, changes)
     }
 
-    /// Visit coalesced changes without cloning their contents. The callback must
+    /// Visit the same snapshot or deltas as [`changes_since`] without cloning.
+    /// Reset the receiving mirror first if [`snapshot_required`] is true. The callback must
     /// not mutate the virtual file store while its files are borrowed.
     pub fn visit_changes_since(since: u64, mut visit: impl FnMut(&Path, Option<&[u8]>)) -> u64 {
         let revision = REVISION.with(std::cell::Cell::get);
         if since >= revision {
+            return revision;
+        }
+        if snapshot_required(since) {
+            FILES.with(|all| {
+                for (path, bytes) in all.borrow().iter() {
+                    visit(path, Some(bytes.as_slice()));
+                }
+            });
             return revision;
         }
         CHANGED.with(|changed| {
@@ -552,10 +586,38 @@ mod web {
         }
 
         #[test]
+        fn compaction_requires_empty_mirror_and_preserves_later_deletions() {
+            store("/kept".into(), vec![1]);
+            store("/bundle".into(), vec![2]);
+            set_fallback(|path| (path == Path::new("/bundle")).then_some(b"fallback"));
+            let (initial, _) = changes_since(0);
+            remove(Path::new("/bundle")).unwrap();
+            for i in 0..10_000 {
+                let path = PathBuf::from(format!("/tmp/{i}"));
+                store(path.clone(), vec![3]);
+                remove(&path).unwrap();
+            }
+            assert!(snapshot_required(initial));
+            assert!(changed_since(Path::new("/bundle"), initial));
+            assert_eq!(read(Path::new("/bundle")).unwrap(), b"fallback");
+            assert!(CHANGED.with(|files| files.borrow().len()) <= MAX_DELETIONS + 1);
+            let (current, files) = changes_since(initial);
+            assert_eq!(files, vec![(PathBuf::from("/kept"), Some(vec![1]))]);
+            assert_eq!(changes_since(0).1, files);
+            assert!(!snapshot_required(current));
+            remove(Path::new("/kept")).unwrap();
+            assert_eq!(
+                changes_since(current).1,
+                vec![(PathBuf::from("/kept"), None)]
+            );
+        }
+
+        #[test]
         fn snapshots_coalesce_edits_and_deletions_without_copying_unchanged_images() {
             FILES.with(|all| all.borrow_mut().clear());
             CHANGED.with(|all| all.borrow_mut().clear());
             REVISION.with(|r| r.set(0));
+            COMPACTED.with(|r| r.set(0));
             preload([
                 (PathBuf::from("/image.png"), vec![1; 1024]),
                 (PathBuf::from("/map.map"), vec![2]),

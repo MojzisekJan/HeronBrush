@@ -7,6 +7,16 @@ use super::{
 };
 
 impl Document {
+    // This is the linked-group machinery itself, so no propagation pass
+    // should run on top of it.
+    fn apply_group_edit(&mut self, edit: Edit) -> bool {
+        if !self.fits_session(&edit) {
+            return false;
+        }
+        self.apply(&edit);
+        self.record_edit(edit)
+    }
+
     /// Makes a group out of the selection.
     ///
     /// `groupSelectedNodes`. Returns the group's id. What was selected stays selected: the
@@ -71,10 +81,12 @@ impl Document {
             let position = g.children.iter().position(|n| member_ids.contains(&n.id))?;
             g.children.retain(|n| !member_ids.contains(&n.id));
             g.children.insert(position, group);
-            self.apply_and_record(Edit::Changed {
+            if !self.apply_and_record(Edit::Changed {
                 before: vec![before],
                 after: vec![after],
-            });
+            }) {
+                return None;
+            }
         } else {
             let mut parts = Vec::new();
             for (layer, nodes) in by_layer {
@@ -100,7 +112,9 @@ impl Document {
                 layer: self.current_layer().min(self.tree.world.layers.len() - 1),
                 nodes: vec![group],
             });
-            self.apply_and_record(Edit::Batch(parts));
+            if !self.apply_and_record(Edit::Batch(parts)) {
+                return None;
+            }
         }
         self.selection = node::contents_of(&self.tree.world, group_id)
             .into_iter()
@@ -273,10 +287,12 @@ impl Document {
                     }
                 })
                 .collect();
-            self.apply_and_record(Edit::Changed {
+            if !self.apply_and_record(Edit::Changed {
                 before: vec![before],
                 after: vec![after],
-            });
+            }) {
+                return 0;
+            }
         } else {
             let mut parts = Vec::new();
             for (layer, groups) in by_layer {
@@ -311,7 +327,9 @@ impl Document {
                     nodes: children,
                 });
             }
-            self.apply_and_record(Edit::Batch(parts));
+            if !self.apply_and_record(Edit::Batch(parts)) {
+                return 0;
+            }
         }
         self.selection = selected;
         self.face_selection.clear();
@@ -386,7 +404,9 @@ impl Document {
             before: vec![target_node],
             after: vec![new_target],
         });
-        self.apply_and_record(Edit::Batch(removals));
+        if !self.apply_and_record(Edit::Batch(removals)) {
+            return 0;
+        }
 
         self.selection = contents.into_iter().collect();
         self.mark_changed();
@@ -458,7 +478,9 @@ impl Document {
             return 0;
         }
         let count = after.len();
-        self.apply_and_record(Edit::Changed { before, after });
+        if !self.apply_and_record(Edit::Changed { before, after }) {
+            return 0;
+        }
         count
     }
 
@@ -538,8 +560,9 @@ impl Document {
         // Recorded directly: this is the linked-group machinery itself and wants no
         // propagation pass on top, as `create_linked_duplicate` does.
         let edit = Edit::Changed { before, after };
-        self.apply(&edit);
-        self.record_edit(edit);
+        if !self.apply_group_edit(edit) {
+            return 0;
+        }
         count
     }
 
@@ -643,7 +666,9 @@ impl Document {
             before: vec![group_node],
             after: vec![new_group],
         });
-        self.apply_and_record(Edit::Batch(parts));
+        if !self.apply_and_record(Edit::Batch(parts)) {
+            return 0;
+        }
 
         self.selection = moved_ids;
         self.mark_changed();
@@ -683,7 +708,7 @@ impl Document {
         }
 
         // Take the objects out of the group first, then drop them on the layer.
-        self.apply_and_record(Edit::Batch(vec![
+        if !self.apply_and_record(Edit::Batch(vec![
             Edit::Changed {
                 before: vec![group_node],
                 after: vec![new_group],
@@ -692,7 +717,9 @@ impl Document {
                 layer,
                 nodes: leaving,
             },
-        ]));
+        ])) {
+            return 0;
+        }
 
         self.selection = leaving_ids;
         self.mark_changed();
@@ -820,8 +847,9 @@ impl Document {
                 nodes: vec![copy_node],
             },
         ]);
-        self.apply(&edit);
-        self.record_edit(edit);
+        if !self.apply_group_edit(edit) {
+            return None;
+        }
 
         self.selection = node::contents_of(&self.tree.world, copy_id)
             .into_iter()
@@ -1058,13 +1086,11 @@ impl Document {
             }
         }
         let edit = Edit::Batch(changes);
-        if !self.fits_session(&edit) {
-            return None;
-        }
         // This edit already splits every member of the old set. Running automatic
         // propagation here would rebuild the freshly split groups a second time.
-        self.apply(&edit);
-        self.record_edit(edit);
+        if !self.apply_group_edit(edit) {
+            return None;
+        }
         self.open_group = parent;
         self.selection = node::contents_of(&self.tree.world, new_ids[0])
             .into_iter()
@@ -1489,9 +1515,11 @@ impl Document {
         // A structural rebuild may still replace selected nodes.
         self.selection.clear();
         self.face_selection.clear();
-        // Recorded directly: the sync is itself the linked-group machinery.
+        // Already checked before clearing the selection.
         self.apply(&edit);
-        self.record_edit(edit);
+        if !self.record_edit(edit) {
+            return 0;
+        }
         count
     }
 }

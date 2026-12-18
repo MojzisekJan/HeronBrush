@@ -683,35 +683,18 @@ pub fn print_table(title: &str, rows: &[Stats]) {
 pub fn peak_rss() -> u64 {
     #[cfg(unix)]
     {
-        #[repr(C)]
-        struct Timeval {
-            sec: i64,
-            usec: i64,
-        }
-        #[repr(C)]
-        struct Rusage {
-            utime: Timeval,
-            stime: Timeval,
-            maxrss: i64,
-            rest: [i64; 13],
-        }
-        extern "C" {
-            fn getrusage(who: i32, usage: *mut Rusage) -> i32;
-        }
-        let mut usage = std::mem::MaybeUninit::<Rusage>::zeroed();
-        // SAFETY: getrusage fills the struct, whose layout matches the C one on 64-bit Unix.
-        let ok = unsafe { getrusage(0, usage.as_mut_ptr()) } == 0;
-        if !ok {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+        // SAFETY: the target's libc defines the layout. The output pointer is
+        // aligned, writable and valid for the duration of this call.
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
             return 0;
         }
-        // SAFETY: `usage` was zeroed and every field is an integer, so it holds a valid `Rusage`
-        // whatever `getrusage` wrote over it.
-        let maxrss = unsafe { usage.assume_init() }.maxrss.max(0) as u64;
-        // macOS reports bytes, Linux kilobytes.
-        if cfg!(target_os = "macos") {
+        // SAFETY: the successful call initialized ru_maxrss. Read only that field.
+        let maxrss = unsafe { (*usage.as_ptr()).ru_maxrss }.max(0) as u64;
+        if cfg!(target_vendor = "apple") {
             maxrss
         } else {
-            maxrss * 1024
+            maxrss.saturating_mul(1024)
         }
     }
     #[cfg(not(unix))]

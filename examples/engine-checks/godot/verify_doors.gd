@@ -32,9 +32,9 @@ func _process(_delta: float) -> bool:
 	frames += 1
 	if frames < 3:
 		return false
-	var arena := main.get_node("Level")
 
 	if stage == 0:
+		var arena := main.get_node("Level")
 		player = main.get_node("Player")
 		trigger_door = arena.get_node("func_door")
 		button_door = arena.get_node("func_door_1")
@@ -90,7 +90,16 @@ func _process(_delta: float) -> bool:
 
 		print("")
 		print("ALL CHECKS PASSED" if failures == 0 else "%d CHECKS FAILED" % failures)
+		# Let the audio server release active players before stopping the tree.
 		main.free()
+		get_root().get_node("Audio").queue.clear()
+		for stream in get_root().get_node("Audio").get_children():
+			stream.stop()
+		frames = 0
+		stage = 4
+		return false
+
+	if stage == 4 and frames >= 8:
 		quit(failures)
 		return true
 

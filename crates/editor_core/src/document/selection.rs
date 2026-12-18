@@ -387,7 +387,9 @@ impl Document {
         if before.is_empty() {
             return 0;
         }
-        self.apply_and_record(Edit::Changed { before, after });
+        if !self.apply_and_record(Edit::Changed { before, after }) {
+            return 0;
+        }
         changed
     }
 
@@ -605,8 +607,7 @@ impl Document {
         self.apply_and_record(Edit::Changed {
             before: vec![brush_node(target.node, brush)],
             after: vec![brush_node(target.node, edited)],
-        });
-        true
+        })
     }
 
     /// Copies a face's attributes onto many faces in one undo step.
@@ -867,10 +868,12 @@ impl Document {
             .iter()
             .filter_map(|id| node::find_node(&self.tree.world, *id).cloned())
             .collect();
-        self.apply_and_record(Edit::Removed {
+        if !self.apply_and_record(Edit::Removed {
             layer: 0,
             nodes: doomed,
-        });
+        }) {
+            return false;
+        }
 
         self.selection = to_select.into_iter().collect();
         self.mark_selection_changed();

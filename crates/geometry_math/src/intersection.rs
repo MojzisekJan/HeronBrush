@@ -514,6 +514,8 @@ pub fn polygons_overlap<T: Float>(
     };
 
     let mut clipped = rhs.to_vec();
+    let mut scratch = Vec::with_capacity(rhs.len() + 1);
+    let mut edges = 0;
     for i in 0..lhs.len() {
         let v0 = lhs[i];
         let v1 = lhs[scalar::succ(i, lhs.len(), 1)];
@@ -523,16 +525,29 @@ pub fn polygons_overlap<T: Float>(
         if vec::dot(edge_normal, center - v0) > T::ZERO {
             edge_normal = -edge_normal;
         }
-        let edge_plane = Plane::from_anchor_and_normal(v0, vec::normalize(edge_normal));
+        // Closed outlines often repeat the first vertex. Such an edge
+        // defines no half-plane and cannot be normalized.
+        let length = vec::length(edge_normal);
+        if length == T::ZERO {
+            continue;
+        }
+        edges += 1;
+        let edge_plane = Plane::from_anchor_and_normal(v0, edge_normal / length);
 
-        clipped = polygon_clip_by_plane(&edge_plane, &clipped);
+        polygon_clip_by_plane_into(&edge_plane, &clipped, &mut scratch);
+        std::mem::swap(&mut clipped, &mut scratch);
         // A convex region can only shrink as further half-planes are intersected, so once
         // fewer than three vertices remain the shared area is provably zero.
         if clipped.len() < 3 {
             return false;
         }
     }
-    true
+    // Three entries can still describe a point or a segment.
+    edges >= 3
+        && clipped[1..].windows(2).any(|pair| {
+            let area = vec::cross(pair[0] - clipped[0], pair[1] - clipped[0]);
+            vec::dot(area, normal) != T::ZERO
+        })
 }
 
 /// Returns whether the given box and convex polygon intersect.

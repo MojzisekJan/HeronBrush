@@ -382,7 +382,9 @@ impl Document {
         if before.is_empty() {
             return 0;
         }
-        self.apply_and_record(Edit::Changed { before, after });
+        if !self.apply_and_record(Edit::Changed { before, after }) {
+            return 0;
+        }
         changed
     }
 

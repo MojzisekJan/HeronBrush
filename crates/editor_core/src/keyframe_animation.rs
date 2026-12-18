@@ -23,12 +23,19 @@ impl Track {
         Self::check_mode(mode)?;
         let mut keys = Vec::new();
         for row in text.split(';').map(str::trim).filter(|row| !row.is_empty()) {
-            let values: Vec<f64> = row
-                .split_whitespace()
-                .map(str::parse)
-                .collect::<Result<_, _>>()
-                .map_err(|_| "Each key needs seven numbers: time, X Y Z, rotation X Y Z.")?;
-            if values.len() != 7 || values.iter().any(|v| !v.is_finite()) {
+            if keys.len() == 256 {
+                return Err("Use 2 to 256 keys, with the first at time zero.".into());
+            }
+            let mut numbers = row.split_whitespace();
+            let mut values = [0.0_f64; 7];
+            for v in &mut values {
+                *v = numbers
+                    .next()
+                    .ok_or("Each key needs seven finite numbers.")?
+                    .parse()
+                    .map_err(|_| "Each key needs seven numbers: time, X Y Z, rotation X Y Z.")?;
+            }
+            if numbers.next().is_some() || values.iter().any(|v| !v.is_finite()) {
                 return Err("Each key needs seven finite numbers.".into());
             }
             if values[0] < 0.0 || keys.last().is_some_and(|key: &Key| key.time >= values[0]) {
@@ -40,7 +47,7 @@ impl Track {
                 rotation: Vec3d::new(values[4], values[5], values[6]),
             });
         }
-        if keys.len() < 2 || keys.len() > 256 || keys[0].time != 0.0 {
+        if keys.len() < 2 || keys[0].time != 0.0 {
             return Err("Use 2 to 256 keys, with the first at time zero.".into());
         }
         Ok(Self {
@@ -187,8 +194,21 @@ mod tests {
             "0 0 0 0 0 0 0",
             "0 0 0 0 0 0 0;0 1 0 0 0 0 0",
             "0 0 0 0 0 0 0;1 NaN 0 0 0 0 0",
+            "0 0 0 0 0 0 0;1 1 2 3 4 5",
+            "0 0 0 0 0 0 0;1 1 2 3 4 5 6 7",
         ] {
             assert!(Track::parse(text, "loop").is_err());
         }
     }
+}
+
+#[test]
+fn legacy_key_limit_is_inclusive() {
+    let mut keys = (0..256)
+        .map(|t| format!("{t} 0 0 0 0 0 0"))
+        .collect::<Vec<_>>()
+        .join(";");
+    assert_eq!(Track::parse(&keys, "once").unwrap().keys.len(), 256);
+    keys.push_str(";256 0 0 0 0 0 0");
+    assert!(Track::parse(&keys, "once").is_err());
 }

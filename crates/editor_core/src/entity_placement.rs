@@ -29,7 +29,12 @@ pub fn place_entity(document: &Rc<RefCell<Document>>, classname: &str, grid_size
     };
     let snapped = geometry_math::vec::round(origin / grid_size) * grid_size;
 
-    document.create_point_entity(classname, snapped);
+    if document
+        .try_create_point_entity(classname, snapped, std::iter::empty())
+        .is_none()
+    {
+        return;
+    }
     crate::say!("{}", fill("Placed {}", &[classname]));
 }
 
@@ -70,7 +75,12 @@ pub fn place_entity_on_ray(
 ) -> bool {
     let mut document = document.borrow_mut();
     let origin = drop_origin_on_ray(&document, grid, classname, ray);
-    document.create_point_entity(classname, origin);
+    if document
+        .try_create_point_entity(classname, origin, std::iter::empty())
+        .is_none()
+    {
+        return false;
+    }
     crate::say!("{}", fill("Placed {}", &[classname]));
     true
 }
@@ -118,7 +128,12 @@ pub fn place_entity_on_reference_plane(
 ) -> bool {
     let mut document = document.borrow_mut();
     let origin = drop_origin_on_reference_plane(&document, grid, classname, ray);
-    document.create_point_entity(classname, origin);
+    if document
+        .try_create_point_entity(classname, origin, std::iter::empty())
+        .is_none()
+    {
+        return false;
+    }
     crate::say!("{}", fill("Placed {}", &[classname]));
     true
 }

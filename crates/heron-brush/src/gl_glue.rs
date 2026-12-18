@@ -40,6 +40,8 @@ pub(crate) struct Target {
     color: glow::Renderbuffer,
     depth: glow::Renderbuffer,
     pub size: (i32, i32),
+    #[cfg(target_arch = "wasm32")]
+    registration: std::cell::OnceCell<web::Registration>,
 }
 
 pub(crate) struct Framebuffers {
@@ -125,6 +127,8 @@ impl Target {
                 color,
                 depth,
                 size,
+                #[cfg(target_arch = "wasm32")]
+                registration: std::cell::OnceCell::new(),
             };
             if complete {
                 Some(target)
@@ -159,7 +163,7 @@ pub fn name(framebuffer: glow::Framebuffer) -> i32 {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use web::{blit, publish};
+pub(crate) use web::{blit, publish};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -174,14 +178,37 @@ mod web {
         static PICTURES: RefCell<HashMap<u64, (Weak<glow::Context>, glow::Framebuffer)>> = RefCell::new(HashMap::new());
     }
 
-    /// Where the view `key` keeps its picture, for [`blit`] in the paint callback, which
-    /// may not hold the context itself.
-    pub fn publish(key: u64, gl: &Rc<glow::Context>, framebuffer: glow::Framebuffer) {
-        PICTURES.with(|pictures| {
-            pictures
-                .borrow_mut()
-                .insert(key, (Rc::downgrade(gl), framebuffer))
-        });
+    // A generation per framebuffer instead of the address of its context.
+    // A queued callback must become a no-op on resize or close, even if a
+    // future allocation reuses that address.
+    pub(super) struct Registration(u64);
+
+    impl Drop for Registration {
+        fn drop(&mut self) {
+            let _ = PICTURES.try_with(|pictures| pictures.borrow_mut().remove(&self.0));
+        }
+    }
+
+    pub(crate) fn publish(target: &super::Target, gl: &Rc<glow::Context>) -> u64 {
+        target
+            .registration
+            .get_or_init(|| {
+                thread_local! {
+                    static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+                }
+                let key = NEXT.with(|next| {
+                    let key = next.get();
+                    next.set(key.wrapping_add(1));
+                    key
+                });
+                PICTURES.with(|pictures| {
+                    pictures
+                        .borrow_mut()
+                        .insert(key, (Rc::downgrade(gl), target.framebuffer));
+                });
+                Registration(key)
+            })
+            .0
     }
 
     /// Copies the view `key`'s picture, `width` by `height`, into egui's target at

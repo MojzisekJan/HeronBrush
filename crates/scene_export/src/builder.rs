@@ -12,6 +12,7 @@ use crate::scene::{self, Connection, GdValue, Node, Scene, SubResource};
 use crate::settings::{CollisionKind, OriginKind, Settings, SpawnKind};
 use crate::writer::obj::ObjOptions;
 use indexmap::{IndexMap, IndexSet};
+use std::borrow::Cow;
 
 #[derive(Debug, Clone)]
 pub struct BuildOptions {
@@ -248,6 +249,7 @@ struct Prepared {
 
 fn prepare(
     map: &MapFile,
+    source: Cow<'_, [Entity]>,
     classes: &IndexMap<String, EntityClass>,
     settings: &Settings,
 ) -> Prepared {
@@ -262,20 +264,27 @@ fn prepare(
         .map(|g| g.id)
         .collect();
 
-    let mut entities: Vec<Entity> = Vec::with_capacity(map.entities.len());
-    let mut recipes: Vec<Recipe> = Vec::with_capacity(map.entities.len());
+    let visible = |entity: &Entity| {
+        omitted.is_empty() || !entity.group_id().is_some_and(|id| omitted.contains(&id))
+    };
+    let mut entities = match source {
+        Cow::Borrowed(input) => input.iter().filter(|e| visible(e)).cloned().collect(),
+        Cow::Owned(mut input) => {
+            if !omitted.is_empty() {
+                input.retain(visible);
+            }
+            input
+        }
+    };
+    let mut recipes = Vec::with_capacity(entities.len());
     let mut missing_classes: IndexSet<String> = IndexSet::new();
 
-    for entity in &map.entities {
-        if !omitted.is_empty() && entity.group_id().is_some_and(|id| omitted.contains(&id)) {
-            continue;
-        }
+    for entity in &entities {
         let class = classes.get(entity.classname());
         if class.is_none() && !entity.classname().is_empty() {
             missing_classes.insert(entity.classname().to_string());
         }
         recipes.push(resolve_recipe(entity, class, settings));
-        entities.push(entity.clone());
     }
 
     for name in &missing_classes {
@@ -504,7 +513,7 @@ pub fn build(
         library,
         mut warnings,
         mut stats,
-    } = prepare(map, classes, settings);
+    } = prepare(map, Cow::Borrowed(&map.entities), classes, settings);
 
     let mut sub_resources: Vec<SubResource> = Vec::new();
     let material_refs = build_material_resources(&library, &mut sub_resources);
@@ -1590,6 +1599,9 @@ mod tests {
         let settings = Settings::default();
         let built = build_level(&map, &classes, &settings, &LevelOptions::default());
         assert_eq!(built.level.entities.len(), 1);
+        let owned = build_level_owned(map, &classes, &settings, &LevelOptions::default());
+        assert_eq!(owned.level.to_json(), built.level.to_json());
+        assert_eq!(owned.warnings, built.warnings);
         let visible = text.replace(r#""_tb_layer_omit_from_export" "1""#, "");
         let map = crate::map::parse(&visible, "layers.map").unwrap();
         assert_eq!(map.entities[0].brushes.len(), 1);
@@ -1804,6 +1816,27 @@ mod tests {
         let split = build_level(&map, &classes, &settings, &options);
         assert!(joined.stats.triangles <= split.stats.triangles);
         assert_eq!(split.stats.triangles, 20);
+        for mesh_format in [MeshFormat::Glb, MeshFormat::Obj] {
+            let options = LevelOptions {
+                mesh_format,
+                mesh_collision: mesh_format == MeshFormat::Glb,
+                inline_collision: true,
+                ..Default::default()
+            };
+            let borrowed = build_level(&map, &classes, &settings, &options);
+            let input = MapFile {
+                entities: map.entities.clone(),
+                ..Default::default()
+            };
+            let owned = build_level_owned(input, &classes, &settings, &options);
+            assert_eq!(owned.level.to_json(), borrowed.level.to_json());
+            assert_eq!(triangles(&owned), triangles(&borrowed));
+            assert_eq!(owned.meshes.len(), borrowed.meshes.len());
+            for (a, b) in owned.meshes.iter().zip(&borrowed.meshes) {
+                assert_eq!(a.file_name, b.file_name);
+                assert_eq!(a.bytes, b.bytes);
+            }
+        }
     }
 
     #[test]
@@ -2182,13 +2215,41 @@ pub fn build_level(
     settings: &Settings,
     options: &LevelOptions,
 ) -> LevelResult {
+    build_level_from(
+        map,
+        Cow::Borrowed(&map.entities),
+        classes,
+        settings,
+        options,
+    )
+}
+
+/// Build a level from a temporary export map. Reuse its entity buffers, including
+/// imported vertex arrays, so the caller need not keep a second copy alive.
+pub fn build_level_owned(
+    mut map: MapFile,
+    classes: &IndexMap<String, EntityClass>,
+    settings: &Settings,
+    options: &LevelOptions,
+) -> LevelResult {
+    let entities = std::mem::take(&mut map.entities);
+    build_level_from(&map, Cow::Owned(entities), classes, settings, options)
+}
+
+fn build_level_from(
+    map: &MapFile,
+    source: Cow<'_, [Entity]>,
+    classes: &IndexMap<String, EntityClass>,
+    settings: &Settings,
+    options: &LevelOptions,
+) -> LevelResult {
     let Prepared {
         entities,
         recipes,
         library,
         mut warnings,
         mut stats,
-    } = prepare(map, classes, settings);
+    } = prepare(map, source, classes, settings);
 
     // Resolve image bytes once per level, not once per brush/entity GLB.
     let (albedos, image_warnings) = if matches!(options.mesh_format, MeshFormat::Glb) {
@@ -2329,8 +2390,8 @@ pub fn build_level(
             }
 
             let collision = crate::writer::gltf::Collision {
-                hulls: geo.convex_hulls.clone(),
-                triangles: geo.concave_triangles.clone(),
+                hulls: geo.convex_hulls,
+                triangles: geo.concave_triangles,
             };
             if options.mesh_format == MeshFormat::Obj {
                 // An `.obj` per solid, for an engine that reads no glTF. Collision

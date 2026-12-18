@@ -1,4 +1,4 @@
-[gd_scene format=3 uid="uid://dxvvlck8lej3f"]
+[gd_scene format=3 uid="uid://d1kggifjq2b0k"]
 
 [ext_resource type="Environment" path="res://scenes/main-environment.tres" id="1_q8fpv"]
 [ext_resource type="PackedScene" path="res://objects/player.tscn" id="2_elriq"]

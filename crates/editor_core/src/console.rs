@@ -93,13 +93,20 @@ fn record(kind: Kind, line: String) {
         }
     });
     if let Some((listener, line)) = listener {
-        listener(kind, &line);
-        LOG.with(|log| {
-            let mut log = log.borrow_mut();
-            if log.listener.is_none() {
-                log.listener = Some(listener);
+        struct Restore(Option<Listener>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = LOG.try_with(|cell| {
+                    if let Ok(mut log) = cell.try_borrow_mut() {
+                        if log.listener.is_none() {
+                            log.listener = self.0.take();
+                        }
+                    }
+                });
             }
-        });
+        }
+        let guard = Restore(Some(listener));
+        guard.0.as_ref().unwrap()(kind, &line);
     }
 }
 
@@ -152,4 +159,21 @@ mod tests {
             &[(Kind::Complaint, "it broke".to_string())]
         );
     }
+}
+
+#[test]
+fn listener_survives_unwinding() {
+    use std::{panic::catch_unwind, rc::Rc};
+    let n = Rc::new(std::cell::Cell::new(0));
+    let copy = n.clone();
+    crate::console::set_listener(move |_, _| {
+        let x = copy.get();
+        copy.set(x + 1);
+        if x == 0 {
+            panic!("intentional listener unwind")
+        }
+    });
+    assert!(catch_unwind(|| crate::console::record_said("one".into())).is_err());
+    crate::console::record_said("two".into());
+    assert_eq!(n.get(), 2);
 }

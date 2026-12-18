@@ -93,20 +93,16 @@ pub fn choice_menu(choices: &[Choice], value: &str) -> ChoiceMenu {
 /// Some games write them from 0 to 255 and some from 0 to 1; a value above 1 can only be
 /// the first, which is what tells them apart.
 pub fn parse_colour(value: &str) -> Option<[f32; 3]> {
-    let rgb = value
-        .split_whitespace()
-        .take(3)
-        .map(str::parse::<f32>)
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    if rgb.len() != 3 || rgb.iter().any(|v| !v.is_finite()) {
-        return None;
-    }
-    parse_declared_colour(value, rgb.iter().all(|v| *v <= 1.))
+    let rgb = read_components(value)?;
+    Some(normalize_colour(rgb, rgb.iter().all(|v| *v <= 1.)))
 }
 
 /// Reads a declared colour without guessing its units from dark RGB values or brightness.
 pub fn parse_declared_colour(value: &str, normalized: bool) -> Option<[f32; 3]> {
+    Some(normalize_colour(read_components(value)?, normalized))
+}
+
+fn read_components(value: &str) -> Option<[f32; 3]> {
     let mut parts = value.split_whitespace();
     let mut rgb = [0.; 3];
     for c in &mut rgb {
@@ -114,9 +110,14 @@ pub fn parse_declared_colour(value: &str, normalized: bool) -> Option<[f32; 3]> 
         if !v.is_finite() {
             return None;
         }
-        *c = (v / if normalized { 1. } else { 255. }).clamp(0., 1.);
+        *c = v;
     }
     Some(rgb)
+}
+
+fn normalize_colour(rgb: [f32; 3], normalized: bool) -> [f32; 3] {
+    let scale = if normalized { 1. } else { 255. };
+    rgb.map(|c| (c / scale).clamp(0., 1.))
 }
 
 /// Replaces RGB while retaining additional components, notably Half-Life brightness.

@@ -708,9 +708,9 @@ impl Document {
 
     /// Applies a dab's change and folds it into the stroke's one undo step.
     fn record_dab(&mut self, stroke: &mut SculptStroke, before: Vec<Node>, after: Vec<Node>) {
-        self.history.begin_group();
-        self.apply_and_record(Edit::Changed { before, after });
-        self.history.end_group(stroke.mark);
+        self.grouped_since(stroke.mark, |doc| {
+            doc.apply_and_record(Edit::Changed { before, after })
+        });
         stroke.revision = self.revision();
     }
 

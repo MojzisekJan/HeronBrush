@@ -788,15 +788,15 @@ pub(crate) fn call_tool(
                 return Err("`classname` is required".into());
             }
             let origin = vec3(args, "origin")?;
-            let id = document.create_point_entity(classname, origin);
-            if let Some(properties) = args.get("properties").and_then(Value::as_object) {
-                let ids = [id];
-                for (key, value) in properties {
-                    if let Some(value) = value.as_str() {
-                        document.set_entity_property_on(&ids, key, value);
-                    }
-                }
-            }
+            let properties = args
+                .get("properties")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(key, value)| Some((key.as_str(), value.as_str()?)));
+            let id = document
+                .try_create_point_entity(classname, origin, properties)
+                .ok_or("Point entity exceeds the live session limit")?;
             Ok(format!("placed a {classname} (id {})", id.0))
         }
         "make_brush_entity" => {
@@ -1461,20 +1461,23 @@ fn add_shape(document: &mut Document, args: &Value) -> Result<String, String> {
         .map(|_| vec3(args, "rotate"))
         .transpose()?;
     let count = brushes.len();
-    document.run_as_one_edit(|document| {
-        document.add_brushes(brushes);
+    document.run_as_one_edit(|document| -> Result<(), String> {
+        if !document.try_add_brushes(brushes) {
+            return Err("Shape could not be added to the document".into());
+        }
         if let Some(turn) = rotate {
             for (axis, degrees) in [
                 (Vec3d::new(1.0, 0.0, 0.0), turn.x()),
                 (Vec3d::new(0.0, 1.0, 0.0), turn.y()),
                 (Vec3d::new(0.0, 0.0, 1.0), turn.z()),
             ] {
-                if degrees != 0.0 {
-                    document.rotate_selection(axis, degrees);
+                if degrees != 0.0 && !document.rotate_selection(axis, degrees) {
+                    return Err("Shape was added but rotation was refused".into());
                 }
             }
         }
-    });
+        Ok(())
+    })?;
     let ids: Vec<String> = document
         .selection_ids()
         .iter()

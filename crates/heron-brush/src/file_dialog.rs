@@ -398,11 +398,8 @@ impl Browser {
                         shown.then_some(Entry { name, path, folder })
                     })
                     .collect();
-                entries.sort_by(|a, b| {
-                    b.folder
-                        .cmp(&a.folder)
-                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                });
+                // Compute each Unicode key once, preserving read order for equal keys.
+                entries.sort_by_cached_key(|entry| (!entry.folder, entry.name.to_lowercase()));
                 self.entries = entries;
                 self.error = None;
                 if self.kind == Kind::Open {

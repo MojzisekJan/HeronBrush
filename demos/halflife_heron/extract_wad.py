@@ -21,18 +21,28 @@ LUMP_TEXTURES = 2
 TYPE_MIPTEX = 0x43  # 'C'
 
 
-def read_pak(path):
-    """Returns {name: bytes} for every file in an id pak."""
+def read_maps(path):
+    """Read only the maps, in name order. Keep the last entry for duplicate paths."""
     with open(path, "rb") as pak:
-        data = pak.read()
-    magic, directory, length = struct.unpack_from("<4sii", data, 0)
-    if magic != b"PACK":
-        sys.exit(f"{path}: not a pak file")
-    files = {}
-    for offset in range(directory, directory + length, 64):
-        name, position, size = struct.unpack_from("<56sii", data, offset)
-        files[name.split(b"\0", 1)[0].decode("latin-1")] = data[position : position + size]
-    return files
+        magic, directory, length = struct.unpack("<4sii", pak.read(12))
+        if magic != b"PACK" or length < 0 or length % 64:
+            sys.exit(f"{path}: invalid pak directory")
+        pak.seek(directory)
+        maps = {}
+        for _ in range(length // 64):
+            name, position, size = struct.unpack("<56sii", pak.read(64))
+            name = name.split(b"\0", 1)[0].decode("latin-1")
+            if name.startswith("maps/") and name.endswith(".bsp"):
+                maps[name] = position, size
+        for name in sorted(maps):
+            position, size = maps[name]
+            if size < 0:
+                sys.exit(f"{path}: invalid size for {name}")
+            pak.seek(position)
+            bsp = pak.read(size)
+            if len(bsp) != size:
+                sys.exit(f"{path}: incomplete {name}")
+            yield bsp
 
 
 def miptextures(bsp):
@@ -62,24 +72,23 @@ def miptextures(bsp):
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
-    files = read_pak(sys.argv[1])
     textures = {}
-    for name in sorted(n for n in files if n.startswith("maps/") and n.endswith(".bsp")):
-        for texture, data in miptextures(files[name]):
+    for bsp in read_maps(sys.argv[1]):
+        for texture, data in miptextures(bsp):
             textures.setdefault(texture.lower(), (texture, data))
 
-    body = bytearray()
+    position = 12
     directory = bytearray()
     for texture, data in textures.values():
-        position = 12 + len(body)
-        body += data
         directory += struct.pack(
             "<iiibbh16s", position, len(data), len(data), TYPE_MIPTEX, 0, 0,
             texture.encode("latin-1")[:15],
         )
+        position += len(data)
     with open(sys.argv[2], "wb") as wad:
-        wad.write(struct.pack("<4sii", b"WAD3", len(textures), 12 + len(body)))
-        wad.write(body)
+        wad.write(struct.pack("<4sii", b"WAD3", len(textures), position))
+        for _, data in textures.values():
+            wad.write(data)
         wad.write(directory)
     print(f"{sys.argv[2]}: {len(textures)} textures")
 

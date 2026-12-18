@@ -601,8 +601,8 @@ pub fn write(
     options: &StrideOptions,
     meshes: &[StrideMesh],
 ) -> Vec<StrideFile> {
-    let manifest = super::three::write(level, collision);
-    let data: serde_json::Value = serde_json::from_str(&manifest).expect("level JSON");
+    let data = super::three::level_data(level, collision);
+    let manifest = serde_json::to_string_pretty(&data).expect("level JSON");
     let content = options.content_dir.trim_matches('/').to_string();
     let mut files = Vec::new();
 

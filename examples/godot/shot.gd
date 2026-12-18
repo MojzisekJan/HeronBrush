@@ -31,6 +31,14 @@ func _process(_delta: float) -> bool:
 	if frames < 20:
 		return false
 	var image := root.get_texture().get_image()
-	image.save_png(out_path)
+	if image == null or image.is_empty():
+		push_error("No screenshot image available")
+		quit(1)
+		return true
+	var result := image.save_png(out_path)
+	if result != OK:
+		push_error("Could not save " + out_path + ": " + error_string(result))
+		quit(1)
+		return true
 	print("wrote ", out_path, " ", image.get_width(), "x", image.get_height())
 	return true

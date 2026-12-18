@@ -2,7 +2,7 @@
 use super::{Contents, Error, Options};
 use crate::document::Document;
 use geometry_math::vec::{Vec2f, Vec3d};
-use map_model::brush_face::{BrushFace, FaceColor};
+use map_model::brush_face::{BrushFace, FaceColor, SurfaceMaterial};
 use map_model::material::Material;
 use std::collections::HashMap;
 use std::hash::Hasher;
@@ -67,6 +67,9 @@ pub fn bake(face: &BrushFace, polygon: &[Vec3d], material: Option<&Material>) ->
             [uv.x(), uv.y()]
         })
         .collect();
+    if original.iter().flatten().any(|v| !v.is_finite()) {
+        return None;
+    }
     let lo: [f32; 2] =
         std::array::from_fn(|i| original.iter().map(|p| p[i]).fold(f32::INFINITY, f32::min));
     let hi: [f32; 2] = std::array::from_fn(|i| {
@@ -75,7 +78,11 @@ pub fn bake(face: &BrushFace, polygon: &[Vec3d], material: Option<&Material>) ->
             .map(|p| p[i])
             .fold(f32::NEG_INFINITY, f32::max)
     });
-    let span = [(hi[0] - lo[0]).max(1e-6), (hi[1] - lo[1]).max(1e-6)];
+    let extent = [hi[0] - lo[0], hi[1] - lo[1]];
+    if extent.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let span = extent.map(|v| v.max(1e-6));
     let width = span[0].ceil().clamp(64.0, 1024.0) as u32;
     let height = span[1].ceil().clamp(64.0, 1024.0) as u32;
     let mut pixels = Vec::with_capacity((width * height * 4) as usize);
@@ -84,9 +91,11 @@ pub fn bake(face: &BrushFace, polygon: &[Vec3d], material: Option<&Material>) ->
     // The first and last rows and columns lie on the face's edges, which are often
     // texel boundaries: the far edge would take the next tile's texel. Sampling the
     // texture a quarter of a bake pixel inside the face keeps them on it.
+    // A collapsed UV axis has only one texel coordinate. An inset based on
+    // the minimum bake span would put the lower clamp bound above the upper.
     let inset = [
-        span[0] / (width - 1) as f32 / 4.0,
-        span[1] / (height - 1) as f32 / 4.0,
+        extent[0] / (width - 1) as f32 / 4.0,
+        extent[1] / (height - 1) as f32 / 4.0,
     ];
     for y in 0..height {
         for x in 0..width {
@@ -273,7 +282,7 @@ fn shared_image(
     GRADIENTS.with(|cache| {
         let mut cache = cache.borrow_mut();
         // A handful of gradients is usual; a map with very many does not keep them all.
-        if cache.len() > 256 {
+        if cache.len() >= 256 {
             cache.clear();
         }
         cache.insert(key.to_string(), (pixels.clone(), png.clone()));
@@ -310,16 +319,19 @@ pub(crate) fn normal_png(material: &Material) -> Option<std::sync::Arc<[u8]>> {
             .get(&key)
             .map(|e| e.image.png.clone())
     }) {
-        return Some(png.into());
+        return Some(png);
     }
-    let mut rgba = pixels[..(map.width * map.height * 4) as usize].to_vec();
+    // pixels() already checked the complete RGBA length in usize.
+    let mut rgba = pixels.as_ref().clone();
     for pixel in rgba.as_chunks_mut::<4>().0 {
         if map.flip_y {
             pixel[1] = 255 - pixel[1];
         }
         pixel[3] = 255;
     }
-    let png = crate::assets::encode_png(map.width, map.height, &rgba).ok()?;
+    let png: std::sync::Arc<[u8]> = crate::assets::encode_png(map.width, map.height, &rgba)
+        .ok()?
+        .into();
     let size = png.len() + pixels.len() + key.len();
     IMAGES.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -345,7 +357,7 @@ pub(crate) fn normal_png(material: &Material) -> Option<std::sync::Arc<[u8]>> {
             );
         }
     });
-    Some(png.into())
+    Some(png)
 }
 
 #[derive(Clone)]
@@ -354,11 +366,11 @@ struct PreparedImage {
     height: u32,
     to_pixel: [[f32; 3]; 2],
     alpha: bool,
-    png: Vec<u8>,
+    png: std::sync::Arc<[u8]>,
 }
 struct CachedImage {
     image: PreparedImage,
-    _pixels: Option<std::sync::Arc<[u8]>>,
+    _pixels: Option<map_model::material::PixelBytes>,
 }
 #[derive(Default)]
 struct ImageCache {
@@ -404,38 +416,39 @@ fn prepare_image(
     {
         return Ok(image);
     }
-    let baked = if face.color.is_none() {
-        material
-            .and_then(|m| {
-                Some(BakedFace {
-                    width: m.width,
-                    height: m.height,
-                    pixels: pixels.as_ref()?[..(m.width * m.height * 4) as usize].to_vec(),
-                    to_pixel: SAME,
-                    encoded: None,
-                })
-            })
-            .unwrap_or(BakedFace {
-                width: 1,
-                height: 1,
-                pixels: vec![190, 190, 190, 255],
-                to_pixel: CENTRE,
-                encoded: None,
-            })
-    } else {
-        bake(
+    let baked;
+    let (width, height, to_pixel, rgba, encoded) = if face.color.is_some() {
+        baked = bake(
             face,
             polygon.ok_or_else(|| std::io::Error::other("painted face has no polygon"))?,
             material,
         )
-        .ok_or_else(|| std::io::Error::other("could not bake face paint"))?
+        .ok_or_else(|| std::io::Error::other("could not bake face paint"))?;
+        (
+            baked.width,
+            baked.height,
+            baked.to_pixel,
+            baked.pixels.as_slice(),
+            baked.encoded,
+        )
+    } else if let Some((m, pixels)) = material.zip(pixels.as_ref()) {
+        // The source is already RGBA. Keep its owner alive through encoding and
+        // in the cache while the address participates in the lookup key.
+        (m.width, m.height, SAME, pixels.as_slice(), None)
+    } else {
+        (1, 1, CENTRE, &[190, 190, 190, 255][..], None)
     };
     let image = PreparedImage {
-        width: baked.width,
-        height: baked.height,
-        to_pixel: baked.to_pixel,
-        alpha: baked.pixels.as_chunks::<4>().0.iter().any(|p| p[3] < 255),
-        png: baked.png()?,
+        width,
+        height,
+        to_pixel,
+        alpha: rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 255),
+        png: match encoded {
+            Some(png) => png,
+            None => crate::assets::encode_png(width, height, rgba)
+                .map_err(std::io::Error::other)?
+                .into(),
+        },
     };
     let size = image.png.len() + pixels.as_ref().map_or(0, |p| p.len()) + key.len();
     IMAGES.with(|cache| {
@@ -541,6 +554,39 @@ pub fn prepare_text(
         settings,
     )
     .map(|(text, files)| (text.into_owned(), files))
+}
+
+/// The exported material includes more than its albedo. Borrow the canonical
+/// name from the immutable collection so a normal's source (also a resource
+/// path for Godot) stays distinct even when albedos match.
+#[derive(PartialEq, Eq, Hash)]
+struct MaterialKey<'a> {
+    albedo: std::sync::Arc<[u8]>,
+    normal_source: Option<&'a str>,
+    repeat: bool,
+    surface: Option<SurfaceMaterial>,
+}
+
+impl MaterialKey<'_> {
+    /// Retain the established filename for non-conflicting resources. The caller
+    /// reserves suffixes when two distinct keys produce that same filename.
+    fn image_name(&self) -> String {
+        let mut bytes = Vec::with_capacity(self.albedo.len() + 9);
+        bytes.extend_from_slice(&self.albedo);
+        if let Some(s) = self.surface {
+            bytes.extend([1, s.roughness, s.metallic]);
+            bytes.extend(s.emission.to_le_bytes());
+            bytes.extend([
+                s.clearcoat,
+                s.coat_roughness,
+                s.anisotropy,
+                s.anisotropy_rotation,
+            ]);
+        } else {
+            bytes.push(0);
+        }
+        image_name(&bytes)
+    }
 }
 
 pub(crate) fn prepare_text_shared<'a>(
@@ -659,15 +705,19 @@ pub(crate) fn prepare_text_shared<'a>(
         };
         return Ok((text, files));
     }
-    let mut cache: HashMap<Vec<u8>, String> = HashMap::new();
+    let mut cache: HashMap<MaterialKey<'_>, String> = HashMap::new();
+    let mut suffixes: HashMap<String, usize> = HashMap::new();
+    // An unpainted source always has the same bake within this export. Cache its
+    // transform, never the transformed UVs, which depend on each face.
+    let mut repeated: HashMap<_, (String, [[f32; 3]; 2])> = HashMap::new();
     // Explicit axes preserve both original mapping and the gradient direction on
     // rotated/sloping faces. This conversion is only for the temporary export map.
     for entity in &mut map.entities {
         for source in &mut entity.brushes {
-            let needs_geometry = source.faces.iter().any(|f| {
-                (f.color.is_some() || f.surface_material.is_some())
-                    && !settings.is_tool_texture(&f.material_name)
-            });
+            let needs_geometry = source
+                .faces
+                .iter()
+                .any(|f| f.color.is_some() && !settings.is_tool_texture(&f.material_name));
             let geometry = if needs_geometry {
                 Some(
                     map_model::brush::Brush::from_faces(world_bounds, source.faces.clone())
@@ -686,14 +736,41 @@ pub(crate) fn prepare_text_shared<'a>(
                     u_axis: u,
                     v_axis: v,
                 };
-                if settings.is_tool_texture(&face.material_name)
-                    || (face.color.is_none()
-                        && face.surface_material.is_none()
-                        && (!unity || materials.get(&face.material_name).is_none()))
-                {
+                if settings.is_tool_texture(&face.material_name) {
                     continue;
                 }
                 let material = materials.get(&face.material_name);
+                if face.color.is_none()
+                    && face.surface_material.is_none()
+                    && (!unity || material.is_none())
+                {
+                    continue;
+                }
+                let apply = |face: &mut BrushFace, name: String, to_pixel: [[f32; 3]; 2]| {
+                    // The face's UV is (p . u / su, p . v / sv) + offset; the image's pixel is
+                    // `to_pixel` of that, so each pixel axis is a mix of u and v.
+                    let su = f64::from(map_model::uv::safe_scale(face.uv_attributes.scale.x()));
+                    let sv = f64::from(map_model::uv::safe_scale(face.uv_attributes.scale.y()));
+                    let [row_u, row_v] = to_pixel.map(|row| row.map(f64::from));
+                    let axis = |row: [f64; 3]| u * (row[0] / su) + v * (row[1] / sv);
+                    face.uv_coord_system = map_model::uv::UvCoordSystem::Parallel {
+                        u_axis: axis(row_u),
+                        v_axis: axis(row_v),
+                    };
+                    let [x, y] = pixel_at(to_pixel, face.uv_attributes.offset);
+                    face.uv_attributes.offset = Vec2f::new(x, y);
+                    face.uv_attributes.scale = Vec2f::new(1.0, 1.0);
+                    face.uv_attributes.rotation = 0.0;
+                    face.material_name = name.into();
+                    face.color = None;
+                };
+                let source = material
+                    .filter(|_| face.color.is_none())
+                    .map(|m| (m.name.as_str(), face.surface_material));
+                if let Some((name, to_pixel)) = source.and_then(|key| repeated.get(&key)) {
+                    apply(face, name.clone(), *to_pixel);
+                    continue;
+                }
                 let polygon = if face.color.is_some() {
                     let geometry = geometry.as_ref().expect("painted brush geometry");
                     let index = geometry
@@ -721,26 +798,37 @@ pub(crate) fn prepare_text_shared<'a>(
                 {
                     image.to_pixel = SAME;
                 }
-                let png = image.png.clone();
-                let mut key = png.clone();
-                if let Some(s) = face.surface_material {
-                    key.extend([1, s.roughness, s.metallic]);
-                    key.extend(s.emission.to_le_bytes());
-                    key.extend([
-                        s.clearcoat,
-                        s.coat_roughness,
-                        s.anisotropy,
-                        s.anisotropy_rotation,
-                    ]);
-                } else {
-                    key.push(0);
-                }
+                let repeat = face.color.is_none() && material.is_some();
+                let normal_source = material
+                    .filter(|m| repeat && m.normal_map.is_some())
+                    .map(|m| m.name.as_str());
+                let key = MaterialKey {
+                    albedo: image.png,
+                    normal_source,
+                    repeat,
+                    surface: face.surface_material,
+                };
                 let name = if let Some(name) = cache.get(&key) {
                     name.clone()
                 } else {
-                    let mut name = image_name(&key);
-                    while settings.generated_materials.contains_key(&name) {
-                        name.push('_');
+                    let mut name = key.image_name();
+                    let taken = |name: &str| {
+                        settings.generated_materials.contains_key(name)
+                            || settings.normal_maps.contains_key(name)
+                            || materials.get(name).is_some()
+                    };
+                    if taken(&name) {
+                        // Many normal sources can share a plain albedo. Keep the
+                        // filename short even when hundreds of them coincide.
+                        let base = name;
+                        let suffix = suffixes.entry(base.clone()).or_default();
+                        loop {
+                            *suffix += 1;
+                            name = format!("{base}_{suffix}");
+                            if !taken(&name) {
+                                break;
+                            }
+                        }
                     }
                     let path = directory
                         .join(format!("{}_paint", options.name))
@@ -777,10 +865,10 @@ pub(crate) fn prepare_text_shared<'a>(
                             width: image.width,
                             height: image.height,
                             alpha: image.alpha,
-                            png: png.clone(),
+                            png: key.albedo.to_vec(),
                             surface: face.surface_material.map(|s| s.factors()),
                             // A texture face with only a surface material keeps its tiling.
-                            repeat: face.color.is_none() && material.is_some(),
+                            repeat,
                         },
                     );
                     if let Some((material, png)) = material
@@ -794,26 +882,14 @@ pub(crate) fn prepare_text_shared<'a>(
                         }
                         settings.normal_maps.insert(name.clone(), png);
                     }
-                    files.push((path, Contents::Bytes(png)));
+                    files.push((path, Contents::Bytes(key.albedo.to_vec())));
                     cache.insert(key, name.clone());
                     name
                 };
-                // The face's UV is (p . u / su, p . v / sv) + offset; the image's pixel is
-                // `to_pixel` of that, so each pixel axis is a mix of u and v.
-                let su = f64::from(map_model::uv::safe_scale(face.uv_attributes.scale.x()));
-                let sv = f64::from(map_model::uv::safe_scale(face.uv_attributes.scale.y()));
-                let [row_u, row_v] = image.to_pixel.map(|row| row.map(f64::from));
-                let axis = |row: [f64; 3]| u * (row[0] / su) + v * (row[1] / sv);
-                face.uv_coord_system = map_model::uv::UvCoordSystem::Parallel {
-                    u_axis: axis(row_u),
-                    v_axis: axis(row_v),
-                };
-                let [x, y] = pixel_at(image.to_pixel, face.uv_attributes.offset);
-                face.uv_attributes.offset = Vec2f::new(x, y);
-                face.uv_attributes.scale = Vec2f::new(1.0, 1.0);
-                face.uv_attributes.rotation = 0.0;
-                face.material_name = name.into();
-                face.color = None;
+                if let Some(source) = source {
+                    repeated.insert(source, (name.clone(), image.to_pixel));
+                }
+                apply(face, name, image.to_pixel);
             }
         }
     }
@@ -829,6 +905,87 @@ mod tests {
     use super::*;
     use geometry_math::bbox::Bbox3d;
     use map_model::brush_face::Rgb;
+
+    #[test]
+    fn unity_distinguishes_normals_tiling_and_surface_on_identical_albedos() {
+        use map_model::io::{map_reader as reader, map_writer};
+        use map_model::material::{MaterialCollection, NormalMap};
+        let bounds = Bbox3d::from_scalars(-32768.0, 32768.0);
+        let mut materials = MaterialCollection::default();
+        for (name, normal) in [("a", Some(30)), ("b", Some(190)), ("plain", None)] {
+            let mut material = Material::rgba(
+                name.into(),
+                format!("{name}.png").into(),
+                1,
+                1,
+                vec![1, 2, 3, 255],
+            );
+            material.normal_map = normal.map(|r| {
+                NormalMap::rgba(
+                    format!("{name}_normal.png").into(),
+                    1,
+                    1,
+                    vec![r, 128, 255, 255],
+                    false,
+                )
+            });
+            materials.insert(material);
+        }
+        let brush =
+            map_model::shapes::create_cuboid(&bounds, &Bbox3d::from_scalars(0.0, 64.0), "a")
+                .unwrap();
+        let mut faces = brush.faces().to_vec();
+        faces[1].material_name = "b".into();
+        faces[2].material_name = "plain".into();
+        faces[3].set_paint(Some(FaceColor::solid(Rgb::new(1, 2, 3))));
+        faces[4].surface_material = Some(SurfaceMaterial {
+            metallic: 80,
+            ..Default::default()
+        });
+        faces[5].uv_attributes.offset = Vec2f::new(11.0, 22.0);
+        let input = reader::MapFile {
+            format: map_model::map_format::MapFormat::Valve,
+            entities: vec![reader::Entity {
+                properties: vec![("classname".into(), "worldspawn".into())],
+                brushes: vec![reader::Brush {
+                    faces,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut settings = scene_export::settings::Settings::default();
+        let options = Options {
+            target: super::super::Target::Unity,
+            ..Default::default()
+        };
+        let (output, _) = prepare_text(
+            &map_writer::write_map(&input),
+            &bounds,
+            &materials,
+            Path::new("/test"),
+            &options,
+            &mut settings,
+        )
+        .unwrap();
+        let map = reader::read_map(&output, None).unwrap();
+        let faces = &map.entities[0].brushes[0].faces;
+        let name = |i: usize| faces[i].material_name.as_str();
+        assert_eq!(settings.generated_materials.len(), 5);
+        assert_ne!(name(0), name(1));
+        assert_eq!(settings.normal_maps[name(0)], settings.normal_maps["a"]);
+        assert_eq!(settings.normal_maps[name(1)], settings.normal_maps["b"]);
+        assert!(settings.generated_materials[name(2)].repeat);
+        assert!(!settings.generated_materials[name(3)].repeat);
+        assert!(!settings.normal_maps.contains_key(name(3)));
+        assert_eq!(
+            settings.generated_materials[name(4)].surface.unwrap()[1],
+            0.8
+        );
+        assert_eq!(name(0), name(5));
+        assert_eq!(faces[5].uv_attributes.offset, Vec2f::new(11.0, 22.0));
+    }
 
     #[test]
     fn baked_uvs_match_rotated_faces_and_unpainted_mapping_survives() {
@@ -935,6 +1092,35 @@ mod tests {
         assert!(!images.is_empty());
         assert_ne!(text, document.to_map_text());
         assert!(!settings.generated_materials.is_empty());
+    }
+
+    #[test]
+    fn translucent_paint_samples_a_collapsed_uv_axis_without_inverting_bounds() {
+        let brush = map_model::shapes::create_cuboid(
+            &Bbox3d::from_scalars(-1024.0, 1024.0),
+            &Bbox3d::from_scalars(0.0, 64.0),
+            "stone",
+        )
+        .unwrap();
+        let mut face = brush.faces()[0].clone();
+        face.uv_coord_system = map_model::uv::UvCoordSystem::Parallel {
+            u_axis: Vec3d::zero(),
+            v_axis: Vec3d::zero(),
+        };
+        face.uv_attributes.offset = Vec2f::zero();
+        face.set_paint(Some(FaceColor::solid(Rgb::new(255, 0, 0)).with_alpha(128)));
+        let base = Material::rgba(
+            "stone".into(),
+            PathBuf::new(),
+            2,
+            1,
+            vec![0, 0, 255, 255, 255, 255, 255, 255],
+        );
+        let image = bake(&face, &brush.face_polygon(0).unwrap(), Some(&base)).unwrap();
+        assert!(image
+            .pixels
+            .chunks_exact(4)
+            .all(|p| p == [128, 0, 127, 255]));
     }
 
     #[test]

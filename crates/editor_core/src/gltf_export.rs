@@ -280,22 +280,18 @@ impl Scene<'_> {
         let size = material
             .map(|m| [m.width.max(1) as f32, m.height.max(1) as f32])
             .unwrap_or([64.0, 64.0]);
-        let original: Vec<[f32; 2]> = polygon
-            .iter()
-            .map(|p| {
-                let uv = face.uv_coords(*p);
-                [uv.x(), uv.y()]
-            })
-            .collect();
+        let normalized_uvs = || {
+            polygon
+                .iter()
+                .map(|p| {
+                    let uv = face.uv_coords(*p);
+                    [uv.x() / size[0], uv.y() / size[1]]
+                })
+                .collect()
+        };
         let Some(paint) = face.paint() else {
             let id = self.texture_material(&face.material_name, false, face.surface_material);
-            return (
-                id,
-                original
-                    .iter()
-                    .map(|p| [p[0] / size[0], p[1] / size[1]])
-                    .collect(),
-            );
+            return (id, normalized_uvs());
         };
         if let FaceColor::Solid { color, alpha: 255 } = paint {
             let key = format!("paint:{color:?}:{:?}", face.surface_material);
@@ -317,13 +313,7 @@ impl Scene<'_> {
                 .surface_material
                 .is_some_and(|surface| surface.anisotropy > 0)
             {
-                return (
-                    id,
-                    original
-                        .iter()
-                        .map(|p| [p[0] / size[0], p[1] / size[1]])
-                        .collect(),
-                );
+                return (id, normalized_uvs());
             }
             return (id, vec![[0.0, 0.0]; polygon.len()]);
         }

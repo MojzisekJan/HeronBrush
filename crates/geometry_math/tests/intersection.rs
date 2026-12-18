@@ -655,3 +655,16 @@ fn opposite_rays_respect_their_origins() {
         );
     }
 }
+
+#[test]
+fn polygon_overlap_ignores_duplicate_vertices_but_requires_shared_area() {
+    let n = Vec3d::new(0., 0., 1.);
+    let a = square();
+    let closed = [a[0], a[1], a[1], a[2], a[3], a[0]];
+    let segment = [a[0], a[1], a[0]];
+    assert!(polygons_overlap(&closed, &a, n));
+    assert!(polygons_overlap(&a, &closed, n));
+    assert!(!polygons_overlap(&a, &segment, n));
+    assert!(!polygons_overlap(&segment, &a, n));
+    assert!(!polygons_overlap(&[a[0]; 4], &a, n));
+}

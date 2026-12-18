@@ -7,7 +7,7 @@ use std::sync::Arc;
 pub struct EnvironmentImage {
     width: u32,
     height: u32,
-    pixels: Vec<[f32; 4]>,
+    pixels: Vec<f32>,
     fingerprint: u64,
 }
 impl std::fmt::Debug for EnvironmentImage {
@@ -32,7 +32,7 @@ impl EnvironmentImage {
     }
     /// Sanitized linear RGBA pixels in row-major order.
     pub fn pixels(&self) -> &[[f32; 4]] {
-        &self.pixels
+        self.pixels.as_chunks::<4>().0
     }
     /// Stable content key for GPU resource reuse.
     pub fn fingerprint(&self) -> u64 {
@@ -40,18 +40,23 @@ impl EnvironmentImage {
     }
 
     /// Validates a 2:1 latitude-longitude panorama and sanitizes values for HDR targets.
-    pub fn new(width: u32, height: u32, mut pixels: Vec<[f32; 4]>) -> Result<Self, String> {
+    pub fn new(width: u32, height: u32, pixels: Vec<[f32; 4]>) -> Result<Self, String> {
+        Self::from_rgba(width, height, pixels.into_flattened())
+    }
+
+    /// Takes ownership of decoded interleaved RGBA samples without copying them.
+    pub fn from_rgba(width: u32, height: u32, mut pixels: Vec<f32>) -> Result<Self, String> {
         if height == 0
             || width != height.saturating_mul(2)
             || width > 8192
-            || pixels.len() as u64 != u64::from(width) * u64::from(height)
+            || pixels.len() as u64 != u64::from(width) * u64::from(height) * 4
         {
             return Err("Expected a 2:1 equirectangular panorama up to 8192 pixels wide".into());
         }
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         width.hash(&mut hash);
         height.hash(&mut hash);
-        for pixel in &mut pixels {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             for value in &mut pixel[..3] {
                 *value = if value.is_finite() {
                     value.clamp(0.0, 65504.0)
@@ -78,7 +83,7 @@ impl EnvironmentImage {
         let y = (v * self.height as f32 - 0.5).clamp(0.0, self.height as f32 - 1.0);
         let (left, top) = (x.floor() as i32, y.floor() as u32);
         let at = |dx: i32, dy: u32| {
-            self.pixels[((top + dy).min(self.height - 1) * self.width
+            self.pixels()[((top + dy).min(self.height - 1) * self.width
                 + (left + dx).rem_euclid(self.width as i32) as u32)
                 as usize]
         };
@@ -106,6 +111,20 @@ pub struct Environment {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn flat_decode_reuses_memory_and_checks_the_last_channel() {
+        for len in [7, 9] {
+            assert!(EnvironmentImage::from_rgba(2, 1, vec![0.0; len]).is_err());
+        }
+        let raw = vec![0.25; 8];
+        let ptr = raw.as_ptr();
+        let flat = EnvironmentImage::from_rgba(2, 1, raw).unwrap();
+        assert_eq!(flat.pixels.as_ptr(), ptr);
+        assert_eq!(
+            flat,
+            EnvironmentImage::new(2, 1, vec![[0.25; 4]; 2]).unwrap()
+        );
+    }
     #[test]
     fn validates_and_sanitizes_hdr_pixels() {
         assert!(EnvironmentImage::new(0, 0, vec![]).is_err());

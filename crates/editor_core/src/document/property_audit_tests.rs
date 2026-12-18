@@ -2,20 +2,14 @@
 use super::*;
 
 struct Fixture {
-    root: PathBuf,
+    root: super::tests::FixtureFolder,
     previous: crate::preferences::Preferences,
 }
 impl Fixture {
     fn new(game: &str) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "heron-property-audit-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        // A timestamp can coincide across parallel tests. Reserve a private
+        // directory before another fixture can create or delete its models.
+        let root = super::tests::FixtureFolder::new("property-audit");
         let previous = crate::preferences::pref(Clone::clone);
         crate::preferences::edit(|p| {
             p.game = game.into();
@@ -44,14 +38,14 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         crate::preferences::edit(|p| *p = self.previous.clone());
-        std::fs::remove_dir_all(&self.root).unwrap();
     }
 }
-fn points(d: &Document) -> Vec<Vec3d> {
-    d.triangles(&Default::default())
-        .iter()
-        .flat_map(|t| t.positions)
-        .collect()
+// Every OBJ fixture above has exactly one triangle. An empty preview or
+// a missing vertex must fail before zip can silently skip the comparison.
+fn points(d: &Document) -> [Vec3d; 3] {
+    let triangles = d.triangles(&Default::default());
+    assert_eq!(triangles.len(), 1);
+    triangles[0].positions
 }
 fn close(actual: Vec3d, expected: Vec3d) {
     assert!(
@@ -128,7 +122,6 @@ fn audit_imported_model_rotates_in_the_requested_direction() {
     let before = points(&d);
     d.rotate_selection_about(Vec3d::zero(), Vec3d::new(0., 1., 0.), 90.);
     let after = points(&d);
-    assert_eq!(after.len(), before.len());
     for (a, b) in after.into_iter().zip(before) {
         close(a, Vec3d::new(b.z(), b.y(), -b.x()));
     }
@@ -152,9 +145,15 @@ fn audit_singular_model_scale_never_emits_nonfinite_normals() {
     let f = Fixture::new("Generic");
     f.obj("a.obj", 2.);
     let mut d = f.document(r#"@PointClass model({ "path": "a.obj", "scale": "1 1 0" }) = prop []"#);
-    d.create_point_entity("prop", Vec3d::zero());
-    for t in d.triangles(&Default::default()) {
-        for n in t.corner_normals.into_iter().flatten() {
+    let id = d.create_point_entity("prop", Vec3d::zero());
+    assert!(
+        d.model_of(id).is_none(),
+        "a singular transform must fall back to the entity box"
+    );
+    let triangles = d.triangles(&Default::default());
+    assert_eq!(triangles.len(), 12);
+    for t in triangles {
+        for n in std::iter::once(t.normal).chain(t.corner_normals.into_iter().flatten()) {
             assert!(
                 [n.x(), n.y(), n.z()].iter().all(|v| v.is_finite()),
                 "nonfinite normal {n:?}"
@@ -466,7 +465,9 @@ fn imported_mirroring_preserves_normals_and_singular_or_shear_edits_are_atomic()
     let mut d = Document::new(Default::default());
     d.import_model(&path, Vec3d::zero()).unwrap();
     assert!(d.transform_selection(&mat_ext::scaling_matrix(Vec3d::new(-2., 3., 4.))));
-    for t in d.triangles(&Default::default()) {
+    let triangles = d.triangles(&Default::default());
+    assert_eq!(triangles.len(), 1);
+    for t in triangles {
         for n in t.corner_normals.unwrap() {
             assert!(vec::dot(t.normal, n) > 0.99);
         }

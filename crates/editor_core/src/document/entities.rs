@@ -112,10 +112,12 @@ impl Document {
                 unreachable!()
             };
             entity.children.extend(taken);
-            self.apply_and_record(Edit::Changed {
+            if !self.apply_and_record(Edit::Changed {
                 before: vec![before],
                 after: vec![after],
-            });
+            }) {
+                return 0;
+            }
         } else {
             let before = node::find_node(&self.tree.world, target)
                 .expect("target was found")
@@ -131,7 +133,7 @@ impl Document {
                 .copied()
                 .filter(|id| !moved_ids.contains(id))
                 .collect();
-            self.apply_and_record(Edit::Batch(vec![
+            if !self.apply_and_record(Edit::Batch(vec![
                 Edit::Reordered {
                     layer,
                     before: original,
@@ -145,7 +147,9 @@ impl Document {
                     before: vec![before],
                     after: vec![after],
                 },
-            ]));
+            ])) {
+                return 0;
+            }
         }
         self.selection = moved_ids;
         self.face_selection.clear();
@@ -213,6 +217,29 @@ impl Document {
     ///
     /// The origin is snapped by the caller; this puts it where it is told.
     pub fn create_point_entity(&mut self, classname: &str, origin: Vec3d) -> NodeId {
+        self.insert_point_entity(classname, origin, std::iter::empty())
+            .0
+    }
+
+    /// Keep the public ID-producing API, but let commands which report a
+    /// result distinguish a rejected insertion. Include initial properties
+    /// in the very same edit, so the session checks the complete entity.
+    pub(crate) fn try_create_point_entity<'a>(
+        &mut self,
+        classname: &str,
+        origin: Vec3d,
+        properties: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Option<NodeId> {
+        let (id, accepted) = self.insert_point_entity(classname, origin, properties);
+        accepted.then_some(id)
+    }
+
+    fn insert_point_entity<'a>(
+        &mut self,
+        classname: &str,
+        origin: Vec3d,
+        properties: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> (NodeId, bool) {
         let mut entity = EntityNode {
             properties: vec![(
                 map_model::entity_properties::keys::CLASSNAME.to_string(),
@@ -226,14 +253,20 @@ impl Document {
             .properties
             .extend(self.new_entity_defaults(classname));
 
+        for (key, value) in properties {
+            entity.set_property(key, value);
+        }
         let node = Node::new(NodeKind::Entity(entity));
         let id = node.id;
-        self.selection = std::iter::once(id).collect();
-        self.apply_and_record(Edit::Added {
+        let old = std::mem::replace(&mut self.selection, std::iter::once(id).collect());
+        let accepted = self.apply_and_record(Edit::Added {
             layer: 0,
             nodes: vec![node],
         });
-        id
+        if !accepted {
+            self.selection = old;
+        }
+        (id, accepted)
     }
 
     /// Returns the entity the selection consists of, if it is exactly one.
@@ -308,7 +341,9 @@ impl Document {
             }
         }
         if written > 0 {
-            self.apply_and_record(Edit::Changed { before, after });
+            if !self.apply_and_record(Edit::Changed { before, after }) {
+                return 0;
+            }
         }
         written
     }
@@ -392,11 +427,10 @@ impl Document {
         }
         let nodes = (!before.is_empty()).then_some(Edit::Changed { before, after });
         match (world, nodes) {
-            (None, None) => return false,
+            (None, None) => false,
             (Some(edit), None) | (None, Some(edit)) => self.apply_and_record(edit),
             (Some(world), Some(nodes)) => self.apply_and_record(Edit::Batch(vec![world, nodes])),
         }
-        true
     }
 
     /// Worldspawn as an entity: its properties, classname first, and no brushes. What the
@@ -705,7 +739,9 @@ impl Document {
             return 0;
         }
         let count = moved.len();
-        self.apply_and_record(Edit::Batch(parts));
+        if !self.apply_and_record(Edit::Batch(parts)) {
+            return 0;
+        }
         self.selection = moved.into_iter().collect();
         self.face_selection.clear();
         self.mark_changed();
@@ -753,7 +789,9 @@ impl Document {
         }
         let count = before.len();
         if count > 0 {
-            self.apply_and_record(Edit::Changed { before, after });
+            if !self.apply_and_record(Edit::Changed { before, after }) {
+                return 0;
+            }
         }
         count
     }
@@ -849,4 +887,21 @@ mod linked_membership_tests {
             assert_eq!(d.any_in_linked_group(&[id]), d.node_is_in_linked_group(id));
         }
     }
+}
+
+#[test]
+fn refused_initial_properties_preserve_previous_selection_and_history() {
+    let mut d = Document::new(Default::default());
+    let first = d.create_point_entity("light", Vec3d::zero());
+    let text = d.to_map_text();
+    let mark = d.history_mark();
+    d.set_on_edit(std::rc::Rc::new(|_, _| panic!("rejected entity was sent")));
+    let old = crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.replace(1024));
+    let large = "x".repeat(4096);
+    let id = d.try_create_point_entity("light", Vec3d::zero(), [("message", large.as_str())]);
+    crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.set(old));
+    assert!(id.is_none());
+    assert_eq!(d.to_map_text(), text);
+    assert!(d.is_selected(first));
+    assert_eq!(d.history_mark(), mark);
 }

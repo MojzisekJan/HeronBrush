@@ -298,9 +298,7 @@ impl Document {
         if replacements.is_empty() {
             return;
         }
-        self.history.begin_group();
-        self.replace_sculpt_geometry(replacements);
-        self.history.end_group(stroke.mark);
+        self.grouped_since(stroke.mark, |doc| doc.replace_sculpt_geometry(replacements));
         stroke.revision = self.revision();
     }
 
@@ -764,9 +762,9 @@ impl Document {
             replacements.extend(uncovered.into_iter().map(|(id, brush)| (id, vec![brush])));
         }
 
-        self.history.begin_group();
-        self.replace_sculpt_geometry(replacements.into_iter().collect());
-        self.history.end_group(stroke.mark);
+        self.grouped_since(stroke.mark, |doc| {
+            doc.replace_sculpt_geometry(replacements.into_iter().collect())
+        });
         stroke.revision = self.revision();
         true
     }

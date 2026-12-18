@@ -822,16 +822,16 @@ impl Document {
             .copied()
             .filter(|face| stroke.visited.insert(*face))
             .collect();
-        self.history.begin_group();
-        let changed = self.edit_faces_on(&targets, |face| {
-            if face.material_name == stroke.material && face.color.is_none() {
-                return false;
-            }
-            face.material_name = stroke.material.clone().into();
-            face.set_paint(None);
-            true
+        let changed = self.grouped_since(stroke.mark, |doc| {
+            doc.edit_faces_on(&targets, |face| {
+                if face.material_name == stroke.material && face.color.is_none() {
+                    return false;
+                }
+                face.material_name = stroke.material.clone().into();
+                face.set_paint(None);
+                true
+            })
         });
-        self.history.end_group(stroke.mark);
         if changed > 0 {
             stroke.revision = self.revision();
         }
@@ -881,8 +881,7 @@ impl Document {
         self.apply_and_record(Edit::Changed {
             before: vec![brush_node(node, brush)],
             after: vec![brush_node(node, edited)],
-        });
-        true
+        })
     }
 
     /// Every material name worn by a face somewhere in the map, sorted, without repeats.
@@ -987,7 +986,9 @@ impl Document {
         }
 
         if !before.is_empty() {
-            self.apply_and_record(Edit::Changed { before, after });
+            if !self.apply_and_record(Edit::Changed { before, after }) {
+                return 0;
+            }
         }
         changed
     }

@@ -108,6 +108,8 @@ pub enum Origin {
 /// A pending connection or a live host's accept queue. Dropping it stops the
 /// background accept loop, releasing the TCP port even if nobody connects again.
 pub struct SessionInbox {
+    #[cfg(feature = "iroh")]
+    _endpoint: Option<tokio::sync::oneshot::Sender<()>>,
     receiver: std::sync::mpsc::Receiver<std::io::Result<Session>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -115,6 +117,8 @@ pub struct SessionInbox {
 impl From<std::sync::mpsc::Receiver<std::io::Result<Session>>> for SessionInbox {
     fn from(receiver: std::sync::mpsc::Receiver<std::io::Result<Session>>) -> Self {
         Self {
+            #[cfg(feature = "iroh")]
+            _endpoint: None,
             receiver,
             stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
@@ -246,8 +250,18 @@ impl Session {
     /// rejoin after a drop, come through the same receiver.
     #[cfg(feature = "iroh")]
     pub fn host_iroh() -> std::io::Result<(String, SessionInbox)> {
-        let (ticket, link_rx) = super::net::host_iroh()?;
+        let (ticket, incoming) = super::net::host_iroh()?;
+        Ok((ticket, Self::iroh_inbox(incoming)))
+    }
+
+    #[cfg(feature = "iroh")]
+    fn iroh_inbox(incoming: super::net::IrohInbox) -> SessionInbox {
         let (session_tx, session_rx) = std::sync::mpsc::channel();
+        // Keep cancellation on the UI side, not in the forwarding thread
+        // blocked on recv(). Closing the endpoint drops its link senders.
+        let mut inbox = SessionInbox::from(session_rx);
+        inbox._endpoint = Some(incoming.stop);
+        let link_rx = incoming.links;
         std::thread::spawn(move || {
             while let Ok(result) = link_rx.recv() {
                 let result = result.map(|link| Session::new(link, Origin::IrohHost));
@@ -256,7 +270,7 @@ impl Session {
                 }
             }
         });
-        Ok((ticket, session_rx.into()))
+        inbox
     }
 
     /// Joins an iroh session the `ticket` names. Blocks; run on a thread.
@@ -1211,3 +1225,21 @@ mod tests {
 #[cfg(test)]
 #[path = "regression.rs"]
 mod regression;
+
+#[cfg(feature = "iroh")]
+#[test]
+fn dropping_idle_host_wakes_endpoint_without_a_peer() {
+    let (tx, links) = std::sync::mpsc::channel();
+    let (stop, mut stopped) = tokio::sync::oneshot::channel();
+    let inbox = Session::iroh_inbox(super::net::IrohInbox { links, stop });
+    assert!(matches!(
+        stopped.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    drop(inbox);
+    assert!(matches!(
+        stopped.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+    ));
+    drop(tx);
+}

@@ -65,21 +65,26 @@ pub fn convex_hull<T: Float>(points: &[Vector<T, 3>]) -> Vec<Vector<T, 3>> {
         return Vec::new();
     }
 
-    // Repeated samples, including the first pair, do not define a direction.
+    // A very short first edge makes an absolute cross-product tolerance depend
+    // on input order. Pick a long baseline and the point furthest from its line.
     let first = points[0];
-    let Some(&second) = points[1..].iter().find(|&&p| p != first) else {
-        return Vec::new();
+    let longest = |a: &Vector<T, 3>, b: &Vector<T, 3>| {
+        vec::squared_length(*a)
+            .partial_cmp(&vec::squared_length(*b))
+            .unwrap_or(Ordering::Equal)
     };
-    let Some(&third) = points
+    let baseline = points.iter().map(|&p| p - first).max_by(longest).unwrap();
+    let normal = points
         .iter()
-        .find(|&&p| !vec::is_colinear(first, second, p, T::COLINEAR_EPSILON))
-    else {
+        .map(|&p| vec::cross(p - first, baseline))
+        .max_by(longest)
+        .unwrap();
+    let tolerance = T::MACHINE_EPSILON * vec::squared_length(baseline);
+    if vec::squared_length(normal) <= tolerance * tolerance {
         return Vec::new();
-    };
+    }
 
-    // Work in the coordinate plane the points' own plane is most aligned with, so the
-    // projection cannot collapse them onto a line.
-    let normal = vec::cross(third - first, second - first);
+    // Project into the dominant plane so a non-degenerate hull cannot collapse.
     let mut points = points.to_vec();
     let axis = normal.find_abs_max_component(0);
     for p in &mut points {

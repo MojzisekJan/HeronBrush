@@ -29,6 +29,8 @@ pub enum SpriteError {
     Truncated,
     /// The header says there are no frames.
     NoFrames,
+    /// The frame dimensions cannot represent a non-empty RGBA image.
+    InvalidFrameSize,
 }
 
 impl std::fmt::Display for SpriteError {
@@ -38,6 +40,7 @@ impl std::fmt::Display for SpriteError {
             SpriteError::UnknownVersion(v) => write!(f, "unknown sprite version {v}"),
             SpriteError::Truncated => f.write_str("the sprite file is truncated"),
             SpriteError::NoFrames => f.write_str("the sprite has no frames"),
+            SpriteError::InvalidFrameSize => f.write_str("invalid sprite frame dimensions"),
         }
     }
 }
@@ -83,15 +86,25 @@ pub fn read(bytes: &[u8], game_palette: Option<&[u8]>) -> Result<Sprite, SpriteE
     // this reader steps past to reach its first picture.
     let group = at.int()?;
     if group != 0 {
-        let count = at.int()?.max(0) as usize;
-        let _ = at.take(count * 4)?; // one float interval per frame in the group
+        let count = at.int()?;
+        if count <= 0 {
+            return Err(SpriteError::NoFrames);
+        }
+        let intervals = (count as usize)
+            .checked_mul(4)
+            .ok_or(SpriteError::Truncated)?;
+        at.take(intervals)?; // one float interval per frame in the group
     }
 
     let _origin_x = at.int()?;
     let _origin_y = at.int()?;
     let width = at.int()?.max(0) as usize;
     let height = at.int()?.max(0) as usize;
-    let indices = at.take(width * height)?;
+    let count = width
+        .checked_mul(height)
+        .filter(|&n| n > 0 && n <= isize::MAX as usize / 4)
+        .ok_or(SpriteError::InvalidFrameSize)?;
+    let indices = at.take(count)?;
 
     let palette = embedded_palette.or(game_palette);
     let transparent_index = if version == 2 { Some(255u8) } else { None };
@@ -219,6 +232,24 @@ mod tests {
             &[0, 0, 0, 255],
             "no transparent index in Quake"
         );
+    }
+
+    #[test]
+    fn frame_dimensions_and_group_counts_must_be_positive_and_fit_rgba() {
+        for version in [1, 2] {
+            for (width, height) in [(0, 1), (2, -1), (i32::MAX, i32::MAX)] {
+                let mut data = sprite(version);
+                let offset = data.len() - 10;
+                data[offset..offset + 4].copy_from_slice(&width.to_le_bytes());
+                data[offset + 4..offset + 8].copy_from_slice(&height.to_le_bytes());
+                assert!(read(&data, None).is_err());
+            }
+            let mut data = sprite(version);
+            let group = data.len() - 22;
+            data[group..group + 4].copy_from_slice(&1i32.to_le_bytes());
+            data.splice(group + 4..group + 4, 0i32.to_le_bytes());
+            assert!(read(&data, None).is_err());
+        }
     }
 
     #[test]

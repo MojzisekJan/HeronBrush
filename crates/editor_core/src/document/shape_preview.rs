@@ -29,10 +29,17 @@ impl Document {
         if brushes.is_empty() {
             return Err("The shape produced no brushes.".into());
         }
-        self.shape_preview = None;
-        self.face_selection.clear();
+        let previous = self.shape_preview.take();
+        let faces = std::mem::take(&mut self.face_selection);
         let layer = self.current_layer();
-        self.add_brushes(brushes);
+        if !self.try_add_brushes(brushes) {
+            self.face_selection = faces;
+            self.shape_preview = previous.map(|mut session| {
+                session.revision = self.revision();
+                session
+            });
+            return Err("Shape exceeds the live session limit.".into());
+        }
         let mut nodes: Vec<_> = self
             .selection
             .iter()
@@ -128,19 +135,32 @@ impl Document {
             })
             .collect();
         let ids: Vec<_> = session.nodes.iter().map(|n| n.id).collect();
-        if !self.history.amend_added(session.layer, &ids, nodes.clone()) {
-            return Ok(false);
-        }
         let edit = Edit::Batch(vec![
             Edit::Removed {
                 layer: session.layer,
-                nodes: session.nodes,
+                nodes: std::mem::take(&mut session.nodes),
             },
             Edit::Added {
                 layer: session.layer,
                 nodes: nodes.clone(),
             },
         ]);
+        // Check the combined removal and insertion before amending history.
+        // On refusal the previous preview must still be editable and undoable.
+        if !self.fits_session(&edit) {
+            let Edit::Batch(parts) = edit else {
+                unreachable!()
+            };
+            let Some(Edit::Removed { nodes, .. }) = parts.into_iter().next() else {
+                unreachable!()
+            };
+            session.nodes = nodes;
+            self.shape_preview = Some(session);
+            return Err("Shape exceeds the live session limit.".into());
+        }
+        if !self.history.amend_added(session.layer, &ids, nodes.clone()) {
+            return Ok(false);
+        }
         self.apply(&edit);
         self.selection = nodes.iter().map(|n| n.id).collect();
         self.face_selection.clear();
@@ -172,6 +192,33 @@ mod tests {
         Bbox3d::new(Vec3d::new(-64.0, -64.0, 0.0), Vec3d::new(64.0, 64.0, 128.0))
     }
     #[test]
+    fn refused_shape_does_not_replace_an_existing_preview_or_its_undo_step() {
+        let mut d = Document::new(Default::default());
+        let empty = d.to_map_text();
+        let p = ShapeParameters {
+            kind: ShapeKind::Cone,
+            ..Default::default()
+        };
+        d.begin_shape_preview(bounds(), p).unwrap();
+        let shown = d.to_map_text();
+        let selection = d.selection_snapshot();
+        d.set_on_edit(std::rc::Rc::new(|_, _| panic!("refused edit was sent")));
+        let old = crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.replace(256));
+        let changed = ShapeParameters { num_sides: 12, ..p };
+        let updated = d.update_shape_preview(changed);
+        let started = d.begin_shape_preview(bounds(), changed);
+        crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.set(old));
+        d.clear_on_edit();
+        assert!(updated.is_err() && started.is_err());
+        assert_eq!(d.to_map_text(), shown);
+        assert!(d.selection_snapshot() == selection);
+        assert_eq!(d.shape_preview_parameters(), Some(p));
+        assert!(d.cancel_shape_preview());
+        assert_eq!(d.to_map_text(), empty);
+        d.redo().unwrap();
+        assert_eq!(d.to_map_text(), shown);
+    }
+    #[test]
     fn snapping_a_shape_preview_is_atomic_and_invalid_grid_keeps_last_geometry() {
         let mut d = Document::new(Default::default());
         let mut p = ShapeParameters {
@@ -184,21 +231,18 @@ mod tests {
         p.snap_to_grid = true;
         p.grid_size = 2.0;
         assert!(d.update_shape_preview(p).unwrap());
-        assert!(
-            d.shape_preview_brushes()
-                .all(|b| b.vertices_are_on_grid(2.0))
-        );
+        assert!(d
+            .shape_preview_brushes()
+            .all(|b| b.vertices_are_on_grid(2.0)));
         let snapped = d.to_map_text();
         assert_ne!(smooth, snapped);
         let parsed = map_model::io::map_reader::read_map(&snapped, None).unwrap();
         let reopened = Document::from_map(&parsed, Default::default(), None);
         let brushes = reopened.selectable_brushes();
         assert_eq!(brushes.len(), d.selection_count());
-        assert!(
-            brushes
-                .iter()
-                .all(|(_, brush)| brush.vertices_are_on_grid(2.0))
-        );
+        assert!(brushes
+            .iter()
+            .all(|(_, brush)| brush.vertices_are_on_grid(2.0)));
         let valid = p;
         p.grid_size = 4096.0;
         assert!(d.update_shape_preview(p).is_err());

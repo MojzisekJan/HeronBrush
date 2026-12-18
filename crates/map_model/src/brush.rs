@@ -1235,12 +1235,28 @@ impl Brush {
 
     /// Transfers attributes from coplanar candidates, with nearest-plane fallback.
     pub fn with_face_attributes_from(&self, candidates: &[BrushFace]) -> Self {
-        if candidates.is_empty() {
-            return self.clone();
-        }
+        self.clone()
+            .transfer_face_attributes(candidates.iter(), false)
+    }
 
-        let mut copy = self.clone();
-        for face in Arc::make_mut(&mut copy.faces) {
+    /// Transfers materials to a newly merged hull. Only coplanar, equally oriented
+    /// sources participate in paint, PBR and visibility. Resolve agreement separately
+    /// for each property so a disagreement on paint cannot erase a shared finish.
+    /// New bridging faces keep their defaults for all three properties.
+    pub fn with_merged_face_attributes(self, candidates: &[&BrushFace]) -> Self {
+        self.transfer_face_attributes(candidates.iter().copied(), true)
+    }
+
+    fn transfer_face_attributes<'a>(
+        mut self,
+        candidates: impl ExactSizeIterator<Item = &'a BrushFace> + Clone,
+        merging: bool,
+    ) -> Self {
+        if candidates.len() == 0 {
+            return self;
+        }
+        let mut coplanar = Vec::new();
+        for face in Arc::make_mut(&mut self.faces) {
             let plane = face.plane;
             let area = |face: &BrushFace| {
                 // The face's own extent stands in for its area: what matters is picking
@@ -1250,21 +1266,19 @@ impl Brush {
                 vec::length(vec::cross(b - a, c - a))
             };
 
-            let coplanar: Vec<&BrushFace> = candidates
-                .iter()
-                .filter(|face| {
-                    geometry_math::plane::is_equal(&face.plane, &plane, f64::ALMOST_ZERO)
-                })
-                .collect();
+            coplanar.clear();
+            coplanar.extend(candidates.clone().filter(|face| {
+                geometry_math::plane::is_equal(&face.plane, &plane, f64::ALMOST_ZERO)
+            }));
 
             let best = if !coplanar.is_empty() {
-                coplanar.into_iter().max_by(|a, b| {
+                coplanar.iter().copied().max_by(|a, b| {
                     area(a)
                         .partial_cmp(&area(b))
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
             } else {
-                candidates.iter().min_by(|a, b| {
+                candidates.clone().min_by(|a, b| {
                     let distance = |face: &BrushFace| {
                         let center = (face.points[0] + face.points[1] + face.points[2]) / 3.0;
                         plane.point_distance(center).abs()
@@ -1276,6 +1290,20 @@ impl Brush {
             };
 
             if let Some(best) = best {
+                if merging && !coplanar.is_empty() {
+                    if coplanar.iter().all(|other| other.color == best.color) {
+                        face.color = best.color.clone();
+                    }
+                    if coplanar
+                        .iter()
+                        .all(|other| other.surface_material == best.surface_material)
+                    {
+                        face.surface_material = best.surface_material;
+                    }
+                    face.export_hidden = coplanar.iter().all(|other| other.export_hidden);
+                    // An unresolved primitive mapping belongs to the chosen material.
+                    face.primitive_uv = best.primitive_uv.clone();
+                }
                 face.material_name = best.material_name.clone();
                 face.uv_attributes = best.uv_attributes;
                 face.surface_attributes = best.surface_attributes;
@@ -1288,7 +1316,7 @@ impl Brush {
                 );
             }
         }
-        copy
+        self
     }
 
     /// Returns this brush with the given face moved by the given delta.

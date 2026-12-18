@@ -132,7 +132,7 @@ fn decode(path: &Path) -> Result<EnvironmentImage, String> {
     reader.limits(limits);
     let pixels = reader.decode().map_err(|e| e.to_string())?.into_rgba32f();
     let (width, height) = pixels.dimensions();
-    EnvironmentImage::new(width, height, pixels.into_raw().as_chunks::<4>().0.to_vec())
+    EnvironmentImage::from_rgba(width, height, pixels.into_raw())
 }
 pub fn apply(document: &Document, target: &mut render::RenderSettings) {
     let settings = settings(document);
@@ -148,7 +148,7 @@ pub fn apply(document: &Document, target: &mut render::RenderSettings) {
                 show_background: settings.show_background,
             })
     };
-    crate::light_probes::apply(document,target);
+    crate::light_probes::apply(document, target);
 }
 
 #[cfg(test)]

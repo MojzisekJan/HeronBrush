@@ -888,7 +888,9 @@ impl Document {
         for (layer, nodes) in into_layers {
             parts.push(Edit::Added { layer, nodes });
         }
-        self.apply_and_record(Edit::Batch(parts));
+        if !self.apply_and_record(Edit::Batch(parts)) {
+            return Err("Corner edit exceeds the live session limit".into());
+        }
         self.selection.extend(added_ids);
         if joins.alone > 0 {
             crate::say!(
@@ -1026,7 +1028,9 @@ impl Document {
                 ])
             }
         };
-        self.apply_and_record(edit);
+        if !self.apply_and_record(edit) {
+            return Err("Corner edit exceeds the live session limit".into());
+        }
         self.selection.extend(added_ids);
         Ok(())
     }

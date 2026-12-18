@@ -46,7 +46,14 @@ func run() -> void:
  check(named(main, 'canal_water').playing, 'positional ambience plays')
  check(named(main, 'square_checkpoint') is Area3D, 'checkpoint is a sensor')
  check(named(main, 'amber_key') != null and named(main, 'market_gate') != null, 'key and collectible gate are present')
+ # Finish the audio voices before shutting down the headless server.
+ for stream in main.find_children("*", "AudioStreamPlayer3D", true, false):
+  stream.stop()
+ var audio = root.get_node_or_null("Audio")
+ if audio:
+  audio.queue.clear()
+  for stream in audio.get_children(): stream.stop()
  main.queue_free()
- for i in range(4): await process_frame
+ for i in range(8): await process_frame
  print('Showcase failures: ', failures)
  quit(1 if failures else 0)

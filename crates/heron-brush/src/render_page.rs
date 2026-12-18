@@ -110,6 +110,18 @@ use crate::gl_glue::{Framebuffers, Target};
 /// One saved camera as last seen in the map: its node, its pose and its settings.
 type Seen = (NodeId, [f64; 5], Settings);
 
+/// Material slots are independent of animated geometry. Each renderer owns
+/// its stamp so reopening a window or replacing a document forces an upload.
+#[derive(Default)]
+struct MaterialStamp(Option<(u64, u64)>);
+
+impl MaterialStamp {
+    fn changed(&mut self, generation: u64, revision: u64) -> bool {
+        let stamp = (generation, revision);
+        self.0.replace(stamp) != Some(stamp)
+    }
+}
+
 pub struct RenderPage {
     pub open: bool,
     /// The map the window was opened on; another one disables it.
@@ -126,11 +138,12 @@ pub struct RenderPage {
     /// another made.
     gl: Option<std::rc::Rc<glow::Context>>,
     renderer: Option<render::Renderer>,
+    gl_materials: MaterialStamp,
     preview: Option<Target>,
     /// The preview's size in pixels, as the window last laid it out.
     wanted: Option<(i32, i32)>,
     /// The map content last uploaded to the renderer.
-    uploaded: Option<(u64, u64)>,
+    uploaded: Option<(u64, u64, u64)>,
     /// What the preview last drew, so a still form costs nothing.
     drawn: Option<String>,
     status: String,
@@ -147,6 +160,8 @@ pub struct RenderPage {
 struct WgpuPreview {
     device: eframe::egui_wgpu::wgpu::Device,
     renderer: render_wgpu::Renderer,
+    materials: MaterialStamp,
+    readback: Option<render_wgpu::Readback>,
     blitter: Arc<render_wgpu::present::Blitter>,
     /// The blit bind group for the renderer's output, and the size it is for.
     picture: Option<((u32, u32), eframe::egui_wgpu::wgpu::BindGroup)>,
@@ -158,6 +173,8 @@ impl WgpuPreview {
         Self {
             device: state.device.clone(),
             renderer: render_wgpu::Renderer::new(&state.device, &state.queue),
+            materials: MaterialStamp::default(),
+            readback: None,
             blitter: Arc::new(render_wgpu::present::Blitter::new(
                 &state.device,
                 state.target_format,
@@ -171,7 +188,12 @@ impl WgpuPreview {
     fn upload(&mut self, document: &editor_core::document::Document, time: Option<f64>) {
         use editor_core::render_scene::SceneSink;
         let scene = &mut self.renderer.scene;
-        scene.set_materials(document.materials().materials());
+        if self
+            .materials
+            .changed(document.generation(), document.materials_revision())
+        {
+            scene.set_materials(document.materials().materials());
+        }
         scene.clear();
         scene.upsert(0, &document.render_triangles_at(time), Default::default());
         scene.set_lights(&document.scene_lights());
@@ -219,6 +241,7 @@ impl Default for RenderPage {
             job: None,
             gl: None,
             renderer: None,
+            gl_materials: MaterialStamp::default(),
             preview: None,
             wanted: None,
             uploaded: None,
@@ -324,6 +347,8 @@ impl RenderPage {
         if let (Some(gl), Some(target)) = (&self.gl, self.preview.take()) {
             target.destroy(gl);
         }
+        self.gl = None;
+        self.gl_materials = MaterialStamp::default();
         #[cfg(feature = "wgpu")]
         {
             self.wgpu = None;
@@ -350,6 +375,7 @@ impl RenderPage {
         let stale = self.stale(editor);
         #[cfg(feature = "wgpu")]
         if let Some(preview) = self.wgpu.as_mut().filter(|_| stale || self.job.is_none()) {
+            preview.readback = None;
             preview.renderer.release_accumulation();
         }
         if stale {
@@ -392,7 +418,11 @@ impl RenderPage {
     ) {
         let content = {
             let document = editor.document.borrow();
-            (document.generation(), document.content_revision())
+            (
+                document.generation(),
+                document.content_revision(),
+                document.materials_revision(),
+            )
         };
         let environment = {
             let document = editor.document.borrow();
@@ -414,6 +444,20 @@ impl RenderPage {
         let key = format!("{}{environment:?}{probes:?}", self.preview_key(content));
         let (camera, settings) = self.read();
         let preview = self.wgpu.get_or_insert_with(|| WgpuPreview::new(state));
+        // A map_async callback is delivered between frames in the browser.
+        // Leave the source untouched until every strip has been consumed.
+        if let (Some(job), Some(readback)) = (&mut self.job, &mut preview.readback) {
+            ctx.request_repaint();
+            if let std::task::Poll::Ready(image) = readback.poll() {
+                preview.readback = None;
+                if let Some(status) = finish_readback(job, image) {
+                    self.status = status;
+                    self.job = None;
+                    self.uploaded = None;
+                }
+            }
+            return;
+        }
         let document = editor.document.borrow();
         let view = |camera, size, settings, sample| render_wgpu::ViewParams {
             camera,
@@ -446,7 +490,7 @@ impl RenderPage {
             render_settings.environment = job.environment.clone();
             render_settings.probes = job.probes.clone();
             render_settings.lens_frame = job.video.as_ref().map_or(0, |video| video.frame);
-            let started = std::time::Instant::now();
+            let started = Instant::now();
             let batch = if job.settings.samples > 64 {
                 ctx.input(|input| {
                     if input.stable_dt < 0.025 {
@@ -477,47 +521,14 @@ impl RenderPage {
             preview.track_output();
             self.progress = progress(job);
             if finished {
-                // `write_png` and `Video::push` take rows bottom first, as GL reads them.
-                let pixels = (!job.hdr)
-                    .then(|| preview.renderer.read_output())
-                    .flatten()
-                    .and_then(|(width, height, mut pixels)| {
-                        if (width as i32, height as i32)
-                            != (job.settings.width, job.settings.height)
-                        {
-                            return None;
-                        }
-                        flip_rgba(&mut pixels, width, height).then_some(pixels)
-                    });
-                let done = if job.hdr {
-                    Some(match preview.renderer.read_hdr() {
-                        Some((width, height, pixels)) => {
-                            match render_camera::write_exr(&job.path, width, height, &pixels) {
-                                Ok(()) => format!(
-                                    "{}: {} ({} × {})",
-                                    tr("Saved"),
-                                    job.path.display(),
-                                    width,
-                                    height
-                                ),
-                                Err(error) => format!("{}: {error}", tr("Render failed")),
-                            }
-                        }
-                        None => tr("Render failed").to_owned(),
-                    })
-                } else {
-                    match pixels {
-                        Some(pixels) => finish_frame(job, &pixels),
-                        None => Some(tr("Render failed").to_string()),
-                    }
-                };
-                if let Some(status) = done {
-                    self.status = status;
-                    // The finished render stays in the preview until the form changes.
-                    self.drawn = Some(key);
+                preview.readback = preview.renderer.begin_readback(job.hdr);
+                if preview.readback.is_none() {
+                    self.status = tr("Render failed").to_string();
                     self.job = None;
                     self.uploaded = None;
                 }
+                // The finished render stays in the preview until the form changes.
+                self.drawn = Some(key);
             }
             ctx.request_repaint();
         } else if self.drawn.as_ref() != Some(&key) {
@@ -571,7 +582,11 @@ impl RenderPage {
         }
         let content = {
             let document = editor.document.borrow();
-            (document.generation(), document.content_revision())
+            (
+                document.generation(),
+                document.content_revision(),
+                document.materials_revision(),
+            )
         };
         let key = self.preview_key(content);
         let (camera, settings) = self.read();
@@ -586,7 +601,12 @@ impl RenderPage {
         unsafe { gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer)) };
         if let Some(job) = &mut self.job {
             if job.completed == 0 {
-                renderer.upload_materials(document.materials().materials());
+                if self
+                    .gl_materials
+                    .changed(document.generation(), document.materials_revision())
+                {
+                    renderer.upload_materials(document.materials().materials());
+                }
                 renderer.upload(
                     &document
                         .render_triangles_at(job.video.as_ref().map(render_camera::Video::time)),
@@ -636,7 +656,12 @@ impl RenderPage {
             ctx.request_repaint();
         } else if self.drawn.as_ref() != Some(&key) {
             if self.uploaded != Some(content) {
-                renderer.upload_materials(document.materials().materials());
+                if self
+                    .gl_materials
+                    .changed(document.generation(), document.materials_revision())
+                {
+                    renderer.upload_materials(document.materials().materials());
+                }
                 renderer.upload(&document.render_triangles());
                 self.uploaded = Some(content);
             }
@@ -651,7 +676,7 @@ impl RenderPage {
     }
 
     /// What the preview depends on.
-    fn preview_key(&self, content: (u64, u64)) -> String {
+    fn preview_key(&self, content: (u64, u64, u64)) -> String {
         let (camera, settings) = self.read();
         // The wgpu-only view settings are not in the render settings.
         let extra = (
@@ -928,12 +953,8 @@ impl RenderPage {
             translation_key("Animation"),
             translation_key("Lens Effects"),
         ];
-        #[cfg(feature = "wgpu")]
-        let supports_lens_effects = self.wgpu.is_some();
-        #[cfg(not(feature = "wgpu"))]
-        let supports_lens_effects = false;
         for (index, title) in sections.into_iter().enumerate() {
-            if index == 6 && !supports_lens_effects {
+            if matches!(index, 3 | 6) && !self.uses_wgpu() {
                 continue;
             }
             widgets::card(ui, "", None, |ui| {
@@ -1035,9 +1056,7 @@ impl RenderPage {
                 );
             }
             3 => {
-                if cfg!(feature = "wgpu") {
-                    crate::imaging_controls::show(ui, &mut self.settings.imaging);
-                }
+                crate::imaging_controls::show(ui, &mut self.settings.imaging);
             }
             4 => {
                 form::switch_row(
@@ -1253,8 +1272,7 @@ impl RenderPage {
         // through the registry (`gl_glue::publish`).
         #[cfg(target_arch = "wasm32")]
         if let (Some(target), Some(gl)) = (&self.preview, &self.gl) {
-            let key = std::rc::Rc::as_ptr(gl) as usize as u64;
-            crate::gl_glue::publish(key, gl, target.framebuffer);
+            let key = crate::gl_glue::publish(target, gl);
             let (width, height) = target.size;
             let callback = egui_glow::CallbackFn::new(move |info, _| {
                 crate::gl_glue::blit(key, width, height, info.viewport_in_pixels())
@@ -1344,7 +1362,7 @@ impl RenderPage {
             ))
             .clicked();
         ui.add_space(4.0);
-        let exr = cfg!(feature = "wgpu")
+        let exr = self.uses_wgpu()
             && theme::button(ui, tr("Render EXR"), width, self.job.is_none() && !stale).clicked();
         self.render(editor, png, gif, exr);
         ui.add_space(4.0);
@@ -1356,6 +1374,18 @@ impl RenderPage {
             self.status = tr("Render cancelled. No image was written.").to_string();
             self.uploaded = None;
             self.progress.1 = tr("Cancelled").to_string();
+        }
+    }
+
+    // The feature can be compiled in even when the browser selected WebGL.
+    fn uses_wgpu(&self) -> bool {
+        #[cfg(feature = "wgpu")]
+        {
+            self.wgpu.is_some()
+        }
+        #[cfg(not(feature = "wgpu"))]
+        {
+            false
         }
     }
 
@@ -1389,12 +1419,37 @@ impl RenderPage {
         let (path, animated, hdr) = match (still, animated, hdr) {
             (Some(path), _, _) => (path, false, false),
             (None, Some(path), _) => (path, true, false),
-            (None, None, Some(path)) => (path.with_extension("exr"), false, true),
+            (None, None, Some(path)) => (path, false, true),
             _ => return,
         };
-        if self.stale(editor) || !editor_core::light_probes::ready(&editor.document.borrow()) {
+        // A dialog can return after another job has started or after a
+        // change of backend. Never reuse a previous job's in-flight pixels.
+        if self.job.is_some()
+            || self.stale(editor)
+            || !editor_core::light_probes::ready(&editor.document.borrow())
+        {
             return;
         }
+        let extension = if hdr {
+            "exr"
+        } else if animated {
+            "gif"
+        } else {
+            "png"
+        };
+        if (hdr && !self.uses_wgpu())
+            || path
+                .extension()
+                .is_some_and(|ext| !ext.eq_ignore_ascii_case(extension))
+        {
+            self.status = format!("{}: .{extension}", tr("Render failed"));
+            return;
+        }
+        let path = if path.extension().is_none() {
+            path.with_extension(extension)
+        } else {
+            path
+        };
         self.finish_navigation(editor);
         let (camera, settings) = self.read();
         let video = if animated {
@@ -1413,6 +1468,10 @@ impl RenderPage {
         self.progress = (0.0, tr("Rendering").to_string());
         let mut environment = settings.render();
         editor_core::environment::apply(&editor.document.borrow(), &mut environment);
+        #[cfg(feature = "wgpu")]
+        if let Some(preview) = &mut self.wgpu {
+            preview.readback = None;
+        }
         self.job = Some(Job {
             probes: environment.probes,
             environment: environment.environment,
@@ -1468,10 +1527,46 @@ fn flip_rgba(pixels: &mut [u8], width: u32, height: u32) -> bool {
     true
 }
 
+/// Reject mismatched formats or clamped device sizes before opening a file.
+#[cfg(feature = "wgpu")]
+fn finish_readback(job: &mut Job, image: Option<render_wgpu::ReadbackImage>) -> Option<String> {
+    use render_wgpu::ReadbackImage;
+    let size = (job.settings.width as u32, job.settings.height as u32);
+    match image {
+        Some(ReadbackImage::Hdr(width, height, pixels)) if job.hdr && (width, height) == size => {
+            Some(
+                match render_camera::write_exr(&job.path, width, height, &pixels) {
+                    Ok(()) => format!(
+                        "{}: {} ({} × {})",
+                        tr("Saved"),
+                        job.path.display(),
+                        width,
+                        height
+                    ),
+                    Err(error) => format!("{}: {error}", tr("Render failed")),
+                },
+            )
+        }
+        Some(ReadbackImage::Display(width, height, mut pixels))
+            if !job.hdr && (width, height) == size =>
+        {
+            if flip_rgba(&mut pixels, width, height) {
+                finish_frame(job, &pixels)
+            } else {
+                Some(tr("Render failed").to_string())
+            }
+        }
+        _ => Some(tr("Render failed").to_string()),
+    }
+}
+
 /// Takes a finished frame's `pixels`, bottom row first: writes a still out, or adds the
 /// frame to the animation and starts the next. Returns the status line once the job is
 /// over, `None` while more frames are to come.
 fn finish_frame(job: &mut Job, pixels: &[u8]) -> Option<String> {
+    if job.hdr {
+        return Some(tr("Render failed").to_string());
+    }
     let (width, height) = (job.settings.width, job.settings.height);
     let saved = |path: &std::path::Path| {
         format!(
@@ -1509,6 +1604,58 @@ fn finish_frame(job: &mut Job, pixels: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_upload_follows_document_and_collection_not_frame_number() {
+        let mut stamp = MaterialStamp::default();
+        let uploads = (0..300).filter(|_| stamp.changed(1, 0)).count();
+        assert_eq!(uploads, 1);
+        assert!(stamp.changed(1, 1));
+        assert!(stamp.changed(2, 1));
+        assert!(!stamp.changed(2, 1));
+    }
+
+    #[test]
+    fn an_eight_bit_frame_never_overwrites_an_exr() {
+        assert!(!RenderPage::default().uses_wgpu());
+        let path = std::env::temp_dir().join(format!("heron-gl-frame-{}.exr", std::process::id()));
+        std::fs::write(&path, b"original").unwrap();
+        let mut job = Job {
+            path: path.clone(),
+            camera: Camera3d::default(),
+            environment: None,
+            probes: None,
+            settings: Settings {
+                width: 16,
+                height: 16,
+                ..Default::default()
+            },
+            hdr: true,
+            video: None,
+            completed: 1,
+        };
+        let pixels = vec![255; 16 * 16 * 4];
+        assert_eq!(
+            finish_frame(&mut job, &pixels).unwrap(),
+            tr("Render failed")
+        );
+        #[cfg(feature = "wgpu")]
+        {
+            use render_wgpu::ReadbackImage;
+            for image in [
+                None,
+                Some(ReadbackImage::Display(16, 16, pixels)),
+                Some(ReadbackImage::Hdr(1, 1, vec![1.; 4])),
+            ] {
+                assert_eq!(
+                    finish_readback(&mut job, image).unwrap(),
+                    tr("Render failed")
+                );
+            }
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn flips_complete_rgba_rows_without_touching_a_partial_frame() {

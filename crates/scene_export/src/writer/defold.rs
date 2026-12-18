@@ -456,12 +456,32 @@ pub fn write(level: &Level, collision: &[CollisionMesh], opts: &DefoldOptions) -
             ));
         }
     }
-    let mut used: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    // Reserve the engine's own identifiers and component files before naming
+    // entities. A generated suffix may itself be another entity's base name.
+    let mut used = indexmap::IndexMap::new();
+    if opts.sky.is_some() {
+        used.insert("sky".to_string(), 1);
+        if !opts.hide_sky {
+            used.insert("heron_sky".to_string(), 1);
+        }
+    }
+    for file in &files {
+        if let Some((_, script)) = file.path.rsplit_once('/') {
+            if let Some(stem) = script.strip_suffix(".script") {
+                used.insert(stem.to_string(), 1);
+            }
+        }
+    }
 
     let ids: std::collections::HashMap<_, _> = level
         .entities
         .iter()
-        .map(|e| (e.name.clone(), unique(&mut used, ident(&e.name))))
+        .map(|e| {
+            (
+                e.name.clone(),
+                crate::scene::unique_name(ident(&e.name), &mut used, "_", 1),
+            )
+        })
         .collect();
     for (index, entity) in level.entities.iter().enumerate() {
         let id = ids[&entity.name].clone();
@@ -1088,11 +1108,12 @@ fn script_file(
     if let Some(target) = entity.targets.first() {
         out.push_str(&format!(
             "go.property(\"target\", hash(\"{}\"))\n",
-            lua_str(target)
+            lua_str(ids.get(target).unwrap_or(target))
         ));
     }
+    let mut used = indexmap::IndexMap::new();
     for (key, value) in props {
-        let id = ident(key);
+        let id = crate::scene::unique_name(ident(key), &mut used, "_", 1);
         match value {
             Value::Bool(b) => out.push_str(&format!("go.property(\"{id}\", {b})\n")),
             Value::Int(i) => out.push_str(&format!("go.property(\"{id}\", {i})\n")),
@@ -1199,16 +1220,6 @@ fn ident(raw: &str) -> String {
         s.push('_');
     }
     s
-}
-
-fn unique(used: &mut std::collections::HashMap<String, u32>, id: String) -> String {
-    let n = used.entry(id.clone()).or_insert(0);
-    *n += 1;
-    if *n == 1 {
-        id
-    } else {
-        format!("{id}_{}", *n - 1)
-    }
 }
 
 /// `prefix` + `rel`, collapsing a doubled slash at the seam.
@@ -1345,8 +1356,11 @@ mod tests {
             exposure: 1.,
             fog: None,
         };
+        let mut l = level();
+        l.entities[0].name = "sky".into();
+        l.entities[1].name = "heron_sky".into();
         let files = write(
-            &level(),
+            &l,
             &[],
             &DefoldOptions {
                 sky: Some(sky.clone()),
@@ -1362,6 +1376,8 @@ mod tests {
                 .clone()
         };
         assert!(file("arena.collection").contains("id: \"heron_sky\""));
+        assert!(file("arena.collection").contains("id: \"heron_sky_1\""));
+        assert!(files.iter().any(|f| f.path == "arena/sky_1.model"));
         assert!(file("arena/sky.cubemap").contains("front: \"/main/arena/sky_front.png\""));
         assert!(file("arena/sky.model").contains("texture: \"/main/arena/sky.cubemap\""));
         assert!(file("arena/sky.gltf").contains("data:application/octet-stream;base64,"));
@@ -1564,6 +1580,67 @@ mod tests {
         assert!(co.contents.contains("shape_type: TYPE_HULL\n"));
         assert!(co.contents.contains("count: 24\n"));
         assert_eq!(co.contents.matches("  data: ").count(), 24);
+    }
+
+    #[test]
+    fn normalized_names_reserve_suffixes_and_keep_target_links() {
+        for (names, third) in [
+            (["Jiř", "Již", "Ji__1"], "Ji__1_1"),
+            (["Ji__1", "Již", "Jiř"], "Ji__2"),
+        ] {
+            let mut l = level();
+            l.entities = names
+                .iter()
+                .map(|name| Entity {
+                    name: name.to_string(),
+                    classname: "info_test".into(),
+                    ..Default::default()
+                })
+                .collect();
+            let from = &mut l.entities[0];
+            from.targets.push(names[2].into());
+            from.properties.insert(
+                "_heron_trigger".into(),
+                Value::String(serde_json::json!({"targets":[names[2]]}).to_string()),
+            );
+            for key in names {
+                from.properties.insert(key.into(), Value::Int(1));
+            }
+            let files = write(&l, &[], &opts());
+            let paths: std::collections::HashSet<_> =
+                files.iter().map(|f| f.path.as_str()).collect();
+            assert_eq!(files.len(), paths.len());
+            assert!(paths.contains(format!("arena/{third}.script").as_str()));
+            let script = files
+                .iter()
+                .find(|f| f.path == format!("arena/{}.script", ident(names[0])))
+                .unwrap();
+            assert!(script
+                .contents
+                .contains(&format!("go.property(\"target\", hash(\"{third}\"))")));
+            assert!(script.contents.contains(&format!(r#"[\"{third}\"]"#)));
+            assert!(script
+                .contents
+                .contains(&format!("go.property(\"{third}\", 1)")));
+        }
+    }
+
+    #[test]
+    fn generated_light_script_name_is_reserved() {
+        let mut l = level();
+        l.entities[1].classname = "light".into();
+        l.entities[1].name = "heron_light_1".into();
+        let files = write(&l, &[], &opts());
+        assert_eq!(
+            files
+                .iter()
+                .filter(|f| f.path == "arena/heron_light_1.script")
+                .count(),
+            1
+        );
+        assert!(files
+            .iter()
+            .any(|f| f.path == "arena/heron_light_1_1.script"));
     }
 
     #[test]

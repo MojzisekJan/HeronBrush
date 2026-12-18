@@ -36,11 +36,8 @@ pub(crate) fn write_wad(path: &Path, name: &str) {
     std::fs::write(path, out).expect("write the wad");
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let directory = std::env::temp_dir().join(format!("heron-quake-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).expect("scratch folder");
-    directory
+fn scratch(name: &str) -> super::tests::FixtureFolder {
+    super::tests::FixtureFolder::new(name)
 }
 
 fn world_value(document: &Document, key: &str) -> Option<String> {
@@ -212,7 +209,6 @@ fn multiple_named_wads_refresh_materials_once_without_rescanning_folders() {
     assert!(document.materials().get("brick1").is_some());
     assert!(document.materials().get("metal1").is_some());
     assert!(document.load_named_wads().is_empty());
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

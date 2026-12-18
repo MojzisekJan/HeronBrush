@@ -235,12 +235,12 @@ impl Settings {
                 };
                 let mut merged =
                     serde_json::to_value(default_for(target)).expect("export defaults serialize");
-                let Some(overrides) = overrides.as_object() else {
+                let serde_json::Value::Object(overrides) = overrides else {
                     settings.error = Some(format!("{name} export profile must be an object"));
                     return settings;
                 };
                 for (key, value) in overrides {
-                    merged[key] = value.clone();
+                    merged[key] = value;
                 }
                 let mut options: Options = match serde_json::from_value(merged) {
                     Ok(options) => options,
@@ -610,7 +610,7 @@ mod tests {
         std::fs::write(first.join("project.godot"), "").unwrap();
         std::fs::write(second.join("project.godot"), "").unwrap();
         let map = first.join("maps/nested/arena.map");
-        let path = project_path(&map);
+        let path = first.join(".heron-brush/exports.json");
         let mut settings = Settings::default();
         settings.set_in(
             Target::Godot,

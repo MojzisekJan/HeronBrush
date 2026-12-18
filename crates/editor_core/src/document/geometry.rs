@@ -185,16 +185,15 @@ impl Document {
 
     /// Applies a structural edit and leaves the editing context in its nearest surviving group.
     pub(super) fn apply_object_edit(&mut self, edit: Edit) -> bool {
-        if !self.fits_session(&edit) {
-            return false;
-        }
         let mut ancestors = Vec::new();
         let mut current = self.open_group;
         while let Some(id) = current {
             ancestors.push(id);
             current = self.object_scope(id).and_then(|(_, parent)| parent);
         }
-        self.apply_and_record(edit);
+        if !self.apply_and_record(edit) {
+            return false;
+        }
         let open = ancestors
             .into_iter()
             .find(|id| node::find_node(&self.tree.world, *id).is_some());
@@ -226,10 +225,9 @@ impl Document {
         if !self.selected_brushes_are_editable() {
             return false;
         }
-        let selected: Vec<(NodeId, Brush)> = node::brushes_with_ids(&self.tree.world)
+        let selected: Vec<_> = node::brushes_with_ids(&self.tree.world)
             .into_iter()
             .filter(|(id, _)| self.selection.contains(id))
-            .map(|(id, brush)| (id, brush.clone()))
             .collect();
         if selected.len() < 2 {
             return false;
@@ -237,7 +235,8 @@ impl Document {
 
         let points: Vec<Vec3d> = selected
             .iter()
-            .flat_map(|(_, brush)| brush.vertex_positions())
+            .flat_map(|(_, brush)| brush.geometry().vertices())
+            .map(|vertex| vertex.position)
             .collect();
         let Ok(geometry) =
             map_model::polyhedron::Polyhedron::from_points(&points, f64::ALMOST_ZERO)
@@ -247,12 +246,12 @@ impl Document {
 
         // The merged brush wears the materials of the faces it stands in for, or it would
         // come out in whatever the current material happens to be.
-        let candidates: Vec<map_model::brush_face::BrushFace> = selected
+        let candidates: Vec<_> = selected
             .iter()
-            .flat_map(|(_, brush)| brush.faces().iter().cloned())
+            .flat_map(|(_, brush)| brush.faces())
             .collect();
         let merged = Brush::from_polyhedron(geometry, &self.current_material)
-            .with_face_attributes_from(&candidates);
+            .with_merged_face_attributes(&candidates);
 
         let first = selected[0].0;
         let merged = Node::new(NodeKind::Brush(merged));
@@ -463,8 +462,7 @@ impl Document {
             return false;
         }
 
-        self.apply_and_record(Edit::Changed { before, after });
-        true
+        self.apply_and_record(Edit::Changed { before, after })
     }
 
     /// Changes the control-point grid of every selected patch, in one undo step.
@@ -492,7 +490,9 @@ impl Document {
             return 0;
         }
         let count = after.len();
-        self.apply_and_record(Edit::Changed { before, after });
+        if !self.apply_and_record(Edit::Changed { before, after }) {
+            return 0;
+        }
         count
     }
 
@@ -526,7 +526,9 @@ impl Document {
             return 0;
         }
         let changed = before.len();
-        self.apply_and_record(Edit::Changed { before, after });
+        if !self.apply_and_record(Edit::Changed { before, after }) {
+            return 0;
+        }
         self.mark_changed();
         changed
     }
@@ -727,7 +729,9 @@ impl Document {
             return 0;
         }
         let changed = before.len();
-        self.apply_and_record(Edit::Changed { before, after });
+        if !self.apply_and_record(Edit::Changed { before, after }) {
+            return 0;
+        }
         self.mark_changed();
         changed
     }
@@ -808,8 +812,7 @@ impl Document {
             return false;
         }
 
-        self.apply_and_record(Edit::Changed { before, after });
-        true
+        self.apply_and_record(Edit::Changed { before, after })
     }
 
     /// Rounds the given edges on every selected brush that has them.
@@ -896,8 +899,8 @@ impl Document {
         }
 
         let count = after.len();
-        if count > 0 {
-            self.apply_and_record(Edit::Changed { before, after });
+        if count > 0 && !self.apply_and_record(Edit::Changed { before, after }) {
+            return Ok(0);
         }
         Ok(count)
     }
@@ -1076,15 +1079,22 @@ impl Document {
             return false;
         }
 
-        if !after.is_empty() {
-            self.apply_and_record(Edit::Changed { before, after });
-        }
-        // The new brushes join the selection, so a second drag carries on from here.
-        self.selection.extend(added.iter().map(|node| node.id));
-        self.apply_and_record(Edit::Added {
+        let added_ids: Vec<_> = added.iter().map(|node| node.id).collect();
+        let addition = Edit::Added {
             layer: 0,
             nodes: added,
-        });
+        };
+        // Both halves form one operation. A rejected addition must never leave
+        // the original brush shortened.
+        let edit = if after.is_empty() {
+            addition
+        } else {
+            Edit::Batch(vec![Edit::Changed { before, after }, addition])
+        };
+        if !self.apply_and_record(edit) {
+            return false;
+        }
+        self.select_slabs(added_ids, true);
         true
     }
 
@@ -1128,12 +1138,30 @@ impl Document {
         if added.is_empty() {
             return false;
         }
-        self.selection = added.iter().map(|node| node.id).collect();
-        self.apply_and_record(Edit::Added {
+        let added_ids = added.iter().map(|node| node.id).collect();
+        if !self.apply_and_record(Edit::Added {
             layer: 0,
             nodes: added,
-        });
+        }) {
+            return false;
+        }
+        self.select_slabs(added_ids, false);
         true
+    }
+
+    fn select_slabs(&mut self, ids: Vec<NodeId>, keep_originals: bool) {
+        if self.transaction.is_some() {
+            if let Some((pending, _)) = &mut self.pending_slabs {
+                pending.extend_from_slice(&ids);
+            } else {
+                self.pending_slabs = Some((ids.clone(), self.selection_snapshot()));
+            }
+        }
+        if !keep_originals {
+            self.selection.clear();
+        }
+        self.selection.extend(ids);
+        self.mark_selection_changed();
     }
 
     /// The selected brushes with the ids they are stored under.
@@ -1176,8 +1204,7 @@ impl Document {
         if after.is_empty() {
             return false;
         }
-        self.apply_and_record(Edit::Changed { before, after });
-        true
+        self.apply_and_record(Edit::Changed { before, after })
     }
 
     /// Cuts every selected brush along the clip tool's plane.
@@ -1284,17 +1311,27 @@ impl Document {
     /// New geometry goes into the default layer, which is where it belongs when no other
     /// layer is current.
     pub fn add_brushes(&mut self, brushes: Vec<Brush>) {
+        self.try_add_brushes(brushes);
+    }
+
+    pub(crate) fn try_add_brushes(&mut self, brushes: Vec<Brush>) -> bool {
         if brushes.is_empty() {
-            return;
+            return false;
         }
         let nodes: Vec<Node> = brushes
             .into_iter()
             .map(|brush| Node::new(NodeKind::Brush(brush)))
             .collect();
 
-        self.selection = nodes.iter().map(|node| node.id).collect();
+        let selection = nodes.iter().map(|node| node.id).collect();
         let layer = self.current_layer();
-        self.apply_and_record(Edit::Added { layer, nodes });
+        let previous = std::mem::replace(&mut self.selection, selection);
+        if !self.apply_and_record(Edit::Added { layer, nodes }) {
+            self.selection = previous;
+            self.mark_selection_changed();
+            return false;
+        }
+        true
     }
 
     /// Deletes everything selected.
@@ -1493,9 +1530,7 @@ impl Document {
         let Some(edit) = self.object_replacement_edit(&replacements, None) else {
             return 0;
         };
-        let revision = self.revision();
-        self.apply_and_record(edit);
-        if self.revision() == revision {
+        if !self.apply_and_record(edit) {
             return 0;
         }
         let count = new_ids.len();
@@ -1541,6 +1576,139 @@ fn polygons_overlap(a: &[Vec3d], b: &[Vec3d], normal: Vec3d) -> bool {
 #[cfg(test)]
 mod merge_audit_tests {
     use super::*;
+    use map_model::brush_face::{FaceColor, Rgb, SurfaceMaterial};
+
+    fn painted_pair(conflict: bool) -> Document {
+        let mut d = Document::new(Default::default());
+        let brushes = [-64., 0.].map(|x| {
+            let bounds = Bbox3d::new(Vec3d::new(x, -32., -32.), Vec3d::new(x + 64., 32., 32.));
+            let original =
+                map_model::shapes::create_cuboid(&d.world_bounds(), &bounds, "stone").unwrap();
+            let mut faces = original.faces().to_vec();
+            for face in &mut faces {
+                let different = conflict && x == 0. && face.plane.normal.z() > 0.99;
+                face.set_paint(Some(FaceColor::Solid {
+                    color: Rgb::new(if different { 10 } else { 240 }, 7, 9),
+                    alpha: 255,
+                }));
+                face.surface_material = Some(SurfaceMaterial {
+                    metallic: 80,
+                    ..Default::default()
+                });
+                face.export_hidden = !different && face.plane.normal.z() > 0.99;
+            }
+            original.with_exact_face_attributes(&faces).unwrap()
+        });
+        d.add_brushes(Vec::from(brushes));
+        d.select_all();
+        d
+    }
+
+    #[test]
+    fn slab_gestures_replace_previews_and_commit_one_reversible_edit() {
+        for (stamp, distance) in [(true, 8.), (false, 8.), (false, -8.)] {
+            let mut d = Document::new(Default::default());
+            let cube = map_model::shapes::create_cuboid(
+                &d.world_bounds(),
+                &Bbox3d::from_scalars(-32., 32.),
+                "stone",
+            )
+            .unwrap();
+            let face = cube
+                .find_face_by_normal(Vec3d::new(0., 0., 1.), 0.001)
+                .unwrap();
+            let polygon = cube.face_polygon(face).unwrap();
+            d.add_brushes(vec![cube]);
+            let selected = d.selection_snapshot();
+            let start = d.to_map_text();
+            let mark = d.edit_mark();
+            let drag = |d: &mut Document, distance| {
+                let delta = Vec3d::new(0., 0., distance);
+                if stamp {
+                    d.stamp_faces(&polygon, delta)
+                } else {
+                    d.split_faces(&polygon, delta)
+                }
+            };
+            d.begin_transaction();
+            assert!(drag(&mut d, distance));
+            assert_eq!(d.brush_count(), 2);
+            d.rollback_transaction();
+            assert_eq!(d.to_map_text(), start);
+            assert!(d.selection_snapshot() == selected);
+            assert!(drag(&mut d, distance * 2.));
+            d.cancel_transaction();
+            assert_eq!(d.to_map_text(), start);
+            assert!(d.selection_snapshot() == selected);
+            d.set_on_edit(std::rc::Rc::new(|_, _| panic!("refused edit was sent")));
+            let old = crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.replace(256));
+            d.begin_transaction();
+            assert!(drag(&mut d, distance));
+            let committed = d.commit_transaction();
+            let immediate = drag(&mut d, distance);
+            crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.set(old));
+            d.clear_on_edit();
+            assert!(!committed && !immediate);
+            assert_eq!(d.to_map_text(), start);
+            assert!(d.selection_snapshot() == selected);
+            assert_eq!(d.edit_mark(), mark);
+            d.begin_transaction();
+            assert!(drag(&mut d, distance));
+            assert!(d.commit_transaction());
+            let after = d.to_map_text();
+            assert_eq!(d.brush_count(), 2);
+            assert_eq!(d.edit_mark(), mark + 1);
+            d.undo().unwrap();
+            assert_eq!(d.to_map_text(), start);
+            d.redo().unwrap();
+            assert_eq!(d.to_map_text(), after);
+        }
+    }
+
+    #[test]
+    fn merged_paint_finish_and_visibility_survive_reload_undo_and_redo() {
+        let mut d = painted_pair(false);
+        let before = d.to_map_text();
+        assert!(d.merge_selection());
+        let after = d.to_map_text();
+        d.undo();
+        assert_eq!(d.to_map_text(), before);
+        d.redo();
+        assert_eq!(d.to_map_text(), after);
+        let map = map_model::io::map_reader::read_map(&after, None).unwrap();
+        let reloaded = Document::from_map(&map, Default::default(), None);
+        for doc in [&d, &reloaded] {
+            let brushes = node::brushes_with_ids(&doc.tree.world);
+            assert_eq!(brushes.len(), 1);
+            let faces = brushes[0].1.faces();
+            assert_eq!(faces.len(), 6);
+            for f in faces {
+                assert_eq!(f.material_name.as_str(), "stone");
+                assert_eq!(
+                    f.paint(),
+                    Some(FaceColor::Solid {
+                        color: Rgb::new(240, 7, 9),
+                        alpha: 255
+                    })
+                );
+                assert_eq!(f.surface_material.unwrap().metallic, 80);
+                assert_eq!(f.export_hidden, f.plane.normal.z() > 0.99);
+            }
+        }
+    }
+
+    #[test]
+    fn conflicting_paint_and_visibility_keep_agreed_finish() {
+        let mut d = painted_pair(true);
+        assert!(d.merge_selection());
+        let brushes = node::brushes_with_ids(&d.tree.world);
+        for f in brushes[0].1.faces() {
+            assert_eq!(f.surface_material.unwrap().metallic, 80);
+            assert!(!f.export_hidden);
+            assert_eq!(f.paint().is_none(), f.plane.normal.z() > 0.99);
+        }
+    }
+
     #[test]
     fn merge_undo_restores_layers_and_group_membership() {
         let mut d = Document::new(Default::default());

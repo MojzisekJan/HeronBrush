@@ -42,6 +42,8 @@ mod ibl;
 mod lights;
 pub mod present;
 mod probes;
+mod readback;
+pub use readback::{Readback, ReadbackImage};
 pub mod scene;
 mod shader_modules;
 mod shadows;
@@ -3316,15 +3318,29 @@ impl Renderer {
         });
     }
 
+    /// Starts a strip-wise read of the display output or linear HDR average.
+    /// Keep the renderer idle until the readback has finished or been dropped.
+    pub fn begin_readback(&self, hdr: bool) -> Option<Readback> {
+        let (source, size) = if hdr {
+            let average = self.accumulation.as_ref().filter(|a| a.samples != 0)?;
+            (&average.textures[average.current], average.size)
+        } else {
+            let targets = self.targets.as_ref()?;
+            (&targets.output, targets.size)
+        };
+        Readback::new(&self.device, &self.queue, source, size, hdr)
+    }
+
     /// Reads [`Renderer::output`] back as tightly packed RGBA8 rows, top to bottom.
-    /// Blocking; for tests and image export.
+    /// Blocking on native devices. On the web use [`Self::begin_readback`] instead.
     pub fn read_output(&self) -> Option<(u32, u32, Vec<u8>)> {
-        let targets = self.targets.as_ref()?;
-        let mut pixels = Vec::with_capacity(targets.size.0 as usize * targets.size.1 as usize * 4);
-        self.read_texture_rows(&targets.output, targets.size, 4, |row| {
-            pixels.extend_from_slice(row);
-        })?;
-        Some((targets.size.0, targets.size.1, pixels))
+        if cfg!(target_arch = "wasm32") {
+            return None;
+        }
+        match self.begin_readback(false)?.wait()? {
+            ReadbackImage::Display(w, h, pixels) => Some((w, h, pixels)),
+            _ => None,
+        }
     }
 
     /// Releases offline sample history while keeping the resolved display output.
@@ -3334,104 +3350,16 @@ impl Renderer {
 
     /// Reads the offline average as unassociated scene-linear RGBA, top row first.
     /// Exposure, white balance, grading, display curves and dithering are excluded.
+    /// Blocking on native devices. On the web use [`Self::begin_readback`] instead.
     pub fn read_hdr(&self) -> Option<(u32, u32, Vec<f32>)> {
-        let average = self.accumulation.as_ref()?;
-        if average.samples == 0 {
+        if cfg!(target_arch = "wasm32") {
             return None;
         }
-        let mut pixels = Vec::with_capacity(average.size.0 as usize * average.size.1 as usize * 4);
-        self.read_texture_rows(
-            &average.textures[average.current],
-            average.size,
-            16,
-            |row| {
-                for pixel in row.as_chunks::<16>().0 {
-                    let rgba: [f32; 4] = std::array::from_fn(|i| {
-                        f32::from_le_bytes(pixel[i * 4..i * 4 + 4].try_into().expect("four bytes"))
-                    });
-                    let alpha = rgba[3].clamp(0.0, 1.0);
-                    pixels.extend(
-                        rgba[..3]
-                            .iter()
-                            .map(|v| if alpha > 1e-6 { v / alpha } else { 0.0 }),
-                    );
-                    pixels.push(alpha);
-                }
-            },
-        )?;
-        Some((average.size.0, average.size.1, pixels))
-    }
-
-    fn read_texture_rows(
-        &self,
-        texture: &wgpu::Texture,
-        (width, height): (u32, u32),
-        bytes_per_pixel: u32,
-        mut read_row: impl FnMut(&[u8]),
-    ) -> Option<()> {
-        let row_bytes = width.checked_mul(bytes_per_pixel)?;
-        let row = row_bytes.checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)?;
-        let rows = readback_rows(row, height, self.device.limits().max_buffer_size)?;
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("render_wgpu readback"),
-            size: u64::from(row) * u64::from(rows),
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        for top in (0..height).step_by(rows as usize) {
-            let count = rows.min(height - top);
-            let mut encoder = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("render_wgpu readback"),
-                });
-            let mut copy = texture.as_image_copy();
-            copy.origin.y = top;
-            encoder.copy_texture_to_buffer(
-                copy,
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(row),
-                        rows_per_image: Some(count),
-                    },
-                },
-                wgpu::Extent3d {
-                    width,
-                    height: count,
-                    depth_or_array_layers: 1,
-                },
-            );
-            self.queue.submit([encoder.finish()]);
-            let slice = buffer.slice(..u64::from(row) * u64::from(count));
-            slice.map_async(wgpu::MapMode::Read, |_| {});
-            self.wait_idle();
-            let data = slice.get_mapped_range().ok()?;
-            for line in data.chunks_exact(row as usize) {
-                read_row(&line[..row_bytes as usize]);
-            }
-            drop(data);
-            buffer.unmap();
+        match self.begin_readback(true)?.wait()? {
+            ReadbackImage::Hdr(w, h, pixels) => Some((w, h, pixels)),
+            _ => None,
         }
-        Some(())
     }
-}
-
-/// One staging buffer can be much smaller than the full HDR output, especially
-/// on an adapter with a 256 MiB buffer limit. Read back complete aligned rows.
-fn readback_rows(row: u32, height: u32, limit: u64) -> Option<u32> {
-    let count = (limit.min(64 << 20).checked_div(u64::from(row))? as u32).min(height);
-    (count != 0).then_some(count)
-}
-
-#[test]
-fn hdr_readback_fits_the_adapter_and_a_short_last_strip() {
-    assert_eq!(readback_rows(8192 * 16, 8192, 256 << 20), Some(512));
-    assert_eq!(readback_rows(512, 5, 1024), Some(2));
-    assert_eq!(readback_rows(512, 1, 1024), Some(1));
-    assert_eq!(readback_rows(512, 1, 256), None);
-    assert_eq!(readback_rows(0, 5, 1024), None);
 }
 
 /// The `index`th value of the Halton sequence in the given base: a low-discrepancy

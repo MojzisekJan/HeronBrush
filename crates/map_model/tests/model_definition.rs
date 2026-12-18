@@ -179,3 +179,34 @@ fn scale() {
         assert_eq!(got, expected, "{expression:?}");
     }
 }
+
+#[test]
+fn one_evaluation_preserves_last_binding_scale_and_fallback() {
+    let properties = [
+        ("model".to_string(), "obsolete".to_string()),
+        ("model".to_string(), "current".to_string()),
+        ("size".to_string(), "2, 3, 4".to_string()),
+    ];
+    let fallback = make("5");
+    for (expression, expected) in [
+        (
+            "{path:model, skin:2, frame:7, scale:size}",
+            Vec3d::new(2., 3., 4.),
+        ),
+        ("{path:model, skin:2, frame:7}", Vec3d::new(5., 5., 5.)),
+        (
+            "{path:model, skin:2, frame:7, scale:'bad'}",
+            Vec3d::new(5., 5., 5.),
+        ),
+    ] {
+        let definition = make(expression);
+        let mut evaluated = definition.evaluate(&properties).unwrap();
+        assert_eq!(evaluated.specification(), spec("current", 2, 7));
+        assert_eq!(evaluated.scale(Some(fallback.expression())), expected);
+    }
+    let invalid = make("1 + [1]");
+    assert!(invalid.evaluate(&properties).is_err());
+    let mut plain = make("model").evaluate(&properties).unwrap();
+    assert_eq!(plain.specification(), spec("current", 0, 0));
+    assert_eq!(plain.scale(Some(invalid.expression())), Vec3d::one());
+}

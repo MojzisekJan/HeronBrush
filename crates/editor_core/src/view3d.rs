@@ -1191,15 +1191,17 @@ pub fn update_drag(
                 proposed,
             );
             let delta = snapped - drag.initial;
-            if delta == Vec3d::zero() {
+            if delta == drag.applied {
                 return false;
             }
 
-            // Every step starts again from the brushes as they were, so the result depends
-            // only on where the pointer is and not on how it got there.
+            // Returning to the starting grid position also discards the previous
+            // preview. A zero-length operation cannot undo a split or a stamp.
             document.rollback_transaction();
-            // How far the face went, so the release can tell a drag from a click.
             drag.applied = delta;
+            if delta == Vec3d::zero() {
+                return true;
+            }
             match mode {
                 ExtrudeMode::Extrude => document.extrude_faces(polygon, delta),
                 ExtrudeMode::Slide => document.slide_faces(polygon, delta),
@@ -4965,6 +4967,65 @@ mod pick_tests {
             draw_bounds(start, corner, &grid, Vec3d::new(0.0, 0.0, 1.0)).expect("a solid box");
         assert_eq!(bounds.min.z(), -16.0, "the box is below the drag");
         assert_eq!(bounds.max.z(), 0.0);
+    }
+
+    #[test]
+    fn returning_an_extrusion_to_the_start_discards_the_preview() {
+        for mode in [
+            ExtrudeMode::Extrude,
+            ExtrudeMode::Slide,
+            ExtrudeMode::Split,
+            ExtrudeMode::Stamp,
+        ] {
+            let mut document = Document::new(Default::default());
+            let brush = map_model::shapes::create_cuboid(
+                &document.world_bounds(),
+                &Bbox3d::new(Vec3d::zero(), Vec3d::fill(64.)),
+                "stone",
+            )
+            .unwrap();
+            let normal = Vec3d::new(0., 0., 1.);
+            let index = brush.find_face_by_normal(normal, 0.001).unwrap();
+            let face = brush.geometry_face_of(index).unwrap();
+            let polygon = brush.face_polygon(index).unwrap();
+            document.add_brushes(vec![brush.clone()]);
+            let start = document.to_map_text();
+            let initial = Vec3d::new(32., 32., 64.);
+            let mut drag = Drag {
+                what: DragKind::Extrude {
+                    polygon,
+                    normal,
+                    brush,
+                    face,
+                    mode,
+                },
+                picker: extrude_tool::picker(initial, normal, Vec3d::zero()),
+                initial,
+                offset: Vec3d::zero(),
+                applied: Vec3d::zero(),
+            };
+            document.begin_transaction();
+            let mut step = |document: &mut Document, z| {
+                let ray = Ray3d::new(Vec3d::new(32., -100., z), Vec3d::new(0., 1., 0.));
+                update_drag(
+                    &mut drag,
+                    &ray,
+                    ray.direction,
+                    &Grid::new(4),
+                    document,
+                    &mut HandleManager::new(),
+                    &mut RotateTool::new(),
+                    &mut crate::sweep_tool::SweepInputs::default(),
+                    Modifiers::default(),
+                )
+            };
+            assert!(step(&mut document, 80.), "{mode:?}");
+            assert_ne!(document.to_map_text(), start);
+            assert!(!step(&mut document, 80.));
+            assert!(step(&mut document, 64.));
+            assert_eq!(document.to_map_text(), start);
+            assert!(!document.commit_transaction());
+        }
     }
 
     #[test]

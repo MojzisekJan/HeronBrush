@@ -33,6 +33,12 @@ func _process(_delta: float) -> bool:
 	if frames < 5:
 		return false
 
+	if frames > 5:
+		if frames < 13:
+			return false
+		quit(failures)
+		return true
+
 	var found := {}
 	var file := FileAccess.open("res://maps/demo.map", FileAccess.READ)
 	check(file != null, "the demo map is there")
@@ -61,6 +67,9 @@ func _process(_delta: float) -> bool:
 
 	print("")
 	print("ALL CHECKS PASSED" if failures == 0 else "%d CHECKS FAILED" % failures)
+	# Let the audio server release active players before stopping the tree.
 	main.free()
-	quit(failures)
-	return true
+	get_root().get_node("Audio").queue.clear()
+	for stream in get_root().get_node("Audio").get_children():
+		stream.stop()
+	return false

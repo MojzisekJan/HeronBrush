@@ -155,7 +155,9 @@ impl Document {
             return false;
         }
 
-        self.apply_and_record(Edit::Changed { before, after });
+        if !self.apply_and_record(Edit::Changed { before, after }) {
+            return false;
+        }
         self.remember_repeatable(Repeatable::Transform(translation));
         true
     }
@@ -430,7 +432,9 @@ impl Document {
         if after.is_empty() {
             return false;
         }
-        self.apply_and_record(Edit::Changed { before, after });
+        if !self.apply_and_record(Edit::Changed { before, after }) {
+            return false;
+        }
         self.remember_repeatable(Repeatable::Transform(*transform));
         true
     }
@@ -763,6 +767,7 @@ impl Document {
         if count == 0 || !self.fits_session(&edit) {
             return 0;
         }
+        let previous = (!preview && self.on_edit.is_some()).then(|| self.selection_snapshot());
         let original = preview.then(|| self.selection_snapshot());
         self.selection = selected;
         self.face_selection.clear();
@@ -773,7 +778,12 @@ impl Document {
             self.transaction_was_modified = modified;
             self.pending_duplicate = Some((edit, original));
         } else {
-            self.apply_and_record(edit);
+            if !self.apply_and_record(edit) {
+                if let Some(snapshot) = previous {
+                    self.restore_selection(&snapshot);
+                }
+                return 0;
+            }
             self.remember_repeatable(Repeatable::Duplicate { delta, keep_links });
         }
         count

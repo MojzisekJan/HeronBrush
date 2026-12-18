@@ -488,13 +488,14 @@ pub fn update_playtest(ctx: &egui::Context, document: &editor_core::document::Do
             state.file_revision = 0;
         }
         if state.file_revision > 0
-            && editor_core::files::changed_since(
-                &editor_core::preferences::config_dir().join("preferences"),
-                state.file_revision,
-            )
+            && (editor_core::files::snapshot_required(state.file_revision)
+                || editor_core::files::changed_since(
+                    &editor_core::preferences::config_dir().join("preferences"),
+                    state.file_revision,
+                ))
         {
-            // A worker may have cached process-wide preferences. Rebootstrap it
-            // after configuration changes so game mounts and models stay current.
+            // Rebootstrap after configuration changes or journal compaction:
+            // a full snapshot cannot remove stale files from an existing worker.
             cancel_playtest_export(true);
             state.worker_epoch = playtest_export_epoch();
             state.file_revision = 0;
