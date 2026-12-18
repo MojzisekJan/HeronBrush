@@ -112,6 +112,18 @@ Show grid controls both 2D grids and the grid on 3D surfaces. It follows the cur
 
 **Preferences** → **View** → **Grid** → **Grid opacity on faces**
 
+### Smart guides in 2D
+
+The **Guides** menu beside Measure offers Off, Guides only, and Guides and snapping. While moving selected objects, at most one dashed guide per axis marks nearby bounding-box edges or centres; the reference object is outlined. Hidden objects and objects on other depth levels are excluded. Multi-selection uses its combined bounds. The choice is remembered in Preferences > View > Editing.
+
+Hold Alt to ignore guides; Shift retains the normal axis constraint. Enabled grid snapping takes priority: guides never pull a grid-relative move off the grid. Guide candidates are a snapshot of the visible area and a small margin at the start of the drag; panning during the drag does not add distant targets. Resize, vertex edits and animation poses keep their existing controls.
+
+### Measuring and working planes
+
+Each map view has a **Measure** control. Click two points to read their distance and X/Y/Z differences; click a third to measure the angle at the second point. The next click starts a new measurement. The marker identifies snapping to a **Vertex**, **Edge** or **Grid**. Measurements in a 2D view are projected onto that view; use the 3D view for spatial distances. Escape clears the measurement. Measuring never changes the map or its undo history.
+
+In a 3D view, select one face and choose **Working plane → From selected face**. Its grid follows that face, with its first edge defining the local horizontal axis. **Brush** draws the chosen shape on the plane, using **Brush depth** for its thickness. Drag selected objects to move parallel to the plane; Shift constrains a move to one of its axes and Ctrl/Command copies before moving. A move or a newly drawn shape is one undo step. **Plane active** identifies the active coordinate system; **Reset plane** or Escape returns to world coordinates. Working planes are temporary, local to the 3D view, and reset when another map opens.
+
 ## Common shortcuts
 - `F3` / `Ctrl+Shift+P`: Search tools and menu commands by a partial name; choose a result and confirm. The menu search also works without knowing a tool's shortcut. `Enter`: **Run**. `F10`: **File**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: save the map. `Ctrl+Shift+S`: save as.
@@ -320,6 +332,10 @@ The **Paint** tool (`K`) applies the current material to the face under the poin
 
 After `Ctrl+C` on a source face, **middle-click** a target face to paste its material and UVs in 2D or 3D without changing selection. Middle-drag still pans the view. This gesture never inserts whole objects from the clipboard.
 
+### Favourite materials
+
+Use the star on a material thumbnail to add or remove a favourite without applying the material. The star beside the search field filters favourites; it combines with **Used**, text search and the folder filter. Favourites are remembered locally per project (the repository root, or the map directory outside Git), including in the separate UV window. They are not written into the map or committed to Git.
+
 ## The UV editor
 Open **View → UV editor in separate window**, or use the icon with an arrow leaving a square in
 the inspector's UV section. Its tooltip names the action. The window provides a larger canvas and the same
@@ -414,12 +430,18 @@ Roughness controls gloss, Metallic distinguishes metal from nonmetal, and Emissi
 
 **Roughness**: 0–100; **Metallic**: 0–100; **Emission**: 0–8. **Use default surface**.
 
+### Surface presets
+
+**Surface presets** in the Face colour controls stores the selected face's colour or gradient together with its surface parameters. Enter a name and choose **Save selected surface**; an existing name offers **Replace preset**. Click a preset's name to apply it to the selected faces as one undoable edit. Its preview shows the paint; **×** removes the saved preset. Gradients retain their relative placement on a face. Presets do not replace textures or UV alignment and are saved in your local profile.
+
 # Assets, layers and groups
 
 ## The asset library
 Open the **Assets** tab. Add a folder of `.map` models with **Add folder**; the built-in library is always there. Type in **Filter assets** to search. Click a model to select it, then double-click it, press `Enter` or click **Insert** to add it where the pointer last was. You can also drag a model into a view. Asset brushes are inserted as one group so the model moves as a whole.
 
 **Save selection as asset** writes the selected brushes to the library as a `.map`. Library assets are ordinary editable brushes, not imported meshes.
+
+Use the thumbnail stars and the star filter to keep favourite assets for the current project. Search and favourites combine; starring an asset does not insert it into the map.
 
 ## Importing OBJ and GLB
 Desktop only: import a static OBJ or GLB, or drop it into a view. Saved maps copy model assets into the folder below; Save as carries them into the new folder. Move this folder with the map. Skinned or animated models and direct .gltf import are unsupported; imported models have no collision by default.
@@ -449,6 +471,10 @@ With brushes selected, the browser offers brush classes such as `trigger_once`. 
 
 ## Properties
 The property list edits the selected entity. Entities of the same class are edited together. **Add property** adds a key the definition may not know; **Defaults** can put existing properties back to their defaults or add the missing ones. Properties the class defines but the entity does not have are shown dimmed; typing a value adds them. Use targetname and target to link entities.
+
+### Pinned properties
+
+In the Entity tab, **Pinned properties** lets you choose which properties appear in the compact **Pinned** section above the complete property list. The choice is remembered per entity class, so lights and doors can each expose different controls. Pinned properties use the same editors, multi-selection behaviour and Undo as the ordinary list. Class defaults can be pinned before they have been explicitly set on an entity. Pins are personal settings and do not change the map.
 
 ## What an export can do
 Godot's directives create native nodes, collision bodies and trigger areas. Unity and Unreal support native common lights, and Unreal also creates PlayerStart actors. Other data is kept as far as the target's importer allows.
@@ -497,6 +523,12 @@ The row under the timeline has **Onion skinning** with a count and **Spacing**, 
 The cyan path in 2D and 3D shows the pivot's travel. Click a path point to select its time and keys, or drag it to change the position; with Auto key on you can also drag path points in the 3D view. Labels show frame numbers and dashed segments mark jumps. `Esc` cancels any of these drags, and one undo reverses a whole drag.
 
 New animations start at rest with keys at time zero. Make motion by changing the pose at another frame. For a sharp L-shaped path, key the start, the corner and the end, and use Linear with Ping-pong.
+
+### Interactive animation tutorial
+
+Open **Animation > Keyframe animation**, then choose **Learn animation**. The six steps guide you through selecting unanimated brushes, recording the starting key, moving the playhead, dragging a new position in a 2D view, and playing the result. Add key, Frame and Playback are highlighted when needed. Next becomes available only when the editor detects the completed action.
+
+Back revisits instructions without undoing edits. End tutorial or closing the animation editor returns to map editing and restores the previous Auto Key, onion-skin and pose-tool settings. The animation remains in the map and uses ordinary Undo and Save. Changing the map, selection or clip stops the lesson safely. Existing animations are not replaced by starting a lesson.
 
 ## Connecting buttons to animations
 Select a func_button, trigger_multiple or trigger_once. The Entity tab shows **Animation trigger** above the properties. Choose a target from the list, or click **Pick target** and then an animated object in any view; `Esc` cancels picking. Missing targets or clips are reported under the controls. Entity links show arrows to their targets when link display is on.

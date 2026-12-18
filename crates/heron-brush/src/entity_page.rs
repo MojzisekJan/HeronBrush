@@ -95,11 +95,75 @@ impl EntityPage {
         // A protected-property toggle on each row is only worth showing when the entity
         // is in a linked group -- that is the only time the flag does anything.
         let in_linked_group = document.borrow().any_in_linked_group(&ids);
+        let pins = editor_core::workflow_library::Library::with(|l| {
+            l.pins.get(&classname).cloned().unwrap_or_default()
+        });
+        ui.menu_button(tr("Pinned properties"), |ui| {
+            let mut keys: std::collections::BTreeSet<String> =
+                entity.properties.iter().map(|(k, _)| k.clone()).collect();
+            if let Some(definition) = &definition {
+                keys.extend(definition.properties.iter().map(|p| p.key.clone()));
+            }
+            egui::ScrollArea::vertical()
+                .max_height(300.0)
+                .show(ui, |ui| {
+                    for key in keys {
+                        if map_model::entity_properties::is_editor_property(&key) {
+                            continue;
+                        }
+                        let mut pinned = pins.contains(&key);
+                        if ui.checkbox(&mut pinned, &key).changed() {
+                            crate::workflow_widgets::edit(|l| {
+                                let set = l.pins.entry(classname.clone()).or_default();
+                                if pinned {
+                                    set.insert(key);
+                                } else {
+                                    set.remove(&key);
+                                }
+                            });
+                        }
+                    }
+                });
+        });
+        if !pins.is_empty() {
+            widgets::section(
+                ui,
+                ("pinned-properties", &classname),
+                tr("Pinned"),
+                true,
+                |ui| {
+                    let columns = Columns::new(ui, in_linked_group);
+                    for key in &pins {
+                        if map_model::entity_properties::is_editor_property(key) {
+                            continue;
+                        }
+                        ui.push_id(("pinned", key), |ui| {
+                            if let Some(value) = entity.property(key) {
+                                self.property_row(
+                                    ui,
+                                    document,
+                                    &ids,
+                                    key,
+                                    value,
+                                    definition.as_ref(),
+                                    in_linked_group,
+                                    &columns,
+                                );
+                            } else if let Some(property) =
+                                definition.as_ref().and_then(|d| d.property(key))
+                            {
+                                default_row(ui, document, &ids, property, &columns);
+                            }
+                        });
+                    }
+                },
+            );
+        }
         widgets::section(ui, "entity-properties", &heading, true, |ui| {
             let columns = Columns::new(ui, in_linked_group);
             for (key, value) in &entity.properties {
                 // The `_tb_` keys are the editor's own and are managed elsewhere.
-                if map_model::entity_properties::is_editor_property(key) {
+                if map_model::entity_properties::is_editor_property(key) || pins.contains(key) {
                     continue;
                 }
                 ui.push_id(("property", key), |ui| {
@@ -119,7 +183,7 @@ impl EntityPage {
             // has got, dimmed and after their own. Typing a value adds the property.
             if let Some(definition) = &definition {
                 for property in &definition.properties {
-                    if entity.property(&property.key).is_some() {
+                    if entity.property(&property.key).is_some() || pins.contains(&property.key) {
                         continue;
                     }
                     ui.push_id(("default", &property.key), |ui| {
@@ -902,4 +966,61 @@ fn class_row(ui: &mut egui::Ui, name: &str, picked: bool) -> egui::Response {
         colour,
     );
     response
+}
+
+#[cfg(test)]
+mod workflow_tests {
+    use super::*;
+    #[test]
+    fn pinned_property_is_drawn_once_above_the_regular_list_without_editing() {
+        let preferences = editor_core::preferences::current();
+        editor_core::preferences::edit(|p| p.workflow_library.clear());
+        editor_core::workflow_library::Library::edit(|l| {
+            l.pins
+                .entry("light".into())
+                .or_default()
+                .insert("zz_pin".into());
+        });
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut d = Document::new(Default::default());
+        let id = d.create_point_entity("light", geometry_math::vec::Vec3d::zero());
+        d.set_entity_property_on(&[id], "zz_pin", "42");
+        let before = d.to_map_text();
+        let mark = d.edit_mark();
+        let document = Rc::new(RefCell::new(d));
+        let mut page = EntityPage::default();
+        let mut positions = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 800.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| page.properties(ui, &document),
+            );
+            positions = output
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    if let egui::Shape::Text(t) = &s.shape {
+                        Some((t.galley.text().to_owned(), t.pos.y))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            output.textures_delta.clear();
+        }
+        let pin: Vec<_> = positions.iter().filter(|(s, _)| s == "zz_pin").collect();
+        assert_eq!(pin.len(), 1);
+        let classname = positions.iter().find(|(s, _)| s == "classname").unwrap();
+        assert!(pin[0].1 < classname.1);
+        assert_eq!(document.borrow().edit_mark(), mark);
+        assert_eq!(document.borrow().to_map_text(), before);
+        editor_core::preferences::edit(|p| *p = preferences);
+    }
 }

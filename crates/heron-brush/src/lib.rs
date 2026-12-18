@@ -17,6 +17,8 @@ mod camera_memory;
 mod chrome;
 mod command_palette;
 mod console;
+mod construction;
+mod guide_overlay;
 mod context_menu;
 mod detached;
 mod dialog;
@@ -41,6 +43,7 @@ mod shortcut_editor;
 mod update_page;
 mod welcome_banner;
 mod welcome_page;
+mod workflow_widgets;
 // The web build has one page per tab and no command line to hand over.
 mod colour_picker;
 #[cfg(feature = "wgpu")]
@@ -1438,6 +1441,14 @@ impl App {
             self.capture_script_snapshot(ui.ctx());
             resize_edges(ui, window);
             return;
+        }
+        // View-local construction gestures consume Escape/Undo before global
+        // shortcuts can clear the selection or roll back their transaction.
+        for pane in &mut self.flat {
+            pane.construction_keys(ui);
+        }
+        if let Some(view) = &mut self.view3d {
+            view.construction_keys(ui);
         }
         self.keys(ui);
         if let Some(page) = self.window.borrow_mut().show_page.take() {

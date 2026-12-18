@@ -2783,6 +2783,18 @@ impl SelectAndMove {
 
     /// The pointer moved; `(dx, dy)` is the offset from the press.
     pub fn update(&self, dx: f64, dy: f64, modifiers: Modifiers, viewport: (f64, f64)) {
+        self.update_guided(dx, dy, modifiers, viewport, None);
+    }
+    /// Object moves can consult a drag-local alignment snapshot; other tools retain
+    /// their ordinary snapping and transaction behavior.
+    pub fn update_guided(
+        &self,
+        dx: f64,
+        dy: f64,
+        modifiers: Modifiers,
+        viewport: (f64, f64),
+        mut guides: Option<&mut crate::smart_guides::Guides>,
+    ) {
         #[allow(unused_variables)]
         let Self {
             state,
@@ -3306,6 +3318,30 @@ impl SelectAndMove {
             grid.move_delta_for_point(reference, asked)
         };
 
+        let total = if let Some(hints) = guides.as_deref_mut() {
+            if hints.generation == document.generation()
+                && !modifiers.alt
+                && pref(|p| p.smart_guides)
+            {
+                let locked = modifiers.shift.then(|| {
+                    (0..3)
+                        .max_by(|a, b| asked[*a].abs().total_cmp(&asked[*b].abs()))
+                        .unwrap_or(0)
+                });
+                hints.resolve(
+                    total,
+                    camera.zoom,
+                    grid,
+                    pref(|p| p.smart_guide_snap),
+                    locked,
+                )
+            } else {
+                hints.lines = [None; 2];
+                total
+            }
+        } else {
+            total
+        };
         let step = total - drag.applied;
         if step == Vec3d::zero() {
             return;
@@ -3314,6 +3350,8 @@ impl SelectAndMove {
             drag.applied = total;
             drop(document);
             redraw();
+        } else if let Some(hints) = guides {
+            hints.lines = [None; 2];
         }
     }
     /// The release; `(dx, dy)` is the offset from the press.
@@ -4696,6 +4734,65 @@ mod tests {
         assert_eq!(d.brush_count(), 3);
         d.undo().unwrap();
         assert_eq!(d.to_map_text(), before);
+    }
+
+    #[test]
+    fn smart_guided_move_copy_cancel_and_alt_use_normal_history() {
+        let saved = crate::preferences::current();
+        crate::preferences::edit(|p| {
+            p.smart_guides = true;
+            p.smart_guide_snap = true;
+        });
+        for (copy, cancel, alt) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let (mut document, _, cube) = floor_and_cube();
+            let target = map_model::shapes::create_cuboid(
+                &document.world_bounds(),
+                &Bbox3d::new(Vec3d::new(130., 160., 0.), Vec3d::new(194., 224., 64.)),
+                "stone",
+            )
+            .unwrap();
+            document.add_brushes(vec![target]);
+            document.select_only(cube);
+            let before = document.to_map_text();
+            let viewport = (800., 600.);
+            let (drag, camera) = top_view(document);
+            drag.grid.borrow_mut().set_snap(false);
+            let from = camera.world_to_screen(Vec3d::new(32., 32., 0.), viewport);
+            let flags = Modifiers {
+                control: copy,
+                alt,
+                ..Default::default()
+            };
+            drag.begin(from.x(), from.y(), flags, viewport);
+            let mut guides = drag
+                .document
+                .borrow()
+                .alignment_guides(camera, viewport, &ViewFilters::default())
+                .unwrap();
+            drag.update_guided(64., 0., flags, viewport, Some(&mut guides));
+            assert_eq!(
+                drag.document.borrow().selection_bounds().unwrap().min.x(),
+                if alt { 64. } else { 66. }
+            );
+            if alt {
+                assert!(guides.lines.iter().all(Option::is_none));
+            }
+            if cancel {
+                assert!(drag.escape());
+            } else {
+                drag.end(64., 0., flags, viewport);
+                drag.document.borrow_mut().undo();
+            }
+            assert!(!drag.document.borrow().in_transaction());
+            assert_eq!(drag.document.borrow().to_map_text(), before);
+        }
+        crate::preferences::set_current(saved);
     }
 
     /// A drag on a selected brush moves it, even with the floor in front of it.

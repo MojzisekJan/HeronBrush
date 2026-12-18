@@ -352,6 +352,7 @@ fn swatch_width(width: f32, count: usize) -> f32 {
 /// The Colour page.
 pub struct ColourPage {
     last_color: Option<FaceColor>,
+    preset_name: String,
     palette_revision: Option<(u64, u64)>,
     used_colors: Vec<FaceColor>,
     /// The Mix colour.
@@ -376,6 +377,7 @@ impl Default for ColourPage {
     fn default() -> Self {
         Self {
             last_color: None,
+            preset_name: String::new(),
             palette_revision: None,
             used_colors: Vec::new(),
             color: [212, 52, 52],
@@ -541,6 +543,7 @@ impl ColourPage {
             }
         }
         status(ui, &colour_status(faces, current));
+        self.presets(ui, editor, &picked, faces, current, surface);
 
         let opacity_before = self.opacity;
         #[cfg(test)]
@@ -739,6 +742,94 @@ impl ColourPage {
         if let Some(FaceColor::Solid { color, .. }) = color {
             self.color = rgb_array(color);
         }
+    }
+
+    fn presets(
+        &mut self,
+        ui: &mut egui::Ui,
+        editor: &Editor,
+        picked: &[editor_core::document::FaceRef],
+        faces: usize,
+        paint: Option<FaceColor>,
+        surface: SurfaceMaterial,
+    ) {
+        use editor_core::workflow_library::{Library, SurfacePreset};
+        ui.menu_button(tr("Surface presets"), |ui| {
+            ui.set_min_width(240.0);
+            let presets = Library::with(|l| l.surfaces.clone());
+            egui::ScrollArea::vertical()
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    for (name, preset) in &presets {
+                        ui.horizontal(|ui| {
+                            let (rect, _) =
+                                ui.allocate_exact_size(egui::vec2(44.0, 22.0), Sense::hover());
+                            let uv = [
+                                geometry_math::vec::Vec2f::new(0.0, 0.0),
+                                geometry_math::vec::Vec2f::new(1.0, 1.0),
+                            ];
+                            if let Some(paint) = preset.paint {
+                                let sampler =
+                                    map_model::brush_face::PaintOnFace::from_uv(&uv, paint);
+                                for i in 0..22 {
+                                    let rgb = sampler.at_uv(geometry_math::vec::Vec2f::new(
+                                        i as f32 / 21.0,
+                                        0.5,
+                                    ));
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_max(
+                                            rect.left_top() + egui::vec2(i as f32 * 2.0, 0.0),
+                                            rect.left_top()
+                                                + egui::vec2((i + 1) as f32 * 2.0, 22.0),
+                                        ),
+                                        0.0,
+                                        Color32::from_rgb(
+                                            (rgb[0] * 255.0) as u8,
+                                            (rgb[1] * 255.0) as u8,
+                                            (rgb[2] * 255.0) as u8,
+                                        ),
+                                    );
+                                }
+                            } else {
+                                ui.painter().rect_filled(rect, 2.0, theme::dim());
+                            }
+                            if ui.add_enabled(faces > 0, egui::Button::new(name)).clicked() {
+                                preset.apply(&mut editor.document.borrow_mut(), picked);
+                                ui.close();
+                            }
+                            if ui
+                                .small_button("×")
+                                .on_hover_text(tr("Delete preset"))
+                                .clicked()
+                            {
+                                crate::workflow_widgets::edit(|l| {
+                                    l.surfaces.remove(name);
+                                });
+                            }
+                        });
+                    }
+                });
+            ui.separator();
+            ui.add(
+                egui::TextEdit::singleline(&mut self.preset_name)
+                    .hint_text(tr("Preset name"))
+                    .char_limit(80),
+            );
+            let name = self.preset_name.trim().to_owned();
+            let label = if presets.contains_key(&name) {
+                translation_key("Replace preset")
+            } else {
+                translation_key("Save selected surface")
+            };
+            if ui
+                .add_enabled(faces > 0 && !name.is_empty(), egui::Button::new(tr(label)))
+                .clicked()
+            {
+                crate::workflow_widgets::edit(|l| {
+                    l.surfaces.insert(name, SurfacePreset { paint, surface });
+                });
+            }
+        });
     }
 
     /// One stop's row: its colour, its position and the button that removes it.

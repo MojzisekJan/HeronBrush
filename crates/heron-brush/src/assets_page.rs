@@ -32,6 +32,8 @@ enum Thumbnail {
 /// The Assets tab's own state.
 pub struct AssetsPage {
     filter: String,
+    favourites_only: bool,
+    favourites: editor_core::workflow_library::BrowserFavourites,
     #[cfg(test)]
     grid_viewport: Option<egui::Rect>,
     /// The prefab picked in the grid.
@@ -71,6 +73,8 @@ impl Default for AssetsPage {
         );
         Self {
             filter: String::new(),
+            favourites_only: false,
+            favourites: Default::default(),
             #[cfg(test)]
             grid_viewport: None,
             selected: None,
@@ -92,6 +96,7 @@ impl AssetsPage {
         document: &Rc<RefCell<Document>>,
         grid: &Rc<RefCell<Grid>>,
     ) {
+        self.favourites.sync(document.borrow().path.as_deref());
         let width = ui.available_width();
         self.rescan(false);
         // The window sleeps while nothing happens; the folders are looked at again
@@ -157,7 +162,14 @@ impl AssetsPage {
                 },
             );
         }
-        widgets::search(ui, &mut self.filter, tr("Filter assets"));
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 30.0 - ui.spacing().item_spacing.x).max(40.0);
+            ui.allocate_ui(egui::vec2(width, widgets::ROW_HEIGHT), |ui| {
+                widgets::search(ui, &mut self.filter, tr("Filter assets"));
+            });
+            ui.toggle_value(&mut self.favourites_only, "★")
+                .on_hover_text(tr("Favourites"));
+        });
 
         // Typing only filters what is there: no scans, decoding or map parsing.
         let shown = self.shown();
@@ -314,6 +326,17 @@ impl AssetsPage {
                                     galley,
                                     theme::fg(),
                                 );
+                                let key = prefab.path.to_string_lossy().into_owned();
+                                let star = crate::workflow_widgets::star(
+                                    ui,
+                                    rect,
+                                    &key,
+                                    self.favourites.items.assets.contains(&key),
+                                );
+                                if star.clicked() {
+                                    self.favourites.toggle(key, true);
+                                    crate::workflow_widgets::save();
+                                }
                                 let response =
                                     response.on_hover_text(prefab.path.display().to_string());
                                 // Drag the cell onto a view to drop the prefab there; its thumbnail
@@ -339,11 +362,13 @@ impl AssetsPage {
                                         );
                                     }
                                 }
-                                if response.clicked() || response.drag_started() {
+                                if (response.clicked() || response.drag_started())
+                                    && !star.clicked()
+                                {
                                     self.selected = Some(prefab.path.clone());
                                     self.grid_focused = true;
                                 }
-                                if response.double_clicked() {
+                                if response.double_clicked() && !star.clicked() {
                                     self.selected = Some(prefab.path.clone());
                                     insert = true;
                                 }
@@ -392,6 +417,14 @@ impl AssetsPage {
     fn shown(&mut self) -> Vec<usize> {
         let query = self.filter.to_lowercase();
         let shown: Vec<usize> = (0..self.prefabs.len())
+            .filter(|&i| {
+                !self.favourites_only
+                    || self
+                        .favourites
+                        .items
+                        .assets
+                        .contains(self.prefabs[i].path.to_string_lossy().as_ref())
+            })
             .filter(|&i| self.prefabs[i].name.to_lowercase().contains(&query))
             .collect();
         if self
@@ -592,6 +625,24 @@ mod tests {
         );
         assert!((heights[1] - heights[0] - 400.0).abs() < 1.0);
         assert!((heights[2] - heights[0]).abs() < 1.0);
+    }
+
+    #[test]
+    fn favourite_filter_combines_with_search_and_clears_hidden_selection() {
+        let mut page = page(&["crate", "barrel", "crate_small"]);
+        page.favourites.items.assets.insert("/lib/crate.map".into());
+        page.favourites
+            .items
+            .assets
+            .insert("/lib/barrel.map".into());
+        page.favourites_only = true;
+        assert_eq!(page.shown(), vec![0, 1]);
+        page.selected = Some(PathBuf::from("/lib/barrel.map"));
+        page.filter = "crate".into();
+        assert_eq!(page.shown(), vec![0]);
+        assert!(page.selected.is_none());
+        page.favourites_only = false;
+        assert_eq!(page.shown(), vec![0, 2]);
     }
 
     #[test]

@@ -111,6 +111,7 @@ enum Backend {
 
 /// A 3D view with its own camera and GPU resources.
 pub struct View3d {
+    construction: crate::construction::Construction,
     target_pick: Rc<RefCell<crate::editor::TargetPick>>,
     pub animation: crate::animation_gizmo::Gizmo,
     /// The paint handles on the selected faces.
@@ -178,6 +179,10 @@ pub fn key(key: egui::Key) -> editor_core::input::Key {
 }
 
 impl View3d {
+    pub fn construction_keys(&mut self, ui: &egui::Ui) {
+        self.construction.keys(ui, self.hovered);
+    }
+
     /// Sets the renderer up in the GL context eframe made current, with `camera` for this
     /// view and everything else shared with the editor.
     pub fn new(gpu: &Gpu, editor: &Editor, camera: Rc<RefCell<Camera3d>>) -> Result<Self, String> {
@@ -243,6 +248,7 @@ impl View3d {
             },
         };
         Ok(Self {
+            construction: Default::default(),
             target_pick: Rc::clone(&editor.target_pick),
             animation: crate::animation_gizmo::Gizmo::linked(&editor.animation_link),
             paint: Default::default(),
@@ -261,6 +267,7 @@ impl View3d {
 
     /// Lays the view out in `rect`: input, then a frame, then the HUD.
     pub fn show(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        self.construction_keys(ui);
         crate::camera_memory::initialize(
             &mut self.scene.camera.borrow_mut(),
             &self.scene.document.borrow(),
@@ -283,12 +290,21 @@ impl View3d {
         let tool = *self.scene.tool.borrow();
         let camera = *self.scene.camera.borrow();
         let animating = self.scene.filters.borrow().animation_frame.is_some();
-        let painting = !animating
+        let constructing = self.construction.input(
+            ui,
+            rect,
+            &self.scene,
+            response.hovered(),
+            !animating && self.target_pick.borrow().source.is_none(),
+        );
+        let painting = !constructing
+            && !animating
             && response.hovered()
             && self
                 .paint
                 .press(ui, rect, &self.scene.document, tool, &camera);
-        let texturing = !animating
+        let texturing = !constructing
+            && !animating
             && !painting
             && !self.paint.busy()
             && self.texture.update(
@@ -304,7 +320,7 @@ impl View3d {
             &response,
             rect,
             size,
-            painting || self.paint.busy() || texturing,
+            constructing || painting || self.paint.busy() || texturing,
         );
         if let Some(motion) = crate::touch::take_motion(ui.ctx(), 0) {
             self.touch_motion(motion, size);
@@ -342,8 +358,9 @@ impl View3d {
         }
 
         let camera = *self.scene.camera.borrow();
-        let hidden =
-            self.presses.primary.is_some() || self.scene.filters.borrow().animation_frame.is_some();
+        let hidden = self.construction.busy()
+            || self.presses.primary.is_some()
+            || self.scene.filters.borrow().animation_frame.is_some();
         self.texture.show(
             ui,
             rect,
@@ -373,6 +390,8 @@ impl View3d {
             let painter = ui.painter_at(rect);
             hud.draw(&mut EguiCanvas::new(&painter, rect), size);
         }
+        drop(hud);
+        self.construction.show(ui, rect, &self.scene);
     }
 
     fn handle_input(

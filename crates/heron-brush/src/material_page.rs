@@ -272,6 +272,8 @@ pub struct MaterialPage {
     filter: String,
     pub settings_open: bool,
     used_only: bool,
+    favourites_only: bool,
+    favourites: editor_core::workflow_library::BrowserFavourites,
     used: (Option<(u64, u64)>, std::collections::HashSet<String>),
     hidden_folders: std::collections::BTreeSet<String>,
     folder_key: String,
@@ -536,6 +538,7 @@ impl MaterialPage {
         document: &Rc<RefCell<Document>>,
         height: Option<f32>,
     ) {
+        self.favourites.sync(document.borrow().path.as_deref());
         let top = ui.cursor().top();
         let key = editor_core::preferences::pref(|p| p.material_browser_hidden_folders.clone());
         if key != self.folder_key {
@@ -551,11 +554,14 @@ impl MaterialPage {
                 + ui.spacing().icon_width
                 + ui.spacing().icon_spacing;
             let search_width =
-                (ui.available_width() - used_width - ui.spacing().item_spacing.x).max(60.0);
+                (ui.available_width() - used_width - 30.0 - 2.0 * ui.spacing().item_spacing.x)
+                    .max(60.0);
             ui.allocate_ui(egui::vec2(search_width, widgets::ROW_HEIGHT), |ui| {
                 widgets::search(ui, &mut self.filter, tr("Filter materials"))
             });
             ui.checkbox(&mut self.used_only, tr("Used"));
+            ui.toggle_value(&mut self.favourites_only, "★")
+                .on_hover_text(tr("Favourites"));
         });
         {
             let document = document.borrow();
@@ -586,6 +592,10 @@ impl MaterialPage {
                 self.used_only,
                 if self.used_only { self.used.0 } else { None }
             );
+            let filter_key = format!(
+                "{filter_key}\n{}\n{:?}",
+                self.favourites_only, self.favourites.items.materials
+            );
             if self.matched.0 != filter_key
                 || self.matched.1 != revision
                 || self.matched.2.last().is_some_and(|&i| i >= all.len())
@@ -602,6 +612,10 @@ impl MaterialPage {
                     .enumerate()
                     .filter(|(_, material)| !material.name.starts_with('#'))
                     .filter(|(_, material)| folder_visible(&material.name, &self.hidden_folders))
+                    .filter(|(_, material)| {
+                        !self.favourites_only
+                            || self.favourites.items.materials.contains(&material.name)
+                    })
                     .filter(|(_, material)| !self.used_only || self.used.1.contains(&material.name))
                     .filter(|(_, material)| {
                         needle.is_empty()
@@ -817,6 +831,16 @@ impl MaterialPage {
             ui.painter()
                 .rect_filled(image, egui::CornerRadius::same(4), theme::entry());
         }
+        let star = crate::workflow_widgets::star(
+            ui,
+            rect,
+            &material.name,
+            self.favourites.items.materials.contains(&material.name),
+        );
+        if star.clicked() {
+            self.favourites.toggle(material.name.clone(), false);
+            crate::workflow_widgets::save();
+        }
         let in_use = self.used.1.contains(&material.name);
         let usage_color = egui::Color32::from_rgb(90, 180, 130);
         if current || in_use {
@@ -898,7 +922,7 @@ impl MaterialPage {
         if select_faces {
             Some(CellAction::SelectFaces)
         } else {
-            response.clicked().then_some(CellAction::Apply)
+            (response.clicked() && !star.clicked()).then_some(CellAction::Apply)
         }
     }
 }
@@ -1259,11 +1283,10 @@ mod tests {
             d.selected_brushes().is_empty(),
             "faces, rather than whole brushes, must be selected"
         );
-        assert!(
-            d.selected_faces()
-                .iter()
-                .all(|&face| d.face_at(face).unwrap().material_name == "t0000")
-        );
+        assert!(d
+            .selected_faces()
+            .iter()
+            .all(|&face| d.face_at(face).unwrap().material_name == "t0000"));
         assert_eq!(d.current_material(), "t0001");
         assert_eq!(
             d.to_map_text(),
@@ -1438,6 +1461,15 @@ mod tests {
                 }],
             );
         };
+        // A star is an independent action, even though it overlaps the cell button.
+        let star = at("☆");
+        let mark = document.borrow().edit_mark();
+        click(&mut page, star);
+        assert!(page.favourites.items.materials.contains("t0000"));
+        assert_eq!(document.borrow().edit_mark(), mark);
+        assert_eq!(document.borrow().to_map_text(), before);
+        click(&mut page, star);
+        assert!(!page.favourites.items.materials.contains("t0000"));
         click(&mut page, at("t0000"));
         assert_eq!(document.borrow().current_material(), "t0000");
         let painted = document.borrow().face_at(face).unwrap().clone();
@@ -1453,23 +1485,19 @@ mod tests {
             document.borrow().face_at(untouched).unwrap().material_name,
             "stone"
         );
-        assert!(
-            document
-                .borrow()
-                .face_at(untouched)
-                .unwrap()
-                .color
-                .is_some()
-        );
+        assert!(document
+            .borrow()
+            .face_at(untouched)
+            .unwrap()
+            .color
+            .is_some());
         let after = document.borrow().to_map_text();
         assert_ne!(after, before);
-        assert!(
-            document
-                .borrow()
-                .triangles(&Default::default())
-                .iter()
-                .any(|t| t.material.is_some() && !t.painted)
-        );
+        assert!(document
+            .borrow()
+            .triangles(&Default::default())
+            .iter()
+            .any(|t| t.material.is_some() && !t.painted));
         click(&mut page, at("t0000"));
         document.borrow_mut().undo().unwrap();
         assert_eq!(document.borrow().to_map_text(), before);

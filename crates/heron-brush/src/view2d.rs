@@ -47,6 +47,8 @@ impl DoublePress {
 
 /// One flat pane.
 pub struct Pane2d {
+    measure: crate::construction::FlatMeasure,
+    guides: Option<editor_core::smart_guides::Guides>,
     target_pick: Rc<RefCell<crate::editor::TargetPick>>,
     pub animation: crate::animation_gizmo::Gizmo,
     /// The view's drawing and handlers.
@@ -134,6 +136,10 @@ impl editor_core::view2d::BaseKeeper for KeepBase<'_> {
 }
 
 impl Pane2d {
+    pub fn construction_keys(&mut self, ui: &egui::Ui) {
+        self.measure.keys(ui, self.hovered);
+    }
+
     /// A pane showing `plane` of the editor's document.
     pub fn new(editor: &Editor, plane: ViewPlane) -> Self {
         let bounds = editor.bounds;
@@ -192,6 +198,8 @@ impl Pane2d {
             marquee: Rc::new(RefCell::new(None)),
         };
         Self {
+            measure: Default::default(),
+            guides: None,
             target_pick: Rc::clone(&editor.target_pick),
             animation: crate::animation_gizmo::Gizmo::linked(&editor.animation_link),
             flat,
@@ -212,6 +220,8 @@ impl Pane2d {
 
     /// Lays the pane out in `rect`: input first, then the drawing.
     pub fn show(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let over_guides =
+            crate::guide_overlay::controls(ui, rect, self.flat.state.borrow().camera.plane);
         let plane = self.flat.state.borrow().camera.plane;
         let response = ui.interact(
             rect,
@@ -255,7 +265,18 @@ impl Pane2d {
             self.pressed_at = None;
             self.paint_stroke = None;
         }
+        let measuring = self.measure.input(
+            ui,
+            rect,
+            &self.flat,
+            response.hovered(),
+            !picking
+                && self.pressed_at.is_none()
+                && self.flat.filters.borrow().animation_frame.is_none(),
+        );
         if pressed
+            && !measuring
+            && !over_guides
             && !picking
             && response.hovered()
             && self.flat.filters.borrow().animation_frame.is_none()
@@ -287,13 +308,27 @@ impl Pane2d {
                 let clip_face = double && *self.flat.tool.borrow() == editor_core::tool::Tool::Clip;
                 if !clip_face {
                     self.drag.begin(x, y, modifiers, viewport);
+                    self.guides = if self.drag.drag.borrow().mode
+                        == editor_core::view2d::DragMode::Moving
+                        && editor_core::preferences::pref(|p| p.smart_guides)
+                    {
+                        self.flat.document.borrow().alignment_guides(
+                            self.flat.state.borrow().camera,
+                            viewport,
+                            &self.flat.filters.borrow(),
+                        )
+                    } else {
+                        None
+                    };
                 }
                 self.pressed_at = Some(at);
             }
         }
         if let (Some(origin), Some(at)) = (self.pressed_at, pointer) {
             let delta = at - origin;
-            if moved {
+            let moving_objects =
+                self.drag.drag.borrow().mode == editor_core::view2d::DragMode::Moving;
+            if moved || (moving_objects && (released || modifiers != self.modifiers)) {
                 if let Some((stroke, last)) = self.paint_stroke.as_mut() {
                     let steps = ((last.distance(at) / 3.0).ceil() as usize).clamp(1, 128);
                     for n in 1..=steps {
@@ -304,8 +339,13 @@ impl Pane2d {
                     }
                     *last = at;
                 }
-                self.drag
-                    .update(f64::from(delta.x), f64::from(delta.y), modifiers, viewport);
+                self.drag.update_guided(
+                    f64::from(delta.x),
+                    f64::from(delta.y),
+                    modifiers,
+                    viewport,
+                    self.guides.as_mut(),
+                );
             }
             if released {
                 self.drag
@@ -472,6 +512,15 @@ impl Pane2d {
             tool,
             camera,
         );
+        if self.pressed_at.is_none()
+            || self.drag.drag.borrow().mode != editor_core::view2d::DragMode::Moving
+        {
+            self.guides = None;
+        }
+        if let Some(guides) = &self.guides {
+            crate::guide_overlay::paint(ui, rect, camera, guides);
+        }
+        self.measure.show(ui, rect, &self.flat);
     }
 }
 

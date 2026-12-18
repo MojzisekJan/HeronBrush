@@ -103,6 +103,8 @@ const PAGES: [(&str, &[Section]); 8] = [
             (
                 translation_key("Editing"),
                 &[
+                    ("smart_guides", translation_key("Smart guides in 2D")),
+                    ("smart_guide_snap", translation_key("Snap to smart guides")),
                     (
                         "alignment_lock",
                         translation_key("Keep the mapping when a brush moves"),
@@ -642,6 +644,8 @@ fn field(settings: &mut Preferences, name: &str, action: Action) -> bool {
         shear_outline_color,
         grid_color_2d,
         grid_alpha,
+        smart_guides,
+        smart_guide_snap,
         camera_look_speed,
         invert_horizontal_look,
         invert_vertical_look,
@@ -1758,7 +1762,11 @@ mod tests {
         #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
         names.push("show_git_tab");
         // Project trust and hook policy are edited in the Git panel, not as raw JSON.
-        names.extend(["git_trusted_projects", "git_no_hooks_projects"]);
+        names.extend([
+            "git_trusted_projects",
+            "git_no_hooks_projects",
+            "workflow_library",
+        ]);
         names.sort_unstable();
         names.dedup();
         let store =

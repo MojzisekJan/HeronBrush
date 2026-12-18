@@ -111,6 +111,18 @@ Zobrazit mřížku ovládá 2D mřížky i rastr na 3D površích podle aktuáln
 
 **Nastavení** → **Zobrazení** → **Mřížka** → **Krytí mřížky na stěnách**
 
+### Chytrá vodítka ve 2D
+
+Nabídka **Vodítka** vedle Měření nabízí Vypnuto, Pouze vodítka a Vodítka a přichycení. Při přesouvání vybraných objektů označí nejvýše jedna přerušovaná čára pro každou osu blízkou hranu nebo střed obalového obdélníku. Referenční objekt má jemný obrys. Skryté objekty a jiná patra se vynechávají. Více vybraných objektů používá společný obal. Volba se pamatuje v Nastavení > Pohled > Úpravy.
+
+Alt dočasně potlačí vodítka, Shift zachová obvyklé omezení osy. Zapnuté přichycení k mřížce má přednost: vodítka neposunou objekt mimo relativní krok mřížky. Kandidáti pocházejí z viditelné oblasti a malého okolí na začátku tažení; posouvání pohledu během tažení nepřidává vzdálené objekty. Změny velikosti, úpravy vrcholů a animační pózy zachovávají dosavadní ovládání.
+
+### Měření a pracovní rovina
+
+Každý mapový pohled má tlačítko **Měření (Measure)**. Dva kliknuté body určí vzdálenost a rozdíly X/Y/Z; třetí bod přidá úhel s vrcholem v druhém bodě. Další kliknutí začne nové měření. Značka rozlišuje přichycení k vrcholu, hraně a mřížce. Ve 2D se měří průmět do roviny pohledu, ve 3D skutečná prostorová vzdálenost. Escape měření zruší. Měření nemění mapu ani historii Undo.
+
+Ve 3D vyber jednu stěnu a zvol **Working plane → From selected face**. Mřížka se natočí podle stěny; její první hrana určuje místní vodorovnou osu. Nástroj Brush kreslí vybraný tvar na rovině, **Brush depth** určuje tloušťku. Vybrané objekty se tažením posouvají rovnoběžně s rovinou. Shift omezí pohyb na jednu z jejích os, Ctrl/Command vytvoří kopii. Vložení tvaru nebo posun je jeden krok Undo. Stav **Plane active** označuje použití místních souřadnic; **Reset plane** nebo Escape vrátí světové souřadnice. Roviny jsou dočasné, platí pro konkrétní 3D pohled a při otevření jiné mapy se zruší.
+
 ## Běžné zkratky
 - `F3` / `Ctrl+Shift+P`: Hledejte nástroje i příkazy z menu podle části názvu; vyberte výsledek a potvrďte. Nemusíte znát klávesovou zkratku nástroje. `Enter`: **Spustit**. `F10`: **Soubor**; `←` / `→` / `↑` / `↓`.
 - `Ctrl+S`: uložit mapu. `Ctrl+Shift+S`: uložit jako.
@@ -318,6 +330,10 @@ Nástroj **Plechovka** (`K`) dá aktuální materiál na stěnu pod ukazatelem. 
 
 Po `Ctrl+C` na zdrojové stěně vložíte její materiál a UV **prostředním kliknutím** na cílovou stěnu ve 2D i 3D, bez změny výběru. Tažení prostředním tlačítkem dál posouvá pohled. Obsah schránky s celými objekty se tímto gestem nevkládá.
 
+### Oblíbené materiály
+
+Hvězdička na náhledu přidá nebo odebere oblíbený materiál, aniž by jej aplikovala na stěny. Hvězdička vedle vyhledávání filtruje oblíbené položky a kombinuje se s filtrem **Used**, textem i výběrem adresářů. Oblíbené položky se pamatují lokálně pro projekt: podle kořene repozitáře, mimo Git podle adresáře mapy. Platí také v samostatném UV okně; nezapisují se do mapy ani do Gitu.
+
 ## Editor UV
 UV editor lze otevřít přes **Zobrazení → UV editor v samostatném okně** nebo
 ikonou šipky ven ze čtverce v sekci UV. Popisek se zobrazí po najetí myší.
@@ -395,12 +411,18 @@ Drsnost určuje lesk, Kovovost rozlišuje kovové a nekovové povrchy a Emise ne
 
 **Drsnost**: 0–100; **Kovovost**: 0–100; **Emise**: 0–8. **Výchozí povrch**.
 
+### Presety povrchů
+
+**Surface presets** v ovládání barvy stěny ukládají barvu nebo přechod společně s parametry povrchu. Zadej název a zvol **Save selected surface**; existující název nabídne **Replace preset**. Kliknutí na název aplikuje preset na vybrané stěny jako jeden krok Undo. Náhled ukazuje barvu či přechod, **×** preset smaže. Přechody zachovají relativní umístění na stěně. Presety nemění texturu ani UV zarovnání a ukládají se do osobního profilu.
+
 # Assety, vrstvy a skupiny
 
 ## Knihovna assetů
 Otevřete kartu **Assety**. Složku modelů `.map` přidáte tlačítkem **Přidat složku**; vestavěná knihovna je k dispozici vždy. Psaním do **Filtrovat assety** hledáte. Kliknutím model vyberete, dvojklikem, klávesou `Enter` nebo tlačítkem **Vložit** ho přidáte tam, kde byl naposledy ukazatel. Model můžete také přetáhnout do pohledu. Brushe assetu se vkládají jako jedna skupina, takže se model pohybuje jako celek.
 
 **Uložit výběr jako asset** zapíše vybrané brushe do knihovny jako `.map`. Assety v knihovně jsou běžné upravitelné brushe, ne importované meshe.
+
+Hvězdičky na náhledech assetů a filtr s hvězdičkou ukládají oblíbené assety pro aktuální projekt. Filtr lze kombinovat s vyhledáváním. Označení hvězdičkou asset nevloží do mapy.
 
 ## Import OBJ a GLB
 Jen na desktopu: importujte statický OBJ nebo GLB, případně ho přetáhněte do pohledu. Uložená mapa kopíruje soubory modelu do níže uvedené složky; Uložit jako je přenese do nové složky. Přesouvejte ji společně s mapou. Kosterní a animované modely ani přímý import .gltf nejsou podporované; importovaný model ve výchozím nastavení nemá kolizi.
@@ -430,6 +452,10 @@ S vybranými brushi prohlížeč nabízí brush třídy, například `trigger_on
 
 ## Vlastnosti
 Seznam vlastností upravuje vybranou entitu. Entity stejné třídy se upravují společně. **Přidat vlastnost** přidá klíč, který definice nemusí znát; **Výchozí** umí vrátit existující vlastnosti na výchozí hodnoty nebo doplnit chybějící. Vlastnosti, které třída definuje, ale entita je nemá, jsou zobrazeny tlumeně; zadáním hodnoty se přidají. Pro propojení entit použijte targetname a target.
+
+### Připnuté vlastnosti
+
+V kartě Entity zvol **Pinned properties** a označ vlastnosti, které chceš mít v kompaktní části **Pinned** nahoře. Výběr se pamatuje pro každou třídu entity zvlášť. Připnuté vlastnosti používají stejné editory, vícenásobný výběr a Undo jako běžný seznam. Připnout lze i výchozí vlastnost, kterou entita ještě nemá explicitně zapsanou. Připnutí je osobní nastavení a nemění mapu.
 
 ## Co umí export
 Direktivy pro Godot vytvoří nativní uzly, kolizní tělesa a oblasti spouštěčů. Unity a Unreal podporují nativní běžná světla, Unreal navíc vytváří aktéry PlayerStart. Ostatní data se zachovají, nakolik to importér cíle dovolí.
@@ -478,6 +504,12 @@ Když má klávesnici časová osa: `Space` spustí nebo pozastaví přehráván
 Azurová dráha ve 2D i 3D ukazuje pohyb pivotu. Kliknutím na bod dráhy vyberete jeho čas a klíče, tažením změníte polohu; se zapnutými Automatickými klíči lze body dráhy táhnout i ve 3D pohledu. Popisky ukazují čísla snímků a čárkované úseky značí skoky. `Esc` kterékoli z těchto tažení zruší a jedno vrácení vrátí celé tažení.
 
 Nové animace začínají v klidu s klíči v čase nula. Pohyb vytvoříte změnou pózy v jiném snímku. Pro ostrou dráhu ve tvaru L zaznamenejte začátek, roh a konec a použijte Lineární s Tam a zpět.
+
+### Interaktivní průvodce animací
+
+Otevřete **Animace > Animace klíčovými snímky** a zvolte **Naučit se animovat**. Šest kroků vás provede výběrem brushů bez animace, uložením výchozího klíče, posunutím času, přetažením do nové polohy ve 2D pohledu a přehráním výsledku. Průvodce zvýrazní Přidat klíč, Snímek a Přehrávání. Tlačítko Další se zpřístupní až po splnění příslušného kroku.
+
+Zpět vrací instrukce bez rušení úprav. Ukončení průvodce nebo zavření animačního editoru vrátí úpravy mapy a původní nastavení automatických klíčů, onion skinningu a nástrojů pro pózy. Animace zůstane v mapě a používá běžné Zpět a Uložit. Změna mapy, výběru nebo klipu průvodce bezpečně zastaví. Spuštění průvodce nenahrazuje existující animace.
 
 ## Propojení tlačítek s animacemi
 Vyberte func_button, trigger_multiple nebo trigger_once. Karta Entita ukáže nad vlastnostmi **Spouštění animace**. Vyberte cíl ze seznamu, nebo klikněte na **Vybrat cíl v pohledu** a pak na animovaný objekt v libovolném pohledu; `Esc` výběr zruší. Chybějící cíle nebo klipy se vypíší pod ovládáním. Je-li zapnuté zobrazení propojení, entity ukazují šipky ke svým cílům.

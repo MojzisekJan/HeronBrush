@@ -602,7 +602,12 @@ impl App {
             Action::Session => self.session.open = true,
             Action::EntityGraph => self.entity_graph.open = true,
             // A toggle: the menu's check closes it again.
-            Action::Animation => self.animation.open = !self.animation.open,
+            Action::Animation => {
+                self.animation.open = !self.animation.open;
+                if !self.animation.open {
+                    self.animation.stop_tutorial(&self.editor);
+                }
+            }
             Action::UvEditor => {
                 self.inspector.toggle_uv_window(&self.editor.document);
                 if !self.inspector.uv_window_open() {
@@ -690,8 +695,9 @@ impl App {
             Action::Updates => self.updates.open = true,
             #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
             Action::GitProject => {
-                if self.startup || !editor_core::preferences::pref(|p| p.show_git_tab) { self.git_project.open = true; }
-                else {
+                if self.startup || !editor_core::preferences::pref(|p| p.show_git_tab) {
+                    self.git_project.open = true;
+                } else {
                     self.welcome.open = false;
                     self.inspector.tab = crate::inspector::Tab::Git;
                     self.window.borrow_mut().inspector_hidden = false;

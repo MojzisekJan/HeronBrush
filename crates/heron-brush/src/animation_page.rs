@@ -5,6 +5,7 @@
 //! The shared [`State`] holds the clip, the selection, the playhead and the timeline's
 //! zoom; a checked [`Draft`] writes it to the document. Undo, Redo and edits elsewhere
 //! reload the clip into the same state, so zoom, selection and playhead time survive.
+mod tutorial;
 use crate::{dialog, editor::Editor, theme, widgets};
 use editor_core::{
     animation_curves::{Interpolation, Key},
@@ -15,6 +16,7 @@ use editor_core::{
 };
 use eframe::egui;
 use std::collections::BTreeSet;
+use tutorial::{highlight, Step};
 
 const MODES: [&str; 3] = ["once", "loop", "pingpong"];
 const INTERPOLATIONS: [Interpolation; 3] = [
@@ -24,6 +26,7 @@ const INTERPOLATIONS: [Interpolation; 3] = [
 ];
 
 pub struct AnimationPage {
+    tutorial: Option<tutorial::Tutorial>,
     pub open: bool,
     pub detached: bool,
     draft: Option<Draft>,
@@ -55,6 +58,7 @@ struct Timeline {
 impl Default for AnimationPage {
     fn default() -> Self {
         Self {
+            tutorial: None,
             open: false,
             detached: false,
             draft: None,
@@ -268,6 +272,11 @@ impl AnimationPage {
             self.direction = 1.0;
             self.last = Some(web_time::Instant::now());
             self.commit(editor, false);
+        }
+        if on {
+            if let Some(tutorial) = &mut self.tutorial {
+                tutorial.played();
+            }
         }
         self.playing = on;
         self.seek(editor);
@@ -537,6 +546,7 @@ impl AnimationPage {
         }
         self.open = visible && !close;
         if !self.open {
+            self.stop_tutorial(editor);
             if self.pending() {
                 self.commit(editor, false);
             }
@@ -628,6 +638,7 @@ impl AnimationPage {
                 }
             });
         });
+        self.tutorial_row(ui, editor);
         if self.state.is_none() {
             dim(ui, &self.status);
             return;
@@ -794,7 +805,8 @@ impl AnimationPage {
             {
                 step = Some(-1);
             }
-            toggle(ui, "▶", &mut play).on_hover_text(tr("Playback"));
+            let response = toggle(ui, "▶", &mut play).on_hover_text(tr("Playback"));
+            highlight(ui, &response, self.tutorial_at(Step::Play));
             if button(ui, "|▶", true)
                 .on_hover_text(tr("Next key"))
                 .clicked()
@@ -805,10 +817,13 @@ impl AnimationPage {
                 step = Some(2);
             }
             ui.add_space(8.0);
+            let tutorial_time = self.tutorial_at(Step::Time);
             let state = self.state.as_mut().unwrap();
             ui.label(tr("Frame"));
             let mut frame = state.frame;
-            if widgets::spin_width(ui, &mut frame, 0.0..=12_000_000.0, 1.0, 0, 84.0).changed() {
+            let response = widgets::spin_width(ui, &mut frame, 0.0..=12_000_000.0, 1.0, 0, 84.0);
+            highlight(ui, &response, tutorial_time);
+            if response.changed() {
                 state.frame = frame.min(state.end_frame());
                 step = Some(9);
             }
@@ -856,7 +871,13 @@ impl AnimationPage {
         let mut command = None;
         {
             for (label, what) in [(tr("Add key"), Do::Add), (tr("Remove"), Do::Remove)] {
-                if button(ui, label, true).clicked() {
+                let response = button(ui, label, true);
+                highlight(
+                    ui,
+                    &response,
+                    what == Do::Add && self.tutorial_at(Step::FirstKey),
+                );
+                if response.clicked() {
                     command = Some(what);
                 }
             }

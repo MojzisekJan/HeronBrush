@@ -524,6 +524,12 @@ macro_rules! preferences {
 }
 
 preferences! {
+    /// Alignment hints while moving objects in orthographic views.
+    smart_guides: bool = true, "Editing/SmartGuides";
+    /// Magnetic alignment never overrides enabled grid snapping.
+    smart_guide_snap: bool = false, "Editing/SmartGuideSnap";
+    /// Local workflow data: project favourites, surface presets and per-class pins.
+    workflow_library: String = String::new(), "Workflow/Library";
     show_assets_tab: bool = true, "UI/Show Assets tab";
     show_git_tab: bool = true, "UI/Show Git tab";
     git_executable: String = "git".into(), "Git/Executable";

@@ -3,6 +3,7 @@
 //! Owns map data, selection and change tracking. Child modules implement editing
 //! operations against the same private state and history. Views consume derived geometry.
 
+mod alignment_guides;
 mod clipboard;
 mod corner_join;
 #[cfg(test)]
