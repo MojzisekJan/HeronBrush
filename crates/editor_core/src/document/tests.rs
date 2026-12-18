@@ -7595,6 +7595,53 @@ fn navigation_similar_faces_separates_linked_from_disconnected_surfaces() {
 }
 
 #[test]
+fn surface_presets_are_atomic_under_budget_pressure_for_whole_and_explicit_faces() {
+    use crate::workflow_library::SurfacePreset;
+    use map_model::brush_face::{FaceColor, Rgb, SurfaceMaterial};
+    let preset = SurfacePreset {
+        paint: Some(FaceColor::solid(Rgb::new(23, 45, 67))),
+        surface: SurfaceMaterial {
+            roughness: 73,
+            ..Default::default()
+        },
+    };
+    for explicit in [false, true] {
+        let mut d = two_boxes();
+        d.select_all();
+        let mut faces = Vec::new();
+        if explicit {
+            for id in d.selection_ids() {
+                faces.push(FaceRef { node: *id, face: 0 });
+            }
+            assert_eq!(faces.len(), 2);
+            faces.push(faces[0]);
+            d.clear_selection();
+        }
+        d.history = History::with_budget(1);
+        let before = d.to_map_text();
+        preset.apply(&mut d, &faces);
+        let after = d.to_map_text();
+        assert_ne!(before, after);
+        for (_, brush) in node::brushes_with_ids(d.tree_world()) {
+            let count = brush
+                .faces()
+                .iter()
+                .filter(|face| {
+                    face.paint() == preset.paint && face.surface_material == Some(preset.surface)
+                })
+                .count();
+            assert_eq!(count, if explicit { 1 } else { brush.faces().len() });
+        }
+        preset.apply(&mut d, &faces);
+        assert_eq!(d.history.undo_len(), 1);
+        d.undo().unwrap();
+        assert_eq!(d.to_map_text(), before);
+        d.redo().unwrap();
+        assert_eq!(d.to_map_text(), after);
+    }
+}
+
+#[test]
 fn live_material_gestures_survive_budget_pressure_and_restore_endpoints() {
     use map_model::brush_face::{FaceColor, Rgb, SurfaceMaterial};
     for mode in 0..3 {

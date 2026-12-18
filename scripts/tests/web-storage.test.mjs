@@ -30,6 +30,21 @@ globalThis.indexedDB = {open() {
 }};
 const bridge = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 const tick = () => new Promise(resolve => setImmediate(resolve));
+// Every visit loads its own manifest. Keep the shared tab's event listeners intact.
+let visit = 0;
+async function freshVisit() {
+  const savedListeners = new Map(listeners);
+  try {
+    return await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64') + '#visit-' + (++visit));
+  } finally {
+    listeners.clear();
+    for (const [name, handler] of savedListeners) listeners.set(name, handler);
+  }
+}
+async function loadFreshBundle() {
+  const page = await freshVisit();
+  return page.load_bundle();
+}
 function finish() {
   const {transaction, bytes, path} = transactions.shift();
   if (bytes) saved.set(path, bytes); else saved.delete(path);
@@ -131,16 +146,23 @@ test('startup archive round trips all staged source files byte for byte', async 
     const archive = await readFile(join(directory, manifest.file));
     const files = bridge.unpack_bundle(archive);
     const index = (await readFile(join(directory, 'files.txt'), 'utf8')).trim().split('\n');
-    assert.deepEqual(files.map(([path]) => path), index);
+    const fonts = await readFile(join(directory, manifest.cjk.file));
+    const cjk = bridge.unpack_bundle(fonts);
+    assert.ok(cjk.length > 0);
+    assert.deepEqual([...files, ...cjk].map(([path]) => path), index);
     assert.ok(files.length > 100);
-    for (const [path, bytes] of files) {
-      const original = new URL('../../' + path.replace(/^games\//, 'gamedata/'), import.meta.url);
+    for (const [path, bytes] of [...files, ...cjk]) {
+      const original = new URL('../../' + path.replace(/^games\//, 'gamedata/').replace(/^fonts\//, 'crates/heron-brush-web/fonts/'), import.meta.url);
       assert.deepEqual(Buffer.from(bytes), await readFile(original), path);
     }
     const calls = [];
+    const session = await freshVisit();
     globalThis.fetch = async (path, options) => {calls.push([path, options.cache]); return {ok: true, json: async () => manifest, arrayBuffer: async () => archive};};
-    assert.equal((await bridge.load_bundle()).length, files.length);
+    assert.equal((await session.load_bundle()).length, files.length);
     assert.deepEqual(calls, [['bundle/index.json', 'no-cache'], [`bundle/${manifest.file}`, 'force-cache']]);
+    globalThis.fetch = async (path, options) => {calls.push([path, options.cache]); return {ok: true, arrayBuffer: async () => fonts};};
+    assert.deepEqual(await session.load_cjk_fonts(), cjk);
+    assert.deepEqual(calls.slice(2), [[`bundle/${manifest.cjk.file}`, 'force-cache']]);
     // A damaged cache entry must be checked and repaired from the network once.
     calls.length = 0;
     const damaged = Buffer.from(archive); damaged[damaged.length - 1] ^= 1;
@@ -148,7 +170,7 @@ test('startup archive round trips all staged source files byte for byte', async 
       calls.push([path, options.cache]);
       return {ok: true, json: async () => manifest, arrayBuffer: async () => options.cache === 'force-cache' ? damaged : archive};
     };
-    assert.equal((await bridge.load_bundle()).length, files.length);
+    assert.equal((await loadFreshBundle()).length, files.length);
     assert.deepEqual(calls.map(([, cache]) => cache), ['no-cache', 'force-cache', 'reload']);
     // New data must change the content address instead of reusing an old URL.
     const {createHash} = await import('node:crypto');
@@ -161,7 +183,7 @@ test('startup archive round trips all staged source files byte for byte', async 
       calls.push([path, options.cache]);
       return {ok:true, json:async()=>updated, arrayBuffer:async()=>damaged};
     };
-    const newer = await bridge.load_bundle();
+    const newer = await loadFreshBundle();
     assert.equal(calls[1][0], `bundle/${updated.file}`);
     const originalLast = files.at(-1)[1], newerLast = newer.at(-1)[1];
     assert.equal(newerLast.at(-1), originalLast.at(-1) ^ 1);
@@ -169,7 +191,7 @@ test('startup archive round trips all staged source files byte for byte', async 
     const warn = console.warn; console.warn = () => {};
     try {
       globalThis.fetch = async () => ({ok:true, json:async()=>manifest, arrayBuffer:async()=>damaged});
-      assert.deepEqual(await bridge.load_bundle(), []);
+      assert.deepEqual(await loadFreshBundle(), []);
     } finally { console.warn = warn; }
 
   } finally { await rm(directory, {recursive: true, force: true}); }
@@ -243,7 +265,7 @@ test('startup manifest rejects arbitrary URLs and oversized archives before fetc
     ]) {
       let count = 0;
       globalThis.fetch = async () => {count++; return {ok:true, json: async () => manifest};};
-      assert.deepEqual(await bridge.load_bundle(), []);
+      assert.deepEqual(await loadFreshBundle(), []);
       assert.equal(count, 1);
     }
   } finally { console.warn = warn; }
@@ -312,4 +334,99 @@ test('unavailable startup storage keeps recovery instructions ahead of reload ad
     listeners.clear();
     for (const [name, handler] of previousListeners) listeners.set(name, handler);
   }
+});
+
+test('retry does not put an older recovery snapshot after a newer pending save', async () => {
+  const path = '/retry-save.map';
+  const first = bridge.store_file(path, new Uint8Array([1]));
+  await tick();
+  transactions.shift().transaction.onabort();
+  await first;
+  const second = bridge.store_file(path, new Uint8Array([2]));
+  await tick();
+  const status = body.children[0];
+  status.children.find(child => child.textContent === 'Retry storage').click();
+  finish();
+  await second;
+  await tick();
+  while (transactions.length) { finish(); await tick(); }
+  assert.equal(saved.get(path)[0], 2);
+  assert.equal(prevented(), false);
+});
+
+test('retry does not recreate a file whose deletion is still pending', async () => {
+  const path = '/retry-deletion.map';
+  const first = bridge.store_file(path, new Uint8Array([3]));
+  await tick();
+  transactions.shift().transaction.onabort();
+  await first;
+  const deletion = bridge.delete_file(path);
+  await tick();
+  const status = body.children[0];
+  status.children.find(child => child.textContent === 'Retry storage').click();
+  finish();
+  await deletion;
+  await tick();
+  while (transactions.length) { finish(); await tick(); }
+  assert.equal(saved.has(path), false);
+  assert.equal(prevented(), false);
+});
+
+test('retry still saves unrelated files while another path is busy', async () => {
+  const busy = '/in-progress.map', idle = '/ready.map';
+  for (const path of [busy, idle]) {
+    const write = bridge.store_file(path, new Uint8Array([5]));
+    await tick();
+    transactions.shift().transaction.onabort();
+    await write;
+  }
+  const update = bridge.store_file(busy, new Uint8Array([6]));
+  await tick();
+  const retry = body.children[0].children.find(child => child.textContent === 'Retry storage');
+  assert.equal(retry.disabled, false);
+  retry.click();
+  await tick();
+  assert.deepEqual(transactions.map(t => t.path), [busy, idle]);
+  finish();
+  finish();
+  await update;
+  await tick();
+  assert.equal(transactions.length, 0);
+  assert.equal(saved.get(idle)[0], 5);
+  assert.equal(saved.get(busy)[0], 6);
+  assert.equal(prevented(), false);
+});
+
+test('late failures writing a picked file cannot restore stale bytes after a save or deletion', async () => {
+  const create = document.createElement, warn = console.warn;
+  try {
+    console.warn = () => {};
+    for (const deletion of [false, true]) {
+      const path = '/late-' + deletion + '.map';
+      let fail;
+      const handle = {
+        name: 'late.map', queryPermission: async () => 'granted',
+        createWritable: async () => ({
+          write: () => new Promise((_, reject) => { fail = reject; }),
+          abort: async () => {},
+        }),
+      };
+      window.showSaveFilePicker = async () => handle;
+      await bridge.pick_save('late.map', ['map']);
+      bridge.adopt_handle(path); await tick(); finish();
+      const old = bridge.save_user_file(path, handle.name, new Uint8Array([5]));
+      await tick();
+      const next = deletion ? bridge.delete_file(path) : bridge.store_file(path, new Uint8Array([6]));
+      await tick(); finish(); await next;
+      document.createElement = tag => {
+        if (tag === 'a') throw new Error('Download unavailable');
+        return create(tag);
+      };
+      fail(new Error('Disk full'));
+      await old;
+      assert.equal(prevented(), false);
+      assert.equal(saved.get(path)?.[0], deletion ? undefined : 6);
+      assert.ok(!body.children[0].children.some(c => c.title === path));
+    }
+  } finally { document.createElement = create; console.warn = warn; }
 });

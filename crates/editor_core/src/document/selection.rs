@@ -290,6 +290,29 @@ impl Document {
         found
     }
 
+    /// Paint and PBR must enter history together, even when a single change
+    /// already uses the whole undo budget.
+    pub(crate) fn apply_surface_preset(
+        &mut self,
+        faces: &[FaceRef],
+        preset: &crate::workflow_library::SurfacePreset,
+    ) {
+        let paint = |face: &mut map_model::brush_face::BrushFace| {
+            let changed = apply_face_paint(face, preset.paint);
+            let surface = Some(preset.surface);
+            let updated = changed || face.surface_material != surface;
+            face.surface_material = surface;
+            updated
+        };
+        if faces.is_empty() {
+            self.edit_faces(|face| {
+                paint(face);
+            });
+        } else {
+            self.edit_faces_on(faces, paint);
+        }
+    }
+
     /// Paints a colour on the given faces, whether or not they are the selection.
     ///
     /// Returns how many faces changed. [`Self::set_face_color`] is the same thing for
@@ -318,13 +341,10 @@ impl Document {
             by_brush.entry(face.node).or_default().push(face.face);
         }
 
-        for (id, indices) in by_brush {
-            let Some(brush) = self.brush(id).cloned() else {
-                continue;
-            };
+        let mut update = |id, brush: &Brush, indices: &[usize]| {
             let mut painted = brush.faces().to_vec();
-            let mut touched = false;
-            for index in indices {
+            let mut touched = 0;
+            for &index in indices {
                 if let Some(source) = brush.source_face_index(index) {
                     let face = &mut painted[source];
                     let uv_before = (face.uv_attributes, face.uv_coord_system);
@@ -337,19 +357,31 @@ impl Document {
                         {
                             face.primitive_uv = None;
                         }
-                        touched = true;
-                        changed += 1;
+                        touched += 1;
                     }
                 }
             }
-            if !touched {
-                continue;
+            if touched == 0 {
+                return;
             }
             let Ok(edited) = brush.with_updated_faces(&self.world_bounds, painted) else {
-                continue;
+                return;
             };
-            before.push(brush_node(id, brush));
+            changed += touched;
+            before.push(brush_node(id, brush.clone()));
             after.push(brush_node(id, edited));
+        };
+        if by_brush.len() == 1 {
+            let (id, indices) = by_brush.into_iter().next().unwrap();
+            if let Some(brush) = self.brush(id) {
+                update(id, brush, &indices);
+            }
+        } else if !by_brush.is_empty() {
+            node::visit_brushes(&self.tree.world, |id, brush, _| {
+                if let Some(indices) = by_brush.get(&id) {
+                    update(id, brush, indices);
+                }
+            });
         }
 
         if before.is_empty() {

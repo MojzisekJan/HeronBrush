@@ -30,6 +30,7 @@ pub struct Autosaver {
     interval: Duration,
     max_backups: usize,
     last_save: Instant,
+    retry_after: Option<Instant>,
     saved_revision: (u64, u64),
     #[cfg(not(target_arch = "wasm32"))]
     writer: Option<BackupWriter>,
@@ -57,6 +58,7 @@ impl Autosaver {
             interval,
             max_backups: max_backups.max(1),
             last_save: Instant::now(),
+            retry_after: None,
             saved_revision: revision(document),
             #[cfg(not(target_arch = "wasm32"))]
             writer: None,
@@ -89,6 +91,7 @@ impl Autosaver {
     fn due<'a>(&self, document: &'a Document) -> Option<&'a Path> {
         if !document.is_modified()
             || revision(document) == self.saved_revision
+            || self.retry_after.is_some_and(|until| Instant::now() < until)
             || self.last_save.elapsed() < self.interval
             || document.in_transaction()
         {
@@ -107,9 +110,15 @@ impl Autosaver {
     ) -> Option<PathBuf> {
         match result {
             Ok(path) => {
+                self.retry_after = None;
                 self.last_save = Instant::now();
                 self.saved_revision = revision;
                 Some(path)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                // A competing editor is rotating copies. Keep this revision pending.
+                self.retry_after = Some(Instant::now() + MIN_RETRY);
+                None
             }
             Err(error) => {
                 crate::complain!("{}", fill("Autosave failed: {}", &[&error.to_string()]));
@@ -214,6 +223,19 @@ fn autosave_with(
         .and_then(|stem| stem.to_str())
         .unwrap_or("map");
 
+    // Hold one stable inode from enumeration through the last rename. Removing
+    // it on unlock would allow a new writer to lock a different inode.
+    #[cfg(not(target_arch = "wasm32"))]
+    let _guard = {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(format!(".{basename}.lock")))?;
+        file.try_lock().map_err(std::io::Error::from)?;
+        file
+    };
     let mut backups = collect_backups(&dir, basename)?;
     let last = backups
         .last()
@@ -436,12 +458,16 @@ pub mod recovery {
             .map_or(0, |d| d.as_secs())
     }
 
-    fn modified_unix(path: &Path) -> Option<u64> {
-        std::fs::metadata(path)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
+    // Keep saved= in seconds for the UI and old readers. The source stamp
+    // identifies the file at snapshot time, independently of the worker's clock.
+    pub(super) fn source_stamp(path: &Path) -> Option<String> {
+        let metadata = std::fs::metadata(path).ok()?;
+        let modified = metadata
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        Some(format!("{}:{}", modified.as_nanos(), metadata.len()))
     }
 
     /// FNV-1a, for a short stable name from a path.
@@ -605,10 +631,14 @@ pub mod recovery {
             // The worker owns an immutable snapshot, including the material
             // paths for this recovery location. Later edits cannot leak into it.
             let map_file = self.map_file();
-            let snapshot = document.recovery_snapshot(&map_file);
             let original = document.path.clone();
+            let stamp = original
+                .as_deref()
+                .and_then(source_stamp)
+                .unwrap_or_default();
+            let snapshot = document.recovery_snapshot(&map_file);
             let meta = format!(
-                "path={}\nsaved={}\npid={}\ninstance={}\nname={}\n",
+                "path={}\nsaved={}\nsource={stamp}\npid={}\ninstance={}\nname={}\n",
                 original
                     .as_deref()
                     .map(|p| p.to_string_lossy().into_owned())
@@ -777,10 +807,20 @@ pub mod recovery {
             let path = Some(field("path"))
                 .filter(|p| !p.is_empty())
                 .map(PathBuf::from);
-            let file_changed = path
-                .as_deref()
-                .and_then(modified_unix)
-                .is_some_and(|modified| modified > saved);
+            let stamp = field("source");
+            let file_changed = path.as_deref().is_some_and(|path| {
+                let Some(current) = source_stamp(path) else {
+                    return true;
+                };
+                if !stamp.is_empty() {
+                    return stamp != current;
+                }
+                // Legacy metadata has only whole seconds. A tie is ambiguous.
+                current
+                    .split_once(':')
+                    .and_then(|(ns, _)| ns.parse::<u128>().ok())
+                    .is_none_or(|ns| ns / 1_000_000_000 >= u128::from(saved))
+            });
             found.push(Orphan {
                 dir: dir.to_path_buf(),
                 stem,
@@ -802,6 +842,34 @@ mod tests {
     use geometry_math::vec::Vec3d;
     use std::fs;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn concurrent_rotation_waits_without_losing_the_pending_revision() {
+        let dir = scratch("lock-contention");
+        let (mut doc, mut saver) = saved_document(&dir, 1);
+        add_cube(&mut doc, 0., 8.);
+        let map = doc.path.clone().unwrap();
+        for n in 1..=2 {
+            let path = autosave_with(&map, 1, |path| {
+                assert!(saver.trigger(&doc).is_none());
+                assert!(saver.retry_after.is_some());
+                assert_ne!(saver.saved_revision, revision(&doc));
+                fs::write(path, format!("copy {n}"))
+            })
+            .unwrap();
+            assert_eq!(fs::read_to_string(path).unwrap(), format!("copy {n}"));
+            saver.retry_after = None;
+        }
+        let path = saver.trigger(&doc).unwrap();
+        assert_eq!(
+            Document::open(path, WorldBounds::default())
+                .unwrap()
+                .brush_count(),
+            1
+        );
+        assert!(saver.next_due(&doc).is_none());
+    }
+
     #[test]
     fn next_audit_failed_backup_write_preserves_every_existing_backup() {
         let dir = scratch("failure-preserves");
@@ -816,7 +884,7 @@ mod tests {
             Err(std::io::Error::other("simulated write failure"))
         });
         assert!(result.is_err());
-        assert_eq!(fs::read_dir(&backups).unwrap().count(), 2);
+        assert_eq!(collect_backups(&backups, "test").unwrap().len(), 2);
         assert_eq!(fs::read(backups.join("test.1.map")).unwrap(), b"one");
         assert_eq!(fs::read(backups.join("test.3.map")).unwrap(), b"three");
     }
@@ -832,7 +900,12 @@ mod tests {
         let second = saver.trigger(&document).unwrap();
         assert_eq!(first, second);
         assert_ne!(fs::read(&second).unwrap(), original);
-        assert_eq!(fs::read_dir(dir.join("autosave")).unwrap().count(), 1);
+        assert_eq!(
+            collect_backups(&dir.join("autosave"), "test")
+                .unwrap()
+                .len(),
+            1
+        );
         let restored = Document::open(second, WorldBounds::default()).unwrap();
         assert_eq!(restored.brush_count(), 2);
     }
@@ -1002,6 +1075,39 @@ mod tests {
             // Closing with the changes let go removes it.
             recovery.discard();
             assert!(copies(&dir).is_empty());
+        }
+
+        #[test]
+        fn source_stamp_detects_same_second_and_size_changes_and_legacy_ties() {
+            let dir = scratch("stamp");
+            let map = dir.join("source.map");
+            fs::write(&map, "one").unwrap();
+            let start = std::time::UNIX_EPOCH + Duration::from_secs(1700000000);
+            let set = |t| {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&map)
+                    .unwrap()
+                    .set_modified(t)
+                    .unwrap()
+            };
+            set(start);
+            crashed(&dir, "copy", Some(&map), "", 1700000000);
+            let changed = || orphans(&dir)[0].file_changed;
+            assert!(changed(), "legacy timestamp is ambiguous");
+            let meta = dir.join("copy.meta");
+            let stamp = super::super::recovery::source_stamp(&map).unwrap();
+            fs::write(
+                &meta,
+                format!("{}source={stamp}\n", fs::read_to_string(&meta).unwrap()),
+            )
+            .unwrap();
+            assert!(!changed());
+            set(start + Duration::from_millis(900));
+            assert!(changed());
+            fs::write(&map, "longer").unwrap();
+            set(start);
+            assert!(changed());
         }
 
         #[test]
@@ -1317,6 +1423,7 @@ mod tests {
         // one is test.3.
         let names: Vec<_> = fs::read_dir(&autosave)
             .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().file_name() != ".test.lock")
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
         assert_eq!(names.len(), 3);

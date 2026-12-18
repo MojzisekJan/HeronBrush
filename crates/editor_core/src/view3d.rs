@@ -2562,10 +2562,12 @@ impl Scene3d {
         // little frusta with a line of sight reaching into the scene -- their
         // cursors in space.
         {
-            for (peer, from, to) in document.peer_edges().iter() {
+            for (peer, edges) in document.peer_edges().iter() {
                 let colour = crate::collab::peer_color_f32(*peer);
-                guides.push((*from, colour));
-                guides.push((*to, colour));
+                for &(from, to) in edges {
+                    guides.push((from, colour));
+                    guides.push((to, colour));
+                }
             }
             for (peer, (position, direction)) in document.peer_cameras() {
                 let colour = crate::collab::peer_color_f32(*peer);

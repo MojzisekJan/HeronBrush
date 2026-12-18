@@ -181,6 +181,7 @@ export async function load_cjk_fonts() {
 }
 
 export function delete_file(path) {
+  supersedeDownload(path);
   const previous = pendingWrites.get(path) || Promise.resolve();
   const deletion = previous.then(async () => {
     const db = await open();
@@ -220,6 +221,14 @@ export function set_unsaved_changes(on) {
 const pendingWrites = new Map();
 const failedWrites = new Map();
 const pendingFileWrites = new Map();
+
+// Rust queues browser storage first, then the corresponding physical save.
+// A late failure from a previous physical save must not reintroduce its bytes
+// after a newer storage operation has completed (including a deletion).
+function supersedeDownload(path) {
+  const active = pendingFileWrites.get(path);
+  if (active) active.superseded = true;
+}
 let fileNotice = "";
 let folderReadError = null;
 let storageProblem = "";
@@ -324,8 +333,17 @@ function showStorageStatus() {
   if (failed) {
     const retry = document.createElement("button");
     retry.textContent = "Retry storage";
+    const canRetry = path => !pendingWrites.has(path) && !pendingFileWrites.has(path);
+    retry.disabled = true;
+    for (const path of failedWrites.keys()) {
+      if (canRetry(path)) { retry.disabled = false; break; }
+    }
     retry.onclick = () => {
-      for (const [path, bytes] of failedWrites) store_file(path, bytes);
+      // A newer save or deletion already has priority over this failed snapshot.
+      // Let it settle. If it fails, its recovery entry can be retried afterwards.
+      for (const [path, bytes] of failedWrites) {
+        if (canRetry(path)) store_file(path, bytes);
+      }
     };
     storageStatus.append(retry);
     if (failed > 1) {
@@ -379,6 +397,7 @@ function showStorageStatus() {
 }
 export function store_file(path, bytes) {
   const copy = bytes.slice();
+  supersedeDownload(path);
   const previous = pendingWrites.get(path) || Promise.resolve();
   const write = previous.then(() => put("files", path, copy)).then(() => {
     failedWrites.delete(path);
@@ -631,7 +650,9 @@ export function download(name, bytes) {
 export function save_user_file(path, name, bytes) {
   const copy = bytes.slice();
   const handle = handles.get(path);
-  const previous = pendingFileWrites.get(path) || Promise.resolve();
+  supersedeDownload(path);
+  const previous = pendingFileWrites.get(path)?.write || Promise.resolve();
+  const operation = {superseded: false};
   const write = previous.then(async () => {
     if (handle) {
       let writable;
@@ -646,21 +667,24 @@ export function save_user_file(path, name, bytes) {
         return;
       } catch (error) {
         try { await writable?.abort(); } catch { /* The stream may already be closed. */ }
+        if (operation.superseded) return;
         fileNotice = `Could not update ${name} in place. A recovery download was requested; check your downloads.`;
         console.warn("Heron Brush: could not write the file, downloading it instead", error);
       }
     }
     download(name, copy);
   }).catch(error => {
+    if (operation.superseded) return;
     // A failed download must leave a recoverable copy and must not reject the next save.
     failedWrites.set(path, copy);
     fileNotice = `Could not download ${name}. Use the recovery download button before closing this tab.`;
     console.warn("Heron Brush: could not store recovery download", error);
   }).finally(() => {
-    if (pendingFileWrites.get(path) === write) pendingFileWrites.delete(path);
+    if (pendingFileWrites.get(path) === operation) pendingFileWrites.delete(path);
     showStorageStatus();
   });
-  pendingFileWrites.set(path, write);
+  operation.write = write;
+  pendingFileWrites.set(path, operation);
   showStorageStatus();
   return write;
 }

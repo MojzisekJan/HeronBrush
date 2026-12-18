@@ -159,6 +159,43 @@ fn animated_brushes(filters: &ViewFilters) -> bool {
     filters.animation_frame.is_some() || filters.preview_motion || !filters.show_export_hidden
 }
 
+/// Measure the visible brush wireframe, including read-only layers and peers.
+/// Onion skins are time references, not geometry in the current frame.
+pub fn measurement_snap(
+    document: &Document,
+    filters: &ViewFilters,
+    camera: crate::camera2d::Camera2d,
+    viewport: (f64, f64),
+    pointer: geometry_math::vec::Vec2d,
+    grid: &Grid,
+) -> crate::construction::Snap {
+    use crate::construction::snap_flat;
+    if !filters.show_brushes || !filters.show_edges {
+        return snap_flat(camera, viewport, pointer, std::iter::empty(), grid);
+    }
+    if animated_brushes(filters) {
+        let frame = document.animation_wireframe(filters);
+        let edges = frame
+            .locked
+            .iter()
+            .chain(&frame.plain)
+            .chain(frame.peers.values().flatten())
+            .chain(&frame.selected);
+        snap_flat(camera, viewport, pointer, edges.copied(), grid)
+    } else {
+        let plain = document.edges();
+        let selected = document.selected_edges();
+        let locked = document.locked_edges();
+        let peers = document.peer_edges();
+        let edges = locked
+            .iter()
+            .chain(plain.iter())
+            .chain(peers.values().flatten())
+            .chain(selected.iter());
+        snap_flat(camera, viewport, pointer, edges.copied(), grid)
+    }
+}
+
 /// What the bottom of the picture depends on: the camera, the view's size, the grid, the
 /// preferences, the filters that decide whether brush edges are drawn, and the
 /// unselected brushes' edges. A view that keeps the picture [`draw_base`] made can draw
@@ -1742,20 +1779,11 @@ pub fn draw_static_brushes(
     // person draws in everywhere, so it does not read as this editor's. Drawn under the
     // local selection, which wins where they overlap.
     {
-        let peer_edges = document.peer_edges();
-        let mut peers: Vec<u32> = peer_edges.iter().map(|(peer, _, _)| *peer).collect();
-        peers.sort_unstable();
-        peers.dedup();
-        for peer in peers {
-            let owned: Vec<(geometry_math::vec::Vec3d, geometry_math::vec::Vec3d)> = peer_edges
-                .iter()
-                .filter(|(who, _, _)| *who == peer)
-                .map(|(_, from, to)| (*from, *to))
-                .collect();
+        for (&peer, owned) in document.peer_edges().iter() {
             let [r, g, b] = crate::collab::peer_color_bytes(peer);
             stroke_edges(
                 state,
-                &owned,
+                owned,
                 cr,
                 viewport,
                 crate::preferences::Color::bytes(r, g, b),
@@ -4452,6 +4480,65 @@ mod tests {
             .save_png(&std::env::temp_dir().join("orthographic-animation.png"))
             .unwrap();
         assert_eq!(d.to_map_text(), original);
+    }
+
+    #[test]
+    fn measurement_follows_wireframe_visibility_and_peer_ownership() {
+        use crate::construction::SnapKind;
+        let mut document = two_cubes();
+        document.clear_selection();
+        let ids: Vec<_> = document
+            .selectable_brushes()
+            .iter()
+            .map(|(id, _)| *id)
+            .collect();
+        let mut camera = crate::camera2d::Camera2d::new(ViewPlane::Top, 32768.);
+        camera.zoom = 2.;
+        let viewport = (800., 600.);
+        let pointer = camera.world_to_screen(document.edges()[0].0, viewport);
+        let pick = |d: &Document, filters: ViewFilters| {
+            measurement_snap(d, &filters, camera, viewport, pointer, &Grid::default()).kind
+        };
+        assert_eq!(pick(&document, ViewFilters::default()), SnapKind::Vertex);
+        for (peer, id) in ids.into_iter().enumerate() {
+            document.set_peer_selection(peer as u32 + 1, std::collections::HashSet::from([id]));
+        }
+        assert_eq!(document.peer_edges().len(), 2);
+        assert!(document.edges().is_empty());
+        assert_eq!(pick(&document, ViewFilters::default()), SnapKind::Vertex);
+        assert_eq!(
+            pick(
+                &document,
+                ViewFilters {
+                    show_edges: false,
+                    ..Default::default()
+                }
+            ),
+            SnapKind::Grid
+        );
+        assert_eq!(
+            pick(
+                &document,
+                ViewFilters {
+                    show_brushes: false,
+                    ..Default::default()
+                }
+            ),
+            SnapKind::Grid
+        );
+        assert_eq!(
+            pick(
+                &document,
+                ViewFilters {
+                    animation_frame: Some(0),
+                    ..Default::default()
+                }
+            ),
+            SnapKind::Vertex
+        );
+        document.set_layer_locked(0, true);
+        assert!(!document.locked_edges().is_empty());
+        assert_eq!(pick(&document, ViewFilters::default()), SnapKind::Vertex);
     }
 
     #[test]

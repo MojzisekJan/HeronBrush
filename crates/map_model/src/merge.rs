@@ -954,8 +954,8 @@ fn merge_brushes<'a>(
     let mut ours_taken = vec![false; ours_pool.len()];
     let mut theirs_taken = vec![false; theirs_pool.len()];
 
-    let ours_index = PlaneIndex::of(&ours_pool);
-    let theirs_index = PlaneIndex::of(&theirs_pool);
+    let ours_index = std::cell::LazyCell::new(|| PlaneIndex::of(&ours_pool));
+    let theirs_index = std::cell::LazyCell::new(|| PlaneIndex::of(&theirs_pool));
 
     // The id pass. A brush written by this editor carries one, so the three versions can
     // say outright which brush is which instead of the geometry having to be recognised.
@@ -1102,6 +1102,9 @@ fn merge_brushes<'a>(
         if !taken {
             result.push(b);
         }
+    }
+    if theirs_taken.iter().all(|taken| *taken) {
+        return result.into_iter().cloned().collect();
     }
     let mut result_index = PlaneIndex::of(&result);
     for (b, taken) in theirs_pool.iter().zip(&theirs_taken) {

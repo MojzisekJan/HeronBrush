@@ -109,6 +109,64 @@ pub struct Snap {
     pub point: Vec3d,
     pub kind: SnapKind,
 }
+/// Orthographic projection is affine. Only lift the winning point to depth zero.
+pub fn snap_flat(
+    camera: crate::camera2d::Camera2d,
+    viewport: (f64, f64),
+    pointer: Vec2d,
+    edges: impl Iterator<Item = (Vec3d, Vec3d)>,
+    grid: &Grid,
+) -> Snap {
+    let mut vertex: Option<(f64, Vec3d)> = None;
+    let mut edge: Option<(f64, Vec2d)> = None;
+    for (a, b) in edges {
+        let sa = camera.world_to_screen(a, viewport);
+        let sb = camera.world_to_screen(b, viewport);
+        if (0..2).any(|i| {
+            (sa[i] < pointer[i] - 10. && sb[i] < pointer[i] - 10.)
+                || (sa[i] > pointer[i] + 10. && sb[i] > pointer[i] + 10.)
+        }) {
+            continue;
+        }
+        for (s, p) in [(sa, a), (sb, b)] {
+            let d = vec::length(s - pointer);
+            if d <= 10. && vertex.is_none_or(|(best, _)| d < best) {
+                vertex = Some((d, p));
+            }
+        }
+        if vertex.is_some() {
+            continue;
+        }
+        let v = sb - sa;
+        let length2 = vec::dot(v, v);
+        if length2 < 1e-12 {
+            continue;
+        }
+        let t = (vec::dot(pointer - sa, v) / length2).clamp(0., 1.);
+        let d = vec::length(sa + v * t - pointer);
+        if d <= 8. && edge.is_none_or(|(best, _)| d < best) {
+            edge = Some((d, camera.plane.project(a + (b - a) * t)));
+        }
+    }
+    let lift = |p| camera.plane.unproject(p, 0.);
+    if let Some((_, p)) = vertex {
+        Snap {
+            point: lift(camera.plane.project(p)),
+            kind: SnapKind::Vertex,
+        }
+    } else if let Some((_, p)) = edge {
+        Snap {
+            point: lift(p),
+            kind: SnapKind::Edge,
+        }
+    } else {
+        Snap {
+            point: grid.snap_point(lift(camera.screen_to_plane(pointer, viewport))),
+            kind: SnapKind::Grid,
+        }
+    }
+}
+
 /// Screen-space tolerance keeps snapping equally usable near and far away. Prefer
 /// vertices to edges; an edge is snapped on its actual 3D segment, not a bounding box.
 pub fn snap_geometry(
@@ -125,15 +183,40 @@ pub fn snap_geometry(
         if plane.is_some_and(|p| p.local(a).z().abs() > 1e-5 || p.local(b).z().abs() > 1e-5) {
             continue;
         }
-        let (Some(sa), Some(sb)) = (project(a), project(b)) else {
-            continue;
-        };
+        let sa = project(a);
+        let sb = project(b);
+        // Only real endpoints compete as vertices. A cut at the near plane
+        // belongs to the edge, never to the brush's set of vertices.
         for (screen, point) in [(sa, a), (sb, b)] {
+            let Some(screen) = screen else { continue };
             let distance = vec::length(screen - pointer);
             if distance <= 10.0 && vertex.is_none_or(|(d, _)| distance < d) {
                 vertex = Some((distance, point));
             }
         }
+        if vertex.is_some() {
+            continue;
+        }
+        // The projector defines the visible half-space. Bracket its open
+        // boundary only when the segment straddles it, keeping a visible end.
+        let clip = |mut hidden: Vec3d, mut visible: Vec3d, mut screen: Vec2d| {
+            for _ in 0..40 {
+                let mid = (hidden + visible) * 0.5;
+                if let Some(p) = project(mid) {
+                    visible = mid;
+                    screen = p;
+                } else {
+                    hidden = mid;
+                }
+            }
+            (visible, screen)
+        };
+        let ((a, sa), (b, sb)) = match (sa, sb) {
+            (Some(sa), Some(sb)) => ((a, sa), (b, sb)),
+            (None, Some(sb)) => (clip(a, b, sb), (b, sb)),
+            (Some(sa), None) => ((a, sa), clip(b, a, sa)),
+            (None, None) => continue,
+        };
         // Minimise projected distance along the real segment. Perspective projection
         // is not linear in its world parameter; a short bounded search handles both cameras.
         let segment = sb - sa;
@@ -504,6 +587,67 @@ mod tests {
         assert!(vec::length(s.point - Vec3d::new(50., 0., 0.)) < 1e-5);
         assert_eq!(pick(50., 20.).point, Vec3d::new(52., 20., 0.));
     }
+    #[test]
+    fn clipping_keeps_edges_and_only_physical_vertices() {
+        let c = crate::camera3d::Camera3d {
+            position: Vec3d::zero(),
+            yaw: 0.,
+            pitch: 0.,
+            near: 1.,
+            ..Default::default()
+        };
+        let project = |v| c.project(v, 1100., 740.);
+        let a = Vec3d::new(0.5, -1., 0.);
+        let b = Vec3d::new(20., 1., 0.);
+        let at = (a + b) * 0.5;
+        let pick = |p, from, to| {
+            snap_geometry(
+                project(p).unwrap(),
+                at,
+                &[(from, to)],
+                project,
+                None,
+                &Grid::default(),
+            )
+        };
+        for (from, to) in [(a, b), (b, a)] {
+            let snap = pick(at, from, to);
+            assert_eq!(snap.kind, SnapKind::Edge);
+            assert!(vec::length(snap.point - at) < 1e-6);
+            assert_eq!(pick(b, from, to).kind, SnapKind::Vertex);
+            assert_eq!(
+                pick(a + (b - a) * (0.50001 / 19.5), from, to).kind,
+                SnapKind::Edge
+            );
+        }
+        assert_eq!(pick(at, a, Vec3d::zero()).kind, SnapKind::Grid);
+    }
+
+    #[test]
+    fn flat_snap_keeps_projected_depth_zero_for_all_views() {
+        use crate::camera2d::{Camera2d, ViewPlane};
+        for plane in [ViewPlane::Top, ViewPlane::Front, ViewPlane::Side] {
+            let mut camera = Camera2d::new(plane, 32768.);
+            camera.zoom = 1.;
+            let vp = (800., 600.);
+            let a = plane.unproject(Vec2d::new(-16000., 0.), 30.);
+            let b = plane.unproject(Vec2d::new(16000., 0.), 100.);
+            let pick = |p| {
+                snap_flat(
+                    camera,
+                    vp,
+                    camera.world_to_screen(p, vp),
+                    [(a, b)].into_iter(),
+                    &Grid::default(),
+                )
+            };
+            assert_eq!(pick(a).kind, SnapKind::Vertex);
+            assert_eq!(pick(a).point, plane.unproject(plane.project(a), 0.));
+            assert_eq!(pick(Vec3d::zero()).kind, SnapKind::Edge);
+            assert_eq!(pick(Vec3d::zero()).point, Vec3d::zero());
+        }
+    }
+
     #[test]
     fn angle_and_measurement_restart_are_defined() {
         assert_eq!(

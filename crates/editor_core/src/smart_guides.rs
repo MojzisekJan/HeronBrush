@@ -36,8 +36,15 @@ pub struct Guides {
     plane: ViewPlane,
     targets: Vec<Target>,
     branches: Vec<Branch>,
+    // Scratch storage belongs to the drag. Finish the last leaf even when it
+    // crosses the query budget, preserving the original tie-breaking order.
+    hits: Vec<usize>,
+    stack: Vec<usize>,
     pub visited: usize,
 }
+const LEAF: usize = 8;
+const HIT_BUDGET: usize = 256;
+
 impl Guides {
     pub fn new(generation: u64, plane: ViewPlane, start: Bbox3d, mut targets: Vec<Target>) -> Self {
         targets
@@ -49,6 +56,8 @@ impl Guides {
             plane,
             targets,
             branches: Vec::new(),
+            hits: Vec::with_capacity(HIT_BUDGET + LEAF - 1),
+            stack: Vec::with_capacity(usize::BITS as usize + 1),
             visited: 0,
         };
         if !result.targets.is_empty() {
@@ -71,7 +80,7 @@ impl Guides {
             range: range.clone(),
             children: None,
         });
-        if range.len() > 8 {
+        if range.len() > LEAF {
             let axis = usize::from(max[1] - min[1] > max[0] - min[0]);
             let world_axis = self.plane.shown_axes()[axis];
             let mid = range.len() / 2;
@@ -86,9 +95,11 @@ impl Guides {
         }
         index
     }
-    fn nearby(&mut self, min: Vec2d, max: Vec2d) -> Vec<usize> {
-        let mut result = Vec::with_capacity(256);
-        let mut stack = Vec::with_capacity(32);
+    fn nearby(&mut self, min: Vec2d, max: Vec2d) {
+        let result = &mut self.hits;
+        let stack = &mut self.stack;
+        result.clear();
+        stack.clear();
         self.visited = 0;
         if !self.branches.is_empty() {
             stack.push(0);
@@ -96,7 +107,7 @@ impl Guides {
         let center = (min + max) * 0.5;
         while let Some(index) = stack.pop() {
             self.visited += 1;
-            if self.visited > 1024 || result.len() >= 256 {
+            if self.visited > 1024 || result.len() >= HIT_BUDGET {
                 break;
             }
             let branch = &self.branches[index];
@@ -117,7 +128,6 @@ impl Guides {
                 result.extend(branch.range.clone());
             }
         }
-        result
     }
     /// Resolve at most one hint per axis. Alt disables hints and snapping; callers
     /// pass the Shift-locked axis so guides cannot introduce motion on the other one.
@@ -132,7 +142,7 @@ impl Guides {
         let zoom = zoom.clamp(0.02, 64.0);
         let moved = Bbox3d::new(self.start.min + delta, self.start.max + delta);
         let reach = Vec2d::new(160.0 / zoom, 160.0 / zoom);
-        let nearby = self.nearby(
+        self.nearby(
             self.plane.project(moved.min) - reach,
             self.plane.project(moved.max) + reach,
         );
@@ -148,7 +158,8 @@ impl Guides {
             ];
             let mut best: Option<(f64, Guide)> = None;
             // Retest the previous target even if a crowded query reached its budget.
-            let candidates = nearby
+            let candidates = self
+                .hits
                 .iter()
                 .map(|&i| self.targets[i])
                 .chain(previous.map(|g| g.target));
@@ -330,6 +341,14 @@ mod tests {
             .collect();
         let mut guides = Guides::new(1, ViewPlane::Top, bounds(0., 0., 0.), targets);
         guides.resolve(Vec3d::new(66., 0., 0.), 1., free_grid(), true, None);
+        let storage = (guides.hits.as_ptr(), guides.stack.as_ptr());
+        let expected = guides.hits.clone();
+        for _ in 0..10 {
+            guides.resolve(Vec3d::new(66., 0., 0.), 1., free_grid(), true, None);
+            assert_eq!(storage, (guides.hits.as_ptr(), guides.stack.as_ptr()));
+            assert_eq!(guides.hits, expected);
+            assert!(guides.hits.len() < HIT_BUDGET + LEAF);
+        }
         assert!(guides.visited <= 1025);
         assert!(guides.lines[0].is_some());
     }

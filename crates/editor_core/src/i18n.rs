@@ -574,6 +574,14 @@ mod missing {
                 .filter(|key| look_up(info.table, key).is_none())
                 .collect()
         };
+        // Product names and loanwords may legitimately match. Surface these
+        // separately so translators can review them without failing the build.
+        let identical = |info: &LanguageInfo| -> Vec<&'static str> {
+            info.table
+                .iter()
+                .filter_map(|&(key, value)| (key == value).then_some(key))
+                .collect()
+        };
         let Some(code) = std::env::var("HERON_LANG")
             .ok()
             .filter(|code| !code.is_empty())
@@ -589,10 +597,11 @@ mod missing {
                     "in progress"
                 };
                 println!(
-                    "  {:<6} {:<20} {:>5}  ({state})",
+                    "  {:<6} {:<20} {:>5} missing, {:>5} identical  ({state})",
                     info.code,
                     info.name,
-                    missing(info).len()
+                    missing(info).len(),
+                    identical(info).len()
                 );
             }
             println!("Set HERON_LANG=<code> to list one language's missing strings.");
@@ -614,6 +623,9 @@ mod missing {
         );
         for key in &missing {
             println!("    ({key:?}, \"\"),");
+        }
+        for key in identical(info) {
+            println!("// Same as English (review): {key:?}");
         }
         let stale: Vec<_> = info
             .table

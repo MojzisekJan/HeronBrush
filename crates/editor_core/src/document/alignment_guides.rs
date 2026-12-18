@@ -49,21 +49,27 @@ impl Document {
         let mut targets = Vec::new();
         if filters.show_brushes && filters.show_edges && !filters.preview_motion {
             let hidden = self.brushes_hidden_by_tags();
-            for (id, brush, layer) in node::brushes_by_layer(&self.tree.world) {
-                if self.node_is_drawn(id, layer)
-                    && !hidden.contains(&id)
-                    && eligible(id, brush.bounds())
-                {
-                    if !filters.show_export_hidden && filters.brush_edges(brush).is_empty() {
-                        continue;
+            node::visit_brushes(&self.tree.world, |id, brush, layer| {
+                let bounds = brush.bounds();
+                if self.node_is_drawn(id, layer) && !hidden.contains(&id) && eligible(id, bounds) {
+                    // We need only existence, not an allocated edge list. Ignore
+                    // redundant source planes just as the renderer does.
+                    if !filters.show_export_hidden
+                        && !(0..brush.geometry().face_count()).any(|i| {
+                            brush
+                                .source_face_index(i)
+                                .is_some_and(|j| !brush.faces()[j].export_hidden)
+                        })
+                    {
+                        return;
                     }
                     targets.push(Target {
                         id,
-                        bounds: brush.bounds(),
+                        bounds,
                         same_layer: layers.contains(&layer),
                     });
                 }
-            }
+            });
         }
         if filters.show_point_entities {
             for (id, point, layer) in node::point_entities_by_layer(&self.tree.world) {

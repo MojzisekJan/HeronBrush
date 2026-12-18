@@ -2606,7 +2606,7 @@ mod overlap_tests {
     fn snapped_roundings_that_fit_can_be_applied_and_undone() {
         let mut d = owners_ten_walls();
         let before = d.to_map_text();
-        // The same radii overlap on grid 1 after snapping. A half-unit grid fits.
+        // Also check a finer grid, with the full undo/redo cycle.
         let rounding = Rounding {
             snap: Some(0.5),
             ..owners_settings()
@@ -2649,35 +2649,20 @@ mod overlap_tests {
     }
 
     #[test]
-    fn the_owners_wedges_running_into_each_other_are_refused_with_the_cause() {
+    fn shared_half_steps_fit_but_an_oversized_radius_is_refused() {
         let mut d = owners_ten_walls();
-        let before = d.to_map_text();
-        // These fans fit before snapping; grid rounding tips their wedges into
-        // each other on the short wall. Finer-grid acceptance is tested separately.
+        // Both neighbouring prisms must agree on each half-grid contact.
         let rounding = Rounding {
             inner: Some((15.0, 6)),
             ..owners_settings()
         };
-        let error = d.preview_corner_join_options(rounding).err().unwrap();
-        assert!(
-            error.contains(
-                "would overlap along the brush at (-112 136 64) once their new corners are snapped to the grid"
-            ),
-            "{error}"
-        );
-        assert!(error.contains("unsnapped it fits"), "{error}");
-        let refusal = d.corner_join_refusal(rounding).expect("marked");
-        assert!(refusal.place.is_some());
-        assert_eq!(refusal.message, error);
-        assert!(d.join_corner_options(d.revision(), rounding).is_err());
-        assert_eq!(d.to_map_text(), before, "nothing applied");
-        let unsnapped = Rounding {
-            snap: None,
-            ..rounding
-        };
-        let draft = d.preview_corner_join_options(unsnapped).unwrap();
-        assert_eq!(draft.corners, 10);
-        no_overlap(&draft.after_all);
+        for snap in [Some(1.0), None] {
+            let draft = d
+                .preview_corner_join_options(Rounding { snap, ..rounding })
+                .unwrap();
+            assert_eq!(draft.corners, 10);
+            no_overlap(&draft.after_all);
+        }
         // A radius the short wall really has no room for: refused with the largest that
         // fits, and that one joins.
         let large = Rounding {
@@ -2685,7 +2670,8 @@ mod overlap_tests {
             inner: Some((20.0, 9)),
             wedges: false,
             preserve_thickness: false,
-            ..unsnapped
+            snap: None,
+            ..rounding
         };
         let error = d.preview_corner_join_options(large).err().unwrap();
         assert!(error.contains("it is too short between them"), "{error}");
@@ -3062,24 +3048,45 @@ mod angle_tests {
                 assert!(on_grid(p.x()) && on_grid(p.y()), "{p:?}");
             }
         }
-        // Nine thin wedges of radius 13 snapped to a grid of 1 tip into each other: the
-        // window says snapping is the cause rather than offering a radius.
-        let error = d
-            .preview_corner_join_options(Rounding {
-                inner: Some((13.0, 9)),
-                snap: Some(1.0),
-                ..Default::default()
-            })
-            .err()
-            .unwrap();
+        // Shared half-step vertices used to round in opposite directions.
+        // The same nine wedges now fit, both on and off the grid.
+        let rounding = Rounding {
+            inner: Some((13.0, 9)),
+            snap: Some(1.0),
+            ..Default::default()
+        };
+        let draft = d.preview_corner_join_options(rounding).unwrap();
+        for (i, a) in draft.after_all.iter().enumerate() {
+            for b in &draft.after_all[i + 1..] {
+                assert!(crate::corner_join::shared_volume(a, b) < 1e-4);
+            }
+        }
+        // A real obstruction must still be refused. At the middle chord x+y
+        // is below 39.9 originally and reaches 40 after snapping.
+        let mut d = d;
+        let walls = d.selection_ids().clone();
+        d.add_brushes(vec![square([19.95, 19.95], [24., 24.])]);
+        d.clear_selection();
+        for id in walls {
+            d.toggle_selected(id);
+        }
+        let before = d.to_map_text();
+        let mark = d.edit_mark();
+        let error = d.preview_corner_join_options(rounding).err().unwrap();
         assert!(
             error.contains("Snapping the corner to the grid causes it"),
             "{error}"
         );
+        let refusal = d.corner_join_refusal(rounding).expect("marked");
+        assert!(refusal.place.is_some());
+        assert_eq!(refusal.message, error);
+        assert!(d.join_corner_options(d.revision(), rounding).is_err());
+        assert_eq!(d.to_map_text(), before);
+        assert_eq!(d.edit_mark(), mark);
         assert!(d
             .preview_corner_join_options(Rounding {
-                inner: Some((13.0, 9)),
-                ..Default::default()
+                snap: None,
+                ..rounding
             })
             .is_ok());
     }

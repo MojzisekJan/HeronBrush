@@ -266,6 +266,14 @@ enum CellAction {
     SelectFaces,
 }
 
+#[derive(Default)]
+struct FilterKey {
+    text: String,
+    folders: String,
+    used: Option<Option<(u64, u64)>>,
+    favourites: Option<u64>,
+}
+
 /// The browser's own state.
 #[derive(Default)]
 pub struct MaterialPage {
@@ -284,7 +292,7 @@ pub struct MaterialPage {
     /// The materials the filter matched (indices into the collection), with the filter and
     /// collection they were matched in, and how many the collection shows at all: matching
     /// ten thousand names every frame was a frame's worth of work on its own.
-    matched: (String, CollectionKey, Vec<usize>, usize),
+    matched: (Option<FilterKey>, CollectionKey, Vec<usize>, usize),
     /// Scroll the grid to the current material on the next frame: "Reveal in Material
     /// Browser".
     pub reveal: bool,
@@ -585,19 +593,16 @@ impl MaterialPage {
             let document = document.borrow();
             let revision = collection_key(&document);
             let all = document.materials().materials();
-            let filter_key = format!(
-                "{}\n{}\n{}\n{:?}",
-                self.filter,
-                self.folder_key,
-                self.used_only,
-                if self.used_only { self.used.0 } else { None }
-            );
-            let filter_key = format!(
-                "{filter_key}\n{}\n{:?}",
-                self.favourites_only, self.favourites.items.materials
-            );
-            if self.matched.0 != filter_key
-                || self.matched.1 != revision
+            let used = self.used_only.then_some(self.used.0);
+            let favourites = self
+                .favourites_only
+                .then(|| self.favourites.materials_revision());
+            if self.matched.0.as_ref().is_none_or(|key| {
+                key.text != self.filter
+                    || key.folders != self.folder_key
+                    || key.used != used
+                    || key.favourites != favourites
+            }) || self.matched.1 != revision
                 || self.matched.2.last().is_some_and(|&i| i >= all.len())
             {
                 let needle = self.filter.to_lowercase();
@@ -625,7 +630,13 @@ impl MaterialPage {
                     })
                     .map(|(index, _)| index)
                     .collect();
-                self.matched = (filter_key, revision, matched, visible);
+                let key = FilterKey {
+                    text: self.filter.clone(),
+                    folders: self.folder_key.clone(),
+                    used,
+                    favourites,
+                };
+                self.matched = (Some(key), revision, matched, visible);
             }
             let matched = std::mem::take(&mut self.matched.2);
             let visible = self.matched.3;

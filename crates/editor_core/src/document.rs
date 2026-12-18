@@ -197,6 +197,9 @@ impl MaterialSource {
 /// ids of the world's layers after it, so the edit can name its layer by id.
 type EditListener = Rc<dyn Fn(&Edit, &[Option<String>])>;
 
+/// Cached wireframe segments grouped in stable participant drawing order.
+pub type PeerEdges = std::collections::BTreeMap<u32, Vec<(Vec3d, Vec3d)>>;
+
 /// The view geometry the flat views draw, walked out of the tree and kept until an edit
 /// makes it wrong. See [`Document::edge_cache`].
 #[derive(Default)]
@@ -207,7 +210,7 @@ struct EdgeCache {
     selected: Vec<(Vec3d, Vec3d)>,
     /// What each other participant in a live session has selected, so their work area is
     /// visible. Empty when there is no session.
-    peer: Vec<(u32, Vec3d, Vec3d)>,
+    peer: PeerEdges,
     /// Brushes on a locked layer, drawn in their own colour so that what cannot be
     /// changed is visibly so.
     locked: Vec<(Vec3d, Vec3d)>,
@@ -2611,7 +2614,7 @@ impl Document {
 
     /// Returns the edges of every brush the other person in a live session has selected.
     #[inline]
-    pub fn peer_edges(&self) -> Ref<'_, Vec<(u32, Vec3d, Vec3d)>> {
+    pub fn peer_edges(&self) -> Ref<'_, PeerEdges> {
         Ref::map(self.edge_cache_ref(), |cache| &cache.peer)
     }
 
@@ -3119,20 +3122,21 @@ impl Document {
             cache.selected.clear();
             cache.selected.extend(brush.iter_edge_positions());
         } else {
-            let mut selected = Vec::with_capacity(cache.selected.len());
+            // The cache is already stale. Reuse its allocation on every drag
+            // tick. On failure the caller rebuilds all four buffers.
+            cache.selected.clear();
             let mut editable = true;
             node::visit_brushes(&self.tree.world, |id, brush, layer| {
                 if editable && self.selection.contains(&id) {
                     editable = self.node_is_drawn(id, layer) && self.layer_is_editable(layer);
                     if editable {
-                        selected.extend(brush.iter_edge_positions());
+                        cache.selected.extend(brush.iter_edge_positions());
                     }
                 }
             });
             if !editable {
                 return false;
             }
-            cache.selected = selected;
         }
         cache.run_content = None;
         true
@@ -3179,7 +3183,7 @@ impl Document {
                 .find(|(_, ids)| ids.contains(&id))
                 .map(|(peer, _)| *peer)
             {
-                cache.peer.extend(edges.map(|(from, to)| (peer, from, to)));
+                cache.peer.entry(peer).or_default().extend(edges);
             } else {
                 cache.plain.extend(edges);
             }

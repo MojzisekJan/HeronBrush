@@ -1149,6 +1149,20 @@ pub(crate) fn assert_skip_only_where_hidden(brushes: &[Brush], kept: &[Plane3d])
     }
 }
 
+/// Shared vertices are reconstructed from different face planes. At a half
+/// step the last few bits can differ even on the same machine. Normalize
+/// numerical noise before applying the grid's usual ties-away-from-zero rule.
+fn snap_coordinate(value: f64, size: f64) -> f64 {
+    let units = value / size;
+    let half = units.floor() + 0.5;
+    let stable = if (units - half).abs() <= 1e-8 {
+        half
+    } else {
+        units
+    };
+    stable.round() * size
+}
+
 /// Moves the vertices the join made onto a grid `size` apart, in the corner's plane only,
 /// so the depth of the members stays as it was. A member's own corners away from the join
 /// stay put. Neighbouring pieces share their vertices and snap them alike, so no gap
@@ -1163,8 +1177,8 @@ fn snap(join: &mut Join, size: f64) -> Result<(), String> {
     }
     let [u, v] = join.axes;
     let place = |mut p: Vec3d| {
-        p[u] = (p[u] / size).round() * size;
-        p[v] = (p[v] / size).round() * size;
+        p[u] = snap_coordinate(p[u], size);
+        p[v] = snap_coordinate(p[v], size);
         p
     };
     for (after, before) in join.after.iter_mut().zip(&join.before) {
@@ -1456,6 +1470,24 @@ fn wrap_arc(join: &mut Join, inner: bool) {
 mod tests {
     use super::*;
     use geometry_math::bbox::Bbox3d;
+    #[test]
+    fn both_copies_of_a_half_step_snap_to_the_same_grid_line() {
+        for step in [0.125, 1., 4.] {
+            for sign in [-1., 1.] {
+                for offset in [-1e-10, 0., 1e-10] {
+                    assert_eq!(
+                        snap_coordinate(sign * (93.5 + offset) * step, step),
+                        sign * 94. * step
+                    );
+                }
+                assert_eq!(
+                    snap_coordinate(sign * 93.499999 * step, step),
+                    sign * 93. * step
+                );
+            }
+        }
+    }
+
     #[test]
     fn rounded_texture_coordinates_match_along_every_shared_edge() {
         for preserve_thickness in [false, true] {

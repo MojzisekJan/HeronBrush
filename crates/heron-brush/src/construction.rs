@@ -567,30 +567,12 @@ impl FlatMeasure {
         );
         let viewport = (f64::from(rect.width()), f64::from(rect.height()));
         let camera = flat.state.borrow().camera;
-        let fallback = camera
-            .plane
-            .unproject(camera.screen_to_plane(local, viewport), 0.0);
-        let document = flat.document.borrow();
-        let edges = document.edges();
-        let selected = document.selected_edges();
-        // Flatten geometry to the drawing plane: a measurement in an orthographic
-        // view is a projected distance, not a hidden depth selected by iteration order.
-        let edges: Vec<_> = edges
-            .iter()
-            .chain(selected.iter())
-            .map(|&(a, b)| {
-                (
-                    camera.plane.unproject(camera.plane.project(a), 0.0),
-                    camera.plane.unproject(camera.plane.project(b), 0.0),
-                )
-            })
-            .collect();
-        let snap = snap_geometry(
+        let snap = editor_core::view2d::measurement_snap(
+            &flat.document.borrow(),
+            &flat.filters.borrow(),
+            camera,
+            viewport,
             local,
-            fallback,
-            &edges,
-            |p| Some(camera.world_to_screen(p, viewport)),
-            None,
             &flat.grid.borrow(),
         );
         self.measurement.hover = Some(snap);

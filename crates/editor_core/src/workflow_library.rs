@@ -28,33 +28,45 @@ impl SurfacePreset {
         document: &mut crate::document::Document,
         faces: &[crate::document::FaceRef],
     ) {
-        let mark = document.edit_mark();
-        if faces.is_empty() {
-            document.set_face_color(self.paint);
-            document.set_surface_material(Some(self.surface));
-        } else {
-            document.set_face_color_on(faces, self.paint);
-            document.set_surface_material_on(faces, Some(self.surface));
-        }
-        document.fold_edits_since(mark);
+        document.apply_surface_preset(faces, self);
     }
 }
+#[derive(Default)]
+struct Cache {
+    preferences: Option<u64>,
+    revision: u64,
+    json: String,
+    library: Library,
+}
 thread_local! {
-    static CACHE: std::cell::RefCell<(String, Library)> = Default::default();
+    static CACHE: std::cell::RefCell<Cache> = Default::default();
 }
 impl Library {
+    // All panels on the UI thread share a single parse. Only compare the
+    // serialized library when preferences changed, never on a steady frame.
+    fn cached<T>(read: impl FnOnce(&Self, u64) -> T) -> T {
+        CACHE.with(|cache| {
+            let version = crate::preferences::version();
+            if cache.borrow().preferences != Some(version) {
+                let mut cache = cache.borrow_mut();
+                crate::preferences::pref(|p| {
+                    if cache.json != p.workflow_library {
+                        cache.library =
+                            serde_json::from_str(&p.workflow_library).unwrap_or_default();
+                        cache.json.clone_from(&p.workflow_library);
+                        cache.revision = cache.revision.wrapping_add(1);
+                    }
+                });
+                cache.preferences = Some(version);
+            }
+            let cache = cache.borrow();
+            read(&cache.library, cache.revision)
+        })
+    }
+
     /// Parse only when stored data changes; panels read only the section they need.
     pub fn with<T>(read: impl FnOnce(&Self) -> T) -> T {
-        CACHE.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            crate::preferences::pref(|p| {
-                if cache.0 != p.workflow_library {
-                    cache.1 = serde_json::from_str(&p.workflow_library).unwrap_or_default();
-                    cache.0.clone_from(&p.workflow_library);
-                }
-            });
-            read(&cache.1)
-        })
+        Self::cached(|library, _| read(library))
     }
     pub fn read() -> Self {
         Self::with(Clone::clone)
@@ -87,7 +99,8 @@ pub fn project_key(path: Option<&Path>) -> String {
 pub struct BrowserFavourites {
     path: Option<PathBuf>,
     pub project: String,
-    source: String,
+    source: Option<u64>,
+    materials_revision: u64,
     pub items: Favourites,
 }
 impl BrowserFavourites {
@@ -95,20 +108,30 @@ impl BrowserFavourites {
         if self.project.is_empty() || self.path.as_deref() != path {
             self.project = project_key(path);
             self.path = path.map(Path::to_path_buf);
-            self.source.clear();
-            self.items = Favourites::default();
+            self.source = None;
         }
-        crate::preferences::pref(|p| {
-            if self.source != p.workflow_library {
-                self.items = serde_json::from_str::<Library>(&p.workflow_library)
-                    .unwrap_or_default()
-                    .projects
-                    .remove(&self.project)
-                    .unwrap_or_default();
-                self.source.clone_from(&p.workflow_library);
+        Library::cached(|library, revision| {
+            if self.source == Some(revision) {
+                return;
             }
+            let empty = Favourites::default();
+            let items = library.projects.get(&self.project).unwrap_or(&empty);
+            if self.source.is_none() || self.items.materials != items.materials {
+                self.materials_revision = self.materials_revision.wrapping_add(1);
+                self.items.materials.clone_from(&items.materials);
+            }
+            if self.items.assets != items.assets {
+                self.items.assets.clone_from(&items.assets);
+            }
+            self.source = Some(revision);
         });
     }
+
+    /// Changes only for a project switch or a change to this project's material stars.
+    pub fn materials_revision(&self) -> u64 {
+        self.materials_revision
+    }
+
     pub fn toggle(&mut self, name: String, asset: bool) {
         Library::edit(|l| {
             let favourites = l.projects.entry(self.project.clone()).or_default();
@@ -120,8 +143,10 @@ impl BrowserFavourites {
             if !set.remove(&name) {
                 set.insert(name);
             }
-            self.items = favourites.clone();
         });
+        // Refresh from the same committed store as the other panels.
+        let path = self.path.clone();
+        self.sync(path.as_deref());
     }
 }
 #[cfg(test)]
@@ -232,6 +257,34 @@ mod tests {
         a.sync(None);
         assert!(!a.items.materials.contains("stone"));
     }
+    #[test]
+    fn material_revision_tracks_replacements_but_ignores_pins_and_assets() {
+        let _guard = PreferencesGuard::new();
+        crate::preferences::edit(|p| p.workflow_library.clear());
+        let mut panel = BrowserFavourites::default();
+        panel.sync(None);
+        panel.toggle("a".into(), false);
+        let first = panel.materials_revision();
+        panel.toggle("crate.map".into(), true);
+        Library::edit(|l| {
+            l.pins
+                .entry("entity".into())
+                .or_default()
+                .insert("name".into());
+        });
+        panel.sync(None);
+        assert_eq!(first, panel.materials_revision());
+        Library::edit(|l| {
+            l.projects.get_mut("unsaved").unwrap().materials = BTreeSet::from(["b".into()])
+        });
+        panel.sync(None);
+        assert_ne!(first, panel.materials_revision());
+        assert!(panel.items.materials.contains("b"));
+        let second = panel.materials_revision();
+        panel.sync(Some(Path::new("/another-project/map.map")));
+        assert_ne!(second, panel.materials_revision());
+    }
+
     #[test]
     fn corrupt_store_recovers_and_classes_keep_independent_pins() {
         let _guard = PreferencesGuard::new();
