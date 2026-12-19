@@ -71,6 +71,7 @@ int main(void) {
     check(doors >= 3, "all common-demo ordinary doors checked");
     HeronBrushMoversFree(&movers);
     HeronBrushColliderFree(&collider);
+    HeronBrushFreeLevel(&level);
     if (!failures) puts("HERON_RAYLIB_GAMEPLAY_OK");
     return failures ? 2 : 0;
 }

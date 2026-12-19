@@ -287,12 +287,11 @@ function waterPlugin(B) {
 // A mesh holding flat triangle or point data, scaled by `scale`, for Havok to read.
 // Havok bodies take a node's position and rotation, not its scale, so the scale is
 // baked into the shape.
-function shapeMesh(B, scene, points, scale, triangles) {
+function fillShapeMesh(B, mesh, points, scale, triangles) {
   const positions = new Float32Array(points.length);
   for (let i = 0; i < points.length; i += 3) {
     positions[i] = points[i] * scale.x; positions[i + 1] = points[i + 1] * scale.y; positions[i + 2] = points[i + 2] * scale.z;
   }
-  const mesh = new B.Mesh('heron-collision', scene);
   const data = new B.VertexData();
   data.positions = positions;
   if (triangles) {
@@ -303,25 +302,53 @@ function shapeMesh(B, scene, points, scale, triangles) {
     data.indices = indices;
   }
   data.applyToMesh(mesh);
-  return mesh;
 }
 
-function bodyShape(B, scene, collision, scale) {
-  const shapes = [], helpers = [];
-  if (collision.triangles?.length) {
-    const mesh = shapeMesh(B, scene, collision.triangles, scale, true);
-    helpers.push(mesh); shapes.push(new B.PhysicsShapeMesh(mesh, scene));
+// Until the body is returned, the level cannot see any of these allocations.
+// A helper mesh belongs directly to the scene and is not disposed with the root.
+function createBody(B, scene, record, collision) {
+  const {node} = record;
+  const scale = node.absoluteScaling, shapes = [];
+  let helper, container, body;
+  function add(points, triangles) {
+    helper = new B.Mesh('heron-collision', scene);
+    fillShapeMesh(B, helper, points, scale, triangles);
+    shapes.push(triangles ? new B.PhysicsShapeMesh(helper, scene) : new B.PhysicsShapeConvexHull(helper, scene));
+    // Havok has copied the data. Do not retry a failing dispose.
+    const mesh = helper;
+    helper = null;
+    mesh.dispose();
   }
-  for (const hull of collision.hulls ?? []) {
-    if (hull.length < 12) continue;
-    const mesh = shapeMesh(B, scene, hull, scale, false);
-    helpers.push(mesh); shapes.push(new B.PhysicsShapeConvexHull(mesh, scene));
+  try {
+    if (collision.triangles?.length) add(collision.triangles, true);
+    for (const hull of collision.hulls ?? []) {
+      if (hull.length >= 12) add(hull, false);
+    }
+    if (!shapes.length) return null;
+    if (shapes.length > 1) {
+      container = new B.PhysicsShapeContainer(scene);
+      for (const child of shapes) container.addChild(child);
+    }
+    const shape = container ?? shapes[0];
+    shape.isTrigger = !!collision.sensor;
+    const motion = record.animation ? B.PhysicsMotionType.ANIMATED : B.PhysicsMotionType.STATIC;
+    body = new B.PhysicsBody(node, motion, false, scene);
+    body.shape = shape;
+    // An animated body follows its node every step; Havok's character controller
+    // reads its motion between frames and carries a player standing on it.
+    if (record.animation) body.disablePreStep = false;
+    return body;
+  } catch (error) {
+    try {
+      cleanupAll([
+        () => body?.dispose(), () => container?.dispose(),
+        ...shapes.map(shape => () => shape.dispose()), () => helper?.dispose(),
+      ]);
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], 'Collision creation failed and cleanup reported errors', {cause: error});
+    }
+    throw error;
   }
-  for (const mesh of helpers) mesh.dispose();
-  if (shapes.length < 2) return shapes[0] ?? null;
-  const container = new B.PhysicsShapeContainer(scene);
-  for (const shape of shapes) container.addChild(shape);
-  return container;
 }
 
 // The level's sky (an equirectangular .hdr: its URL, or a data: URL), sun and fog.
@@ -486,18 +513,8 @@ export async function loadLevel(B, scene, source, options = {}) {
     const collision = entity.collision;
     if (physics && collision) {
       node.computeWorldMatrix(true);
-      const shape = bodyShape(B, scene, collision, node.absoluteScaling);
-      if (shape) {
-        shape.isTrigger = !!collision.sensor;
-        const motion = record.animation ? B.PhysicsMotionType.ANIMATED : B.PhysicsMotionType.STATIC;
-        const body = new B.PhysicsBody(node, motion, false, scene);
-        body.shape = shape;
-        // An animated body follows its node every step; Havok's character controller
-        // reads its motion between frames and carries a player standing on it.
-        if (record.animation) body.disablePreStep = false;
-        record.body = body;
-        out.bodies.push(body);
-      }
+      record.body = createBody(B, scene, record, collision);
+      if (record.body) out.bodies.push(record.body);
     }
   }
   for (const record of out.entities) {

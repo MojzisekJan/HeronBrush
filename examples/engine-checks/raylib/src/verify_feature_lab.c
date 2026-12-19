@@ -23,6 +23,9 @@
 static HeronBrushLevel level;
 static int failures;
 
+// station() and check_animation() can exit early after the level was loaded.
+static void free_level(void) { HeronBrushFreeLevel(&level); }
+
 static void report(const char *feature, int ok, const char *detail) {
     printf("%s: %s. %s\n", feature, ok ? "PASS" : "FAIL", detail);
     if (!ok) failures++;
@@ -139,6 +142,14 @@ static void check_water(void) {
 
 // raylib on the exported files: LoadModel on each GLB, the sky cube, and a picture.
 static void check_gpu(const char *shot) {
+    // Resolve required stations before owning GPU resources.
+    int texturesIndex = station("fl_textures");
+    int coloursIndex = station("fl_colours");
+    int normalIndex = station("fl_normal");
+    int surfaceIndex = station("fl_surface");
+    int modelAIndex = station("fl_model_a");
+    int clipIndex = station("fl_clip");
+    int triggerIndex = station("fl_trigger");
     SetConfigFlags(FLAG_WINDOW_HIDDEN);
     SetTraceLogLevel(LOG_WARNING);
     InitWindow(1280, 720, "feature lab");
@@ -151,7 +162,7 @@ static void check_gpu(const char *shot) {
         models[i] = LoadModel(level.entities[i].mesh);
     }
     // Multi-material GLBs: every material of fl_textures has its own image.
-    Model *t = &models[station("fl_textures")];
+    Model *t = &models[texturesIndex];
     for (int m = 1; m < t->materialCount; m++) {
         materials++;
         textured += t->materials[m].maps[MATERIAL_MAP_DIFFUSE].texture.id != rlGetTextureIdDefault() &&
@@ -161,7 +172,7 @@ static void check_gpu(const char *shot) {
     report("multi-material GLB", t->meshCount == 7 && materials == 7 && textured == 7, text);
     // The five opaque colours come back from the GPU exactly.
     static const unsigned char want[5][3] = {{220, 30, 40}, {30, 200, 60}, {40, 60, 230}, {240, 220, 30}, {255, 255, 255}};
-    Model *c = &models[station("fl_colours")];
+    Model *c = &models[coloursIndex];
     int found = 0;
     for (int w = 0; w < 5; w++)
         for (int m = 1; m < c->materialCount; m++) {
@@ -174,26 +185,24 @@ static void check_gpu(const char *shot) {
         }
     snprintf(text, sizeof text, "%d of 5 colours read back exactly from their 1 x 1 textures", found);
     report("colours", found == 5, text);
-    Model *n = &models[station("fl_normal")];
+    Model *n = &models[normalIndex];
     Texture2D normal = n->materials[1].maps[MATERIAL_MAP_NORMAL].texture;
     snprintf(text, sizeof text, "normal map %d x %d, mesh tangents %s; raylib's default shader does not use them", normal.width, normal.height,
              n->meshes[0].tangents ? "loaded" : "missing");
     report("normal map", normal.width == 512 && n->meshes[0].tangents, text);
-    Model *e = &models[station("fl_surface")];
+    Model *e = &models[surfaceIndex];
     int emissive = 0;
     for (int m = 1; m < e->materialCount; m++) emissive += e->materials[m].maps[MATERIAL_MAP_EMISSION].texture.id > 0;
     snprintf(text, sizeof text, "%d material with an emission map; raylib reads no emissive strength and its default shader draws no emission", emissive);
     report("emission", emissive == 1, text);
-    Model *pbr = &models[station("fl_model_a")];
+    Model *pbr = &models[modelAIndex];
     int maps = 0;
     for (int m = 1; m < pbr->materialCount; m++)
         for (int slot = MATERIAL_MAP_METALNESS; slot <= MATERIAL_MAP_EMISSION; slot++)
             maps += pbr->materials[m].maps[slot].texture.id > 0;
     snprintf(text, sizeof text, "model: %d materials, %d metal-roughness, normal, emission and occlusion maps loaded", pbr->materialCount - 1, maps);
     report("model PBR", pbr->materialCount == 3 && maps >= 8, text);
-    int drawn = 0;
-    for (const char *name = "fl_clip"; name; name = strcmp(name, "fl_clip") ? NULL : "fl_trigger")
-        drawn += models[station(name)].meshCount;
+    int drawn = models[clipIndex].meshCount + models[triggerIndex].meshCount;
     snprintf(text, sizeof text, "the clip brush's and the trigger's collision-only GLBs give %d meshes to draw", drawn);
     report("nothing drawn", drawn == 0, text);
 
@@ -206,6 +215,8 @@ static void check_gpu(const char *shot) {
 
     if (shot) {
         Model cube = LoadModelFromMesh(GenMeshCube(1, 1, 1));
+        Shader originalShader = cube.materials[0].shader;
+        Texture2D originalMap = cube.materials[0].maps[MATERIAL_MAP_CUBEMAP].texture;
         cube.materials[0].shader = LoadShaderFromMemory(
             "#version 330\nin vec3 vertexPosition;uniform mat4 matProjection;uniform mat4 matView;out vec3 direction;\n"
             "void main(){direction=vertexPosition;gl_Position=matProjection*mat4(mat3(matView))*vec4(vertexPosition,1.0);}\n",
@@ -238,10 +249,21 @@ static void check_gpu(const char *shot) {
         EndTextureMode();
         Image image = LoadImageFromTexture(target.texture);
         ImageFlipVertical(&image);
-        ExportImage(image, shot);
+        if (ExportImage(image, shot)) printf("wrote %s\n", shot);
+        else report("ExportImage", 0, shot);
         UnloadImage(image);
-        printf("wrote %s\n", shot);
+        UnloadRenderTexture(target);
+        // Detach the independently loaded shader and sky before unloading the cube.
+        Shader skyShader = cube.materials[0].shader;
+        cube.materials[0].shader = originalShader;
+        cube.materials[0].maps[MATERIAL_MAP_CUBEMAP].texture = originalMap;
+        UnloadModel(cube);
+        if (skyShader.id && skyShader.id != rlGetShaderIdDefault()) UnloadShader(skyShader);
+        if (water.shader.id && water.shader.id != rlGetShaderIdDefault()) UnloadShader(water.shader);
     }
+    if (sky.id) UnloadTexture(sky);
+    for (int i = 0; i < level.entityCount; i++)
+        if (level.entities[i].mesh[0]) UnloadModel(models[i]);
     CloseWindow();
 }
 
@@ -251,6 +273,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     if (!HeronBrushLoadLevel("feature_lab.level", &level)) return 1;
+    if (atexit(free_level) != 0) { free_level(); return 1; }
     check_collision();
     check_animation(argv[1]);
     check_water();

@@ -366,6 +366,7 @@ int main(int argc, char **argv) {
 
     static HeronBrushLevel level; // a few megabytes; not a stack object
     if (!HeronBrushLoadLevel(levelFile, &level)) {
+        CloseAudioDevice();
         CloseWindow();
         return 1;
     }
@@ -396,9 +397,12 @@ int main(int argc, char **argv) {
     Vector3 sceneMin, sceneMax;
     SceneBounds(&level, &collider, &sceneMin, &sceneMax);
     HeronBrushLighting light;
-    if (!HeronBrushLightingInit(&light, &level, sceneMin, sceneMax, mapSun)) {
-        CloseWindow();
-        return 1;
+    HeronBrushMovers movers = {0};
+    int result = 0;
+    bool lit = HeronBrushLightingInit(&light, &level, sceneMin, sceneMax, mapSun);
+    if (!lit) {
+        result = 1;
+        goto cleanup;
     }
     {
         float s[3] = {light.sunDir.x, light.sunDir.y, light.sunDir.z};
@@ -415,17 +419,13 @@ int main(int argc, char **argv) {
     FindSpawn(&level, &feet, &yaw);
     if (haveAt) feet = atPos;
 
-    HeronBrushMovers movers;
     HeronBrushMoversBuild(&movers, &collider, &level);
     // The editor's keyframe animations, compiled in from the export (`make ANIM=`).
     if (!HeronBrushAnimatedBuild(&collider, &level))
         TraceLog(LOG_WARNING, "the compiled-in animations are for another map; rebuild with make -B ANIM=...");
     if (animCheck) {
-        int code = HeronBrushAnimCheck(&collider, &level);
-        HeronBrushMoversFree(&movers);
-        HeronBrushColliderFree(&collider);
-        CloseWindow();
-        return code;
+        result = HeronBrushAnimCheck(&collider, &level);
+        goto cleanup;
     }
 
     Vector3 startFeet = haveAt ? atPos : feet;
@@ -679,6 +679,7 @@ int main(int argc, char **argv) {
         }
     }
 
+cleanup:
     HeronBrushMoversFree(&movers);
     HeronBrushColliderFree(&collider);
     // The meshes share the shaders and any external textures held elsewhere, so
@@ -701,11 +702,11 @@ int main(int argc, char **argv) {
         if (gTextures[i].id != 0) UnloadTexture(gTextures[i]);
     }
     UnloadShader(gWater);
-    HeronBrushLightingFree(&light);
+    if (lit) HeronBrushLightingFree(&light);
     HeronBrushGameUnloadAssets();
     CloseAudioDevice();
     UnloadTexture(gFallback);
     HeronBrushFreeLevel(&level);
     CloseWindow();
-    return 0;
+    return result;
 }

@@ -441,10 +441,10 @@ try {
       target.movingColliders.updateMatrixWorld(true);
   }
 
-  function resources(graph) {
-    const geometry=new Set(),materials=new Set(),textures=new Set(),lights=new Set();
+  function resources(graph, sets = {geometry:new Set(),materials:new Set(),textures:new Set(),lights:new Set()}) {
+    const {geometry,materials,textures,lights}=sets;
     graph.traverse(object=>{if(object.isLight)lights.add(object);if(object.isMesh) {geometry.add(object.geometry);for(const m of Array.isArray(object.material)?object.material:[object.material]) {materials.add(m);for(const value of Object.values(m)) if(value?.isTexture) textures.add(value);}}});
-    return {geometry,materials,textures,lights};
+    return sets;
   }
   function release(graph, keep) {
     const owned=resources(graph);
@@ -470,7 +470,15 @@ try {
       const updateStarted=performance.now(),collisionStarted=metrics.collisionBuildMs;
       try {
         staged=await assemble(next);
-        if(ticket!==updateTicket) {release(staged.visuals,resources(visuals));return true;}
+        if(ticket!==updateTicket) {
+          // A queued update can reuse these newly decoded models and textures.
+          // Dispose the abandoned clones without closing their shared bitmaps.
+          const keep=resources(visuals);
+          for(const entry of models.values()) resources(entry.scene,keep);
+          for(const entry of pictures.values()) keep.textures.add(entry.texture);
+          release(staged.visuals,keep);
+          return true;
+        }
         // Read clocks at commit, after asynchronous loads; the old world stayed playable.
         const saved=snapshot(),oldVisuals=visuals,oldColliders=colliders,hadCollision=hasCollision;
         restoreClocks(saved,staged);

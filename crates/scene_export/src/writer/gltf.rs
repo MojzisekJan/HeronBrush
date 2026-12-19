@@ -602,7 +602,7 @@ pub(crate) fn prepare_albedos(
             result.insert(
                 name.clone(),
                 AlbedoImage {
-                    bytes: image.png.clone().into(),
+                    bytes: std::sync::Arc::from(image.png.as_slice()),
                     mime: "image/png",
                     clamp: !image.repeat,
                     alpha: image.alpha,
@@ -825,7 +825,9 @@ pub(crate) fn embed_materials(
     albedos: &IndexMap<String, AlbedoImage>,
     flip_uv_v: bool,
 ) {
-    if albedos.is_empty() {
+    // The writer obtains the texture list and material keys from the same
+    // surfaces. Avoid parsing JSON and copying BIN for unrelated meshes.
+    if albedos.is_empty() || !glb.textures.iter().any(|name| albedos.contains_key(name)) {
         return;
     }
     let json_size = u32::from_le_bytes(glb.bytes[12..16].try_into().unwrap()) as usize;
@@ -1114,13 +1116,13 @@ fn companion_pbr(
             )
             .0
     };
-    let mut add = |slot, image: image::RgbaImage| {
+    let mut add = |slot, image: &image::RgbaImage| {
         if !pbr.images.iter().any(|m| m.slot == slot) {
             pbr.images.push(PbrImage {
                 slot,
                 path: String::new(),
                 godot_png: None,
-                png: encode(&image),
+                png: encode(image),
             });
             changed = true;
         }
@@ -1141,13 +1143,13 @@ fn companion_pbr(
                 255,
             ]);
         }
-        add("mr", packed);
+        add("mr", &packed);
     }
     if let Some(image) = ao.as_ref().or(orm.as_ref()) {
-        add("ao", image.clone());
+        add("ao", image);
     }
     if let Some(image) = emissive {
-        add("emissive", image);
+        add("emissive", &image);
         if pbr.emissive_factor == [0.0; 3] {
             pbr.emissive_factor = [1.0; 3];
         }
@@ -1587,6 +1589,40 @@ mod tests {
                 .unwrap();
         }
         bytes
+    }
+
+    #[test]
+    fn unreferenced_albedos_leave_geometry_alone_and_a_later_match_is_embedded() {
+        let mut mesh = quad();
+        mesh.surfaces[0].texture = "external".into();
+        let image = AlbedoImage {
+            bytes: test_png(255).into(),
+            mime: "image/png",
+            clamp: false,
+            alpha: false,
+            surface: None,
+            normal: None,
+            pbr: None,
+        };
+        let images = IndexMap::from([("used".to_owned(), image)]);
+        let mut none = plain(&mesh);
+        let before = none.bytes.clone();
+        let address = none.bytes.as_ptr();
+        embed_materials(&mut none, &images, false);
+        assert_eq!(address, none.bytes.as_ptr());
+        assert_eq!(before, none.bytes);
+        let mut used = mesh.surfaces[0].clone();
+        used.texture = "used".into();
+        mesh.surfaces.push(used);
+        let mut mixed = plain(&mesh);
+        embed_materials(&mut mixed, &images, false);
+        let doc = json_of(&mixed);
+        assert_eq!(doc["images"].as_array().unwrap().len(), 1);
+        assert!(doc["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"].is_null());
+        assert_eq!(
+            doc["materials"][1]["pbrMetallicRoughness"]["baseColorTexture"]["index"],
+            0
+        );
     }
 
     #[test]
