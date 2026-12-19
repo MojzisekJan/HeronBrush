@@ -119,9 +119,13 @@ outer radius and segments are derived, so `outer.radius` is ignored; different
 thicknesses use an ellipse automatically.
 
 The response also includes `brush_count` and `added_brushes`.
-`removed_overlap_volume` is the original box overlap, `removed_volume` also
-includes outer rounding, and `added_volume` is the fill actually added after
-any outer trimming.
+`removed_overlap_volume` measures the actual intersection of the original
+two brushes. `removed_volume` is the reduction in their combined volume
+before counting new pieces. `added_volume` includes all new pieces, including
+the other half of a split member at a crossing. `net_removed_volume` is
+`removed_volume` minus `added_volume` and may be negative for a large fill.
+The tool accepts exactly two selected brushes, so the preview accounts for
+the entire edit.
 
 To apply, pass the returned revision as `expected_revision` with
 `dry_run: false`. A change to the selection or map invalidates the old preview.

@@ -246,7 +246,7 @@ fn with_hidden_faces(
             faces.get_or_insert_with(|| brush.faces().to_vec())[i].export_hidden = hide;
         }
     }
-    brush.with_exact_face_attributes(&faces?)
+    brush.with_owned_face_attributes(faces?)
 }
 
 /// Whether `brush` has a face in `plane`.

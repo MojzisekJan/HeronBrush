@@ -324,13 +324,14 @@ impl Document {
                 warnings.push(format!("{}: no palette to colour it with", entry.name));
                 continue;
             };
-            self.materials.insert(map_model::material::Material::rgba(
-                entry.name.clone(),
-                path.to_path_buf(),
-                entry.width,
-                entry.height,
-                pixels,
-            ));
+            self.materials
+                .insert(map_model::material::Material::archive_rgba(
+                    entry.name.clone(),
+                    path.to_path_buf(),
+                    entry.width,
+                    entry.height,
+                    pixels,
+                ));
             added += 1;
         }
 

@@ -1258,7 +1258,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Step Z", "Stap Z"),
     ("Step completed", "Stap voltooid"),
     ("Step height:", "Trede-hoogte:"),
-    ("Steps", "Treden"),
+    ("Steps", "Stappen"),
     ("Stop", "Stoppen"),
     ("Stop animation preview", "Stop animation preview"),
     ("Stop download", "Stop download"),

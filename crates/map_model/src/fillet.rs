@@ -274,7 +274,7 @@ pub fn fillet_edges(
             }
         }
     }
-    let rounded = rounded.with_exact_face_attributes(&attrs).unwrap();
+    let rounded = rounded.with_owned_face_attributes(attrs).unwrap();
     match fillet.snap {
         Some(grid) => snap_rounding(brush, &rounded, grid, radius),
         None => Ok(rounded),

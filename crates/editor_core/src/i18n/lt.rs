@@ -1525,7 +1525,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("the document has never been saved, so it has no file to save to", "dokumentas dar niekada nebuvo išsaugotas, todėl neturi failo, į kurį būtų galima išsaugoti"),
     ("the map", "visame žemėlapyje"),
     ("the selection", "pažymėtuose objektuose"),
-    ("tool material|Clip", "Pjūvis"),
+    ("tool material|Clip", "Susidūrimai (clip)"),
     ("tool material|Origin", "Pradžios taškas"),
     ("tool material|Skip", "Praleisti"),
     ("wrote {}", "įrašyta: {}"),

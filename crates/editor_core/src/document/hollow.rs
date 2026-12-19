@@ -196,7 +196,7 @@ impl Document {
                     result
                 })
                 .collect();
-            let merged = merged.with_exact_face_attributes(&styled).unwrap();
+            let merged = merged.with_owned_face_attributes(styled).unwrap();
             let mut uncovered = vec![merged.clone()];
             for (_, brush) in &selected {
                 uncovered = uncovered

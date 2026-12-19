@@ -1759,6 +1759,58 @@ mod bevel_tests {
     }
 
     #[test]
+    fn owned_attributes_reuse_the_buffer_without_changing_shared_geometry() {
+        fn shareable<T: Send + Sync>() {}
+        shareable::<Brush>();
+        let original = cube();
+        let snapshot = original.clone();
+        let mut faces = original.faces().to_vec();
+        faces[0].material_name = "new stone".into();
+        faces[1].export_hidden = true;
+        faces[2].primitive_uv = Some(Box::new([[1., 0., 2.], [0., 1., 3.]]));
+        let buffer = faces.as_ptr();
+        let matrix = std::ptr::from_ref(faces[2].primitive_uv.as_deref().unwrap());
+        let borrowed = original.with_exact_face_attributes(&faces).unwrap();
+        let changed = original.with_owned_face_attributes(faces).unwrap();
+        assert_eq!(changed.faces().as_ptr(), buffer);
+        assert_eq!(
+            std::ptr::from_ref(changed.faces()[2].primitive_uv.as_deref().unwrap()),
+            matrix
+        );
+        assert_eq!(changed.faces(), borrowed.faces());
+        assert!(Arc::ptr_eq(&changed.geometry, &snapshot.geometry));
+        assert!(Arc::ptr_eq(
+            &changed.face_of_geometry,
+            &snapshot.face_of_geometry
+        ));
+        assert!(Arc::ptr_eq(&snapshot.faces, &original.faces));
+        assert_eq!(snapshot.faces()[0].material_name, "stone");
+        assert!(!snapshot.faces()[1].export_hidden);
+        assert!(snapshot.faces()[2].primitive_uv.is_none());
+    }
+
+    #[test]
+    fn owned_and_borrowed_attributes_reject_the_same_geometry_changes() {
+        let original = cube();
+        let reject = |faces: Vec<BrushFace>| {
+            assert!(original.with_exact_face_attributes(&faces).is_none());
+            assert!(original.with_owned_face_attributes(faces).is_none());
+        };
+        let mut faces = original.faces().to_vec();
+        faces.pop();
+        reject(faces);
+        let mut faces = original.faces().to_vec();
+        faces.swap(0, 1);
+        reject(faces);
+        let mut faces = original.faces().to_vec();
+        faces[0].points.rotate_left(1);
+        reject(faces);
+        let mut faces = original.faces().to_vec();
+        faces[0].plane.distance += 1e-10;
+        reject(faces);
+    }
+
+    #[test]
     fn snapshots_share_only_unchanged_data_and_detach_on_edit() {
         let original = cube();
         let bounds = original.bounds();

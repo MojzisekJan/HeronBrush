@@ -1525,7 +1525,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("the document has never been saved, so it has no file to save to", "tài liệu chưa từng được lưu nên chưa có tệp để lưu vào"),
     ("the map", "bản đồ"),
     ("the selection", "vùng chọn"),
-    ("tool material|Clip", "Xén"),
+    ("tool material|Clip", "Va chạm (clip)"),
     ("tool material|Origin", "Gốc tọa độ"),
     ("tool material|Skip", "Bỏ qua"),
     ("wrote {}", "đã ghi {}"),

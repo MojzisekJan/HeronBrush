@@ -1191,12 +1191,16 @@ def material_name(prim):
     return getattr(m, "json_name", None) or m.name
 
 
-def find_texture_prim(level, prims, texture):
-    """The primitive of a brush texture, by its name or by its picture."""
+def texture_prims(prims, texture):
+    """All primitives of a brush texture, by its name or by its picture."""
+    named = False
     for p in prims:
         name = material_name(p)
         if name == texture or name.endswith(f"/{texture}") or name == f"Material_{texture}":
-            return p
+            named = True
+            yield p
+    if named:
+        return
     source = (SOURCE_TEXTURES / f"{texture}.png").read_bytes()
     wanted = png_decode(source)
     for p in prims:
@@ -1204,17 +1208,20 @@ def find_texture_prim(level, prims, texture):
         if image is not None and image.exists():
             try:
                 if image.data() == source or image.decoded()[2] == wanted[2]:
-                    return p
+                    yield p
             except (ValueError, KeyError):
                 continue
-    return None
+
+
+def find_texture_prim(level, prims, texture):
+    return next(texture_prims(prims, texture), None)
 
 
 def check_textures(level):
     e = station(level, "fl_textures")
     if not e.render:
         return FAIL("fl_textures has no render mesh")
-    problems, notes = [], []
+    problems = []
     spans = {}
     gradients = {}
     corners = {}
@@ -1258,18 +1265,24 @@ def check_textures(level):
         elif not all(du in (0.25, 0.75) and dv in (0.125, 0.875) for du, dv in shifts):
             problems.append(f"metal offset shift {sorted(shifts)}, want (0.25 or 0.75, 0.125 or 0.875)")
     # The top face (dirt, rotated 90) grows U along another axis than the plain grass top.
-    grass = find_texture_prim(level, e.render, "grass")
-    if grass and "dirt" in gradients and grass.uvs:
-        # Every target's mesh frame is Y-up.
-        tops = [(t, uv) for t, uv in zip(grass.triangles, grass.uvs) if normal(t)[1] > 0.99]
-        if tops:
-            g = uv_gradient(tops[0][0], tops[0][1], 0)
-            d = gradients["dirt"]
-            cos = abs(dot(g, d)) / (length(g) * length(d) or 1)
-            if cos > 0.01:
-                problems.append("rotated dirt face grows U along the same axis as the plain grass top")
-        else:
-            notes.append("grass top not found")
+    grass = list(texture_prims(e.render, "grass"))
+    # Split meshes and reversed winding are both possible. All readers are Y-up.
+    height = max((p[1] for prim in grass for tri in prim.triangles for p in tri), default=None)
+    tops = [(tri, uv) for prim in grass for tri, uv in zip(prim.triangles, prim.uvs or [])
+            if abs(normal(tri)[1]) > 0.99 and all(abs(p[1] - height) < 1e-4 for p in tri)]
+    if not tops:
+        problems.append("missing grass top or UVs for the dirt rotation check")
+    elif "dirt" in gradients:
+        d = gradients["dirt"]
+        for tri, uv in tops:
+            if not uv or len(uv) != 3 or any(v is None for v in uv):
+                problems.append("incomplete grass UVs")
+                break
+            g = uv_gradient(tri, uv, 0)
+            scale = length(g) * length(d)
+            if not (scale > 0 and abs(dot(g, d)) <= 0.01 * scale):
+                problems.append("expected perpendicular U directions on dirt and grass")
+                break
     if problems:
         return FAIL("; ".join(problems))
     return PASS("6 textures with source pixels; UV spans, metal offset and dirt rotation match")

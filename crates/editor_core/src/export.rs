@@ -548,6 +548,18 @@ fn build(
             "Units per metre must be finite and greater than zero".into(),
         ));
     }
+    // A quoted C header name is a literal filename. C string escaping
+    // cannot represent a double quote or newline in an #include directive.
+    if options.target == Target::Raylib
+        && options
+            .name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '"' | '\\' | '/'))
+    {
+        return Err(Error::Map(
+            "Raylib needs a level name without double quotes, slashes, backslashes or control characters for its C headers".into(),
+        ));
+    }
     for (_, entity, layer) in map_model::node::point_entities_by_layer(document.tree_world()) {
         if !document.tree_world().layers[layer].omit_from_export
             && entity.property("_heron_model").is_some()
@@ -1590,6 +1602,18 @@ pub(crate) fn configure_defold_materials(
     options: &mut writer::defold::DefoldOptions,
 ) -> Result<Vec<(PathBuf, Vec<u8>)>, Error> {
     let mut files = Vec::new();
+    let mut occupied: std::collections::HashSet<_> = settings
+        .generated_materials
+        .keys()
+        .map(|name| name.to_lowercase())
+        .collect();
+    for (name, material) in &settings.generated_materials {
+        if let Some(pbr) = &material.pbr {
+            for image in &pbr.images {
+                occupied.insert(format!("{name}_{}", image.slot).to_lowercase());
+            }
+        }
+    }
     let mut normals = std::collections::BTreeMap::new();
     if options.model_material == "/builtins/materials/model.material"
         || level
@@ -1600,7 +1624,10 @@ pub(crate) fn configure_defold_materials(
         for (material, png) in &settings.normal_maps {
             let path = directory
                 .join(format!("{name}_paint"))
-                .join(format!("{material}_normal.png"));
+                .join(paint_export::claim_png(
+                    &mut occupied,
+                    format!("{material}_normal"),
+                ));
             let resource = scene_export::materials::fs_to_res(project, &path)
                 .ok_or_else(|| Error::Map("Defold normal map must be inside the project".into()))?;
             normals.insert(
@@ -1638,7 +1665,10 @@ pub(crate) fn configure_defold_materials(
                     .map_err(|e| Error::Map(e.to_string()))?;
                 let path = directory
                     .join(format!("{name}_paint"))
-                    .join(format!("opaque_{index}.png"));
+                    .join(paint_export::claim_png(
+                        &mut occupied,
+                        format!("opaque_{index}"),
+                    ));
                 let resource =
                     scene_export::materials::fs_to_res(project, &path).ok_or_else(|| {
                         Error::Map("Defold opaque albedo must be inside the project".into())
@@ -2097,6 +2127,43 @@ pub fn entity_classes(
 mod tests {
     use super::*;
     use crate::world::WorldBounds;
+
+    #[test]
+    fn raylib_checks_header_names_before_writing_files() {
+        let scratch = Scratch::new("raylib-header-name");
+        let document = one_cube();
+        let mut options = Options {
+            target: Target::Raylib,
+            sky: false,
+            ..Default::default()
+        };
+        for name in ["a\"b", "a\\b", "a/b", "a\nb", "a\rb", "a\tb"] {
+            options.name = name.into();
+            for attempt in [
+                check(&document, &scratch.0, &options),
+                export(&document, &scratch.0, &options),
+            ] {
+                assert!(
+                    matches!(attempt, Err(Error::Map(why)) if why.contains("C headers")),
+                    "{name:?}"
+                );
+            }
+        }
+        assert!(std::fs::read_dir(&scratch.0).unwrap().next().is_none());
+        options.name = "Žlutý důl".into();
+        let (_, files) = export_files(&document, &scratch.0, &options).unwrap();
+        let preview = files
+            .iter()
+            .find(|(path, _)| path.ends_with("Žlutý důl_preview.c"))
+            .unwrap()
+            .1
+            .as_bytes();
+        let text = std::str::from_utf8(preview).unwrap();
+        for header in ["Žlutý důl_animation.h", "Žlutý důl_lighting.h"] {
+            assert!(files.iter().any(|(path, _)| path.ends_with(header)));
+            assert!(text.contains(&format!("#include \"{header}\"")));
+        }
+    }
 
     #[test]
     fn failed_export_keeps_the_previous_output_and_retries_successfully() {
@@ -2718,6 +2785,66 @@ mod tests {
         assert!(script.contains(&format!(
             "ApplyNormal(root, here, \"{name}\", \"arena_paint\");"
         )));
+    }
+
+    #[test]
+    fn archived_albedo_and_companion_normal_use_distinct_paths() {
+        let scratch = Scratch::new("normal-name-collision");
+        let textures = scratch.0.join("textures");
+        std::fs::create_dir_all(&textures).unwrap();
+        for (file, rgba) in [
+            ("stone.png", [70, 70, 70, 255]),
+            ("stone_normal_dx.png", [140, 200, 250, 255]),
+        ] {
+            std::fs::write(
+                textures.join(file),
+                crate::assets::encode_png(2, 2, &rgba.repeat(4)).unwrap(),
+            )
+            .unwrap();
+        }
+        let mut document = one_cube();
+        document.load_materials(&textures).unwrap();
+        let package = scratch.0.join("pack.wad");
+        crate::document::quake_tests::write_wad(&package, "stone_normal");
+        document.load_wad(&package).unwrap();
+        let other = map_model::shapes::create_cuboid(
+            &document.world_bounds(),
+            &Bbox3d::from_scalars(96.0, 160.0),
+            "stone_normal",
+        )
+        .unwrap();
+        document.add_brushes(vec![other]);
+        for target in [Target::Godot, Target::Defold] {
+            let options = Options {
+                target,
+                name: "arena".into(),
+                sky: false,
+                project_dir: scratch.0.to_string_lossy().into_owned(),
+                texture_dir: "textures".into(),
+                ..Default::default()
+            };
+            let (_, files) = export_files(&document, &scratch.0, &options).unwrap();
+            for (file, rgba) in [
+                ("stone_normal.png", [90, 90, 90, 255]),
+                ("stone_normal_1.png", [140, 55, 250, 255]),
+            ] {
+                let paths: Vec<_> = files.iter().filter(|(p, _)| p.ends_with(file)).collect();
+                assert_eq!(paths.len(), 1, "{target:?} {file}");
+                let pixels = image::load_from_memory(paths[0].1.as_bytes())
+                    .unwrap()
+                    .to_rgba8();
+                assert_eq!(pixels.get_pixel(0, 0).0, rgba);
+            }
+            if target == Target::Godot {
+                let scene = files
+                    .iter()
+                    .find(|(p, _)| p.ends_with("arena.tscn"))
+                    .unwrap();
+                let text = std::str::from_utf8(scene.1.as_bytes()).unwrap();
+                assert!(text.contains("res://arena_paint/stone_normal_1.png"));
+                assert!(text.contains("res://arena_paint/stone_normal.png"));
+            }
+        }
     }
 
     #[test]

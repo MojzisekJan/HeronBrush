@@ -25,8 +25,11 @@ cd "$root"
 cargo build --release --locked -p heron-brush $features
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-app="$root/target/macos/Heron Brush.app"
-rm -rf "$app"
+mkdir -p "$root/target/macos"
+work=$(mktemp -d "$root/target/macos/.heron-build.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+app="$work/Heron Brush.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/heron-brush "$app/Contents/MacOS/heron-brush"
 cp crates/heron-brush/assets/app-icons/heron-brush.icns "$app/Contents/Resources/heron-brush.icns"
@@ -78,6 +81,8 @@ EOF
 # An ad-hoc signature, so the bundle is consistent after the copy above.
 codesign --force --deep --sign - "$app" >/dev/null 2>&1 || true
 
+sh scripts/replace-macos-app.sh "$app" "$root/target/macos"
+app="$root/target/macos/Heron Brush.app"
 if [ "$install" = 0 ]; then
     echo "$app"
     exit 0
@@ -85,8 +90,7 @@ fi
 
 destination=/Applications
 [ -w "$destination" ] || { destination="$HOME/Applications"; mkdir -p "$destination"; }
-rm -rf "$destination/Heron Brush.app"
-cp -R "$app" "$destination/"
+sh scripts/replace-macos-app.sh "$app" "$destination"
 # Make Launchpad, Spotlight and the Dock see the new copy at once.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$destination/Heron Brush.app" || true
 echo "$destination/Heron Brush.app"

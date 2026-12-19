@@ -936,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_left_in_english_by_accident() {
+    fn every_catalogue_translation_is_nonempty() {
         for info in translations() {
             for (english, translated) in info.table {
                 assert!(

@@ -101,11 +101,17 @@ pub fn flags_of(triangle: &Triangle, selected: bool) -> u32 {
 }
 
 /// Where a retained renderer hears about changes. Calls come in this order within one
-/// sync: `set_materials`, `clear`, then any mix of `remove`, `upsert` and `set_state`,
+/// sync: replace the collection and clear, or just clear, then any mix of `remove`, `upsert` and `set_state`,
 /// then `finish`.
 pub trait SceneSink {
     /// The material collection was replaced. Indices in later triangles refer to it.
     fn set_materials(&mut self, materials: &[map_model::material::Material]);
+    /// Reset for a new material collection. Sinks that can avoid updating
+    /// discarded geometry may override this. Preserve the old call order by default.
+    fn replace_materials_and_clear(&mut self, materials: &[map_model::material::Material]) {
+        self.set_materials(materials);
+        self.clear();
+    }
     /// Drop every object: the map, the filters or the materials changed wholesale.
     fn clear(&mut self);
     /// An object is gone.
@@ -222,14 +228,9 @@ impl SceneTracker {
         let filters = filters.geometry_only();
         let generation = document.generation();
         let materials = document.materials_revision();
-        let mut full = false;
-        if self.generation != Some(generation) || self.materials != Some(materials) {
-            sink.set_materials(document.materials().materials());
-            full = true;
-        }
-        if self.filters != Some(filters) {
-            full = true;
-        }
+        let replace_materials =
+            self.generation != Some(generation) || self.materials != Some(materials);
+        let full = replace_materials || self.filters != Some(filters);
         let revision = document.revision();
         let content = document.content_revision();
         if !full
@@ -247,7 +248,11 @@ impl SceneTracker {
             }
         }
         if full {
-            sink.clear();
+            if replace_materials {
+                sink.replace_materials_and_clear(document.materials().materials());
+            } else {
+                sink.clear();
+            }
             self.objects.clear();
             self.posed.clear();
             self.epoch = None;
@@ -731,6 +736,12 @@ mod tests {
             );
         }
         assert_eq!(log.material_uploads, 2);
+        assert_eq!(log.cleared, 2);
+        let mut filters = ViewFilters::default();
+        filters.show_point_entity_models = !filters.show_point_entity_models;
+        tracker.sync(&second, &filters, None, Pose::Rest, &mut log);
+        assert_eq!(log.material_uploads, 2);
+        assert_eq!(log.cleared, 3);
     }
 
     #[test]

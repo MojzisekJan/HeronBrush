@@ -94,7 +94,7 @@ namespace HeronBrush.Demo {
         public void Heal(float amount) {Health=Mathf.Min(World.maximumHealth,Health+Mathf.Max(0,amount));}
         public void AddAmmo(int amount) {Ammo=Mathf.Max(0,Ammo+amount);}
         public void SetCheckpoint(Vector3 position,Quaternion rotation) {checkpoint=position;checkpointRotation=rotation;World.Show("Checkpoint reached");}
-        public void Respawn() {Health=World.maximumHealth;Ammo=World.startingAmmo;Teleport(checkpoint,checkpointRotation,Vector3.zero);World.SetPaused(false);}
+        public void Respawn() {Health=World.maximumHealth;Ammo=World.startingAmmo;Teleport(checkpoint,checkpointRotation,Vector3.zero);World.Show("",0);World.SetPaused(false);}
         public void Launch(float speed) {Velocity=new Vector3(Velocity.x,speed,Velocity.z);}
         public void Teleport(Vector3 position,Quaternion rotation,Vector3 velocity) {
             controller.enabled=false;transform.SetPositionAndRotation(position,rotation);controller.enabled=true;

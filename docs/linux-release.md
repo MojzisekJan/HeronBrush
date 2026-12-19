@@ -21,8 +21,8 @@ iroh requires a separate build with that feature enabled.
 
 - Releases: `~/.local/opt/heron-brush/releases/<version>+<timestamp>.<commit>[.dirty]`
 - Active release: `~/.local/opt/heron-brush/current`
-- Earlier releases: deleted once the new one is installed and checked; pass
-  `--keep-old` to keep them
+- Earlier releases are deleted after successful installation only if their build
+  identity, file set and checksums still match `BUILD.json`. Pass `--keep-old` to retain them all.
 - Terminal command: `~/.local/bin/heron-brush`
 - Desktop launcher: `~/.local/share/applications/io.github.mojzisekjan.HeronBrush.desktop`
 
@@ -31,7 +31,7 @@ The launcher uses the active release and registers `text/x-quakemap`. With
 `--default-map-handler`, double-clicking a map opens it in Heron Brush. Without that
 option, the editor is only added to the available applications for maps.
 
-Each installation preserves previous releases. `BUILD.json` records the source
+`BUILD.json` records the source
 commit, whether the working tree contained changes, and SHA-256 checksums of shipped
 files. A dirty build includes the current local work and is not an official tagged
 Git release. Installing does not commit, tag or publish anything.

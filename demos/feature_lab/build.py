@@ -226,7 +226,12 @@ class Editor:
                 return message
 
     def call(self, tool, **arguments):
-        result = self.rpc("tools/call", {"name": tool, "arguments": arguments}).get("result", {})
+        response = self.rpc("tools/call", {"name": tool, "arguments": arguments})
+        if "error" in response:
+            raise RuntimeError(f"{tool}: {response['error']}")
+        result = response.get("result")
+        if not isinstance(result, dict):
+            raise RuntimeError(f"{tool}: missing or invalid JSON-RPC result")
         text = "\n".join(c.get("text", "") for c in result.get("content", []))
         if result.get("isError"):
             raise RuntimeError(f"{tool}: {text}")
@@ -280,9 +285,7 @@ def main():
                               action="toggle"))
             print(editor.call("configure_animation_trigger", source=ids["fl_trigger"],
                               action="open", wait=1.5))
-            result = editor.rpc("tools/call", {"name": "save", "arguments": {"path": str(MAP)}})
-            if result.get("error") or result.get("result", {}).get("isError"):
-                raise RuntimeError(f"save: {result}")
+            editor.call("save", path=str(MAP))
             print(editor.call("open_map", path=str(MAP)))
         finally:
             editor.close()

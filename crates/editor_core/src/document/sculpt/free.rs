@@ -142,8 +142,11 @@ fn spread_over(corners: &[Vec3d], normal: Vec3d, spacing: f64, within: &Bbox3d) 
 /// one that looks most its way: material, colour and mapping alike, so a dab keeps the
 /// ground's paint.
 fn dressed_like(brush: &Brush, sources: &[&Brush]) -> Brush {
-    let mut faces = brush.faces().to_vec();
-    for face in &mut faces {
+    if sources.is_empty() {
+        return brush.clone();
+    }
+    let mut faces = Vec::with_capacity(brush.faces().len());
+    for face in brush.faces() {
         let normal = face.plane.normal;
         let best = sources
             .iter()
@@ -161,19 +164,29 @@ fn dressed_like(brush: &Brush, sources: &[&Brush]) -> Brush {
         let Some(best) = best else {
             return brush.clone();
         };
-        face.material_name = best.material_name.clone();
-        face.color = best.color.clone();
-        face.surface_material = best.surface_material;
-        face.uv_attributes = best.uv_attributes;
-        face.surface_attributes = best.surface_attributes;
-        face.uv_coord_system = best.uv_coord_system.updated_for_normal(
-            best.plane.normal,
-            normal,
-            map_model::uv::WrapStyle::Projection,
-        );
+        // Build the result once. Keep the piece's plane, visibility and
+        // source metadata, taking only the finish from the matching face.
+        faces.push(map_model::brush_face::BrushFace {
+            points: face.points,
+            plane: face.plane,
+            material_name: best.material_name.clone(),
+            color: best.color.clone(),
+            surface_material: best.surface_material,
+            uv_attributes: best.uv_attributes,
+            surface_attributes: best.surface_attributes,
+            uv_coord_system: best.uv_coord_system.updated_for_normal(
+                best.plane.normal,
+                normal,
+                map_model::uv::WrapStyle::Projection,
+            ),
+            export_hidden: face.export_hidden,
+            primitive_uv: face.primitive_uv.clone(),
+            heretic2_lighting: face.heretic2_lighting.clone(),
+            line: face.line,
+        });
     }
     brush
-        .with_exact_face_attributes(&faces)
+        .with_owned_face_attributes(faces)
         .unwrap_or_else(|| brush.clone())
 }
 
@@ -1513,6 +1526,37 @@ mod tests {
     }
 
     #[test]
+    fn sculpt_styles_keep_the_piece_geometry_visibility_and_source_metadata() {
+        let d = slab();
+        let piece = brushes(&d).remove(0);
+        let snapshot = piece.clone();
+        assert!(with_hidden_faces(&piece, |face| face.export_hidden).is_none());
+        let marked = with_hidden_faces(&piece, |face| face.normal().z() > 0.9).unwrap();
+        let mut attrs = piece.faces().to_vec();
+        for face in &mut attrs {
+            face.material_name = "sandstone".into();
+            face.line = 100;
+            face.heretic2_lighting = Some(Box::new([1.; 4]));
+        }
+        let source = piece.with_owned_face_attributes(attrs).unwrap();
+        let styled = dressed_like(&marked, &[&source]);
+        assert!(std::ptr::eq(styled.geometry(), snapshot.geometry()));
+        assert!(std::ptr::eq(
+            dressed_like(&piece, &[]).faces(),
+            snapshot.faces()
+        ));
+        for (face, prior) in styled.faces().iter().zip(snapshot.faces()) {
+            assert_eq!(face.plane, prior.plane);
+            assert_eq!(face.points, prior.points);
+            assert_eq!(face.line, prior.line);
+            assert_eq!(face.heretic2_lighting, prior.heretic2_lighting);
+            assert_eq!(face.material_name, "sandstone");
+            assert_eq!(face.export_hidden, prior.normal().z() > 0.9);
+            assert!(!prior.export_hidden);
+        }
+    }
+
+    #[test]
     fn sculpted_brushes_come_back_from_a_map_file_with_no_face_wrongly_left_out() {
         let mut d = block(Vec3d::new(512.0, 512.0, 64.0));
         column(&mut d);
@@ -1528,8 +1572,31 @@ mod tests {
         let map = map_model::io::map_reader::read_map(&d.to_map_text(), None).unwrap();
         let tree = map_model::node::build_tree(&map, &d.world_bounds());
         assert!(tree.warnings.is_empty(), "{}", tree.warnings[0]);
+        // Check the reloaded faces too. Checking only their coverage could
+        // succeed vacuously if the writer dropped every hidden flag.
+        let hidden = |brush: &Brush| {
+            brush
+                .faces()
+                .iter()
+                .filter(|face| face.export_hidden)
+                .count()
+        };
+        let original = node::brushes_by_layer(d.tree_world());
+        let all: Vec<_> = node::brushes_by_layer(&tree.world)
+            .into_iter()
+            .map(|(_, brush, _)| brush)
+            .collect();
+        assert_eq!(all.len(), original.len());
+        let count = original
+            .iter()
+            .map(|(_, brush, _)| hidden(brush))
+            .sum::<usize>();
+        assert!(
+            count > 0,
+            "the sculpt must contain at least one hidden face"
+        );
+        assert_eq!(all.iter().copied().map(hidden).sum::<usize>(), count);
         // A face left out of exports has something just in front of it all over.
-        let all = brushes(&d);
         for brush in &all {
             for (index, face) in brush.faces().iter().enumerate() {
                 if !face.export_hidden {

@@ -1528,7 +1528,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("the document has never been saved, so it has no file to save to", "documentul nu a fost salvat niciodată, deci nu are un fișier în care să se salveze"),
     ("the map", "harta"),
     ("the selection", "selecția"),
-    ("tool material|Clip", "Tăiere (clip)"),
+    ("tool material|Clip", "Coliziune (clip)"),
     ("tool material|Origin", "Origine (origin)"),
     ("tool material|Skip", "Omitere (skip)"),
     ("wrote {}", "s-a scris {}"),

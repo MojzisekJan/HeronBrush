@@ -195,6 +195,50 @@ fn limited_visuals(
     out
 }
 
+// Material identifiers and the stems of their generated PNGs share a
+// namespace. Keep authored names intact even when they occur on later faces.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum DerivedKind {
+    Surface,
+    Paint,
+    Model,
+    Auxiliary,
+}
+
+struct DerivedNames {
+    taken: std::collections::HashSet<String>,
+    assigned: HashMap<(DerivedKind, String), String>,
+}
+
+impl DerivedNames {
+    fn new<'a>(authored: impl Iterator<Item = &'a str>) -> Self {
+        let unique: std::collections::HashSet<_> = authored.collect();
+        Self {
+            taken: unique.into_iter().map(str::to_lowercase).collect(),
+            assigned: HashMap::new(),
+        }
+    }
+
+    fn assign(&mut self, kind: DerivedKind, base: String) -> String {
+        self.assigned
+            .entry((kind, base))
+            .or_insert_with_key(|(_, base)| {
+                if self.taken.insert(base.to_lowercase()) {
+                    return base.clone();
+                }
+                let mut suffix = 1;
+                loop {
+                    let candidate = format!("{base}_{suffix}");
+                    if self.taken.insert(candidate.to_lowercase()) {
+                        return candidate;
+                    }
+                    suffix += 1;
+                }
+            })
+            .clone()
+    }
+}
+
 fn generate_painted_scaled(
     document: &Document,
     obj_path: &Path,
@@ -244,7 +288,19 @@ fn generate_painted_scaled(
     let mut used_materials = scene_export::indexmap::IndexSet::<String>::new();
     let mut current_material: Option<String> = None;
 
-    for (id, brush, layer) in map_model::node::brushes_by_layer(document.tree_world()) {
+    let brushes = map_model::node::brushes_by_layer(document.tree_world());
+    let patches = map_model::node::patches_by_layer(document.tree_world());
+    let mut derived = DerivedNames::new(
+        brushes
+            .iter()
+            .flat_map(|(_, brush, _)| brush.faces().iter().map(|face| face.material_name.as_str()))
+            .chain(
+                patches
+                    .iter()
+                    .map(|(_, patch, _)| patch.material_name.as_str()),
+            ),
+    );
+    for (id, brush, layer) in brushes {
         if (options.selection_only && !document.is_selected(id)) || omitted(layer) {
             continue;
         }
@@ -291,10 +347,16 @@ fn generate_painted_scaled(
                     crate::export::paint_export::image_name(&png),
                     surface_suffix
                 );
+                let name = derived.assign(DerivedKind::Paint, name);
                 paint_images.entry(name.clone()).or_insert(png);
                 name
+            } else if face.surface_material.is_some() {
+                derived.assign(
+                    DerivedKind::Surface,
+                    format!("{}{}", face.material_name, surface_suffix),
+                )
             } else {
-                format!("{}{}", face.material_name, surface_suffix)
+                face.material_name.to_string()
             };
             if let Some(surface) = face.surface_material {
                 surfaces.insert(
@@ -372,7 +434,7 @@ fn generate_painted_scaled(
     // Each patch becomes a separate triangulated OBJ object. Patch UVs already use texture-relative
     // coordinates; brush-face UVs are converted from texels using the material dimensions.
     let mut patch_count = 0usize;
-    for (id, patch, layer) in map_model::node::patches_by_layer(document.tree_world()) {
+    for (id, patch, layer) in patches {
         if (options.selection_only && !document.is_selected(id))
             || omitted(layer)
             || tools.is_tool_texture(&patch.material_name)
@@ -449,7 +511,10 @@ fn generate_painted_scaled(
             skin.width.hash(&mut hash);
             skin.height.hash(&mut hash);
             model.pbr_at(material_index).hash(&mut hash);
-            let name = format!("heron_import_{:016x}", hash.finish());
+            let name = derived.assign(
+                DerivedKind::Model,
+                format!("heron_import_{:016x}", hash.finish()),
+            );
             if let Some(pbr) = model.pbr_at(material_index) {
                 imported_pbr.insert(name.clone(), pbr.clone());
             }
@@ -566,7 +631,8 @@ fn generate_painted_scaled(
                     if let Ok(png) =
                         crate::assets::encode_png(image.width, image.height, &image.pixels)
                     {
-                        let path = format!("{paint_dir}/{name}.{slot}.png");
+                        let stem = derived.assign(DerivedKind::Auxiliary, format!("{name}.{slot}"));
+                        let path = format!("{paint_dir}/{stem}.png");
                         textures.insert(path.clone(), png);
                         if slot == "normal" {
                             let _ = writeln!(mtl, "norm -bm {} {path}", pbr.normal_scale);
@@ -592,7 +658,8 @@ fn generate_painted_scaled(
                         })
                         .collect();
                     if let Ok(png) = crate::assets::encode_png(image.width, image.height, &pixels) {
-                        let path = format!("{paint_dir}/{name}.{slot}.png");
+                        let stem = derived.assign(DerivedKind::Auxiliary, format!("{name}.{slot}"));
+                        let path = format!("{paint_dir}/{stem}.png");
                         textures.insert(path.clone(), png);
                         let _ = writeln!(mtl, "{directive} {path}");
                     }
@@ -623,7 +690,11 @@ fn generate_painted_scaled(
                         use std::hash::{Hash, Hasher};
                         let mut hash = crate::export_hash::ExportHasher::default();
                         png.hash(&mut hash);
-                        let path = format!("{paint_dir}/normal_{:016x}.png", hash.finish());
+                        let stem = derived.assign(
+                            DerivedKind::Auxiliary,
+                            format!("normal_{:016x}", hash.finish()),
+                        );
+                        let path = format!("{paint_dir}/{stem}.png");
                         textures.insert(path.clone(), png);
                         let _ = writeln!(mtl, "norm {path}");
                     }
@@ -732,6 +803,64 @@ common/caulk
             selection_only: false,
             y_up: false,
         }
+    }
+
+    #[test]
+    fn derived_obj_material_cannot_take_a_later_authored_name_or_its_image() {
+        let root = std::env::temp_dir().join(format!("heron-obj-names-{}", std::process::id()));
+        let mut document = one_cube();
+        document.select_all();
+        assert_eq!(
+            document.set_surface_material(Some(map_model::brush_face::SurfaceMaterial {
+                roughness: 1,
+                metallic: 2,
+                emission: 3,
+                ..Default::default()
+            })),
+            6
+        );
+        for name in ["stone", "stone_pbr_1_2_3"] {
+            let path = root.join(format!("{name}.wad"));
+            crate::document::quake_tests::write_wad(&path, name);
+            document.load_wad(&path).unwrap();
+        }
+        let world = document.world_bounds();
+        let other = map_model::shapes::create_cuboid(
+            &world,
+            &Bbox3d::from_scalars(64.0, 96.0),
+            "stone_pbr_1_2_3",
+        )
+        .unwrap();
+        document.add_brushes(vec![other]);
+        let (obj, mtl, report, images) = generate_painted(&document, "m.mtl", opts());
+        assert_eq!(report.materials, 2);
+        assert_eq!(images.len(), 2);
+        for name in ["stone_pbr_1_2_3", "stone_pbr_1_2_3_1"] {
+            assert!(obj.lines().any(|line| line == format!("usemtl {name}")));
+            assert!(mtl.contains(&format!("newmtl {name}\n")));
+            let path = format!("m_paint/{name}.png");
+            assert!(images.iter().any(|(file, _)| file == &path));
+            assert!(mtl.contains(&format!("map_Kd {path}\n")));
+        }
+        assert!(mtl.contains("map_Ke m_paint/stone_pbr_1_2_3_1.png\n"));
+        assert_eq!(mtl.matches("map_Ke ").count(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn auxiliary_and_paint_names_skip_reserved_png_stems() {
+        let mut names = DerivedNames::new(["tile", "Tile_1", "m.normal", "normal_abc"].into_iter());
+        assert_eq!(names.assign(DerivedKind::Paint, "tile".into()), "tile_2");
+        assert_eq!(names.assign(DerivedKind::Surface, "tile".into()), "tile_3");
+        assert_eq!(names.assign(DerivedKind::Paint, "tile".into()), "tile_2");
+        assert_eq!(
+            names.assign(DerivedKind::Auxiliary, "m.normal".into()),
+            "m.normal_1"
+        );
+        assert_eq!(
+            names.assign(DerivedKind::Auxiliary, "normal_abc".into()),
+            "normal_abc_1"
+        );
     }
 
     #[test]
@@ -974,10 +1103,17 @@ common/caulk
     #[test]
     fn wad_pixels_travel_with_obj_and_shared_exports() {
         let root = std::env::temp_dir().join(format!("heron-obj-wad-{}", std::process::id()));
-        let wad = root.join("packed.WAD");
-        crate::document::quake_tests::write_wad(&wad, "stone");
+        for file in ["packed.WAD", "packed"] {
+            check_archive_export(&root.join(file));
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn check_archive_export(wad: &Path) {
+        let root = wad.parent().unwrap();
+        crate::document::quake_tests::write_wad(wad, "stone");
         let mut document = one_cube();
-        document.load_wad(&wad).unwrap();
+        document.load_wad(wad).unwrap();
         document.select_all();
         let options = crate::export::Options {
             target: crate::export::Target::Bevy,
@@ -985,7 +1121,7 @@ common/caulk
             ..Default::default()
         };
         let mut settings = Settings::default();
-        crate::export::paint_export::prepare(&document, &root, &options, &mut settings).unwrap();
+        crate::export::paint_export::prepare(&document, root, &options, &mut settings).unwrap();
         let check = |png: &[u8]| {
             assert!(png.starts_with(b"\x89PNG"));
             let decoded = image::load_from_memory(png).unwrap().to_rgba8();
@@ -1009,7 +1145,6 @@ common/caulk
                 assert!(mtl.contains(&format!("map_Ke {albedo}")));
             }
         }
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

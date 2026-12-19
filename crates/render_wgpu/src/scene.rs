@@ -1333,6 +1333,13 @@ fn pack_color(c: [f32; 3], a: f32) -> [u8; 4] {
 }
 
 impl SceneSink for RenderScene {
+    fn replace_materials_and_clear(&mut self, materials: &[Material]) {
+        // Old slots and chunks will not survive this sync. Drop them before
+        // set_materials walks the entries retained on a standalone reload.
+        self.clear();
+        self.set_materials(materials);
+    }
+
     fn set_materials(&mut self, materials: &[Material]) {
         // Nothing is decoded here: textures are streamed in as draws ask for them.
         self.materials = materials.to_vec();

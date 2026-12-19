@@ -41,6 +41,7 @@ if(typeof PerformanceObserver==='function' && PerformanceObserver.supportedEntry
  }).observe({type:'longtask',buffered:false});
 }
 function arm(only=false) {
+ delete document.documentElement.dataset.heronEditorBenchmark;
  armed=true;editOnly=only;gaps=[];longTasks=[];last=started=performance.now();
  baseline=bridge.playtest_export_metrics();baselineViewer=viewerTiming();baselineFrame=viewerFrame();
  output.textContent=only?'Measuring editor-only input for 1.5 seconds.':'Measuring export and viewer update. Make an edit in the canvas.';
@@ -54,9 +55,9 @@ setInterval(()=>{
  const metrics=bridge.playtest_export_metrics(),timing=viewerTiming();
  const exported=!bridge.playtest_export_busy() && metrics && metrics!==baseline;
  const sceneReady=timing && (!baselineViewer || viewerFrame()!==baselineFrame || timing.updates!==baselineViewer.updates);
- if((editOnly && now-started>=1500) || (exported && (sceneReady || now-started>30000))) {
-  const result={status:editOnly?'EDITOR_ONLY':sceneReady?'COMPLETE':'VIEWER_TIMEOUT',title:document.title,
-   ...(!editOnly?metrics:{}),viewer:timing,elapsedMs:now-started,
+ if(editOnly ? now-started>=1500 : (exported && sceneReady) || now-started>=30000) {
+  const result={status:editOnly?'EDITOR_ONLY':!exported?'EXPORT_TIMEOUT':sceneReady?'COMPLETE':'VIEWER_TIMEOUT',title:document.title,
+   ...(!editOnly && exported?metrics:{}),viewer:timing,elapsedMs:now-started,
    maxTimerGapMs:gaps.reduce((maximum,value)=>Math.max(maximum,value),0),timerTicks:gaps.length,longTasks,
    visibility:document.visibilityState,heapUsedBytes:performance.memory?.usedJSHeapSize};
   document.documentElement.dataset.heronEditorBenchmark=JSON.stringify(result);

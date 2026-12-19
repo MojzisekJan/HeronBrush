@@ -27,6 +27,7 @@ try {
  if(!previous){sessionStorage.setItem('heron-cache-first',JSON.stringify(current));location.reload();}
  else {
   const first=JSON.parse(previous);
+  if(!(first.indexTransfer>0 && current.indexTransfer>0))throw Error('Missing index revalidation: '+JSON.stringify({first,current}));
   if(first.archiveTransfer<=0||current.archiveTransfer!==0||first.count!==current.count)throw Error('Archive was not reused from cache: '+JSON.stringify({first,current}));
   document.querySelector('#result').textContent='PASS: '+JSON.stringify({first,reload:current});
  }

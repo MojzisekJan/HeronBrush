@@ -70,7 +70,9 @@ namespace HeronBrush.Demo {
             Debug.Log("HERON_GAMEPLAY portal PASS");
             player.Damage(35);Check(player.Health==65,"Player damage failed");player.Heal(20);Check(player.Health==85,"Healing failed");
             player.SetCheckpoint(new Vector3(100,2,100),Quaternion.identity);player.Damage(1000);Check(player.Health==0&&world.Paused,"Death failed");
+            Check(world.Message=="You died","Death message missing");
             player.Respawn();Check(player.Health==100&&!world.Paused&&player.transform.position.x==100,"Respawn failed");
+            Check(world.Message=="","Death message still visible after respawn");
             var pickup=world.Entities.Values.First(e=>e.Data.classname=="fps_pickup");pickup.Contact(player);Check(world.Score>0&&!pickup.gameObject.activeSelf,"Pickup failed");
             var gate=world.Entities.Values.First(e=>e.Data.classname=="fps_gate");
             world.AddItem("present",3);gate.Activate(player);Check(world.Entities[gate.Data.targets[0]].Open,"Inventory gate failed");

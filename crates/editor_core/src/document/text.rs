@@ -84,7 +84,7 @@ impl Document {
         }
         for (brush, faces) in brushes.iter_mut().zip(faces) {
             if let Some(faces) = faces {
-                let Some(changed) = brush.with_exact_face_attributes(&faces) else {
+                let Some(changed) = brush.with_owned_face_attributes(faces) else {
                     return Vec::new();
                 };
                 *brush = changed;

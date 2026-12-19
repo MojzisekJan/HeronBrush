@@ -912,16 +912,34 @@ pub(crate) fn call_tool(
                 snap: None,
                 textures: false,
             };
+            // The response identifies one pair. Never apply additional joins
+            // that were not reported by this tool's preview.
+            if document.selection_ids().len() != 2 {
+                return Err("Select exactly two brushes for join_corner.".into());
+            }
             let draft = document.preview_corner_join_options(rounding)?;
-            let [a, b] = draft.join.before.each_ref().map(|brush| brush.bounds());
-            let overlap = (0..3)
-                .map(|axis| a.max[axis].min(b.max[axis]) - a.min[axis].max(b.min[axis]))
-                .product::<f64>();
+            let [a, b] = &draft.join.before;
+            let overlap = crate::corner_join::shared_volume(a, b);
+            // Account for replaced and newly created pieces separately. In
+            // a crossing, one half of a split member is an added piece.
+            let removed = a.volume() + b.volume()
+                - draft
+                    .join
+                    .after
+                    .iter()
+                    .map(|brush| brush.volume())
+                    .sum::<f64>();
+            let added = draft
+                .join
+                .added
+                .iter()
+                .map(|brush| brush.volume())
+                .sum::<f64>();
             let dry = args["dry_run"].as_bool().unwrap_or(true);
             if !dry {
                 document.join_corner_options(draft.revision, rounding)?;
             }
-            Ok(json!({"dry_run":dry,"revision":document.revision(),"brush_ids":draft.ids.map(|id|id.0.to_string()),"brush_count":2+draft.join.added.len(),"added_brushes":draft.join.added.len(),"plane":{"normal":draft.join.plane.normal.v,"distance":draft.join.plane.distance},"removed_overlap_volume":overlap,"removed_volume":draft.join.removed_volume,"added_volume":draft.join.added.iter().map(|brush|brush.volume()).sum::<f64>()}).to_string())
+            Ok(json!({"dry_run":dry,"revision":document.revision(),"brush_ids":draft.ids.map(|id|id.0.to_string()),"brush_count":2+draft.join.added.len(),"added_brushes":draft.join.added.len(),"plane":{"normal":draft.join.plane.normal.v,"distance":draft.join.plane.distance},"removed_overlap_volume":overlap,"removed_volume":removed,"added_volume":added,"net_removed_volume":removed-added}).to_string())
         }
         "csg_merge" => {
             if document.merge_selection() {
@@ -2149,7 +2167,7 @@ fn build_tool_definitions() -> Vec<Value> {
             &["axis"],
         ),
         tool("csg_subtract", "Cut the selected brushes out of the ones they touch.", json!({}), &[]),
-        tool("join_corner", "Join exactly two selected L members with equal depth whose overlap is an axis-aligned rectangular block in both; away from the corner a member may be slanted or already mitred. Optional outer rounding removes volume; inner rounding adds convex brushes under their common parent. Each uses radius and segments (default 8, max 64). Concentric mode requires equal widths and both roundings; derives outer radius as inner radius plus width and uses inner segments for both arcs. Wedges mode requires both roundings and a common parent, uses inner radius/segments, and builds full-thickness convex segments between a circular inner arc and an elliptical outer arc for unequal widths (concentric circles for equal widths). preserve_thickness offsets outer facets to maintain perpendicular thickness, interpolating unequal widths. Contact points must fit strictly within both arms. dry_run defaults true; false applies one Undo. expected_revision protects the preview.", json!({"dry_run":{"type":"boolean"},"expected_revision":{"type":"integer","minimum":0},"outer":{"type":"object","required":["radius"],"properties":{"radius":{"type":"number","exclusiveMinimum":0},"segments":{"type":"integer","minimum":1,"maximum":64}}},"inner":{"type":"object","required":["radius"],"properties":{"radius":{"type":"number","exclusiveMinimum":0},"segments":{"type":"integer","minimum":1,"maximum":64}}},"concentric":{"type":"boolean"},"wedges":{"type":"boolean"},"preserve_thickness":{"type":"boolean"}}), &[]),
+        tool("join_corner", "Join exactly two selected brushes at a supported L, T or crossing. Rounding requires an L corner. The net removed volume includes all new pieces. Optional outer rounding removes volume; inner rounding adds convex brushes under their common parent. Each uses radius and segments (default 8, max 64). Concentric mode requires equal widths and both roundings; derives outer radius as inner radius plus width and uses inner segments for both arcs. Wedges mode requires both roundings and a common parent, uses inner radius/segments, and builds full-thickness convex segments between a circular inner arc and an elliptical outer arc for unequal widths (concentric circles for equal widths). preserve_thickness offsets outer facets to maintain perpendicular thickness, interpolating unequal widths. Contact points must fit strictly within both arms. dry_run defaults true; false applies one Undo. expected_revision protects the preview.", json!({"dry_run":{"type":"boolean"},"expected_revision":{"type":"integer","minimum":0},"outer":{"type":"object","required":["radius"],"properties":{"radius":{"type":"number","exclusiveMinimum":0},"segments":{"type":"integer","minimum":1,"maximum":64}}},"inner":{"type":"object","required":["radius"],"properties":{"radius":{"type":"number","exclusiveMinimum":0},"segments":{"type":"integer","minimum":1,"maximum":64}}},"concentric":{"type":"boolean"},"wedges":{"type":"boolean"},"preserve_thickness":{"type":"boolean"}}), &[]),
         tool("csg_merge", "Merge the overlapping selected brushes into one.", json!({}), &[]),
         tool("csg_intersect", "Keep only where the selected brushes overlap.", json!({}), &[]),
         tool(
@@ -3288,6 +3306,76 @@ mod corner_join_tests {
         d.undo();
         assert_eq!(d.to_map_text(), before);
     }
+    #[test]
+    fn corner_mcp_measures_the_actual_intersection_and_all_new_pieces() {
+        use geometry_math::{bbox::Bbox3d, mat_ext::rotation_matrix_about_axis, vec::Vec3d};
+        let bounds = Bbox3d::from_scalars(-8192., 8192.);
+        let rot = rotation_matrix_about_axis(Vec3d::new(0., 0., 1.), std::f64::consts::FRAC_PI_4);
+        let make = |min, max| {
+            map_model::shapes::create_cuboid(&bounds, &Bbox3d { min, max }, "stone").unwrap()
+        };
+        let size = |document: &Document| {
+            let mut volume = 0.;
+            map_model::node::visit_brushes(document.tree_world(), |_, brush, _| {
+                volume += brush.volume()
+            });
+            volume
+        };
+        let mut c = Collab::default();
+        for (start, turn, blocks) in [(0., false, 2), (-64., false, 3), (0., true, 2)] {
+            let mut d = Document::new(Default::default());
+            let mut pieces = vec![
+                make(Vec3d::new(-128., -8., 0.), Vec3d::new(128., 8., 16.)),
+                make(Vec3d::new(-8., start, 0.), Vec3d::new(8., 64., 16.)),
+            ];
+            if turn {
+                for piece in &mut pieces {
+                    *piece = piece.transform(&bounds, &rot).unwrap();
+                }
+            }
+            assert!(d.try_add_brushes(pieces));
+            let original = size(&d);
+            let revision = d.revision();
+            let preview = call_tool(&mut d, &mut c, "join_corner", &json!({})).unwrap();
+            let result: Value = serde_json::from_str(&preview).unwrap();
+            assert_eq!(revision, d.revision());
+            assert_eq!(result["brush_count"], blocks);
+            let expected = if start == 0. { 2048. } else { 4096. };
+            assert!((result["removed_overlap_volume"].as_f64().unwrap() - expected).abs() < 1e-5);
+            let applied = call_tool(
+                &mut d,
+                &mut c,
+                "join_corner",
+                &json!({"dry_run":false,"expected_revision":revision}),
+            )
+            .unwrap();
+            let out: Value = serde_json::from_str(&applied).unwrap();
+            for key in [
+                "removed_volume",
+                "added_volume",
+                "net_removed_volume",
+                "removed_overlap_volume",
+            ] {
+                assert_eq!(out[key], result[key]);
+            }
+            let net =
+                out["removed_volume"].as_f64().unwrap() - out["added_volume"].as_f64().unwrap();
+            assert!((net - (original - size(&d))).abs() < 1e-5);
+            assert!((net - expected).abs() < 1e-5);
+            assert!((net - out["net_removed_volume"].as_f64().unwrap()).abs() < 1e-5);
+            if blocks == 3 {
+                d.select_all();
+                let before = d.to_map_text();
+                assert!(
+                    call_tool(&mut d, &mut c, "join_corner", &json!({"dry_run":false}))
+                        .unwrap_err()
+                        .contains("exactly two")
+                );
+                assert_eq!(before, d.to_map_text());
+            }
+        }
+    }
+
     #[test]
     fn corner_mcp_inner_concentric_and_wedge_rounding_are_atomic() {
         for (wedges, preserve_thickness) in [(false, false), (true, false), (true, true)] {

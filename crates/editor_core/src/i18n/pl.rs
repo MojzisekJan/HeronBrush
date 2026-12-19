@@ -38,7 +38,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
 
     (" (+{} more selected)", " (+{} więcej zaznaczonych)"),
     ("\"{}\" cannot be changed from here", "Nie można tu zmienić \"{}\""),
-    ("\"{}\" matches several materials. Put \"{}\" on {}", "\"{}\" pasuje do kilku materiałów. Nałożono \"{}\" na ściany ({})"),
+    ("\"{}\" matches several materials. Put \"{}\" on {}", "\"{}\" pasuje do kilku materiałów. Nałożono \"{}\" ({})"),
     ("0 = glossy, 100 = matte", "0 = błyszcząca, 100 = matowa"),
     ("0 = non-metal, 100 = metal", "0 = niemetal, 100 = metal"),
     ("3D view", "Widok 3D"),
@@ -1158,7 +1158,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Selected {}", "Zaznaczono {}"),
     ("Selected {} of class {}", "Zaznaczono: {} klasy {}"),
     ("Selected {} on the layer", "Zaznaczono na warstwie: {}"),
-    ("Selected {} on {}", "Zaznaczono {} na warstwach ({})"),
+    ("Selected {} on {}", "Zaznaczono {} ({})"),
     ("Selected {} with the material {}", "Zaznaczono: {} z materiałem {}"),
     ("Selection bounds", "Granice zaznaczenia"),
     ("Selection changed. Select the animation again.", "Zaznaczenie zmieniono. Wybierz animację ponownie."),

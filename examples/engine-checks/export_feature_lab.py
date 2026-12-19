@@ -62,7 +62,12 @@ class Editor:
                 return message
 
     def call(self, tool, **arguments):
-        result = self.rpc("tools/call", {"name": tool, "arguments": arguments}).get("result", {})
+        response = self.rpc("tools/call", {"name": tool, "arguments": arguments})
+        if "error" in response:
+            raise RuntimeError(f"{tool}: {response['error']}")
+        result = response.get("result")
+        if not isinstance(result, dict):
+            raise RuntimeError(f"{tool}: missing or invalid JSON-RPC result")
         text = "\n".join(c.get("text", "") for c in result.get("content", []))
         if result.get("isError"):
             raise RuntimeError(f"{tool}: {text}")

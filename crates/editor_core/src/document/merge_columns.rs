@@ -250,7 +250,7 @@ fn cut_off_base(brushes: &[Brush]) -> Option<Vec<(usize, Brush)>> {
                 face.export_hidden = true;
             }
         }
-        brush.with_exact_face_attributes(&faces)
+        brush.with_owned_face_attributes(faces)
     };
     let mut out = Vec::with_capacity(brushes.len() * 2);
     for (i, brush) in brushes.iter().enumerate() {
@@ -605,7 +605,7 @@ fn merged(a: &Brush, b: &Brush, faces: Faces) -> Option<Brush> {
         worn.plane = face.plane;
         worn_faces.push(worn);
     }
-    let joined = joined.with_exact_face_attributes(&worn_faces)?;
+    let joined = joined.with_owned_face_attributes(worn_faces)?;
     // Faces too near alike, as two pieces of a gently curved surface make, cannot be
     // built back from their planes when the map is read: such a merge is not made.
     joined.survives_a_file().then_some(joined)

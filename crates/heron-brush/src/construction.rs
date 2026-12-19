@@ -108,7 +108,7 @@ impl Construction {
         }
         if !available {
             self.cancel();
-            return false;
+            return self.cancel_pending;
         }
         let (pointer, pressed, released, down, focused, escape) = ui.input(|i| {
             (
@@ -135,6 +135,12 @@ impl Construction {
             && (!focused || (!down && !released) || !matches!(tool, Tool::Select | Tool::Brush))
         {
             self.cancel();
+            // The interrupted move is retained solely for rollback. Do not
+            // update it with the last pointer while a reader still holds it.
+            if self.cancel_pending {
+                ui.ctx().request_repaint();
+                return true;
+            }
         }
         let Some(pointer) = pointer else {
             return self.busy();
@@ -824,6 +830,33 @@ mod tests {
         assert!(c.cancel_pending);
         drop(held);
         frame(&mut c, &scene, &egui::Context::default(), vec![]);
+        assert!(!c.busy());
+        assert!(!scene.document.borrow().in_transaction());
+        assert_eq!(scene.document.borrow().to_map_text(), before);
+    }
+
+    #[test]
+    fn missing_release_does_not_resume_a_move_while_cancellation_is_deferred() {
+        let scene = scene();
+        let ctx = egui::Context::default();
+        let before = scene.document.borrow().to_map_text();
+        let mut c = moving(&scene);
+        c.plane = WorkingPlane::from_face(
+            &[
+                Vec3d::zero(),
+                Vec3d::new(1., 0., 0.),
+                Vec3d::new(1., 1., 0.),
+            ],
+            Vec3d::new(0., 0., 1.),
+        );
+        let at = point(&scene, Vec3d::new(32., 32., 0.));
+        let held = scene.document.borrow();
+        let preview = held.to_map_text();
+        frame(&mut c, &scene, &ctx, vec![egui::Event::PointerMoved(at)]);
+        assert!(c.cancel_pending);
+        assert_eq!(held.to_map_text(), preview);
+        drop(held);
+        frame(&mut c, &scene, &ctx, vec![]);
         assert!(!c.busy());
         assert!(!scene.document.borrow().in_transaction());
         assert_eq!(scene.document.borrow().to_map_text(), before);

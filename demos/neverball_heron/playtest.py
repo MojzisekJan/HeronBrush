@@ -182,14 +182,17 @@ def servo_lift(tr, seconds, log):
 
 
 def drive(tr, tx, ty, until, slope=0.0, gain=0.8, vmax=70.0, log="", seconds=60.0):
-    """Steers towards (tx, ty) until `until(tr, rgb)` says so, or `seconds` pass."""
+    """Steer towards (tx, ty). Return False on timeout so capture can continue."""
     n = 0
-    end = time.time() + seconds
+    end = time.monotonic() + seconds
     while True:
         rgb = tr.update()
-        if until(tr, rgb) or time.time() > end:
+        reached = bool(until(tr, rgb))
+        if reached or time.monotonic() >= end:
             release_all()
-            return rgb
+            if not reached:
+                print(f"{log} timed out after {seconds:g}s", flush=True)
+            return reached
         ex, ey = tx - tr.x, ty - tr.y
         # Sideways only when well off the line: a tilt skews the floor in the picture,
         # which the measurement takes for motion.
@@ -207,13 +210,13 @@ def drive(tr, tx, ty, until, slope=0.0, gain=0.8, vmax=70.0, log="", seconds=60.
             print(f"{log} pos {tr.x:7.1f} {tr.y:7.1f} vel {tr.vx:6.1f} {tr.vy:6.1f} keys {sorted(held)}", flush=True)
         n += 1
         long_x, long_y = abs(ax) * TICK, abs(ay) * TICK
-        start = time.time()
+        start = time.monotonic()
         for release_at, keys in sorted([(long_x, ("Left", "Right")), (long_y, ("Up", "Down"))]):
-            time.sleep(max(0.0, release_at - (time.time() - start)))
+            time.sleep(max(0.0, release_at - (time.monotonic() - start)))
             for key in keys:
                 press(key, False)
             d.sync()
-        time.sleep(max(0.0, TICK - (time.time() - start)))
+        time.sleep(max(0.0, TICK - (time.monotonic() - start)))
 
 
 def start():
@@ -257,9 +260,10 @@ def main():
         seen["gone"] = seen["gone"] or here is False
         return seen["gone"] and here
 
-    drive(tr, 0, 840, lift_arrived, log="wait")
+    observed = drive(tr, 0, 840, lift_arrived, log="wait")
     arrived = time.time()
-    print("lift is in", flush=True)
+    if observed:
+        print("lift is in", flush=True)
     shot("d4-lift-in")
     # Onto the lift and over its middle, and kept there while it crosses: it waits
     # three seconds at each end and takes three to cross.

@@ -36,6 +36,9 @@ pub struct Material {
     pub height: u32,
     /// The image, four bytes per pixel, rows top to bottom, decoded on demand.
     pixels: Pixels,
+    // True when the RGBA data came from one entry and path points at the
+    // whole archive. A file extension cannot tell us this reliably.
+    archive_entry: bool,
     /// The `surfaceparm`s of the shader this came from, `Material::surfaceParms`: how an
     /// idTech 3 game says a surface is a clip brush, a trigger, a hint or the sky. Empty
     /// for a material that is a plain image, which has nothing to say about itself.
@@ -449,11 +452,32 @@ impl Material {
             width,
             height,
             pixels,
+            archive_entry: false,
             surface_parms: Vec::new(),
             normal_map: None,
             model_pbr: None,
             surface_defaults: None,
         }
+    }
+
+    /// One decoded entry from an archive such as a WAD.
+    pub fn archive_rgba(
+        name: String,
+        archive: PathBuf,
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+    ) -> Self {
+        Self {
+            archive_entry: true,
+            ..Self::rgba(name, archive, width, height, pixels)
+        }
+    }
+
+    /// Whether this material was decoded from an archive by the caller.
+    /// Its path identifies the container, not a standalone texture.
+    pub fn is_archive_entry(&self) -> bool {
+        self.archive_entry
     }
 
     /// A material whose image is read from `path` only when its pixels are asked for.
@@ -467,6 +491,7 @@ impl Material {
             width,
             height,
             pixels,
+            archive_entry: false,
             surface_parms: Vec::new(),
             normal_map: None,
             model_pbr: None,
@@ -525,6 +550,7 @@ impl Material {
             width,
             height,
             pixels,
+            archive_entry: false,
             surface_parms: Vec::new(),
             normal_map: None,
             model_pbr: None,
@@ -1999,6 +2025,20 @@ mod tests {
         let missing = std::env::temp_dir().join("heron-materials-nothing-here");
         let _ = std::fs::remove_dir_all(&missing);
         assert!(MaterialCollection::load_directory(&missing).is_err());
+    }
+
+    #[test]
+    fn archive_entry_origin_is_independent_of_the_extension() {
+        let path = PathBuf::from("pack");
+        let archive = Material::archive_rgba("stone".into(), path.clone(), 1, 1, vec![7; 4]);
+        let loose = Material::rgba("stone".into(), path, 1, 1, vec![7; 4]);
+        assert!(archive.clone().is_archive_entry());
+        assert!(!loose.is_archive_entry());
+        assert_ne!(archive, loose);
+        assert_eq!(archive.pixels(), loose.pixels());
+        assert!(
+            !Material::lazy("stone".into(), "stone.wad".into(), 1, 1, false).is_archive_entry()
+        );
     }
 
     #[test]

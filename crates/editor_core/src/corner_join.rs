@@ -486,8 +486,7 @@ fn hide_split_faces(join: &mut Join, planes: &[Plane3d]) {
     };
     let mut updated = pieces.clone();
     for (index, piece) in pieces.iter().enumerate() {
-        let mut faces = piece.faces().to_vec();
-        let mut changed = false;
+        let mut faces = None;
         for (face_index, face) in piece.faces().iter().enumerate() {
             if !in_split(&face.plane) || face.material_name.as_str() == SKIP {
                 continue;
@@ -512,14 +511,12 @@ fn hide_split_faces(join: &mut Join, planes: &[Plane3d]) {
                 .map(|outline| overlap_area(&polygon, &outline, face.plane.normal))
                 .sum();
             if covered >= area - 1e-3 {
-                faces[face_index].material_name = SKIP.into();
-                changed = true;
+                faces.get_or_insert_with(|| piece.faces().to_vec())[face_index].material_name =
+                    SKIP.into();
             }
         }
-        if changed {
-            if let Some(brush) = piece.with_exact_face_attributes(&faces) {
-                updated[index] = brush;
-            }
+        if let Some(brush) = faces.and_then(|faces| piece.with_owned_face_attributes(faces)) {
+            updated[index] = brush;
         }
     }
     let mut updated = updated.into_iter();
@@ -1040,8 +1037,7 @@ fn hide_covered_faces(join: &mut Join) {
         } else {
             Vec::new()
         };
-        let mut faces = piece.faces().to_vec();
-        let mut changed = false;
+        let mut faces = None;
         for (face_index, face) in piece.faces().iter().enumerate() {
             if old_planes.iter().any(|p| plane_close(p, &face.plane)) {
                 continue;
@@ -1064,21 +1060,19 @@ fn hide_covered_faces(join: &mut Join) {
             });
             let is_skip = face.material_name.as_str() == SKIP;
             if covered && !is_skip {
-                faces[face_index].material_name = SKIP.into();
-                changed = true;
+                faces.get_or_insert_with(|| piece.faces().to_vec())[face_index].material_name =
+                    SKIP.into();
             } else if !covered && is_skip {
                 if let Some(source) = visible.iter().max_by(|a, b| {
                     vec::dot(a.plane.normal, face.plane.normal)
                         .total_cmp(&vec::dot(b.plane.normal, face.plane.normal))
                 }) {
-                    faces[face_index].material_name = source.material_name.clone();
-                    changed = true;
+                    faces.get_or_insert_with(|| piece.faces().to_vec())[face_index].material_name =
+                        source.material_name.clone();
                 }
             }
         }
-        if changed {
-            updated[index] = piece.with_exact_face_attributes(&faces);
-        }
+        updated[index] = faces.and_then(|faces| piece.with_owned_face_attributes(faces));
     }
     for (index, brush) in updated.into_iter().enumerate() {
         let Some(brush) = brush else { continue };

@@ -4,9 +4,12 @@
 Build first with `cargo build --release -p heron-brush`.
 """
 import argparse
+from contextlib import contextmanager, ExitStack
 from datetime import datetime, timezone
 from package_hash import sha256_file
+from package_linux import verified_files
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -26,7 +29,58 @@ def replace_link(link, target):
     if temporary.exists() or temporary.is_symlink():
         raise RuntimeError(f'Temporary link already exists: {temporary}')
     temporary.symlink_to(target)
-    temporary.replace(link)
+    try:
+        temporary.replace(link)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+@contextmanager
+def activate(current, command, release):
+    # Restore even relative links on a failed desktop update or second link change.
+    with ExitStack() as undo:
+        for link, target in ((current, release), (command, current/'heron-brush')):
+            previous = link.readlink() if link.is_symlink() else None
+            replace_link(link, target)
+            if previous is None:
+                undo.callback(link.unlink, missing_ok=True)
+            else:
+                undo.callback(replace_link, link, previous)
+        yield
+        undo.pop_all()
+
+
+def removable_release(path):
+    """Only clean up unmodified directories produced by this installer."""
+    manifest = path/'BUILD.json'
+    if path.is_symlink() or manifest.is_symlink() or not manifest.is_file():
+        return False
+
+    def unreadable(error):
+        raise error
+
+    try:
+        # The packager checks ordinary files. Also preserve special entries,
+        # unreadable trees and empty user-created folders before deleting anything.
+        for parent, directories, files in os.walk(path, onerror=unreadable):
+            if not (directories or files) or any((Path(parent)/p).is_symlink() for p in directories):
+                return False
+            if any((Path(parent)/p).is_symlink() or not (Path(parent)/p).is_file() for p in files):
+                return False
+        _, metadata = verified_files(path)
+        commit = metadata['source_commit']
+        version = metadata['version']
+        dirty = metadata['includes_uncommitted_changes']
+        if not isinstance(dirty, bool) or not re.fullmatch('[a-f0-9]{40}|[a-f0-9]{64}', commit):
+            return False
+        suffix = '.' + commit[:8] + ('.dirty' if dirty else '')
+        return (metadata['profile'] == 'release' and metadata['build'] == path.name
+                and {'heron-brush', 'LICENSE'} <= metadata['sha256'].keys()
+                and re.fullmatch(re.escape(version) + r'\+\d{8}T\d{12}Z' + re.escape(suffix), path.name)
+                is not None)
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
+        return False
 
 
 def main():
@@ -57,6 +111,9 @@ def main():
     for link in (current, command):
         if link.exists() and not link.is_symlink():
             raise RuntimeError(f'Refusing to replace: {link}')
+    previous = []
+    if not args.keep_old and release.parent.is_dir() and not release.parent.is_symlink():
+        previous = list(release.parent.iterdir())
     release.mkdir(parents=True)
     shutil.copy2(binary, release/'heron-brush')
     assets = release/'assets'
@@ -91,34 +148,35 @@ def main():
         'includes_uncommitted_changes':dirty,'profile':'release',
         'features':'default (LAN collaboration)', 'asset_count':len(expected),
         'sha256':hashes}, indent=2)+'\n')
-    replace_link(current, release)
-    replace_link(command, current/'heron-brush')
-    subprocess.run([sys.executable,str(ROOT/'scripts/install_desktop.py'),
-        '--binary',str(current/'heron-brush'),'--data-dir',str(args.data_dir)],check=True)
-    desktop = args.data_dir/'applications'/(APP_ID+'.desktop')
-    if shutil.which('desktop-file-validate'):
-        subprocess.run(['desktop-file-validate',str(desktop)],check=True)
-    if args.default_map_handler:
-        subprocess.run(['xdg-mime','default',APP_ID+'.desktop','text/x-quakemap'],check=True)
-    # Migrate only this checkout's asset path, retaining all custom library choices.
-    config_home = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home()/'.config')))
-    preferences = config_home/'heron-brush/preferences'
-    if preferences.is_file():
-        old = preferences.read_text()
-        old_line = 'ui/Asset library=' + str(ROOT/'assets')
-        lines = old.splitlines(keepends=True)
-        updated = ''.join('ui/Asset library=' + str(current/'assets') + '\n'
-                          if line.rstrip('\r\n') == old_line else line for line in lines)
-        if updated != old:
-            shutil.copy2(preferences, preferences.with_name('preferences.before-install-' + stamp))
-            preferences.write_text(updated)
-    # The new release is in place and checked, so the earlier ones are only taking room.
+    with activate(current, command, release):
+        subprocess.run([sys.executable,str(ROOT/'scripts/install_desktop.py'),
+            '--binary',str(current/'heron-brush'),'--data-dir',str(args.data_dir)],check=True)
+        desktop = args.data_dir/'applications'/(APP_ID+'.desktop')
+        if shutil.which('desktop-file-validate'):
+            subprocess.run(['desktop-file-validate',str(desktop)],check=True)
+        if args.default_map_handler:
+            subprocess.run(['xdg-mime','default',APP_ID+'.desktop','text/x-quakemap'],check=True)
+        # Migrate only this checkout's asset path, retaining all custom library choices.
+        config_home = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home()/'.config')))
+        preferences = config_home/'heron-brush/preferences'
+        if preferences.is_file():
+            old = preferences.read_text()
+            old_line = 'ui/Asset library=' + str(ROOT/'assets')
+            lines = old.splitlines(keepends=True)
+            updated = ''.join('ui/Asset library=' + str(current/'assets') + '\n'
+                              if line.rstrip('\r\n') == old_line else line for line in lines)
+            if updated != old:
+                shutil.copy2(preferences, preferences.with_name('preferences.before-install-' + stamp))
+                preferences.write_text(updated)
     removed = 0
-    if not args.keep_old:
-        for old_release in (args.prefix/'releases').iterdir():
-            if old_release != release and old_release.is_dir() and not old_release.is_symlink():
-                shutil.rmtree(old_release)
-                removed += 1
+    for old_release in previous:
+        if current.readlink() != release:
+            break
+        if removable_release(old_release):
+            shutil.rmtree(old_release)
+            removed += 1
+        else:
+            print(f'Keeping unverified path: {old_release}', file=sys.stderr)
     print(f'Installed {release}\nCommand: {command}\nAssets: {len(expected)}'
           f'\nRemoved earlier releases: {removed}')
 

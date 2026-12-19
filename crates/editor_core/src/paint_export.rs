@@ -472,6 +472,22 @@ fn prepare_image(
     Ok(image)
 }
 
+/// A generated companion must never replace an albedo that happens to
+/// have the same stem, including on a case-insensitive filesystem.
+pub(super) fn claim_png(occupied: &mut std::collections::HashSet<String>, base: String) -> String {
+    if occupied.insert(base.to_lowercase()) {
+        return format!("{base}.png");
+    }
+    let mut suffix = 1;
+    loop {
+        let candidate = format!("{base}_{suffix}");
+        if occupied.insert(candidate.to_lowercase()) {
+            return format!("{candidate}.png");
+        }
+        suffix += 1;
+    }
+}
+
 /// Tells the Godot scene where `name`'s normal map is: the editor's own image when it
 /// is already in the project and in the OpenGL convention Godot reads, otherwise the
 /// converted `png` (a DirectX map's green flipped), returned to be written beside the
@@ -482,6 +498,7 @@ fn godot_normal_map(
     png: &[u8],
     directory: &Path,
     options: &Options,
+    occupied: &mut std::collections::HashSet<String>,
     settings: &mut scene_export::settings::Settings,
 ) -> Result<Option<(PathBuf, Contents)>, Error> {
     let Some(map) = material.normal_map.as_ref() else {
@@ -503,7 +520,7 @@ fn godot_normal_map(
     }
     let path = directory
         .join(format!("{}_paint", options.name))
-        .join(format!("{name}_normal.png"));
+        .join(claim_png(occupied, format!("{name}_normal")));
     let resource = scene_export::materials::fs_to_res(&root, &path).ok_or_else(|| {
         Error::Map("export texture must be inside the chosen engine project".into())
     })?;
@@ -592,11 +609,7 @@ impl MaterialKey<'_> {
 /// A WAD material has decoded pixels in memory but its path names the entire
 /// archive. Pack those pixels just like the editor's resolved game assets.
 pub(crate) fn needs_embedded_pixels(material: &Material) -> bool {
-    material.is_game_asset()
-        || material
-            .path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("wad"))
+    material.is_game_asset() || material.is_archive_entry()
 }
 
 type PreparedText<'a> = (std::borrow::Cow<'a, str>, Vec<(PathBuf, Contents)>);
@@ -637,11 +650,10 @@ pub(crate) fn prepare_text_shared<'a>(
             .flat_map(|b| b.faces.iter().map(|f| f.material_name.as_str()))
             .chain(e.patches.iter().map(|p| p.material_name.as_str()))
     });
-    let mut visited = std::collections::HashSet::new();
+    let names: scene_export::indexmap::IndexSet<_> = names.collect();
+    let mut occupied: std::collections::HashSet<_> =
+        names.iter().map(|name| name.to_lowercase()).collect();
     for name in names {
-        if !visited.insert(name) {
-            continue;
-        }
         // Game/mod winners can live in archives or outside the exporter's own search
         // roots. Export the same pixels the editor used, including on native platforms.
         if !settings.is_tool_texture(name)
@@ -691,7 +703,13 @@ pub(crate) fn prepare_text_shared<'a>(
             if let Some(png) = normal_png(material) {
                 if options.target == super::Target::Godot {
                     files.extend(godot_normal_map(
-                        material, name, &png, directory, options, settings,
+                        material,
+                        name,
+                        &png,
+                        directory,
+                        options,
+                        &mut occupied,
+                        settings,
                     )?);
                 }
                 settings.normal_maps.insert(name.to_string(), png);
@@ -825,7 +843,8 @@ pub(crate) fn prepare_text_shared<'a>(
                 } else {
                     let mut name = key.image_name();
                     let taken = |name: &str| {
-                        settings.generated_materials.contains_key(name)
+                        occupied.contains(name)
+                            || settings.generated_materials.contains_key(name)
                             || settings.normal_maps.contains_key(name)
                             || materials.get(name).is_some()
                     };
@@ -842,6 +861,7 @@ pub(crate) fn prepare_text_shared<'a>(
                             }
                         }
                     }
+                    occupied.insert(name.clone());
                     let path = directory
                         .join(format!("{}_paint", options.name))
                         .join(format!("{name}.png"));
@@ -889,7 +909,13 @@ pub(crate) fn prepare_text_shared<'a>(
                     {
                         if options.target == super::Target::Godot {
                             files.extend(godot_normal_map(
-                                material, &name, &png, directory, options, settings,
+                                material,
+                                &name,
+                                &png,
+                                directory,
+                                options,
+                                &mut occupied,
+                                settings,
                             )?);
                         }
                         settings.normal_maps.insert(name.clone(), png);
