@@ -876,12 +876,21 @@ mod tests {
 }
 ";
 
-    fn free_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
+    /// The listener owns the ephemeral port until the last guest has joined.
+    /// The TCP backlog accepts the connect before this thread calls accept.
+    fn local_listener() -> TcpListener {
+        TcpListener::bind("127.0.0.1:0").unwrap()
+    }
+
+    fn local_pair(listener: &TcpListener) -> (Session, Session) {
+        let address = listener.local_addr().unwrap();
+        let guest = Session::join(&address.to_string()).unwrap();
+        let (stream, peer) = listener.accept().unwrap();
+        let host = Session::new(
+            Link::from_tcp(Role::Host, stream, peer.to_string()).unwrap(),
+            Origin::TcpHost(address.port()),
+        );
+        (host, guest)
     }
 
     fn poll_within(session: &Session, timeout: Duration) -> Vec<SessionEvent> {
@@ -973,11 +982,7 @@ mod tests {
 
     #[test]
     fn a_guest_adopts_the_host_world_then_receives_edits() {
-        let port = free_port();
-        let host_thread = std::thread::spawn(move || Session::host(port).unwrap());
-        std::thread::sleep(Duration::from_millis(50));
-        let guest = Session::join(&format!("127.0.0.1:{port}")).unwrap();
-        let host = host_thread.join().unwrap();
+        let (host, guest) = local_pair(&local_listener());
 
         assert!(host.is_host());
         assert!(!guest.is_host());
@@ -1012,11 +1017,8 @@ mod tests {
 
     #[test]
     fn a_chosen_colour_reaches_the_others_and_late_joiners_and_can_change() {
-        let port = free_port();
-        let host_thread = std::thread::spawn(move || Session::host(port).unwrap());
-        std::thread::sleep(Duration::from_millis(50));
-        let first = Session::join(&format!("127.0.0.1:{port}")).unwrap();
-        let host = host_thread.join().unwrap();
+        let listener = local_listener();
+        let (host, first) = local_pair(&listener);
         let colour = |events: &[SessionEvent]| {
             events.iter().find_map(|e| match e {
                 SessionEvent::PeerColour { peer: 1, colour } => Some(*colour),
@@ -1031,10 +1033,8 @@ mod tests {
         let events = poll_within(&host, Duration::from_secs(2));
         assert_eq!(colour(&events), Some(Some([200, 10, 30])));
         // A guest that joins later hears it from the host.
-        let listener = std::thread::spawn(move || Session::host(port).unwrap());
-        std::thread::sleep(Duration::from_millis(50));
-        let second = Session::join(&format!("127.0.0.1:{port}")).unwrap();
-        host.add_peer(listener.join().unwrap());
+        let (incoming, second) = local_pair(&listener);
+        host.add_peer(incoming);
         let events = poll_within(&second, Duration::from_secs(2));
         assert_eq!(colour(&events), Some(Some([200, 10, 30])));
     }
@@ -1070,16 +1070,11 @@ mod tests {
     #[test]
     fn three_editors_hear_each_other_through_the_host() {
         // The host takes its first guest the usual way, then folds a second one in.
-        let port = free_port();
-        let host_thread = std::thread::spawn(move || Session::host(port).unwrap());
-        std::thread::sleep(Duration::from_millis(50));
-        let first = Session::join(&format!("127.0.0.1:{port}")).unwrap();
-        let host = host_thread.join().unwrap();
+        let listener = local_listener();
+        let (host, first) = local_pair(&listener);
 
-        let listener = std::thread::spawn(move || Session::host(port).unwrap());
-        std::thread::sleep(Duration::from_millis(50));
-        let second = Session::join(&format!("127.0.0.1:{port}")).unwrap();
-        let second_id = host.add_peer(listener.join().unwrap());
+        let (incoming, second) = local_pair(&listener);
+        let second_id = host.add_peer(incoming);
         assert_eq!(host.participants(), 2);
 
         // The first guest speaks; the host's poll relays it to the second, stamped
@@ -1107,7 +1102,9 @@ mod tests {
                     _ => {}
                 }
             }
-            std::thread::sleep(Duration::from_millis(5));
+            if !(named && selected) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         assert!(named, "the second guest learns the first one's name");
         assert!(selected, "and sees their selection, attributed to them");
@@ -1120,7 +1117,9 @@ mod tests {
             host_named = second.poll(&bounds()).iter().any(
                 |e| matches!(e, SessionEvent::PeerName { peer: HOST_PEER, name } if name == "Host"),
             );
-            std::thread::sleep(Duration::from_millis(5));
+            if !host_named {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         assert!(host_named);
 
@@ -1139,7 +1138,9 @@ mod tests {
                 .poll(&bounds())
                 .iter()
                 .any(|e| matches!(e, SessionEvent::PeerLeft { peer: 1, .. }));
-            std::thread::sleep(Duration::from_millis(5));
+            if !told {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         assert!(told, "the second guest is told the first one left");
         let _ = second_id;
@@ -1147,11 +1148,7 @@ mod tests {
 
     #[test]
     fn the_peer_camera_travels_and_comes_back_as_vectors() {
-        let port = free_port();
-        let host_thread = std::thread::spawn(move || Session::host(port).unwrap());
-        std::thread::sleep(Duration::from_millis(50));
-        let guest = Session::join(&format!("127.0.0.1:{port}")).unwrap();
-        let host = host_thread.join().unwrap();
+        let (host, guest) = local_pair(&local_listener());
 
         let position = geometry_math::vec::Vec3d::new(-256.0, 128.0, 96.0);
         let direction = geometry_math::vec::Vec3d::new(0.6, 0.8, 0.0);
@@ -1172,11 +1169,9 @@ mod tests {
 
     #[test]
     fn a_guest_redials_what_it_joined_and_adopts_the_world_again() {
-        let port = free_port();
-        let host_thread = std::thread::spawn(move || Session::host(port).unwrap());
-        std::thread::sleep(Duration::from_millis(50));
-        let guest = Session::join(&format!("127.0.0.1:{port}")).unwrap();
-        let host = host_thread.join().unwrap();
+        let listener = local_listener();
+        let (host, guest) = local_pair(&listener);
+        let host_origin = host.origin().clone();
 
         // The host goes away mid-session; the guest notices.
         drop(host);
@@ -1187,10 +1182,29 @@ mod tests {
         // the guest redials the origin it kept.
         let origin = guest.origin().clone();
         drop(guest);
-        let host_thread =
-            std::thread::spawn(move || Session::redial(&Origin::TcpHost(port)).unwrap());
-        std::thread::sleep(Duration::from_millis(50));
-        let guest = Session::redial(&origin).unwrap();
+        // This is the one test that deliberately rebinds the original port.
+        // Release it in the host thread immediately before the real redial.
+        let (released, ready) = std::sync::mpsc::channel();
+        let host_thread = std::thread::spawn(move || {
+            drop(listener);
+            released.send(()).unwrap();
+            Session::redial(&host_origin).unwrap()
+        });
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let guest = loop {
+            match Session::redial(&origin) {
+                Ok(guest) => break guest,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ConnectionRefused
+                        && !host_thread.is_finished()
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("guest could not redial: {error}"),
+            }
+        };
         let host = host_thread.join().unwrap();
 
         // The rejoin behaves like a fresh join: the world is re-sent and adopted, which
@@ -1236,11 +1250,7 @@ mod tests {
 
     #[test]
     fn a_dropped_peer_is_reported_once() {
-        let port = free_port();
-        let host_thread = std::thread::spawn(move || Session::host(port).unwrap());
-        std::thread::sleep(Duration::from_millis(50));
-        let guest = Session::join(&format!("127.0.0.1:{port}")).unwrap();
-        let host = host_thread.join().unwrap();
+        let (host, guest) = local_pair(&local_listener());
 
         drop(guest);
         let events = poll_within(&host, Duration::from_secs(2));

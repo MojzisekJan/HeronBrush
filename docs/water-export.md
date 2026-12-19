@@ -158,6 +158,10 @@ Logs: `/tmp/heron-water-bevy-final.log`, `/tmp/heron-water-bevy-regression.log`,
 `/tmp/heron-water-defold-build-final.log`, `/tmp/heron-water-defold-final.log`.
 
 A normal test run uses a private temporary directory and cleans it up.
+The Raylib export test also compiles and runs a plain C99 probe when `cc` is
+installed. Missing `cc` skips just that probe. Set `HERON_WATER_REQUIRE_CC=1`
+to require the compiler (unset it to restore the default). A compiler error or
+failed probe always fails the test. Use `--nocapture` to see skipped probes.
 To keep the fixture for the engine checks, choose a fresh directory.
 Move any previous /tmp/heron-water-check aside before running these commands.
 

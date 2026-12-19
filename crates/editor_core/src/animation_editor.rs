@@ -73,29 +73,39 @@ pub struct Draft {
     revision: u64,
     selection: HashSet<NodeId>,
 }
+fn parse_pivot(text: &str) -> Result<[f64; 3], String> {
+    let error = || crate::i18n::translation_key("Invalid animation pivot");
+    let mut parts = text.split_whitespace();
+    let mut pivot = [0.; 3];
+    for component in &mut pivot {
+        *component = parts
+            .next()
+            .and_then(|part| part.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .ok_or_else(error)?;
+    }
+    if parts.next().is_some() {
+        return Err(error().into());
+    }
+    Ok(pivot)
+}
+
 impl Draft {
     pub fn read(document: &Document) -> Result<Self, String> {
         let selected = document.selection_ids();
         let entity = selection_owner(document)?;
         let mut mode = "loop".to_owned();
-        let mut pivot = entity
-            .and_then(|(_, e)| implicit_pivot(e))
-            .or_else(|| document.selection_bounds().map(|b| b.center()))
-            .ok_or(crate::i18n::translation_key("Select brushes to animate"))?
-            .v;
+        let pivot = if let Some(text) = entity.and_then(|(_, e)| e.property("animation_pivot")) {
+            parse_pivot(text)?
+        } else {
+            entity
+                .and_then(|(_, e)| implicit_pivot(e))
+                .or_else(|| document.selection_bounds().map(|b| b.center()))
+                .ok_or(crate::i18n::translation_key("Select brushes to animate"))?
+                .v
+        };
         let clip = if let Some((_, e)) = entity {
             mode = e.property("animation_mode").unwrap_or("loop").to_owned();
-            if let Some(text) = e.property("animation_pivot") {
-                let values = text
-                    .split_whitespace()
-                    .map(str::parse::<f64>)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| crate::i18n::translation_key("Invalid animation pivot"))?;
-                if values.len() != 3 || values.iter().any(|v| !v.is_finite()) {
-                    return Err(crate::i18n::translation_key("Invalid animation pivot").into());
-                }
-                pivot = [values[0], values[1], values[2]];
-            }
             if let Some(curves) = e.property("animation_curves").filter(|s| !s.is_empty()) {
                 Clip::parse(curves)?
             } else if let Some(keys) = e.property("animation_keys").filter(|s| !s.is_empty()) {
@@ -253,6 +263,14 @@ mod tests {
         d.select_all();
         d
     }
+    #[test]
+    fn pivot_requires_exactly_three_finite_coordinates() {
+        assert_eq!(parse_pivot(" -4.25 0 1e2 ").unwrap(), [-4.25, 0., 100.]);
+        for bad in ["", "1 2", "1 2 3 4", "0 0 inf", "NaN 0 0", "1 2 three"] {
+            assert!(parse_pivot(bad).is_err());
+        }
+    }
+
     #[test]
     fn owner_handles_loose_single_and_mixed_selections() {
         let mut d = document();

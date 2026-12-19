@@ -80,7 +80,7 @@ pub fn usage(program: &str) -> String {
          \x20      {program} --merge-map <base> <ours> <theirs> [<output>]\n\
          \x20      {program} --obj-to-map <in.obj> <out.map> [size] [thickness] [snap] [material]\n\
          \x20      {program} --render-preview <in.map> <out.png> [size]\n\
-         \x20      {program} --run-script <script.rhai> <in.map> [out.map] [key=value ...]"
+         \x20      {program} --run-script <script.rhai> <in.map> [out.map | --output FILE | --in-place] [key=value ...]"
     )
 }
 
@@ -148,18 +148,77 @@ pub fn render_preview(args: &[String], program: &str) -> i32 {
     }
 }
 
+struct ScriptArgs<'a> {
+    script_path: &'a str,
+    input: &'a str,
+    output: &'a str,
+    overrides: Vec<&'a str>,
+}
+
+fn script_args(args: &[String]) -> Result<ScriptArgs<'_>, &'static str> {
+    let [script, input, rest @ ..] = args else {
+        return Err("expected a script and an input map");
+    };
+    let mut output = None;
+    let mut overrides = Vec::new();
+    let mut rest = rest.iter().map(String::as_str);
+    while let Some(arg) = rest.next() {
+        let path = if arg == "--output" {
+            rest.next()
+                .filter(|p| !p.starts_with("--"))
+                .ok_or("missing --output path")?
+        } else if let Some(path) = arg.strip_prefix("--output=") {
+            path
+        } else if arg == "--in-place" {
+            input.as_str()
+        } else if arg.starts_with("--") {
+            return Err("unknown script option");
+        } else if arg.contains('=') {
+            overrides.push(arg);
+            continue;
+        } else {
+            arg
+        };
+        if path.is_empty() || output.replace(path).is_some() {
+            return Err("expected a single non-empty output path or --in-place");
+        }
+    }
+    // A filename such as label=copy.map could also be a valid text setting.
+    // Never let that ambiguity silently select the default in-place write.
+    if output.is_none()
+        && overrides.iter().any(|arg| {
+            std::path::Path::new(arg)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("map"))
+        })
+    {
+        return Err(
+            "use --output for a path containing '=' or --in-place for a map-valued setting",
+        );
+    }
+    Ok(ScriptArgs {
+        script_path: script,
+        input,
+        output: output.unwrap_or(input),
+        overrides,
+    })
+}
+
 /// Runs a plugin script over a `.map`, headless, with everything selected, and writes
 /// the result to `<out.map>` (default `<in.map>`). `key=value` arguments answer the
-/// settings the plugin's manifest declares.
+/// settings the plugin's manifest declares. Use `--output` for names containing `=`.
 pub fn run_script(args: &[String], program: &str) -> i32 {
-    let (paths, overrides): (Vec<&String>, Vec<&String>) =
-        args.iter().partition(|arg| !arg.contains('='));
-    let (script_path, input, output) = match paths.as_slice() {
-        [script, input] => (*script, *input, (*input).clone()),
-        [script, input, output] => (*script, *input, (*output).clone()),
-        _ => {
+    let ScriptArgs {
+        script_path,
+        input,
+        output,
+        overrides,
+    } = match script_args(args) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("heron-brush script: {error}");
             eprintln!(
-                "usage: {program} --run-script <script.rhai> <in.map> [out.map] [key=value ...]"
+                "usage: {program} --run-script <script.rhai> <in.map> [out.map | --output FILE | --in-place] [key=value ...]"
             );
             return 2;
         }
@@ -200,7 +259,7 @@ pub fn run_script(args: &[String], program: &str) -> i32 {
         // Opening can recover from invalid geometry by omitting brushes.
         // Never replace the original or an existing backup with that result.
         if !matches!(
-            std::fs::symlink_metadata(&output),
+            std::fs::symlink_metadata(output),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound
         ) {
             eprintln!("heron-brush script: the map needed repairs, specify a new output file");
@@ -239,7 +298,7 @@ pub fn run_script(args: &[String], program: &str) -> i32 {
                 println!("{line}");
             }
             if let Err(error) =
-                file_store::write_atomic(std::path::Path::new(&output), document.to_map_text())
+                file_store::write_atomic(std::path::Path::new(output), document.to_map_text())
             {
                 eprintln!("heron-brush script: cannot write {output}: {error}");
                 return 2;
@@ -481,6 +540,80 @@ mod tests {
             String::from_utf8_lossy(&child.stderr)
         );
         assert_eq!(after, original);
+    }
+
+    #[test]
+    fn script_paths_and_settings_have_unambiguous_destinations() {
+        let parse = |rest: &[&str]| {
+            let mut list = args(&["s=1.rhai", "m=2.map"]);
+            list.extend(args(rest));
+            script_args(&list).map(|p| {
+                assert_eq!((p.script_path, p.input), ("s=1.rhai", "m=2.map"));
+                (p.output.to_owned(), p.overrides.join(" "))
+            })
+        };
+        assert_eq!(parse(&[]).unwrap(), ("m=2.map".into(), "".into()));
+        assert_eq!(
+            parse(&["count=2"]).unwrap(),
+            ("m=2.map".into(), "count=2".into())
+        );
+        assert_eq!(
+            parse(&["label=a=b", "copy.map"]).unwrap(),
+            ("copy.map".into(), "label=a=b".into())
+        );
+        assert_eq!(
+            parse(&["--output", "label=test.map", "n=1"]).unwrap(),
+            ("label=test.map".into(), "n=1".into())
+        );
+        assert_eq!(
+            parse(&["--output=copy=2.map"]).unwrap(),
+            ("copy=2.map".into(), "".into())
+        );
+        assert_eq!(
+            parse(&["--in-place", "label=test.map"]).unwrap(),
+            ("m=2.map".into(), "label=test.map".into())
+        );
+        for invalid in [
+            &["label=test.MAP"][..],
+            &["count=1", "label=test.map"],
+            &["--output"],
+            &["--output="],
+            &["--output", "--in-place"],
+            &["--in-place", "out.map"],
+            &["copy.map", "--output=other.map"],
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn script_output_with_equals_preserves_input_even_for_a_declared_key() {
+        let root = std::env::temp_dir().join(format!("heron-script-equals-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let script = root.join("script=one.rhai");
+        let input = root.join("in=one.map");
+        let output = root.join("out=two.map");
+        std::fs::write(&script, "let x = 1;").unwrap();
+        std::fs::write(
+            root.join("plugin.toml"),
+            "[[setting]]\nkey = \"label\"\nkind = \"text\"\n",
+        )
+        .unwrap();
+        let original = "// preserve these bytes\n{\n\"classname\" \"worldspawn\"\n}\n";
+        std::fs::write(&input, original).unwrap();
+        let mut args = vec![
+            script.display().to_string(),
+            input.display().to_string(),
+            "label=test.map".into(),
+        ];
+        assert_eq!(run_script(&args, "heron"), 2);
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), original);
+        args.extend(["--output".to_string(), output.display().to_string()]);
+        assert_eq!(run_script(&args, "heron"), 0);
+        assert!(Document::open(&output, Default::default()).is_ok());
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), original);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

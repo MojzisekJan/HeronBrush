@@ -129,34 +129,34 @@ fn asset_name(name: &str) -> String {
 }
 
 #[derive(Debug)]
-struct GlbImage {
-    bytes: Vec<u8>,
+struct GlbImage<'a> {
+    bytes: &'a [u8],
     extension: &'static str,
     clamp_u: bool,
     clamp_v: bool,
 }
 
 #[derive(Debug)]
-struct GlbMaterial {
+struct GlbMaterial<'a> {
     name: String,
     base_color: [f64; 4],
     metallic: f64,
     roughness: f64,
     double_sided: bool,
     blend: bool,
-    image: Option<GlbImage>,
-    normal: Option<GlbImage>,
+    image: Option<GlbImage<'a>>,
+    normal: Option<GlbImage<'a>>,
     normal_scale: f64,
-    metallic_roughness: Option<GlbImage>,
-    occlusion: Option<GlbImage>,
+    metallic_roughness: Option<GlbImage<'a>>,
+    occlusion: Option<GlbImage<'a>>,
     occlusion_strength: f64,
     emissive: [f64; 3],
     emissive_strength: f64,
-    emissive_image: Option<GlbImage>,
+    emissive_image: Option<GlbImage<'a>>,
     alpha_cutoff: Option<f64>,
 }
 
-impl GlbMaterial {
+impl GlbMaterial<'_> {
     /// Names in different GLBs are not globally unique. Include pixels, factors and
     /// samplers when deciding whether two named materials can share a native asset.
     fn fingerprint(&self) -> u64 {
@@ -196,7 +196,7 @@ impl GlbMaterial {
             feed(&[u8::from(image.is_some())]);
             if let Some(image) = image {
                 feed(&(image.bytes.len() as u64).to_le_bytes());
-                feed(&image.bytes);
+                feed(image.bytes);
                 feed(image.extension.as_bytes());
                 feed(&[u8::from(image.clamp_u), u8::from(image.clamp_v)]);
             }
@@ -205,7 +205,7 @@ impl GlbMaterial {
     }
 }
 
-fn glb_materials(glb: &[u8]) -> Vec<GlbMaterial> {
+fn glb_materials(glb: &[u8]) -> Vec<GlbMaterial<'_>> {
     let Some(json_length) = glb
         .get(12..16)
         .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
@@ -222,7 +222,7 @@ fn glb_materials(glb: &[u8]) -> Vec<GlbMaterial> {
         let length = u32::from_le_bytes(rest.get(0..4)?.try_into().ok()?) as usize;
         rest.get(8..8 + length)
     });
-    let image = |texture: &serde_json::Value| -> Option<GlbImage> {
+    let image = |texture: &serde_json::Value| -> Option<GlbImage<'_>> {
         let texture = &doc["textures"][texture["index"].as_u64()? as usize];
         let sampler = texture["sampler"]
             .as_u64()
@@ -232,9 +232,7 @@ fn glb_materials(glb: &[u8]) -> Vec<GlbMaterial> {
         let image = &doc["images"][texture["source"].as_u64()? as usize];
         let view = &doc["bufferViews"][image["bufferView"].as_u64()? as usize];
         let start = view["byteOffset"].as_u64().unwrap_or(0) as usize;
-        let bytes = bin?
-            .get(start..start + view["byteLength"].as_u64()? as usize)?
-            .to_vec();
+        let bytes = bin?.get(start..start + view["byteLength"].as_u64()? as usize)?;
         let extension = if image["mimeType"] == "image/jpeg" {
             "jpg"
         } else {
@@ -281,10 +279,10 @@ fn glb_materials(glb: &[u8]) -> Vec<GlbMaterial> {
                             .unwrap_or(1.),
                         normal_scale: m["normalTexture"]["scale"].as_f64().unwrap_or(1.),
                         emissive: [0, 1, 2].map(|i| m["emissiveFactor"][i].as_f64().unwrap_or(0.)),
-                        emissive_strength:
-                            m["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"]
-                                .as_f64()
-                                .unwrap_or(1.),
+                        emissive_strength: m["extensions"]["KHR_materials_emissive_strength"]
+                            ["emissiveStrength"]
+                            .as_f64()
+                            .unwrap_or(1.),
                         emissive_image: image(&m["emissiveTexture"]),
                         alpha_cutoff: (m["alphaMode"] == "MASK")
                             .then(|| m["alphaCutoff"].as_f64().unwrap_or(0.5)),
@@ -311,7 +309,7 @@ fn color_map(
     text: &mut String,
     key: &str,
     factor: [f64; 4],
-    image: Option<&GlbImage>,
+    image: Option<&GlbImage<'_>>,
     texture: Option<&str>,
 ) {
     let [r, g, b, a] = factor;
@@ -354,7 +352,7 @@ fn color_map(
 fn scalar_map(
     text: &mut String,
     key: &str,
-    image: &GlbImage,
+    image: &GlbImage<'_>,
     texture: &str,
     channel: &str,
     factor: f64,
@@ -389,7 +387,7 @@ fn scalar_map(
 
 fn material_asset(
     id: &str,
-    material: &GlbMaterial,
+    material: &GlbMaterial<'_>,
     texture: Option<&str>,
     normal: Option<&str>,
     emissive: Option<&str>,
@@ -645,14 +643,14 @@ pub fn write(
             let url = format!("{content}/Materials/{name}");
             let id = asset_id(&url);
             if !materials.contains_key(&name) {
-                let mut write_texture = |image: &GlbImage, suffix: &str, kind: &str| {
+                let mut write_texture = |image: &GlbImage<'_>, suffix: &str, kind: &str| {
                     let texture_name = format!("{name}{suffix}");
                     let texture_url = format!("{content}/Textures/{texture_name}");
                     let texture_id = asset_id(&texture_url);
                     let extension = image.extension;
                     files.push(StrideFile {
                         path: format!("{}/Textures/{texture_name}.{extension}", level.name),
-                        contents: image.bytes.clone(),
+                        contents: image.bytes.to_vec(),
                     });
                     let kind = if kind == "normal" {
                         "Type: !NormalMapTextureType\n    InvertY: true\n"
@@ -664,7 +662,7 @@ pub fn write(
                     files.push(StrideFile {
                         path: format!("{}/Textures/{texture_name}.sdtex", level.name),
                         contents: format!("!Texture\nId: {texture_id}\nSerializedVersion: {{Stride: 2.0.0.0}}\nTags: []\nSource: !file {texture_name}.{extension}\n{}{kind}",
-                            if png_size(&image.bytes).is_some_and(|(w, h)| w.min(h) < 4) { "IsCompressed: false\nGenerateMipmaps: false\n" } else if kind.starts_with("Type: !NormalMap") { "IsCompressed: false\n" } else { "" }).into_bytes(),
+                            if png_size(image.bytes).is_some_and(|(w, h)| w.min(h) < 4) { "IsCompressed: false\nGenerateMipmaps: false\n" } else if kind.starts_with("Type: !NormalMap") { "IsCompressed: false\n" } else { "" }).into_bytes(),
                     });
                     format!("{texture_id}:{texture_url}")
                 };
@@ -775,10 +773,10 @@ pub fn write(
         // where Direct3D's cube layout is left-handed: the faces are written mirrored in Z.
         files.push(StrideFile {
             path: format!("{}/Sky/Sky.dds", level.name),
-            contents: options.authored_sky.as_ref().map_or_else(
-                || sky.cube_dds(SKY_SIZE, true),
-                |(dds, _)| dds.clone(),
-            ),
+            contents: options
+                .authored_sky
+                .as_ref()
+                .map_or_else(|| sky.cube_dds(SKY_SIZE, true), |(dds, _)| dds.clone()),
         });
         files.push(StrideFile { path: format!("{}/Sky/Sky.sdtex", level.name), contents: format!("!Texture\nId: {texture_id}\nSerializedVersion: {{Stride: 2.0.0.0}}\nTags: []\nSource: !file Sky.dds\nIsCompressed: false\nType: !ColorTextureType\n    UseSRgbSampling: false\n    ColorKeyColor: {{R: 255, G: 0, B: 255, A: 255}}\n").into_bytes() });
         files.push(StrideFile { path: format!("{}/Sky/Skybox.sdsky", level.name), contents: format!("!SkyboxAsset\nId: {}\nSerializedVersion: {{Stride: 2.0.0.0}}\nTags: []\nCubeMap: {texture_id}:{texture_url}\n", asset_id(&skybox_url)).into_bytes() });
@@ -812,7 +810,14 @@ pub fn write(
             ("__LEVEL__", name.as_str()),
             ("__ENTRIES__", entries.as_str()),
             ("__ENVIRONMENT__", environment.as_str()),
-            ("__SUN_SHADOWS__", if options.disable_sun_shadows { "false" } else { "true" }),
+            (
+                "__SUN_SHADOWS__",
+                if options.disable_sun_shadows {
+                    "false"
+                } else {
+                    "true"
+                },
+            ),
         ];
         while let Some((index, key, value)) = replacements
             .iter()
@@ -908,17 +913,15 @@ mod tests {
         for value in [Value::Int(7), Value::String("../Other/Model".into())] {
             let mut entity = crate::level::Entity::default();
             entity.properties.insert("stride_model".into(), value);
-            assert!(
-                validate(&Level {
-                    format: 2,
-                    generator: "test".into(),
-                    name: "test".into(),
-                    scale: 32.,
-                    textures: vec![],
-                    entities: vec![entity]
-                })
-                .is_err()
-            );
+            assert!(validate(&Level {
+                format: 2,
+                generator: "test".into(),
+                name: "test".into(),
+                scale: 32.,
+                textures: vec![],
+                entities: vec![entity]
+            })
+            .is_err());
         }
     }
 
@@ -1091,11 +1094,9 @@ mod tests {
             asset_id("Levels/arena/Sky/Sky")
         )));
         assert!(text(&files, "Sky/Sky.sdtex").contains("UseSRgbSampling: false"));
-        assert!(
-            files
-                .iter()
-                .any(|f| f.path == "arena/Sky/Sky.dds" && f.contents.starts_with(b"DDS "))
-        );
+        assert!(files
+            .iter()
+            .any(|f| f.path == "arena/Sky/Sky.dds" && f.contents.starts_with(b"DDS ")));
         let importer = text(&files, "HeronBrushStrideLevel.cs");
         assert!(
             importer.contains("SkyboxUrl = \"Levels/arena/Sky/Skybox\"")
@@ -1109,13 +1110,11 @@ mod tests {
                 .any(|r| r.ends_with(":Levels/arena/Sky/Skybox"))
                 && roots.iter().any(|r| r.ends_with(":Levels/arena/Sky/Sky"))
         );
-        assert!(
-            !text(
-                &write(&level, &[], &StrideOptions::for_level("arena"), &[]),
-                "HeronBrushStrideLevel.cs"
-            )
-            .contains("Sky/Skybox")
-        );
+        assert!(!text(
+            &write(&level, &[], &StrideOptions::for_level("arena"), &[]),
+            "HeronBrushStrideLevel.cs"
+        )
+        .contains("Sky/Skybox"));
     }
 
     #[test]
@@ -1148,6 +1147,24 @@ mod tests {
             }),
             &png,
         );
+        // All five slots use bufferView 0 at the start of the GLB's BIN chunk.
+        // Each sampler keeps its settings while borrowing the original payload.
+        let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let bin_start = 12 + 8 + json_len + 8;
+        let payload = &bytes[bin_start..bin_start + png.len()];
+        assert_eq!(payload, png.as_slice());
+        let material = glb_materials(&bytes).remove(0);
+        for slot in [
+            &material.image,
+            &material.normal,
+            &material.metallic_roughness,
+            &material.occlusion,
+            &material.emissive_image,
+        ] {
+            let image = slot.as_ref().unwrap();
+            assert_eq!(image.bytes.as_ptr(), payload.as_ptr());
+            assert_eq!(image.bytes.len(), payload.len());
+        }
         let level = Level {
             format: 2,
             generator: "test".into(),
@@ -1194,16 +1211,12 @@ mod tests {
         );
         assert!(mat.contains("AddressModeU: Clamp\n            AddressModeV: Wrap"));
         assert!(mat.contains("AddressModeU: Wrap") && mat.contains("AddressModeV: Clamp"));
-        assert!(
-            text(&files, "Textures/pbr.normal.sdtex")
-                .contains("Type: !NormalMapTextureType\n    InvertY: true")
-        );
+        assert!(text(&files, "Textures/pbr.normal.sdtex")
+            .contains("Type: !NormalMapTextureType\n    InvertY: true"));
         assert!(text(&files, "Textures/pbr.normal.sdtex").contains("IsCompressed: false"));
         for slot in ["mr", "ao"] {
-            assert!(
-                text(&files, &format!("Textures/pbr.{slot}.sdtex"))
-                    .contains("UseSRgbSampling: false")
-            );
+            assert!(text(&files, &format!("Textures/pbr.{slot}.sdtex"))
+                .contains("UseSRgbSampling: false"));
         }
         for slot in ["", ".normal", ".mr", ".ao", ".emissive"] {
             assert_eq!(

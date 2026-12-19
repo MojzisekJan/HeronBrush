@@ -6892,6 +6892,58 @@ fn md3_entity_preview_uses_quake_three_archive_surfaces_scale_and_normals() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Ok(false) means the optional C compiler was missing. Once started,
+/// both the compiler and the resulting probe must succeed.
+fn check_water_c(dir: &std::path::Path, compiler: &str, required: bool) -> Result<bool, String> {
+    let output = std::process::Command::new(compiler)
+        .current_dir(dir)
+        .args([
+            "-std=c99", "-Wall", "-Wextra", "-Werror", "check.c", "-lm", "-o", "check",
+        ])
+        .output();
+    let built = match output {
+        Ok(output) => output,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir.is_dir() => {
+            if required {
+                return Err(format!("required C99 compiler {compiler} not found: {e}"));
+            }
+            return Ok(false);
+        }
+        Err(e) => {
+            return Err(format!(
+                "could not launch {compiler} for the water probe: {e}"
+            ))
+        }
+    };
+    if !built.status.success() {
+        return Err(format!(
+            "C99 water probe compilation failed ({}): {}",
+            built.status,
+            String::from_utf8_lossy(&built.stderr)
+        ));
+    }
+    let status = std::process::Command::new(dir.join("check"))
+        .status()
+        .map_err(|e| format!("could not launch the C99 water probe: {e}"))?;
+    if !status.success() {
+        return Err(format!("C99 water probe failed: {status}"));
+    }
+    Ok(true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn water_probe_skips_only_a_missing_optional_compiler() {
+    let dir = FixtureFolder::new("water-probe");
+    let missing = dir.0.join("no-such-compiler");
+    let compiler = missing.to_str().unwrap();
+    assert!(!check_water_c(&dir.0, compiler, false).unwrap());
+    assert!(check_water_c(&dir.0, compiler, true)
+        .unwrap_err()
+        .contains("required C99 compiler"));
+    assert!(check_water_c(&missing, compiler, false).is_err());
+}
+
 #[test]
 fn water_volume_contract_and_runtime_adapters_export_to_all_five_targets() {
     use crate::export::{self, Target};
@@ -7197,23 +7249,10 @@ fn water_volume_contract_and_runtime_adapters_export_to_all_five_targets() {
                             int w=HbWaterFind(in,&d);assert(w>=0&&fabs(d-2)<1e-9&&hb_waters[w].priority==0);\n\
                             w=HbWaterFind(both,&d);assert(w>=0&&hb_waters[w].priority==10);assert(HbWaterFind(dry,&d)<0&&d<0);\n\
                             HbWaterVelocity(w,z,z,0,0,1,v);assert(v[1]<-0.79&&v[1]>-0.81);return 0;}\n").unwrap();
-                        let built = std::process::Command::new("cc")
-                            .current_dir(&path)
-                            .args([
-                                "-std=c99", "-Wall", "-Wextra", "-Werror", "check.c", "-lm", "-o",
-                                "check",
-                            ])
-                            .output()
-                            .unwrap();
-                        assert!(
-                            built.status.success(),
-                            "{}",
-                            String::from_utf8_lossy(&built.stderr)
-                        );
-                        assert!(std::process::Command::new(path.join("check"))
-                            .status()
-                            .unwrap()
-                            .success());
+                        let required = std::env::var_os("HERON_WATER_REQUIRE_CC").is_some();
+                        if !check_water_c(&path, "cc", required).unwrap() {
+                            eprintln!("Skipping only the C99 water probe: cc not found. Set HERON_WATER_REQUIRE_CC=1 to require it.");
+                        }
                     }
                     _ => {
                         let level =

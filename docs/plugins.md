@@ -195,6 +195,13 @@ stdout; a script error goes to stderr and makes the exit code non-zero. Tests co
 desaturate case, the add/delete/select trio, subtract and merge, the operation limit
 stopping a runaway loop, a bad handle as a message, and a wrapped run undoing in one step.
 
+The first two arguments are always paths, even when they contain `=`. A separate
+output may be positional or given with `--output FILE`. For example,
+`heron-brush --run-script plugin=1.rhai scene=1.map --output scene=2.map copies=2`.
+Without an output the command updates its input. An argument like `label=test.map`
+is ambiguous in that case, so use `--output label=test.map` for a file or
+`--in-place label=test.map` to set the plugin's label and update the input.
+
 ## Example plugins to ship
 
 Under `assets/plugins/`, as the starter set and the test corpus:

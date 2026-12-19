@@ -1138,16 +1138,10 @@ mod tests {
     }
 
     fn recv_within(link: &Link, timeout: Duration) -> Option<String> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if let Ok(line) = link.inbox.try_recv() {
-                return Some(line);
-            }
-            if Instant::now() >= deadline {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        let line = link.inbox.recv_timeout(timeout).ok()?;
+        // Taking a single line must return its queue reservation just as drain does.
+        link.guard.incoming.pop(line.len());
+        Some(line)
     }
 
     fn linked_pair() -> (Link, Link) {
@@ -1243,7 +1237,9 @@ mod tests {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while received <= index && Instant::now() < deadline {
                     received += host.drain().len();
-                    std::thread::sleep(Duration::from_millis(1));
+                    if received <= index {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
                 }
             }
         }
@@ -1275,10 +1271,20 @@ mod tests {
             .unwrap();
         client.write_all(b"G").unwrap();
         let (stream, _) = listener.accept().unwrap();
-        let server = std::thread::spawn(move || Link::from_accepted(stream));
-        std::thread::sleep(Duration::from_millis(30));
+        // Observe an incomplete prefix before sending its tail. A zero-budget
+        // detection pass must time out without consuming that first byte.
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut prefix = [0; 4];
+        assert_eq!(stream.peek(&mut prefix).unwrap(), 1);
+        assert!(matches!(
+            Link::accept_with_timeout(stream.try_clone().unwrap(), "test".into(), Duration::ZERO),
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut
+        ));
+        stream.set_read_timeout(None).unwrap();
         client.write_all(b"ET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").unwrap();
-        let link = server.join().unwrap().unwrap();
+        let link = Link::from_accepted(stream).unwrap();
         let mut response = String::new();
         BufReader::new(&client).read_line(&mut response).unwrap();
         assert!(response.contains("101"));
@@ -1328,8 +1334,12 @@ mod tests {
         let (host, guest) = linked_pair();
         drop(guest);
         host.send(r#"{"still":"here"}"#);
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(host.drain().is_empty());
+        assert!(matches!(
+            host.inbox.recv_timeout(Duration::from_secs(2)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+        assert!(host.is_closed());
+        assert_eq!(host.drain_with_eof(), (Vec::new(), true));
     }
 
     #[test]

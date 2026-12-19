@@ -52,12 +52,13 @@ func _process(delta: float) -> void:
     if not parsed is Dictionary or parsed.get("version") != 1:
         return
     latest = parsed
-    if str(latest.get("revision", "")) == applied:
+    var revision := str(latest.get("revision", ""))
+    if revision == applied:
         return
     var root := EditorInterface.get_edited_scene_root()
     if root == null:
         status.text = "Create or open a 3D scene, then attach the map"
-        _ack("waiting", status.text)
+        _ack("waiting", status.text, revision)
         return
     attached = null
     for child in root.get_children():
@@ -66,7 +67,7 @@ func _process(delta: float) -> void:
             break
     if not is_instance_valid(attached):
         status.text = "Map ready — attach it to the current scene"
-        _ack("waiting", status.text)
+        _ack("waiting", status.text, revision)
         return
     _update(false)
 
@@ -166,7 +167,7 @@ func _update(allow_attach: bool) -> void:
     _ack("updated", status.text, applied)
     busy = false
 
-func _ack(state: String, message: String, revision: String = "") -> void:
+func _ack(state: String, message: String, revision: String) -> void:
     var file := FileAccess.open(ACK, FileAccess.WRITE)
     if file:
         file.store_string(JSON.stringify({"state": state, "message": message, "revision": revision, "source": latest.get("source", "")}))

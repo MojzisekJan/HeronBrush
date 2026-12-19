@@ -177,7 +177,11 @@ pub fn validate(level: &Level) -> Result<(), String> {
             ("defold_angular_damping", 0., 1.),
         ] {
             let value = number_property(entity, key, default);
-            if !value.is_finite() || value < 0. || value > maximum {
+            // These properties are floats in the collision object. Validate
+            // the stored value as well as the range of the original input.
+            let stored = value as f32;
+            if !stored.is_finite() || value < 0. || value > maximum || (value > 0. && stored == 0.)
+            {
                 return Err(fail(&format!("invalid {key}")));
             }
         }
@@ -449,7 +453,8 @@ pub fn write(level: &Level, collision: &[CollisionMesh], opts: &DefoldOptions) -
     if let Some(sky) = &opts.sky {
         files.extend(sky_files(&name, dir, parent, sky));
         if !opts.hide_sky {
-            let proto = format!("components {{\n  id: \"sky\"\n  component: \"{dir}/sky.model\"\n}}\n");
+            let proto =
+                format!("components {{\n  id: \"sky\"\n  component: \"{dir}/sky.model\"\n}}\n");
             instances.push_str(&format!(
                 "embedded_instances {{\n  id: \"heron_sky\"\n  data: \"{}\"\n}}\n",
                 escape(&proto)
@@ -639,11 +644,21 @@ fn sky_files(name: &str, dir: &str, parent: &str, sky: &Sky) -> Vec<DefoldFile> 
 /// The sky's six faces as the view shows them: Defold's model material does no tone
 /// mapping.
 pub fn sky_binaries(level_name: &str, sky: &Sky) -> Vec<(String, Vec<u8>)> {
-    sky_binaries_from_faces(level_name, sky.display_faces(SKY_SIZE, super::sky::cube_direction))
+    sky_binaries_from_faces(
+        level_name,
+        sky.display_faces(SKY_SIZE, super::sky::cube_direction),
+    )
 }
 
-pub fn sky_binaries_sampled(level_name: &str, sky: &Sky, sample: impl Fn([f32; 3]) -> [f32; 3]) -> Vec<(String, Vec<u8>)> {
-    sky_binaries_from_faces(level_name, sky.display_faces_sampled(SKY_SIZE, super::sky::cube_direction, sample))
+pub fn sky_binaries_sampled(
+    level_name: &str,
+    sky: &Sky,
+    sample: impl Fn([f32; 3]) -> [f32; 3],
+) -> Vec<(String, Vec<u8>)> {
+    sky_binaries_from_faces(
+        level_name,
+        sky.display_faces_sampled(SKY_SIZE, super::sky::cube_direction, sample),
+    )
 }
 
 fn sky_binaries_from_faces(level_name: &str, faces: Vec<Vec<u8>>) -> Vec<(String, Vec<u8>)> {
@@ -970,9 +985,9 @@ fn collision_file(entity: &crate::level::Entity, mesh: Option<&CollisionMesh>) -
     out.push_str(&format!("type: {kind}\n"));
     out.push_str(&format!(
         "mass: {}\nfriction: {}\nrestitution: {}\n",
-        f(number_property(entity, "defold_mass", 0.)),
-        f(number_property(entity, "defold_friction", 0.1)),
-        f(number_property(entity, "defold_restitution", 0.5))
+        physics_float(number_property(entity, "defold_mass", 0.)),
+        physics_float(number_property(entity, "defold_friction", 0.1)),
+        physics_float(number_property(entity, "defold_restitution", 0.5))
     ));
     out.push_str(&format!(
         "group: \"{}\"\n",
@@ -989,8 +1004,8 @@ fn collision_file(entity: &crate::level::Entity, mesh: Option<&CollisionMesh>) -
     }
     out.push_str(&format!(
         "linear_damping: {}\nangular_damping: {}\n",
-        f(number_property(entity, "defold_linear_damping", 0.)),
-        f(number_property(entity, "defold_angular_damping", 0.))
+        physics_float(number_property(entity, "defold_linear_damping", 0.)),
+        physics_float(number_property(entity, "defold_angular_damping", 0.))
     ));
     let locked = match entity.properties.get("defold_locked_rotation") {
         Some(Value::Bool(v)) => *v,
@@ -1251,6 +1266,15 @@ fn lua_str(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace(['\n', '\r'], " ")
+}
+
+// Physics properties do not use the spatial tolerance for coordinates.
+fn physics_float(value: f64) -> String {
+    if value > 0. && value < 1e-7 {
+        value.to_string()
+    } else {
+        f(value)
+    }
 }
 
 /// A protobuf float literal: always with a decimal point, no exponent for the
@@ -1523,6 +1547,42 @@ mod tests {
                 .iter()
                 .any(|f| f.path.ends_with("worldspawn.collisionobject"))
         );
+    }
+
+    #[test]
+    fn small_physics_properties_survive_serialization_and_must_fit_a_float() {
+        let mut level = level();
+        let properties = &mut level.entities[0].properties;
+        properties.insert("defold_body_type".into(), Value::String("dynamic".into()));
+        let fields = [
+            "mass",
+            "friction",
+            "restitution",
+            "linear_damping",
+            "angular_damping",
+        ];
+        for field in fields {
+            properties.insert(format!("defold_{field}"), Value::Float(1e-8));
+        }
+        validate(&level).unwrap();
+        let file = collision_file(&level.entities[0], Some(&hull_cube())).unwrap();
+        for field in fields {
+            let value = file
+                .lines()
+                .find_map(|line| line.strip_prefix(&format!("{field}: ")))
+                .unwrap();
+            assert_eq!(value.parse::<f32>().unwrap(), 1e-8f32, "{field}");
+        }
+        for field in fields {
+            let key = format!("defold_{field}");
+            for invalid in [1e-80, 1e50] {
+                level.entities[0]
+                    .properties
+                    .insert(key.clone(), Value::Float(invalid));
+                assert!(validate(&level).unwrap_err().contains(&key));
+            }
+            level.entities[0].properties.insert(key, Value::Float(1e-8));
+        }
     }
 
     #[test]

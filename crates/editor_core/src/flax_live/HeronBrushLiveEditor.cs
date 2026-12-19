@@ -10,7 +10,7 @@ namespace Game
     {
         public static HeronBrushLiveEditor Instance { get; private set; }
         private Actor _root;
-        private bool _attached, _applying;
+        private bool _attached, _applying, _resumePending;
         private float _wait;
         private string _source, _revision;
         private FlaxEditor.GUI.ContextMenu.ContextMenuButton _attach, _stop;
@@ -41,6 +41,8 @@ namespace Game
             var temporary = path + ".tmp";
             File.WriteAllText(temporary, ack.ToString());
             File.Move(temporary, path, true);
+            if (state == "waiting") _resumePending = true;
+            if (state == "updated") _resumePending = false;
         }
         private void Tick()
         {
@@ -66,7 +68,12 @@ namespace Game
                 string source = (string)m["source"], revision = (string)m["revision"];
                 if (string.IsNullOrEmpty(source) || string.IsNullOrEmpty(revision))
                     throw new InvalidOperationException("Missing live source or revision.");
-                if (revision == _revision && _root != null && _root.Scene == scene) return;
+                if (source == _source && revision == _revision && _root != null && _root.Scene == scene)
+                {
+                    // Play Mode or a temporarily closed scene left a waiting status.
+                    if (_resumePending) Report(m, "updated", "Flax scene updated");
+                    return;
+                }
                 // Recover only roots carrying our marker, never arbitrary actors with the same name.
                 if (_root == null || _root.Scene != scene)
                 {

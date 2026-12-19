@@ -182,11 +182,11 @@ fn apply_inner(
     let revision = document.borrow().revision();
     let result = document
         .borrow_mut()
-        .join_corner_options(revision, inner_options(parameters));
+        .join_corner_count(revision, inner_options(parameters));
     match result {
-        Ok(()) => {
+        Ok(count) => {
             handles.clear_selection();
-            Outcome::Rounded(2)
+            Outcome::Rounded(count)
         }
         Err(error) => Outcome::Refused(error),
     }
@@ -797,9 +797,10 @@ mod tests {
                 .map(|brush| brush.edge_positions().len())
                 .sum::<usize>()
         );
-        document
-            .join_corner_options(document.revision(), inner_options(options))
-            .unwrap();
+        let owner = Rc::new(RefCell::new(document));
+        let outcome = apply(&owner, &mut HandleManager::new(), options);
+        assert_eq!(outcome, Outcome::Rounded(3));
+        let mut document = owner.borrow_mut();
         assert_eq!(document.brush_count(), expected + 1);
         for (id, pieces) in &preview.brushes {
             assert_eq!(

@@ -851,7 +851,7 @@ impl Document {
     /// [`Document::join_corner_options`] for more than two brushes: every join of
     /// [`Document::joins_of_selection`] as one undo step. Pieces a join adds go beside
     /// the brush they were cut from, or under the parent the pair shares.
-    fn join_corners(&mut self, rounding: crate::corner_join::Rounding) -> Result<(), String> {
+    fn join_corners(&mut self, rounding: crate::corner_join::Rounding) -> Result<usize, String> {
         let joins = self.joins_of_selection(rounding, &mut None)?;
         for (_, join) in &joins.pairs {
             if let Some(note) = join.note {
@@ -938,7 +938,7 @@ impl Document {
         for note in &joins.left {
             crate::say!("{note}");
         }
-        Ok(())
+        Ok(finals.len())
     }
     pub fn join_corner(&mut self, expected_revision: u64) -> Result<(), String> {
         self.join_corner_with_rounding(expected_revision, None)
@@ -966,6 +966,16 @@ impl Document {
         expected_revision: u64,
         rounding: crate::corner_join::Rounding,
     ) -> Result<(), String> {
+        self.join_corner_count(expected_revision, rounding)
+            .map(|_| ())
+    }
+
+    /// Count the distinct source brushes involved, before inserting new pieces.
+    pub(crate) fn join_corner_count(
+        &mut self,
+        expected_revision: u64,
+        rounding: crate::corner_join::Rounding,
+    ) -> Result<usize, String> {
         if self.in_transaction() {
             return Err("Finish the current drag first.".into());
         }
@@ -1068,7 +1078,7 @@ impl Document {
             return Err("Corner edit exceeds the live session limit".into());
         }
         self.selection.extend(added_ids);
-        Ok(())
+        Ok(2)
     }
 
     pub(super) fn corner_parent(&self, ids: [NodeId; 2]) -> Option<(usize, Option<NodeId>)> {
