@@ -139,8 +139,9 @@ end
 
 function on_message(self, message_id, message)
     if message_id==hash('portal_transport') then
-        local before_velocity=vmath.vector3(self.vel)
-        local before_look=vmath.quat(self.look)
+        local trace = sys.get_config_string("check.enabled", "0") == "2"
+        local before_velocity = trace and vmath.vector3(self.vel)
+        local before_look = trace and vmath.quat(self.look)
         self.vel=vmath.rotate(message.delta,self.vel)
         self.look=message.delta*self.look
         self.momentum_grace=0.2
@@ -149,7 +150,13 @@ function on_message(self, message_id, message)
         self.correction=vmath.vector3()
         go.set_position(message.position)
         go.set_rotation(self.look,"cam")
-        game.teleports[#game.teleports+1]={source=message.source,destination=message.destination,before_velocity=before_velocity,after_velocity=vmath.vector3(self.vel),before_look=before_look,after_look=vmath.quat(self.look)}
+        if trace then
+            game.teleports[#game.teleports+1] = {
+                source=message.source, destination=message.destination,
+                before_velocity=before_velocity, after_velocity=vmath.vector3(self.vel),
+                before_look=before_look, after_look=vmath.quat(self.look)
+            }
+        end
         return
     end
     if message_id ~= hash("contact_point_response") then

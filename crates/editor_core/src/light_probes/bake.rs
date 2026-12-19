@@ -7,7 +7,51 @@ struct Texture {
     width: u32,
     height: u32,
     pixels: map_model::material::PixelBytes,
-    emission: [f32; 3],
+    pbr: Option<Arc<map_model::model_pbr::ModelPbr>>,
+}
+impl Texture {
+    fn coverage(&self, byte: u8) -> f32 {
+        use map_model::material::Alpha;
+        let alpha = f32::from(byte) / 255.0;
+        match self.pbr.as_deref() {
+            Some(p) if p.alpha_mode == Alpha::Opaque => 1.0,
+            Some(p) if p.alpha_mode == Alpha::Masked => {
+                if alpha < p.alpha_cutoff {
+                    0.0
+                } else {
+                    1.0
+                }
+            }
+            _ => alpha,
+        }
+    }
+
+    fn emission(&self, uv: [f64; 2]) -> [f32; 3] {
+        let Some(pbr) = self.pbr.as_deref() else {
+            return [0.; 3];
+        };
+        let Some(map) = pbr.emissive.as_deref().filter(|map| map.has_rgba_pixels()) else {
+            return pbr.emissive_factor;
+        };
+        // The triangle stores coordinates in albedo pixels. The emissive map can
+        // have a different resolution and is sampled in sRGB, as in the viewport.
+        let coord = |value: f64, base: u32, size: u32| {
+            let at = (value / f64::from(base) * f64::from(size)).floor();
+            (at as i64).rem_euclid(i64::from(size)) as usize
+        };
+        let x = coord(uv[0], self.width, map.width);
+        let y = coord(uv[1], self.height, map.height);
+        let offset = (y * map.width as usize + x) * 4;
+        std::array::from_fn(|i| {
+            let c = f32::from(map.pixels[offset + i]) / 255.0;
+            let linear = if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            };
+            linear * pbr.emissive_factor[i]
+        })
+    }
 }
 struct Node {
     lo: V,
@@ -106,7 +150,7 @@ impl Snapshot {
         }
         Ok(index)
     }
-    fn pixel(&self, index: usize, bary: [f64; 3]) -> Option<(&Texture, &[u8])> {
+    fn pixel(&self, index: usize, bary: [f64; 3]) -> Option<(&Texture, &[u8], [f64; 2])> {
         let t = &self.triangles[index];
         let texture = self.textures.get(t.material?)?.as_ref()?;
         let uv: [f64; 2] =
@@ -114,7 +158,7 @@ impl Snapshot {
         let x = (uv[0].floor() as i64).rem_euclid(i64::from(texture.width)) as usize;
         let y = (uv[1].floor() as i64).rem_euclid(i64::from(texture.height)) as usize;
         let offset = (y * texture.width as usize + x) * 4;
-        Some((texture, texture.pixels.get(offset..offset + 4)?))
+        Some((texture, texture.pixels.get(offset..offset + 4)?, uv))
     }
 
     fn texel(&self, index: usize, bary: [f64; 3]) -> ([f32; 3], [f32; 3]) {
@@ -125,7 +169,7 @@ impl Snapshot {
         }
         let mut albedo = linear(color);
         let mut emissive = [0.0; 3];
-        if let Some((texture, pixel)) = self.pixel(index, bary) {
+        if let Some((texture, pixel, uv)) = self.pixel(index, bary) {
             albedo = multiply(
                 albedo,
                 linear([
@@ -134,7 +178,7 @@ impl Snapshot {
                     pixel[2] as f32 / 255.0,
                 ]),
             );
-            emissive = texture.emission;
+            emissive = texture.emission(uv);
         }
         (albedo, emissive)
     }
@@ -206,11 +250,10 @@ impl Snapshot {
                 let distance = dot(e2, q) / determinant;
                 if distance > 0.05 && distance < closest {
                     let bary = [1.0 - u - w, u, w];
-                    // The intersection threshold is 0.5 for all materials,
-                    // including masked textures. Only the final hit needs RGB.
+                    // Apply an imported mask first. Only the final hit needs RGB.
                     let alpha = self
                         .pixel(i, bary)
-                        .map_or(1., |(_, pixel)| pixel[3] as f32 / 255.);
+                        .map_or(1., |(texture, pixel, _)| texture.coverage(pixel[3]));
                     if t.alpha * alpha < 0.5 {
                         continue;
                     }
@@ -467,7 +510,7 @@ impl Snapshot {
                     width: m.width.max(1),
                     height: m.height.max(1),
                     pixels,
-                    emission: m.model_pbr.as_ref().map_or([0.0; 3], |p| p.emissive_factor),
+                    pbr: m.model_pbr.clone(),
                 });
             }
         }
@@ -588,6 +631,40 @@ impl Snapshot {
 mod tests {
     use super::*;
     #[test]
+    fn probe_capture_uses_imported_emissive_texels_at_their_own_resolution() {
+        let mut snapshot = Snapshot::new(
+            &super::super::tests::room(false),
+            &Settings::default(),
+            &crate::render_settings::from_preferences(),
+        );
+        snapshot.triangles[0].material = Some(0);
+        snapshot.triangles[0].uv = [
+            geometry_math::vec::Vec2f::new(0.25, 0.),
+            geometry_math::vec::Vec2f::new(0.75, 0.),
+            geometry_math::vec::Vec2f::new(-0.25, 0.),
+        ];
+        snapshot.textures = vec![Some(Texture {
+            width: 1,
+            height: 1,
+            pixels: Arc::new(vec![255; 4]),
+            pbr: Some(Arc::new(map_model::model_pbr::ModelPbr {
+                emissive_factor: [4., 2., 1.],
+                emissive: Some(Arc::new(map_model::entity_model::Skin {
+                    width: 2,
+                    height: 1,
+                    pixels: vec![0, 0, 0, 255, 255, 128, 0, 255],
+                })),
+                ..Default::default()
+            })),
+        })];
+        assert_eq!(snapshot.texel(0, [1., 0., 0.]).1, [0.; 3]);
+        let lit = snapshot.texel(0, [0., 1., 0.]).1;
+        assert_eq!(lit[0], 4.);
+        assert!((lit[1] - 0.43172).abs() < 0.0001);
+        assert_eq!(lit[2], 0.);
+        assert_eq!(snapshot.texel(0, [0., 0., 1.]).1, lit);
+    }
+    #[test]
     fn occlusion_matches_closest_hit_and_checks_transparency() {
         let mut snapshot = Snapshot::new(
             &super::super::tests::room(false),
@@ -615,10 +692,25 @@ mod tests {
             width: 1,
             height: 1,
             pixels: Arc::new(vec![255, 0, 0, 127]),
-            emission: [0.; 3],
+            pbr: None,
         })];
         assert!(!snapshot.blocked(origin, V::new(0., 0., 1.), 128.));
         snapshot.textures[0].as_mut().unwrap().pixels = Arc::new(vec![255, 0, 0, 128]);
         assert!(snapshot.blocked(origin, V::new(0., 0., 1.), 128.));
+        for (mode, cutoff, byte, expected) in [
+            (map_model::material::Alpha::Opaque, 0.5, 0, true),
+            (map_model::material::Alpha::Masked, 0.25, 100, true),
+            (map_model::material::Alpha::Masked, 0.75, 160, false),
+            (map_model::material::Alpha::Blended, 0.25, 100, false),
+        ] {
+            let texture = snapshot.textures[0].as_mut().unwrap();
+            texture.pixels = Arc::new(vec![255, 0, 0, byte]);
+            texture.pbr = Some(Arc::new(map_model::model_pbr::ModelPbr {
+                alpha_mode: mode,
+                alpha_cutoff: cutoff,
+                ..Default::default()
+            }));
+            assert_eq!(snapshot.blocked(origin, V::new(0., 0., 1.), 128.), expected);
+        }
     }
 }

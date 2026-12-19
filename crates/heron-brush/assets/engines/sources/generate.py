@@ -24,7 +24,7 @@ def drop_white(im):
     card, hiding it. Only touched when the image really is opaque throughout and its
     corner is white, so a mark that brought its own alpha is left alone."""
     a = np.array(im)
-    if a[:, :, 3].min() < 255 or tuple(a[0, 0, :3]) < (250, 250, 250):
+    if a[:, :, 3].min() < 255 or a[0, 0, :3].min() < 250:
         return im
     # Near-white goes fully transparent; what is left keeps its own coverage, so an
     # antialiased edge fades out rather than showing a white fringe.
@@ -68,33 +68,6 @@ def card(logo=None, text=None, text_rgb=(110, 110, 116)):
     return out
 
 
-card(logo=load("icon_color.svg")).save(f"{OUT}/godot.png")
-card(logo=load("three_js_logo.svg")).save(f"{OUT}/threejs.png")
-# Babylon.js's mark is CC BY-ND 4.0: scaled onto the card, never recoloured.
-card(logo=load("babylon_logo.png")).save(f"{OUT}/babylon.png")
-# PlayCanvas's mark from its press pack, the black one for the light card: scaled,
-# never recoloured.
-card(logo=load("playcanvas_logo.png")).save(f"{OUT}/playcanvas.png")
-card(logo=load("raylib_logo.png")).save(f"{OUT}/raylib.png")
-
-bevy = trim(load("bevy_logo_dark.svg"))
-bird = bevy.crop((0, 0, 174, bevy.height))  # the wordmark starts near x=195
-card(logo=recolor(bird, (61, 68, 81))).save(f"{OUT}/bevy.png")
-
-card(logo=load("defold_logo.svg")).save(f"{OUT}/defold.png")
-# Unity's mark is a solid black glyph; on the light card that reads as heavy, so
-# it takes the same dark slate the Bevy bird does. Unreal's is the same: the
-# black artwork of the two the user supplied, since the card is light.
-card(logo=recolor(load("unity_logo.svg"), (61, 68, 81))).save(f"{OUT}/unity.png")
-card(logo=recolor(load("unreal_logo_black.png"), (61, 68, 81))).save(f"{OUT}/unreal.png")
-card(text="OBJ").save(f"{OUT}/obj.png")
-# Cocos has no mark supplied yet; a lettered tile until one is.
-card(logo=load("flax_logo.png")).save(f"{OUT}/flax.png")
-# Supplied as black artwork on white; the same dark slate as the others.
-card(logo=recolor(load("cocos_logo.png"), (61, 68, 81))).save(f"{OUT}/cocos.png")
-card(text=".map", text_rgb=(70, 90, 120)).save(f"{OUT}/map.png")
-
-
 def tile(path, out):
     """An app icon that is already a coloured rounded tile, cut out of its padding and
     given the cards' size and corners, as Stride's own tile is."""
@@ -108,6 +81,37 @@ def tile(path, out):
     canvas.save(out)
 
 
-# GDevelop's mark, from the macOS app's icon.
-tile("gdevelop_icon.png", f"{OUT}/gdevelop.png")
-print("wrote godot, threejs, babylon, playcanvas, raylib, bevy, defold, unity, unreal, flax, cocos, obj, map, gdevelop")
+def main():
+    card(logo=load("icon_color.svg")).save(f"{OUT}/godot.png")
+    card(logo=load("three_js_logo.svg")).save(f"{OUT}/threejs.png")
+    # Babylon.js's mark is CC BY-ND 4.0: scaled onto the card, never recoloured.
+    card(logo=load("babylon_logo.png")).save(f"{OUT}/babylon.png")
+    # PlayCanvas's mark from its press pack, the black one for the light card: scaled,
+    # never recoloured.
+    card(logo=load("playcanvas_logo.png")).save(f"{OUT}/playcanvas.png")
+    card(logo=load("raylib_logo.png")).save(f"{OUT}/raylib.png")
+
+    bevy = trim(load("bevy_logo_dark.svg"))
+    bird = bevy.crop((0, 0, 174, bevy.height))  # the wordmark starts near x=195
+    card(logo=recolor(bird, (61, 68, 81))).save(f"{OUT}/bevy.png")
+
+    card(logo=load("defold_logo.svg")).save(f"{OUT}/defold.png")
+    # Unity's mark is a solid black glyph; on the light card that reads as heavy, so
+    # it takes the same dark slate the Bevy bird does. Unreal's is the same: the
+    # black artwork of the two the user supplied, since the card is light.
+    card(logo=recolor(load("unity_logo.svg"), (61, 68, 81))).save(f"{OUT}/unity.png")
+    card(logo=recolor(load("unreal_logo_black.png"), (61, 68, 81))).save(f"{OUT}/unreal.png")
+    card(text="OBJ").save(f"{OUT}/obj.png")
+    # Cocos has no mark supplied yet; a lettered tile until one is.
+    card(logo=load("flax_logo.png")).save(f"{OUT}/flax.png")
+    # Supplied as black artwork on white; the same dark slate as the others.
+    card(logo=recolor(load("cocos_logo.png"), (61, 68, 81))).save(f"{OUT}/cocos.png")
+    card(text=".map", text_rgb=(70, 90, 120)).save(f"{OUT}/map.png")
+
+    # GDevelop's mark, from the macOS app's icon.
+    tile("gdevelop_icon.png", f"{OUT}/gdevelop.png")
+    print("wrote godot, threejs, babylon, playcanvas, raylib, bevy, defold, unity, unreal, flax, cocos, obj, map, gdevelop")
+
+
+if __name__ == "__main__":
+    main()

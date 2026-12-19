@@ -5,6 +5,7 @@ use geometry_math::{
     vec::{Vec2f, Vec3d},
 };
 use serde_json::Value;
+use std::sync::Arc;
 type Matrix = [f64; 16];
 fn identity() -> Matrix {
     [
@@ -214,18 +215,19 @@ fn accessor<const N: usize>(root: &Value, bin: &[u8], n: usize) -> Result<Vec<[f
     }
     Ok(out)
 }
-fn texture(root: &Value, bin: &[u8], info: &Value) -> Result<Option<Skin>, String> {
+fn image_index(root: &Value, info: &Value) -> Result<Option<usize>, String> {
     if info.is_null() {
         return Ok(None);
     }
     if info["texCoord"].as_u64().unwrap_or(0) != 0 || !info["extensions"].is_null() {
         return Err("GLB texture transforms and alternate UV sets are not supported".into());
     }
-    let image = at(
-        root,
-        "images",
-        index(&at(root, "textures", index(&info["index"])?)?["source"])?,
-    )?;
+    let texture = at(root, "textures", index(&info["index"])?)?;
+    index(&texture["source"]).map(Some)
+}
+
+fn decode_image(root: &Value, bin: &[u8], source: usize) -> Result<Skin, String> {
+    let image = at(root, "images", source)?;
     if !image["uri"].is_null() {
         return Err("GLB textures must be embedded".into());
     }
@@ -240,12 +242,12 @@ fn texture(root: &Value, bin: &[u8], info: &Value) -> Result<Option<Skin>, Strin
         .ok_or("GLB image is out of bounds")?;
     let decoded = image::load_from_memory(data)
         .map_err(|e| e.to_string())?
-        .to_rgba8();
-    Ok(Some(Skin {
+        .into_rgba8();
+    Ok(Skin {
         width: decoded.width(),
         height: decoded.height(),
         pixels: decoded.into_raw(),
-    }))
+    })
 }
 fn factor(value: &Value, default: f32, bounded: bool) -> Result<f32, String> {
     if value.is_null() {
@@ -479,6 +481,20 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
     }
     let mut skins = Vec::with_capacity(materials.len());
     let mut pbr_materials = Vec::with_capacity(materials.len());
+    // Auxiliary maps are immutable. Share them within this file, even when
+    // different texture slots refer to the same embedded image.
+    let mut images = std::collections::HashMap::<usize, Arc<Skin>>::new();
+    let mut auxiliary = |info: &Value| -> Result<Option<Arc<Skin>>, String> {
+        let Some(source) = image_index(&root, info)? else {
+            return Ok(None);
+        };
+        if let Some(image) = images.get(&source) {
+            return Ok(Some(Arc::clone(image)));
+        }
+        let image = Arc::new(decode_image(&root, bin, source)?);
+        images.insert(source, Arc::clone(&image));
+        Ok(Some(image))
+    };
     for material in materials {
         let mut skin = Skin {
             width: 1,
@@ -506,11 +522,10 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
             };
             let pbr = &mat["pbrMetallicRoughness"];
             let color = array(&pbr["baseColorFactor"], [1.; 4])?;
-            skin = texture(&root, bin, &pbr["baseColorTexture"])?.unwrap_or(Skin {
-                width: 1,
-                height: 1,
-                pixels: vec![255; 4],
-            });
+            // The material's tint is baked into the base pixels below.
+            if let Some(source) = image_index(&root, &pbr["baseColorTexture"])? {
+                skin = decode_image(&root, bin, source)?;
+            }
             imported.roughness = factor(&pbr["roughnessFactor"], 1., true)?;
             imported.metallic = factor(&pbr["metallicFactor"], 1., true)?;
             let extensions = &mat["extensions"];
@@ -545,10 +560,8 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
                 return Err("Invalid GLB sheen color factor".into());
             }
             imported.sheen_roughness = factor(&sheen["sheenRoughnessFactor"], 0.0, true)?;
-            imported.sheen_color_texture =
-                texture(&root, bin, &sheen["sheenColorTexture"])?.map(std::sync::Arc::new);
-            imported.sheen_roughness_texture =
-                texture(&root, bin, &sheen["sheenRoughnessTexture"])?.map(std::sync::Arc::new);
+            imported.sheen_color_texture = auxiliary(&sheen["sheenColorTexture"])?;
+            imported.sheen_roughness_texture = auxiliary(&sheen["sheenRoughnessTexture"])?;
             imported.transmission = factor(
                 &extensions["KHR_materials_transmission"]["transmissionFactor"],
                 0.0,
@@ -577,13 +590,10 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
                 return Err("Invalid emissive strength".into());
             }
             imported.emissive_factor = imported.emissive_factor.map(|v| v * emissive_strength);
-            imported.normal = texture(&root, bin, &mat["normalTexture"])?.map(std::sync::Arc::new);
-            imported.metallic_roughness =
-                texture(&root, bin, &pbr["metallicRoughnessTexture"])?.map(std::sync::Arc::new);
-            imported.occlusion =
-                texture(&root, bin, &mat["occlusionTexture"])?.map(std::sync::Arc::new);
-            imported.emissive =
-                texture(&root, bin, &mat["emissiveTexture"])?.map(std::sync::Arc::new);
+            imported.normal = auxiliary(&mat["normalTexture"])?;
+            imported.metallic_roughness = auxiliary(&pbr["metallicRoughnessTexture"])?;
+            imported.occlusion = auxiliary(&mat["occlusionTexture"])?;
+            imported.emissive = auxiliary(&mat["emissiveTexture"])?;
             for pixel in skin.pixels.as_chunks_mut::<4>().0 {
                 for i in 0..4 {
                     pixel[i] = if i < 3 {
@@ -751,6 +761,50 @@ mod tests {
             })
             .collect();
         assert_eq!(hashes.len(), 6);
+    }
+
+    #[test]
+    fn shared_images_keep_distinct_material_rules_and_validate_each_reference() {
+        let bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/editor-checks/fixtures/material_modes.glb"
+        ));
+        let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let mut root: Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+        let binary = &bytes[28 + length..];
+        // Two texture entries referring to the same image must share pixels.
+        let alias = root["textures"][1].clone();
+        let textures = root["textures"].as_array_mut().unwrap();
+        let second = textures.len();
+        textures.push(alias);
+        let other = &mut root["materials"][1];
+        other["normalTexture"]["index"] = serde_json::json!(second);
+        other["normalTexture"]["scale"] = serde_json::json!(0.75);
+        other["pbrMetallicRoughness"]["baseColorFactor"] = serde_json::json!([0, 0, 0, 0]);
+        let model = read(&encode(root.clone(), binary.to_vec())).unwrap();
+        assert_eq!(model.pbr[0].normal_scale, 0.35);
+        assert_eq!(model.pbr[1].normal_scale, 0.75);
+        assert_ne!(model.skin.pixels, model.extra_skins[0].pixels);
+        assert!(model.extra_skins[0].pixels.iter().all(|&v| v == 0));
+        for other in &model.pbr[1..] {
+            let first = &model.pbr[0];
+            for (a, b) in [
+                (&first.normal, &other.normal),
+                (&first.metallic_roughness, &other.metallic_roughness),
+                (&first.occlusion, &other.occlusion),
+                (&first.emissive, &other.emissive),
+            ] {
+                assert!(Arc::ptr_eq(a.as_ref().unwrap(), b.as_ref().unwrap()));
+            }
+        }
+        // A later reference can still request something unsupported.
+        for invalid in [
+            serde_json::json!({"index": second, "texCoord": 1}),
+            serde_json::json!({"index": second, "extensions": {}}),
+        ] {
+            root["materials"][1]["normalTexture"] = invalid;
+            assert!(read(&encode(root.clone(), binary.to_vec())).is_err());
+        }
     }
 
     #[test]

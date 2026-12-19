@@ -182,11 +182,12 @@ impl Document {
                     .is_some_and(|(other, _)| other == owner)
             })
         });
+        let selected: HashSet<_> = taken.iter().map(|node| node.id).collect();
         let mut entity = EntityNode {
             properties: common
                 .map(|(_, entity)| entity.properties.clone())
                 .unwrap_or_default(),
-            children: taken.clone(),
+            children: taken,
         };
         entity.set_property(map_model::entity_properties::keys::CLASSNAME, classname);
         for (key, value) in self.new_entity_defaults(classname) {
@@ -194,7 +195,6 @@ impl Document {
         }
         let entity = Node::new(NodeKind::Entity(entity));
         let id = entity.id;
-        let selected: HashSet<_> = taken.iter().map(|node| node.id).collect();
         let replacements = selected.iter().map(|id| (*id, Vec::new())).collect();
         let edit = if let Some(parent) = parent {
             self.object_replacement_edit(&replacements, Some((parent, vec![entity])))?
@@ -342,75 +342,56 @@ impl Document {
     /// in one undo step. Returns how many groups were folded in, or 0 if there are fewer
     /// than two, or any of them is linked (merging would break the link sets).
     pub fn merge_selected_groups(&mut self) -> usize {
-        let groups = self.fully_selected_group_ids();
-        if groups.len() < 2 {
-            return 0;
-        }
-        let entries: HashMap<NodeId, (&Node, usize)> = node::groups_with_contents(&self.tree.world)
-            .into_iter()
-            .map(|entry| (entry.id, (entry.node, entry.layer)))
-            .collect();
-        if groups.iter().any(|id| {
-            matches!(
-                entries.get(id).map(|(n, _)| &n.kind),
-                Some(NodeKind::Group(g)) if g.linked_group_id.is_some()
-            )
-        }) {
-            return 0;
-        }
-
-        let target = *groups.last().expect("checked len >= 2");
-        let Some(target_node) = entries.get(&target).map(|(n, _)| (*n).clone()) else {
-            return 0;
-        };
-        let NodeKind::Group(target_group) = &target_node.kind else {
-            return 0;
-        };
-
-        let mut merged_children = target_group.children.clone();
-        let mut removals = Vec::new();
-        for source in groups.iter().copied().filter(|id| *id != target) {
-            let Some((node, layer)) = entries
-                .get(&source)
-                .map(|(n, layer)| ((*n).clone(), *layer))
+        // A selected container and its own descendants must never both be operands.
+        // Match the scope of ungroup_selection, keeping siblings in tree order.
+        let mut groups = Vec::new();
+        let selected =
+            |n: &&Node| matches!(n.kind, NodeKind::Group(_)) && wholly_selected(n, &self.selection);
+        if let Some(parent) = self.open_group {
+            let Some(Node {
+                kind: NodeKind::Group(group),
+                ..
+            }) = node::find_node(&self.tree.world, parent)
             else {
-                continue;
+                return 0;
             };
-            let NodeKind::Group(group) = &node.kind else {
-                continue;
-            };
-            merged_children.extend(group.children.iter().cloned());
-            removals.push(Edit::Removed {
-                layer,
-                nodes: vec![node],
-            });
+            groups.extend(group.children.iter().filter(selected));
+        } else {
+            for layer in &self.tree.world.layers {
+                groups.extend(layer.children.iter().filter(selected));
+            }
         }
-        drop(entries);
-        if removals.is_empty() {
+        if groups.len() < 2
+            || groups
+                .iter()
+                .any(|node| matches!(&node.kind,NodeKind::Group(g) if g.linked_group_id.is_some()))
+        {
             return 0;
         }
-
-        let mut new_target = target_node.clone();
-        if let NodeKind::Group(group) = &mut new_target.kind {
-            group.children = merged_children;
+        let target = groups.pop().unwrap().id;
+        let mut replacements = HashMap::new();
+        let mut incoming = Vec::new();
+        for group in groups {
+            let NodeKind::Group(g) = &group.kind else {
+                unreachable!()
+            };
+            incoming.extend(g.children.iter().cloned());
+            replacements.insert(group.id, Vec::new());
         }
-        let contents: Vec<NodeId> = match &new_target.kind {
-            NodeKind::Group(group) => group.children.iter().map(|c| c.id).collect(),
-            _ => Vec::new(),
+        // Keep the original layer order for Undo, including any unselected siblings.
+        let Some(edit) = self.object_replacement_edit(&replacements, Some((target, incoming)))
+        else {
+            return 0;
         };
-        let folded = removals.len();
-
-        removals.push(Edit::Changed {
-            before: vec![target_node],
-            after: vec![new_target],
-        });
-        if !self.apply_and_record(Edit::Batch(removals)) {
+        if !self.apply_object_edit(edit) {
             return 0;
         }
-
-        self.selection = contents.into_iter().collect();
-        self.mark_changed();
-        folded
+        self.selection = node::contents_of(&self.tree.world, target)
+            .into_iter()
+            .collect();
+        self.face_selection.clear();
+        self.mark_selection_changed();
+        replacements.len()
     }
 
     /// The groups whose every descendant is in the selection -- what the group commands
@@ -810,10 +791,8 @@ impl Document {
         copy_group.transformation = Some(super::write_transformation(
             &(mat_ext::translation_matrix(delta) * source_matrix),
         ));
-        copy_group.children = source_group
-            .children
-            .iter()
-            .cloned()
+        copy_group.children = std::mem::take(&mut copy_group.children)
+            .into_iter()
             .map(|child| deep_renumber(child, &self.ids))
             .collect();
         let world_bounds = self.world_bounds;
@@ -1022,12 +1001,12 @@ impl Document {
         }
         fn expand_children(
             nodes: &[Node],
-            replacements: &HashMap<NodeId, (Node, Node)>,
+            replacements: &mut HashMap<NodeId, (Node, Node)>,
         ) -> Option<Vec<Node>> {
             let mut updated: Option<Vec<Node>> = None;
             for (at, node) in nodes.iter().enumerate() {
-                let replacement = if let Some((kept, extracted)) = replacements.get(&node.id) {
-                    Some(vec![kept.clone(), extracted.clone()])
+                let replacement = if let Some((kept, extracted)) = replacements.remove(&node.id) {
+                    Some(vec![kept, extracted])
                 } else if let NodeKind::Group(group) = &node.kind {
                     expand_children(&group.children, replacements)
                         .map(|children| vec![with_children(node, children)])
@@ -1066,17 +1045,17 @@ impl Document {
         let mut changes = Vec::new();
         for (layer_index, layer) in self.tree.world.layers.iter().enumerate() {
             for root in &layer.children {
-                if let Some((kept, extracted)) = replacements.get(&root.id) {
+                if let Some((kept, extracted)) = replacements.remove(&root.id) {
                     changes.push(Edit::Changed {
                         before: vec![root.clone()],
-                        after: vec![kept.clone()],
+                        after: vec![kept],
                     });
                     changes.push(Edit::Added {
                         layer: layer_index,
-                        nodes: vec![extracted.clone()],
+                        nodes: vec![extracted],
                     });
                 } else if let NodeKind::Group(group) = &root.kind {
-                    if let Some(children) = expand_children(&group.children, &replacements) {
+                    if let Some(children) = expand_children(&group.children, &mut replacements) {
                         changes.push(Edit::Changed {
                             before: vec![root.clone()],
                             after: vec![with_children(root, children)],
@@ -1084,6 +1063,9 @@ impl Document {
                     }
                 }
             }
+        }
+        if !replacements.is_empty() {
+            return None;
         }
         let edit = Edit::Batch(changes);
         // This edit already splits every member of the old set. Running automatic
@@ -1166,7 +1148,7 @@ impl Document {
                     map_model::entity_rotation::apply_rotation(&entity.properties, &info, rotation)
                 };
                 if let Some((key, value)) = change {
-                    entity.set_property(&key, &value);
+                    entity.set_property(&key, value);
                 }
                 for child in &mut entity.children {
                     self.turn_entity_facings(child, rotation);
@@ -1632,5 +1614,65 @@ mod sync_tests {
         assert!(d.brush(ids[1]).unwrap().faces()[0].export_hidden);
         d.redo().unwrap();
         assert!(!d.brush(ids[1]).unwrap().faces()[0].export_hidden);
+    }
+}
+
+#[cfg(test)]
+mod audited_group_edits {
+    use super::*;
+    fn grouped_points() -> (Document, NodeId, NodeId) {
+        let mut d = Document::new(Default::default());
+        let a = d.create_point_entity("light", Vec3d::zero());
+        d.group_selection("A").unwrap();
+        let b = d.create_point_entity("light", Vec3d::new(32., 0., 0.));
+        d.group_selection("B").unwrap();
+        d.select_all();
+        (d, a, b)
+    }
+    #[test]
+    fn one_closed_container_is_not_merged_with_its_descendants() {
+        let (mut d, _, _) = grouped_points();
+        d.group_selection("outside").unwrap();
+        d.select_all();
+        let text = d.to_map_text();
+        let mark = d.history_mark();
+        let result = d.merge_selected_groups();
+        assert_eq!(node::entities_with_ids(d.tree_world()).len(), 2);
+        assert_eq!(result, 0);
+        assert_eq!(d.to_map_text(), text);
+        assert_eq!(d.history_mark(), mark);
+    }
+    #[test]
+    fn merge_inside_open_parent_never_takes_the_parent() {
+        let (mut d, a, b) = grouped_points();
+        let parent = d.group_selection("outside").unwrap();
+        d.open_group = Some(parent);
+        d.select_all();
+        let before = d.to_map_text();
+        assert_eq!(d.merge_selected_groups(), 1);
+        assert_eq!(d.open_group(), Some(parent));
+        assert_eq!(node::contents_of(d.tree_world(), parent), vec![b, a]);
+        assert_eq!(d.selection.len(), 2);
+        let after = d.to_map_text();
+        d.undo().unwrap();
+        assert_eq!(d.to_map_text(), before);
+        d.redo().unwrap();
+        assert_eq!(d.to_map_text(), after);
+    }
+    #[test]
+    fn undo_merge_restores_layer_order() {
+        let (mut d, _, _) = grouped_points();
+        let order = |d: &Document| {
+            d.tree_world().layers[0]
+                .children
+                .iter()
+                .map(|n| n.id)
+                .collect::<Vec<_>>()
+        };
+        let before = order(&d);
+        assert_eq!(d.merge_selected_groups(), 1);
+        assert_eq!(order(&d), vec![before[1]]);
+        d.undo().unwrap();
+        assert_eq!(order(&d), before);
     }
 }

@@ -1,6 +1,6 @@
 //! Document operations for materials.
 
-use map_model::material::Material;
+use map_model::{brush_face::MaterialName, material::Material};
 use std::hash::{Hash, Hasher};
 
 use super::{
@@ -177,12 +177,16 @@ impl Document {
     ///
     /// Returns what had to be skipped.
     pub fn load_wad(&mut self, path: &Path) -> Result<Vec<String>, String> {
-        // Read once here, so a file that is not a `.wad` is an error before it is added
-        // to what the map draws on.
-        let warnings = self.read_wad(path)?;
-        self.register_source(MaterialSource::Package(path.to_path_buf()));
-        self.rebuild_materials();
-        Ok(warnings)
+        let wad = scene_export::wad::Wad::open(path).map_err(|e| e.to_string())?;
+        Ok(self.install_wad(wad))
+    }
+
+    // Consume this exact snapshot in priority order, including deferred sources.
+    fn install_wad(&mut self, wad: scene_export::wad::Wad) -> Vec<String> {
+        self.register_source(MaterialSource::Package(wad.path.clone()));
+        let mut remaining = file_store::MATERIAL_ENTRY_LIMIT;
+        let scans = self.scan_folders(None, &mut remaining);
+        self.rebuild_materials_with(scans, None, Some(wad))
     }
 
     /// [`Self::load_wad`], and names the package in worldspawn's `wad` property, which is
@@ -193,7 +197,10 @@ impl Document {
     /// absolute path. A package the property already names is not named twice. The
     /// property change is one undo step.
     pub fn add_wad_to_map(&mut self, path: &Path) -> Result<Vec<String>, String> {
-        let warnings = self.load_wad(path)?;
+        if self.in_transaction() {
+            return Err("Finish the current drag first.".into());
+        }
+        let wad = scene_export::wad::Wad::open(path).map_err(|e| e.to_string())?;
         let written = match &self.path {
             Some(map) => relative_material_path(path, map),
             None => absolute_material_path(path)
@@ -206,7 +213,7 @@ impl Document {
             .properties
             .iter()
             .find(|(key, _)| key == "wad")
-            .map(|(_, value)| value.clone())
+            .map(|(_, value)| value.as_str())
             .unwrap_or_default();
         let mut packages: Vec<&str> = named
             .split(';')
@@ -219,11 +226,16 @@ impl Document {
             .iter()
             .any(|found| resolved_source(found) == resolved);
         if !already {
+            if written.contains(';') || written.trim() != written {
+                return Err("The package path cannot be stored in the map's wad list.".into());
+            }
             packages.push(&written);
             let value = packages.join(";");
-            self.set_entity_property_on(&[Self::WORLDSPAWN], "wad", &value);
+            if !self.set_entity_property_on(&[Self::WORLDSPAWN], "wad", &value) {
+                return Err("The package could not be added to worldspawn.".into());
+            }
         }
-        Ok(warnings)
+        Ok(self.install_wad(wad))
     }
 
     /// Loads each package worldspawn's `wad` names that is not loaded yet: after the map
@@ -282,10 +294,14 @@ impl Document {
     /// What both the loader above and the rebuild below do; the difference between them
     /// is the bookkeeping, not the reading.
     fn read_wad(&mut self, path: &Path) -> Result<Vec<String>, String> {
+        let wad = scene_export::wad::Wad::open(path).map_err(|e| e.to_string())?;
+        Ok(self.insert_wad(wad))
+    }
+
+    fn insert_wad(&mut self, wad: scene_export::wad::Wad) -> Vec<String> {
         // A WAD2's palette may be in the game's packages, which are mounted lazily.
         self.sync_game_assets();
-        let wad = scene_export::wad::Wad::open(path).map_err(|why| why.to_string())?;
-
+        let path = &wad.path;
         let palette = [
             path.with_file_name("palette.lmp"),
             PathBuf::from(crate::preferences::pref(|p| p.game_path.clone())).join("palette.lmp"),
@@ -321,7 +337,7 @@ impl Document {
         if added == 0 && warnings.is_empty() {
             warnings.push(format!("{} holds no textures", path.display()));
         }
-        Ok(warnings)
+        warnings
     }
 
     /// The `.wad` files worldspawn names, as paths to try.
@@ -336,7 +352,7 @@ impl Document {
             .properties
             .iter()
             .find(|(key, _)| key == "wad")
-            .map(|(_, value)| value.clone())
+            .map(|(_, value)| value.as_str())
         else {
             return Vec::new();
         };
@@ -354,6 +370,13 @@ impl Document {
         let game_path = crate::preferences::pref(|p| p.game_path.clone());
         let written = PathBuf::from(name);
         let file_name = written.file_name().map(PathBuf::from);
+        // A compiler resolves relative paths against the map first.
+        if let Some(map_directory) = self.path.as_ref().and_then(|map| map.parent()) {
+            let local = map_directory.join(&written);
+            if crate::files::is_file(&local) {
+                return Some(local);
+            }
+        }
         if !written.is_absolute() {
             if let Some(asset) = self.model_store.shared_assets().and_then(|fs| {
                 fs.resolve(name).or_else(|| {
@@ -367,13 +390,7 @@ impl Document {
                 }
             }
         }
-        // The compilers resolve a relative name against the map's own folder, so
-        // that is the first place to look; the working directory is a last resort.
-        let map_directory = self.path.as_ref().and_then(|map| map.parent());
         let candidates = [
-            map_directory
-                .filter(|_| !written.is_absolute())
-                .map(|directory| directory.join(&written)),
             Some(written.clone()),
             (!game_path.is_empty()).then(|| PathBuf::from(&game_path).join(&written)),
             file_name
@@ -449,7 +466,7 @@ impl Document {
                 // During open the defaults are queued, not yet in the collection.
                 if mode == FolderLoad::Discovered && !scans.is_empty() {
                     let current = self.current_material.clone();
-                    self.rebuild_materials_with(scans, None);
+                    self.rebuild_materials_with(scans, None, None);
                     self.current_material = current;
                 }
                 return Err(error);
@@ -465,7 +482,7 @@ impl Document {
         }
         // The folder was read just above; reading it again for the rebuild doubled the
         // time a big texture folder took to load.
-        self.rebuild_materials_with(scans, Some((resolved, stamp, collection)));
+        self.rebuild_materials_with(scans, Some((resolved, stamp, collection)), None);
         Ok(warnings)
     }
 
@@ -503,7 +520,7 @@ impl Document {
             .properties
             .iter()
             .find(|(key, _)| key == "wad")
-            .map(|(_, value)| value.clone());
+            .map(|(_, value)| value.as_str());
         // Resolved before the source goes, while the package is still mounted the way it
         // was found.
         let kept = package.zip(named).map(|(package, named)| {
@@ -523,17 +540,20 @@ impl Document {
                 .collect();
             (kept.len() != names.len()).then(|| kept.join(";"))
         });
-        self.remove_material_source(at);
-        match kept.flatten() {
-            Some(value) if value.is_empty() => {
-                self.remove_entity_property_on(&[Self::WORLDSPAWN], "wad");
+        if let Some(value) = kept.flatten() {
+            if self.in_transaction() {
+                return false;
             }
-            Some(value) => {
-                self.set_entity_property_on(&[Self::WORLDSPAWN], "wad", &value);
+            let changed = if value.is_empty() {
+                self.remove_entity_property_on(&[Self::WORLDSPAWN], "wad")
+            } else {
+                self.set_entity_property_on(&[Self::WORLDSPAWN], "wad", &value)
+            };
+            if !changed {
+                return false;
             }
-            None => {}
         }
-        true
+        self.remove_material_source(at)
     }
 
     /// Loads every source again, in order, into an empty collection.
@@ -546,7 +566,7 @@ impl Document {
 
     pub(super) fn rebuild_materials_with_limit(&mut self, mut remaining: usize) {
         let scans = self.scan_folders(None, &mut remaining);
-        self.rebuild_materials_with(scans, None);
+        self.rebuild_materials_with(scans, None, None);
     }
 
     fn scan_folders(&self, except: Option<&Path>, remaining: &mut usize) -> FolderScans {
@@ -567,7 +587,9 @@ impl Document {
         &mut self,
         mut scans: FolderScans,
         mut loaded: Option<(PathBuf, u64, MaterialCollection)>,
-    ) {
+        mut opened: Option<scene_export::wad::Wad>,
+    ) -> Vec<String> {
+        let mut warnings = Vec::new();
         // What was loaded before, by name, for the folders that have not changed to take
         // their materials back from: adding a second folder used to decode the first
         // one's every image again.
@@ -638,14 +660,20 @@ impl Document {
                         self.materials.insert(material);
                     }
                 }
-                MaterialSource::Package(path) => match self.read_wad(&path) {
-                    Ok(warnings) => {
-                        for warning in warnings {
-                            crate::complain!("wad: {warning}");
-                        }
+                MaterialSource::Package(path) => {
+                    if let Some(wad) = opened.take_if(|wad| wad.path == path) {
+                        warnings = self.insert_wad(wad);
+                        continue;
                     }
-                    Err(error) => crate::complain!("{}: {error}", path.display()),
-                },
+                    match self.read_wad(&path) {
+                        Ok(warnings) => {
+                            for warning in warnings {
+                                crate::complain!("wad: {warning}");
+                            }
+                        }
+                        Err(error) => crate::complain!("{}: {error}", path.display()),
+                    }
+                }
             }
         }
 
@@ -662,6 +690,7 @@ impl Document {
         });
         self.material_folders = folders;
         self.finish_materials();
+        warnings
     }
 
     fn finish_materials(&mut self) {
@@ -767,12 +796,12 @@ impl Document {
 
     /// Assign the current material to face-tool handles without expanding to their brush.
     pub fn apply_current_material_on(&mut self, faces: &[FaceRef]) -> usize {
-        let name = self.current_material.clone();
+        let name = MaterialName::from(self.current_material.as_str());
         self.edit_faces_on(faces, |face| {
             if face.material_name == name && face.color.is_none() {
                 return false;
             }
-            face.material_name = name.clone().into();
+            face.material_name = name.clone();
             face.set_paint(None);
             true
         })
@@ -801,7 +830,7 @@ impl Document {
     /// returns whether any face changed.
     pub fn begin_material_stroke(&self) -> super::MaterialStroke {
         super::MaterialStroke {
-            material: self.current_material.clone(),
+            material: self.current_material.as_str().into(),
             visited: Default::default(),
             mark: self.history.mark(),
             revision: self.revision(),
@@ -827,7 +856,7 @@ impl Document {
                 if face.material_name == stroke.material && face.color.is_none() {
                     return false;
                 }
-                face.material_name = stroke.material.clone().into();
+                face.material_name = stroke.material.clone();
                 face.set_paint(None);
                 true
             })
@@ -839,7 +868,7 @@ impl Document {
     }
 
     pub fn paint_face(&mut self, target: FaceRef, material: &str) -> bool {
-        self.paint_faces(target.node, &[target.face], material)
+        self.paint_faces(target.node, std::iter::once(target.face), material)
     }
 
     /// Puts a material on every face of a brush. The paint tool's double click.
@@ -847,39 +876,41 @@ impl Document {
         let Some(brush) = self.brush(node) else {
             return false;
         };
-        let faces: Vec<usize> = (0..brush.geometry().face_count()).collect();
-        self.paint_faces(node, &faces, material)
+        self.paint_faces(node, 0..brush.geometry().face_count(), material)
     }
 
     /// Shared body of [`Self::paint_face`] and [`Self::paint_brush`]: sets the material
     /// on the given geometry faces of one brush and records it as a single edit.
-    fn paint_faces(&mut self, node: NodeId, geometry_faces: &[usize], material: &str) -> bool {
+    fn paint_faces(
+        &mut self,
+        node: NodeId,
+        geometry_faces: impl Iterator<Item = usize>,
+        material: &str,
+    ) -> bool {
+        if !self.is_editable(node) {
+            return false;
+        }
         let Some(brush) = self.brush(node) else {
             return false;
         };
-        let brush = brush.clone();
-
-        let mut faces = brush.faces().to_vec();
-        let mut changed = false;
-        for &geometry_face in geometry_faces {
-            let Some(source) = brush.source_face_index(geometry_face) else {
-                continue;
-            };
-            if faces[source].material_name != material || faces[source].color.is_some() {
-                faces[source].material_name = material.into();
-                faces[source].set_paint(None);
-                changed = true;
+        let mut changed = None;
+        for index in geometry_faces.filter_map(|index| brush.source_face_index(index)) {
+            let face = &brush.faces()[index];
+            if face.material_name != material || face.color.is_some() {
+                let (faces, name) = changed
+                    .get_or_insert_with(|| (brush.faces().to_vec(), MaterialName::from(material)));
+                faces[index].material_name = name.clone();
+                faces[index].set_paint(None);
             }
         }
-        if !changed {
+        let Some((faces, _)) = changed else {
             return false;
-        }
-
+        };
         let Ok(edited) = brush.with_updated_faces(&self.world_bounds, faces) else {
             return false;
         };
         self.apply_and_record(Edit::Changed {
-            before: vec![brush_node(node, brush)],
+            before: vec![brush_node(node, brush.clone())],
             after: vec![brush_node(node, edited)],
         })
     }
@@ -915,7 +946,11 @@ impl Document {
     pub fn replaceable_face_count(&self, from: &str) -> usize {
         let scoped = !self.selection.is_empty() || !self.face_selection.is_empty();
         let mut count = 0;
-        for (id, brush) in node::brushes_with_ids(&self.tree.world) {
+        let open = self.open_group_contents();
+        node::visit_brushes(&self.tree.world, |id, brush, layer| {
+            if !self.is_editable_on(id, layer, &open) {
+                return;
+            }
             for index in 0..brush.geometry().face_count() {
                 let face = FaceRef {
                     node: id,
@@ -930,7 +965,7 @@ impl Document {
                     }
                 }
             }
-        }
+        });
         count
     }
 
@@ -952,8 +987,13 @@ impl Document {
         let mut after = Vec::new();
         let mut changed = 0;
 
-        for (id, brush) in node::brushes_with_ids(&self.tree.world) {
-            let mut faces = brush.faces().to_vec();
+        let open = self.open_group_contents();
+        let name = MaterialName::from(to);
+        node::visit_brushes(&self.tree.world, |id, brush, layer| {
+            if !self.is_editable_on(id, layer, &open) {
+                return;
+            }
+            let mut faces = None;
             let mut here = 0;
             for index in 0..brush.geometry().face_count() {
                 if !self.face_in_replace_scope(
@@ -968,27 +1008,25 @@ impl Document {
                 let Some(source) = brush.source_face_index(index) else {
                     continue;
                 };
-                if faces[source].material_name == from {
-                    faces[source].material_name = to.into();
+                if brush.faces()[source].material_name == from {
+                    faces.get_or_insert_with(|| brush.faces().to_vec())[source].material_name =
+                        name.clone();
                     here += 1;
                 }
             }
-            if here == 0 {
-                continue;
-            }
+            let Some(faces) = faces else {
+                return;
+            };
 
             let Ok(edited) = brush.with_updated_faces(&self.world_bounds, faces) else {
-                continue;
+                return;
             };
             changed += here;
             before.push(brush_node(id, brush.clone()));
             after.push(brush_node(id, edited));
-        }
-
-        if !before.is_empty() {
-            if !self.apply_and_record(Edit::Changed { before, after }) {
-                return 0;
-            }
+        });
+        if !before.is_empty() && !self.apply_and_record(Edit::Changed { before, after }) {
+            return 0;
         }
         changed
     }
@@ -999,28 +1037,32 @@ impl Document {
     /// so this is written as its own loop rather than going through
     /// `Document::edit_selected_faces`.
     pub fn fit_materials_to_selection(&mut self, material_size: geometry_math::vec::Vec2f) {
+        if self.selection.is_empty() || !material_size.v.iter().all(|v| v.is_finite() && *v > 0.) {
+            return;
+        }
         let mut before = Vec::new();
         let mut after = Vec::new();
-
-        for (id, brush) in node::brushes_with_ids(&self.tree.world) {
-            if !self.selection.contains(&id) {
-                continue;
+        let open = self.open_group_contents();
+        node::visit_brushes(&self.tree.world, |id, brush, layer| {
+            if !self.selection.contains(&id) || !self.is_editable_on(id, layer, &open) {
+                return;
             }
-
-            let faces = brush
-                .geometry_faces()
-                .map(|(face, polygon)| {
-                    let mut face = face.clone();
-                    face.fit_uv_to_face(&polygon, material_size);
-                    face
-                })
-                .collect();
+            // Geometry need not include all of the source planes or use their order.
+            let mut faces = brush.faces().to_vec();
+            brush.for_each_geometry_face(|index, _, polygon| {
+                if let Some(source) = brush.source_face_index(index) {
+                    faces[source].fit_uv_to_face(polygon, material_size);
+                }
+            });
+            if faces.as_slice() == brush.faces() {
+                return;
+            }
             let Ok(fitted) = brush.with_updated_faces(&self.world_bounds, faces) else {
-                continue;
+                return;
             };
             before.push(brush_node(id, brush.clone()));
             after.push(brush_node(id, fitted));
-        }
+        });
 
         if !before.is_empty() {
             self.apply_and_record(Edit::Changed { before, after });

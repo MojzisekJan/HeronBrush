@@ -36,7 +36,7 @@ pub fn show_tool(
     size: [f32; 2],
     contents: impl FnMut(&mut egui::Ui, Part),
 ) -> bool {
-    show_window(ctx, id, title, size, 12.0, true, contents)
+    show_window(ctx, id, title, size, 12.0, Kind::Tool, contents)
 }
 
 /// A dialog whose body provides its own spacing, such as a full-width sidebar.
@@ -48,7 +48,7 @@ pub fn show_with_body_margin(
     body_margin: f32,
     contents: impl FnMut(&mut egui::Ui, Part),
 ) -> bool {
-    show_window(ctx, id, title, size, body_margin, false, contents)
+    show_window(ctx, id, title, size, body_margin, Kind::Normal, contents)
 }
 
 thread_local! {
@@ -63,13 +63,26 @@ pub fn any_open(ctx: &egui::Context) -> bool {
     SHOWN.with(|shown| shown.get().is_some_and(|at| frame.saturating_sub(at) <= 1))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Normal,
+    Tool,
+    Modal,
+}
+
+/// Raw key handlers run before the dialogs. Route their events according to
+/// the modal layer egui recorded on the previous pass, even over the map.
+pub(crate) fn blocks_editor(ctx: &egui::Context) -> bool {
+    ctx.memory(|memory| memory.top_modal_layer().is_some())
+}
+
 fn show_window(
     ctx: &egui::Context,
     id: &str,
     title: &str,
     size: [f32; 2],
     body_margin: f32,
-    on_top: bool,
+    kind: Kind,
     mut contents: impl FnMut(&mut egui::Ui, Part),
 ) -> bool {
     let placement_id = egui::Id::unique(("dialog-placement", id));
@@ -94,13 +107,14 @@ fn show_window(
             title,
             size,
             body_margin,
+            kind == Kind::Modal,
             opening,
             &mut pending,
             &mut contents,
         )
     } else {
         let viewport = egui::ViewportId::from_hash_of(id);
-        let level = if on_top {
+        let level = if kind == Kind::Tool {
             tool_level(ctx, viewport)
         } else {
             egui::WindowLevel::Normal
@@ -124,6 +138,7 @@ fn show_window(
                     title,
                     size,
                     body_margin,
+                    kind == Kind::Modal,
                     opening,
                     &mut pending,
                     &mut contents,
@@ -226,12 +241,34 @@ fn embedded(
     title: &str,
     size: egui::Vec2,
     body_margin: f32,
+    modal: bool,
     opening: bool,
     pending: &mut bool,
     contents: &mut impl FnMut(&mut egui::Ui, Part),
 ) -> bool {
     let mut open = true;
-    let escape = escape_is_free(ctx);
+    let order = if modal {
+        egui::Order::Foreground
+    } else {
+        egui::Order::Middle
+    };
+    let layer = egui::LayerId::new(order, egui::Id::unique(id));
+    if modal {
+        // Use the window's own layer for both the backdrop and its contents,
+        // like Modal, retaining the window's drag and resize handles. Register
+        // the backdrop first so it catches only presses outside the window.
+        ctx.memory_mut(|m| m.set_modal_layer(layer));
+        let mut backdrop = egui::Ui::new(
+            ctx.clone(),
+            layer.id.with("backdrop"),
+            egui::UiBuilder::new()
+                .layer_id(layer)
+                .max_rect(ctx.content_rect())
+                .sense(egui::Sense::CLICK | egui::Sense::DRAG),
+        );
+        backdrop.set_min_size(ctx.content_rect().size());
+    }
+    let escape = ctx.memory(|m| m.is_above_modal_layer(layer)) && escape_is_free(ctx);
     let room = dialog_room(ctx);
     let size = size.min(room);
     let measured = ctx.memory(|m| m.area_rect(egui::Id::unique(id)));
@@ -253,7 +290,8 @@ fn embedded(
         .fill(theme::bg())
         .inner_margin(0);
     window
-        .id(egui::Id::unique(id))
+        .id(layer.id)
+        .order(order)
         .title_bar(false)
         .collapsible(false)
         .frame(frame)
@@ -422,7 +460,7 @@ pub fn show_modal(
     contents: impl FnMut(&mut egui::Ui, Part),
 ) -> bool {
     block_main_window(ctx, id);
-    show(ctx, id, title, size, contents)
+    show_window(ctx, id, title, size, 12.0, Kind::Modal, contents)
 }
 
 /// Covers the main window with an invisible modal layer for the dialog `id`.
@@ -451,6 +489,9 @@ fn block_main_window(ctx: &egui::Context, id: &str) {
 /// one and run their default button on the other.
 /// Enter in a multi-line field does not count.
 pub fn keys(ui: &egui::Ui) -> (bool, bool) {
+    if !ui.memory(|m| m.is_above_modal_layer(ui.layer_id())) {
+        return (false, false);
+    }
     ui.input(|i| {
         (
             i.key_pressed(egui::Key::Escape),
@@ -508,6 +549,77 @@ mod tests {
         output.textures_delta.clear();
         id.and_then(|id| ctx.memory(|m| m.area_rect(egui::Id::unique(id))))
     }
+    #[test]
+    fn embedded_modal_blocks_background_clicks_and_reserves_escape_for_the_top_dialog() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(true);
+        theme::install(&ctx);
+        let target = egui::pos2(32., 32.);
+        let frame = |events, depth| {
+            let mut state = (false, false, true, true);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1024., 768.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    state.0 = blocks_editor(ui.ctx());
+                    state.1 |= ui
+                        .interact(
+                            egui::Rect::from_center_size(target, egui::Vec2::splat(40.)),
+                            egui::Id::unique("map"),
+                            egui::Sense::click_and_drag(),
+                        )
+                        .clicked();
+                    if depth > 0 {
+                        state.2 = show_modal(ui.ctx(), "build", "Build", [420., 300.], |_, _| {});
+                    }
+                    if depth > 1 {
+                        state.3 = show_modal(ui.ctx(), "file", "File", [300., 200.], |_, _| {});
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            state
+        };
+        let click = || {
+            let event = |pressed| egui::Event::PointerButton {
+                pos: target,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            vec![egui::Event::PointerMoved(target), event(true), event(false)]
+        };
+        frame(vec![], 0);
+        assert!(frame(click(), 0).1);
+        frame(vec![], 1);
+        frame(vec![], 1);
+        let blocked = frame(click(), 1);
+        assert!(blocked.0 && !blocked.1);
+        frame(vec![], 2);
+        frame(vec![], 2);
+        let escaped = frame(
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            2,
+        );
+        assert!(escaped.2 && !escaped.3, "{escaped:?}");
+        frame(vec![], 0);
+        frame(vec![], 0);
+        let restored = frame(click(), 0);
+        assert!(!restored.0 && restored.1);
+    }
+
     #[test]
     fn dialogs_center_on_open_and_reopen_but_stay_movable() {
         let ctx = egui::Context::default();

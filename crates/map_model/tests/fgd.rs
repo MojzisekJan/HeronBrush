@@ -659,3 +659,51 @@ fn high_spawnflag_bits_survive_inheritance_with_class_precedence() {
     assert_eq!(bits[2].description, "Override");
     assert!(bits[2].set_by_default);
 }
+
+#[test]
+fn delimiters_in_literal_paths_belong_to_the_model() {
+    for name in [
+        "a)b.mdl",
+        "a(b.mdl",
+        "a;b.mdl",
+        "a}b.mdl",
+        "dům;(ž).mdl",
+        "folder//a)b.mdl",
+    ] {
+        let fgd = format!(r#"@PointClass model("{name}") = x []"#);
+        let def = format!(
+            "/*QUAKED x (.3 .3 1) (-1 -1 -1) (1 1 1)\n{{ model(\"{name}\"); }}\nDescription\n*/"
+        );
+        for definitions in [
+            read_fgd(&fgd).unwrap(),
+            map_model::def::read_def(&def).unwrap(),
+        ] {
+            let model = definitions.find("x").unwrap().model.as_ref().unwrap();
+            assert_eq!(model.resolve(&[]).unwrap().path, std::path::Path::new(name));
+        }
+    }
+    let fgd = "@PointClass model('a)b.mdl' // )\n ) = x []";
+    assert!(read_fgd(fgd).unwrap().find("x").unwrap().model.is_some());
+}
+
+#[test]
+fn unsupported_flags_cannot_alias_the_highest_positive_bit() {
+    let xml = r#"<classes><point name="x"><flag bit="62" name="a"/><flag bit="63" name="b"/></point></classes>"#;
+    let def = format!("/*QUAKED x (1 1 1) ? {}\n*/", "a ".repeat(65));
+    for (definitions, count) in [
+        (map_model::ent::read_ent(xml).unwrap(), 1),
+        (map_model::def::read_def(&def).unwrap(), 63),
+    ] {
+        let prop = definitions
+            .find("x")
+            .unwrap()
+            .property("spawnflags")
+            .unwrap();
+        let PropertyType::Flags(flags) = &prop.kind else {
+            panic!("missing flags")
+        };
+        assert_eq!(flags.len(), count);
+        assert_eq!(flags.last().unwrap().value, 1i64 << 62);
+        assert!(definitions.warnings.iter().any(|w| w.contains("62")));
+    }
+}

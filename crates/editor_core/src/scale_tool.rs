@@ -73,15 +73,15 @@ pub enum BBoxHandle {
 
 /// The six side normals, in the order `allSides` produces them.
 pub fn all_sides() -> Vec<Vec3d> {
-    let mut sides = Vec::with_capacity(6);
-    for axis in 0..3 {
-        for sign in [-1.0, 1.0] {
-            let mut normal = Vec3d::zero();
-            normal[axis] = sign;
-            sides.push(normal);
-        }
-    }
-    sides
+    sides().to_vec()
+}
+
+pub(crate) fn sides() -> [Vec3d; 6] {
+    std::array::from_fn(|i| {
+        let mut normal = Vec3d::zero();
+        normal[i / 2] = if i % 2 == 0 { -1.0 } else { 1.0 };
+        normal
+    })
 }
 
 /// The eight corners of the unit box about the origin, as `allCorners` gives them.
@@ -116,10 +116,29 @@ pub fn all_edges() -> Vec<(Vec3d, Vec3d)> {
 
 /// Every handle a box offers, sides first, then edges, then corners.
 pub fn all_handles() -> Vec<BBoxHandle> {
-    let mut handles: Vec<BBoxHandle> = all_sides().into_iter().map(BBoxHandle::Side).collect();
-    handles.extend(all_edges().into_iter().map(|(a, b)| BBoxHandle::Edge(a, b)));
-    handles.extend(all_corners().into_iter().map(BBoxHandle::Corner));
-    handles
+    handles().collect()
+}
+
+// The unit box never changes. Preserve iteration order when handles overlap in projection.
+pub(crate) fn handles() -> impl Iterator<Item = BBoxHandle> + Clone {
+    static ALL: std::sync::LazyLock<Vec<BBoxHandle>> = std::sync::LazyLock::new(|| {
+        let mut result = Vec::with_capacity(26);
+        result.extend(sides().into_iter().map(BBoxHandle::Side));
+        result.extend(edges().map(|(a, b)| BBoxHandle::Edge(a, b)));
+        result.extend(all_corners().into_iter().map(BBoxHandle::Corner));
+        result
+    });
+    ALL.iter().copied()
+}
+
+pub(crate) fn edges() -> impl Iterator<Item = (Vec3d, Vec3d)> {
+    static EDGES: std::sync::LazyLock<Vec<(Vec3d, Vec3d)>> = std::sync::LazyLock::new(all_edges);
+    EDGES.iter().copied()
+}
+
+fn valid_size(bounds: &Bbox3d) -> bool {
+    let size = bounds.size();
+    (0..3).all(|axis| size[axis].is_finite() && size[axis] > 0.0)
 }
 
 /// The point on `box_` a unit-box corner names.
@@ -232,6 +251,9 @@ pub fn move_bbox_side(
     proportional: ProportionalAxes,
     anchor_type: AnchorPos,
 ) -> Option<Bbox3d> {
+    if !valid_size(box_) || !(0..3).all(|axis| delta[axis].is_finite()) {
+        return None;
+    }
     let mut side_length_delta = vec::dot(normal, delta);
 
     // When using a center anchor, we're stretching both sides at once, so multiply the
@@ -271,7 +293,8 @@ pub fn move_bbox_side(
     };
 
     let matrix = geometry_math::mat_ext::scale_bbox_matrix_with_anchor(box_, new_size, anchor);
-    Some(Bbox3d::new_repaired(matrix * box_.min, matrix * box_.max))
+    let result = Bbox3d::new(matrix * box_.min, matrix * box_.max);
+    valid_size(&result).then_some(result)
 }
 
 /// `moveBBoxCorner`.
@@ -281,6 +304,9 @@ pub fn move_bbox_corner(
     delta: Vec3d,
     anchor_type: AnchorPos,
 ) -> Option<Bbox3d> {
+    if !valid_size(box_) || !(0..3).all(|axis| delta[axis].is_finite()) {
+        return None;
+    }
     let opposite_point = point_for_bbox_corner(box_, -corner);
     let anchor = if anchor_type == AnchorPos::Center {
         box_.center()
@@ -307,7 +333,7 @@ pub fn move_bbox_corner(
     } else {
         [opposite_point, new_corner]
     };
-    Bbox3d::merge_all(points)
+    Bbox3d::merge_all(points).filter(valid_size)
 }
 
 /// `moveBBoxEdge`.
@@ -319,6 +345,9 @@ pub fn move_bbox_edge(
     proportional: ProportionalAxes,
     anchor_type: AnchorPos,
 ) -> Option<Bbox3d> {
+    if !valid_size(box_) || !(0..3).all(|axis| delta[axis].is_finite()) {
+        return None;
+    }
     let (a, b) = points_for_bbox_edge(box_, first, second);
     let edge_mid = (a + b) / 2.0;
     let (oa, ob) = points_for_bbox_edge(box_, -first, -second);
@@ -373,7 +402,7 @@ pub fn move_bbox_edge(
     let result = Bbox3d::new(vec::min(p1, p2), vec::max(p1, p2));
 
     // Check for zero size.
-    (result.size() != Vec3d::zero()).then_some(result)
+    valid_size(&result).then_some(result)
 }
 
 #[cfg(test)]
@@ -594,6 +623,48 @@ mod tests {
             assert!(dragged.size().x() > 0.0);
             assert!(dragged.size().y() > 0.0);
             assert!(dragged.size().z() > 0.0);
+        }
+    }
+
+    #[test]
+    fn collapsing_one_of_two_dragged_axes_is_invalid() {
+        let edge = BBoxHandle::Edge(Vec3d::new(1., 1., -1.), Vec3d::new(1., 1., 1.));
+        for (anchor, x) in [(AnchorPos::Opposite, -64.), (AnchorPos::Center, -32.)] {
+            for axes in [ProportionalAxes::none(), ProportionalAxes::all()] {
+                assert!(edge
+                    .drag(&cube(), Vec3d::new(x, 0., 0.), axes, anchor)
+                    .is_none());
+                assert!(edge
+                    .drag(&cube(), Vec3d::new(x + 1., 0., 0.), axes, anchor)
+                    .is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn handles_reject_nonfinite_movements_and_invalid_start_boxes() {
+        let flat = Bbox3d::new(Vec3d::zero(), Vec3d::new(1., 1., 0.));
+        for h in all_handles() {
+            for distance in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert!(
+                    h.drag(
+                        &cube(),
+                        Vec3d::fill(distance),
+                        ProportionalAxes::none(),
+                        AnchorPos::Center
+                    )
+                    .is_none(),
+                    "{h:?} {distance}"
+                );
+            }
+            assert!(h
+                .drag(
+                    &flat,
+                    Vec3d::fill(2.),
+                    ProportionalAxes::all(),
+                    AnchorPos::Opposite
+                )
+                .is_none());
         }
     }
 }

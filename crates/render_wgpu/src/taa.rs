@@ -36,8 +36,9 @@ const CHANGED_SAMPLES: u32 = 4;
 const ANIMATED_SAMPLES: u32 = 16;
 /// The Halton sequence repeats after this many jitters.
 const JITTER_PERIOD: u32 = 64;
-/// Keep the convergence target reachable even for an oversized preference.
-const MAX_HISTORY: u32 = 1 << 16;
+/// The per-pixel sample count lives in RG16Float. After 2048, adding
+/// one no longer advances it. This does not limit offline accumulation.
+const MAX_HISTORY: u32 = 1 << 11;
 
 /// What happened to the scene since the last frame, besides the camera.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,6 +326,10 @@ mod tests {
 
     #[test]
     fn an_oversized_preference_can_still_converge() {
+        let stored = |x: u32| half::f16::from_f32(x as f32).to_f32() as u32;
+        assert_eq!(stored(MAX_HISTORY - 1), MAX_HISTORY - 1);
+        assert_eq!(stored(MAX_HISTORY), MAX_HISTORY);
+        assert_eq!(stored(MAX_HISTORY + 1), MAX_HISTORY);
         let mut state = TaaState {
             samples: MAX_HISTORY - 1,
             view_proj: matrix(0.),

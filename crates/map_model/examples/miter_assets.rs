@@ -1,5 +1,7 @@
 //! Miter rectangular window jambs and lintels without changing their union.
 //! Usage: miter_assets input.map output.map. Never overwrites either existing file.
+mod common;
+
 use geometry_math::{
     bbox::Bbox3d,
     plane::Plane3d,
@@ -8,7 +10,7 @@ use geometry_math::{
 use map_model::{
     brush::{Brush, ClipOutcome},
     csg,
-    io::{map_reader::read_map, map_writer::write_map},
+    io::map_reader::read_map,
     polyhedron::Polyhedron,
 };
 use std::{collections::HashSet, path::PathBuf};
@@ -213,13 +215,7 @@ fn main() {
             }
         }
     }
-    let mut text = String::new();
-    for line in source.lines().take_while(|l| !l.starts_with("// Format:")) {
-        text.push_str(line);
-        text.push('\n');
-    }
-    text.push_str(&write_map(&map));
-    let check = read_map(&text, None).unwrap();
+    let (text, check) = common::write_and_check(&source, &map);
     assert!(check.warnings.is_empty());
     for b in check.entities.iter().flat_map(|e| &e.brushes) {
         assert!(Brush::from_faces(&world, b.faces.clone()).unwrap().volume() > 0.);

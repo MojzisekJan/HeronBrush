@@ -1445,8 +1445,9 @@ def check_clip(level):
     if col.sensor:
         return FAIL("clip brush collision is a sensor")
     lo, hi = bounds(col.points())
-    if abs(hi[1] - lo[1] - 3.0) > 0.01:
-        return FAIL(f"clip collision height {hi[1] - lo[1]:.3f} m, want 3 m")
+    size = tuple(b - a for a, b in zip(lo, hi))
+    if not all(abs(actual - expected) <= 0.01 for actual, expected in zip(size, (2, 3, 2))):
+        return FAIL(f"clip collision is {size}, want 2 x 3 x 2 m")
     return PASS("not drawn; solid 2 x 3 x 2 m collision")
 
 
@@ -1459,8 +1460,9 @@ def check_skip(level):
     # of the render mesh span it as well.
     full = bounds(e.collision.points()) if e.collision and e.collision.points() else None
     rendered = box_sides(tris, full)
-    if len(rendered) != 5:
-        return FAIL(f"render covers {len(rendered)} sides, want 5 (skip top omitted)")
+    expected = {"-x", "+x", "-y", "-z", "+z"}  # Y up, top omitted
+    if rendered != expected:
+        return FAIL(f"render covers {sorted(rendered)}, want {sorted(expected)} (skip top omitted)")
     if level.target in PORTABLE:
         return NA("skip face omitted from the mesh, as required; no collision in the format")
     col = e.collision
@@ -1468,8 +1470,8 @@ def check_skip(level):
         return FAIL("fl_skip has no collision")
     if col.kind == "trimesh":
         sides = box_sides(col.triangles, full)
-        if len(sides) != 5:
-            return FAIL(f"trimesh collision covers {len(sides)} sides, want 5 (skip face is not solid)")
+        if sides != expected:
+            return FAIL(f"trimesh collision covers {sorted(sides)}, want {sorted(expected)} (skip top omitted)")
         return PASS("skip top not drawn and left out of the triangle collision")
     return PASS(f"skip top not drawn; {col.kind} collision keeps the whole brush, as a hull must")
 

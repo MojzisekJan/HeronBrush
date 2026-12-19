@@ -144,8 +144,9 @@ pub fn shown(target: Target) -> Shown {
             target,
             Target::Godot | Target::Unity | Target::Defold | Target::Flax
         ),
-        collision: !portable,
-        optimisations: !portable,
+        // OBJ writes the original polygons directly, without the scene builder.
+        collision: !portable && target != Target::Obj,
+        optimisations: !portable && target != Target::Obj,
         static_cells: !portable && target != Target::Obj,
         godot_paths: target == Target::Godot,
         defold_paths: target == Target::Defold,
@@ -384,6 +385,15 @@ struct ApprovalDisplay {
     enabled: bool,
 }
 
+#[derive(PartialEq, Eq)]
+struct DialectKey {
+    generation: u64,
+    content: u64,
+    materials: u64,
+    merge_groups: bool,
+    dialect: MapDialect,
+}
+
 pub struct ExportPage {
     approval: Option<ApprovalDisplay>,
     pub open: bool,
@@ -399,6 +409,9 @@ pub struct ExportPage {
     options: Options,
     /// The `.map` tab's dialect.
     dialect: usize,
+    dialect_preview: Option<(DialectKey, Vec<String>)>,
+    #[cfg(test)]
+    writes: usize,
     /// What the last Write or Check said.
     status: String,
     /// The window listing what a check found, while it is open.
@@ -430,6 +443,9 @@ impl Default for ExportPage {
             profile_map: None,
             entity_rules_json: String::new(),
             dialect: 0,
+            dialect_preview: None,
+            #[cfg(test)]
+            writes: 0,
             status: String::new(),
             problems: None,
             logos: Vec::new(),
@@ -523,6 +539,10 @@ impl ExportPage {
         let mut options = self.options.clone();
         options.name.clear();
         options.target = target;
+        #[cfg(test)]
+        {
+            self.writes += 1;
+        }
         self.settings.set_in(target, options, &self.store);
     }
 
@@ -684,12 +704,14 @@ impl ExportPage {
                 tr("Units per metre"),
                 Some(tr("Map units to one engine unit")),
                 |ui| {
+                    // Preserve values supplied by the profile when merely visiting this tab.
+                    let scale = self.options.scale;
                     widgets::spin_width(
                         ui,
                         &mut self.options.scale,
-                        1.0..=1024.0,
+                        scale.min(0.001)..=scale.max(1024.0),
                         1.0,
-                        0,
+                        3,
                         ui.available_width().min(160.0),
                     );
                 },
@@ -930,6 +952,10 @@ impl ExportPage {
                 form::note(ui, &self.store.display().to_string());
             });
         }
+        self.commit_changes(before, bindings_changed);
+    }
+
+    fn commit_changes(&mut self, before: Options, bindings_changed: bool) {
         let entities = std::mem::take(&mut self.options.entities);
         let changed = self.options != before;
         self.options.entities = entities;
@@ -999,10 +1025,18 @@ impl ExportPage {
         let Some(path) = chooser.pick_folder(open) else {
             return;
         };
-        let value = if resource {
-            let root =
-                root(&self.options).or_else(|| scene_export::materials::find_project_root(&path));
-            match resource_path(&path, root.as_deref()) {
+        let root = resource
+            .then(|| {
+                root(&self.options).or_else(|| scene_export::materials::find_project_root(&path))
+            })
+            .flatten();
+        self.accept_folder(field, &path, root.as_deref());
+    }
+
+    // Only the enclosing engine page commits, after comparing all controls.
+    fn accept_folder(&mut self, field: Text, path: &Path, root: Option<&Path>) {
+        let value = if field != Text::ProjectDir {
+            match resource_path(path, root) {
                 Some(value) => value,
                 None => {
                     self.status =
@@ -1014,7 +1048,40 @@ impl ExportPage {
             path.to_string_lossy().into_owned()
         };
         *field.value(&mut self.options) = value;
-        self.commit();
+    }
+
+    // Cache the language-independent diagnostics; localize the surrounding
+    // sentence each time it is shown. Export still checks the current map.
+    fn dialect_notes(&mut self, document: &editor_core::document::Document) -> &[String] {
+        let key = DialectKey {
+            generation: document.generation(),
+            content: document.content_revision(),
+            materials: document.materials_revision(),
+            merge_groups: document.merges_groups_on_export(),
+            dialect: DIALECTS[self.dialect % DIALECTS.len()].0,
+        };
+        if self
+            .dialect_preview
+            .as_ref()
+            .is_none_or(|(seen, _)| seen != &key)
+        {
+            let lost = match key.dialect {
+                MapDialect::Classic(format) => document.what_a_dialect_would_drop(format),
+                MapDialect::Quake3Primitive => document.quake3_map_export_problems(),
+                MapDialect::Doom3Primitive => {
+                    let mut notes: Vec<_> = document
+                        .quake3_map_export_problems()
+                        .into_iter()
+                        .map(|s| s.replace("Quake III", "Doom 3"))
+                        .collect();
+                    notes.push("Doom 3 brush/patch rotation must be baked into geometry and rotation/angle properties reset before export.".into());
+                    notes.push("Doom 3 material definitions determine surface/content behavior; numeric face flags are not applied by the engine.".into());
+                    notes
+                }
+            };
+            self.dialect_preview = Some((key, lost));
+        }
+        &self.dialect_preview.as_ref().unwrap().1
     }
 
     fn map_page(&mut self, ui: &mut egui::Ui, editor: &Editor) {
@@ -1040,24 +1107,11 @@ impl ExportPage {
             });
             ui.add_space(4.0);
             let document = editor.document.borrow();
-            let lost = match DIALECTS[self.dialect % DIALECTS.len()].0 {
-                MapDialect::Classic(format) => document.what_a_dialect_would_drop(format),
-                MapDialect::Quake3Primitive => document.quake3_map_export_problems(),
-                MapDialect::Doom3Primitive => {
-                    let mut notes: Vec<_> = document
-                        .quake3_map_export_problems()
-                        .into_iter()
-                        .map(|s| s.replace("Quake III", "Doom 3"))
-                        .collect();
-                    notes.push("Doom 3 brush/patch rotation must be baked into geometry and rotation/angle properties reset before export.".into());
-                    notes.push("Doom 3 material definitions determine surface/content behavior; numeric face flags are not applied by the engine.".into());
-                    notes
-                }
-            };
+            let lost = self.dialect_notes(&document);
             if lost.is_empty() {
                 form::note(ui, tr("This map loses nothing in that dialect."));
             } else {
-                form::text(ui, &loss_text(&lost));
+                form::text(ui, &loss_text(lost));
             }
         });
     }
@@ -1356,6 +1410,54 @@ mod tests {
     }
 
     #[test]
+    fn choosing_the_same_folder_twice_writes_the_profile_once() {
+        let store = scratch("folder-once");
+        let mut page = ExportPage::with_store(store.clone());
+        for _ in 0..2 {
+            let mut before = page.options.clone();
+            before.entities = Default::default();
+            page.accept_folder(Text::ProjectDir, Path::new("one-project"), None);
+            page.commit_changes(before, false);
+            assert_eq!(page.writes, 1);
+        }
+        assert_eq!(
+            Settings::load_from(&store)
+                .for_target(Target::Godot)
+                .project_dir,
+            "one-project"
+        );
+        std::fs::remove_file(store).unwrap();
+    }
+
+    #[test]
+    fn dialect_preview_tracks_document_layers_game_and_dialect() {
+        use editor_core::document::Document;
+        let mut page = ExportPage::default();
+        let mut d = Document::new(Default::default());
+        d.set_merge_groups_on_export(true);
+        assert!(page.dialect_notes(&d).is_empty());
+        d.add_layer("extra");
+        let notes = page.dialect_notes(&d);
+        assert_eq!(notes.len(), 1);
+        let ptr = notes[0].as_ptr();
+        d.select_all();
+        assert_eq!(page.dialect_notes(&d)[0].as_ptr(), ptr);
+        d.set_merge_groups_on_export(false);
+        assert!(page.dialect_notes(&d).is_empty());
+        page.dialect = DIALECTS
+            .iter()
+            .position(|(d, _)| *d == MapDialect::Doom3Primitive)
+            .unwrap();
+        assert_eq!(page.dialect_notes(&d).len(), 2);
+        let other = Document::new(Default::default());
+        page.dialect_notes(&other);
+        assert_eq!(
+            page.dialect_preview.as_ref().unwrap().0.generation,
+            other.generation()
+        );
+    }
+
+    #[test]
     fn automatic_export_switch_requires_consent_for_the_current_destination() {
         let project = scratch("automatic-approval");
         let store = project.join(".heron-brush/exports.json");
@@ -1451,6 +1553,8 @@ mod tests {
         let godot = shown(Target::Godot);
         assert!(
             godot.live
+                && godot.collision
+                && godot.optimisations
                 && godot.godot_paths
                 && godot.godot_extras
                 && godot.static_cells
@@ -1466,7 +1570,13 @@ mod tests {
         );
         assert_eq!(shown(Target::Glb), gltf);
         let obj = shown(Target::Obj);
-        assert!(obj.collision && !obj.static_cells && !obj.tool_materials && !obj.more);
+        assert!(
+            !obj.collision
+                && !obj.optimisations
+                && !obj.static_cells
+                && !obj.tool_materials
+                && !obj.more
+        );
         assert!(shown(Target::Defold).defold_paths && !shown(Target::Godot).defold_paths);
         assert!(
             shown(Target::Unreal).content_dir

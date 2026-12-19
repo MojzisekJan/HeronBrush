@@ -78,6 +78,19 @@ impl Document {
         Ok(())
     }
 
+    /// For script operations after checking that each ID is a live brush.
+    /// Refuse a partial closed group before replacing either selection.
+    pub(crate) fn select_exact_brushes(&mut self, ids: &[NodeId]) -> bool {
+        let selected = self.selection_for_many(ids);
+        if selected != ids.iter().copied().collect::<HashSet<_>>() {
+            return false;
+        }
+        self.face_selection.clear();
+        self.selection = selected;
+        self.mark_selection_changed();
+        true
+    }
+
     /// Selects only the given face.
     pub fn select_face_only(&mut self, face: FaceRef) {
         self.selection.clear();
@@ -191,12 +204,19 @@ impl Document {
         let mut after = Vec::new();
         let targets: HashSet<_> = self.selected_edit_faces().into_iter().collect();
 
-        for (id, brush) in node::brushes_with_ids(&self.tree.world) {
+        let open = self.open_group_contents();
+        let mut polygon = Vec::new();
+        node::visit_brushes(&self.tree.world, |id, brush, layer| {
+            if !self.is_editable_on(id, layer, &open) {
+                return;
+            }
             let whole_brush = targets.is_empty() && self.selection.contains(&id);
-            let any_face = (0..brush.geometry().face_count())
-                .any(|face| targets.contains(&FaceRef { node: id, face }));
+            let any_face = !whole_brush
+                && !targets.is_empty()
+                && (0..brush.geometry().face_count())
+                    .any(|face| targets.contains(&FaceRef { node: id, face }));
             if !whole_brush && !any_face {
-                continue;
+                return;
             }
 
             // A pick names a geometry face; the material lives on the brush's own face,
@@ -215,13 +235,12 @@ impl Document {
                     let face = &mut faces[source];
                     let uv_before = (face.uv_attributes, face.uv_coord_system);
                     let pending_before = face.primitive_uv.as_deref().copied();
-                    let polygon = if with_polygon {
-                        brush
-                            .geometry()
-                            .face_positions(map_model::polyhedron::FaceId(index as u32))
-                    } else {
-                        Vec::new()
-                    };
+                    if with_polygon {
+                        brush.geometry().face_positions_into(
+                            map_model::polyhedron::FaceId(index as u32),
+                            &mut polygon,
+                        );
+                    }
                     edit(face, &polygon);
                     // An explicit UV edit replaces the placeholder alignment. Do not
                     // let later material discovery silently restore the old matrix.
@@ -236,14 +255,14 @@ impl Document {
             }
 
             if faces.as_slice() == brush.faces() {
-                continue;
+                return;
             }
             let Ok(edited) = brush.with_updated_faces(&self.world_bounds, faces) else {
-                continue;
+                return;
             };
             before.push(brush_node(id, brush.clone()));
             after.push(brush_node(id, edited));
-        }
+        });
 
         if !before.is_empty() {
             self.apply_and_record(Edit::Changed { before, after });
@@ -373,12 +392,16 @@ impl Document {
         };
         if by_brush.len() == 1 {
             let (id, indices) = by_brush.into_iter().next().unwrap();
-            if let Some(brush) = self.brush(id) {
+            if let Some(brush) = self.brush(id).filter(|_| self.is_editable(id)) {
                 update(id, brush, &indices);
             }
         } else if !by_brush.is_empty() {
-            node::visit_brushes(&self.tree.world, |id, brush, _| {
-                if let Some(indices) = by_brush.get(&id) {
+            let open = self.open_group_contents();
+            node::visit_brushes(&self.tree.world, |id, brush, layer| {
+                if let Some(indices) = by_brush
+                    .get(&id)
+                    .filter(|_| self.is_editable_on(id, layer, &open))
+                {
                     update(id, brush, indices);
                 }
             });
@@ -782,20 +805,6 @@ impl Document {
         self.mark_selection_changed();
     }
 
-    /// The box a patch or a point entity is bounded by, for the select-by-brush tests.
-    fn node_bounds(&self, id: NodeId) -> Option<Bbox3d> {
-        if let Some((_, patch, _)) = node::patches_by_layer(&self.tree.world)
-            .into_iter()
-            .find(|(patch_id, _, _)| *patch_id == id)
-        {
-            return Bbox3d::merge_all(patch.control_points.iter().map(|point| point.position));
-        }
-        self.entity_boxes()
-            .into_iter()
-            .find(|entity| entity.node == id)
-            .map(|entity| entity.bounds)
-    }
-
     /// Whether every selected node is a brush, which is what the select-by-brush actions
     /// need. `Map::selection().hasOnlyBrushes()`.
     pub(super) fn selection_is_only_brushes(&self) -> bool {
@@ -821,61 +830,65 @@ impl Document {
         touch: impl Fn(&Brush, &Brush) -> bool,
         reach_bounds: impl Fn(&Brush, &Bbox3d) -> bool,
     ) -> bool {
-        let lasso: Vec<Brush> = node::brushes_with_ids(&self.tree.world)
-            .into_iter()
-            .filter(|(id, _)| self.selection.contains(id))
-            .map(|(_, brush)| brush.clone())
-            .collect();
-        self.select_by_lasso(lasso, touch, reach_bounds)
+        let mut lasso = Vec::new();
+        node::visit_brushes(&self.tree.world, |id, brush, _| {
+            if self.selection.contains(&id) {
+                lasso.push(brush);
+            }
+        });
+        if lasso.is_empty() || lasso.len() != self.selection.len() {
+            return false;
+        }
+        let targets = self.lasso_targets(&lasso, touch, reach_bounds);
+        self.consume_lasso(targets)
     }
 
-    /// The shared body of the select-by-brush actions: with a brush-only selection, find
-    /// every node the `lasso` brushes reach, delete the selection and select what was
-    /// found, all in one undo step.
-    fn select_by_lasso(
-        &mut self,
-        lasso: Vec<Brush>,
+    /// Keep the query read-only so the lasso can borrow geometry from this tree.
+    fn lasso_targets(
+        &self,
+        lasso: &[&Brush],
         touch: impl Fn(&Brush, &Brush) -> bool,
         reach_bounds: impl Fn(&Brush, &Bbox3d) -> bool,
-    ) -> bool {
-        if !self.selection_is_only_brushes() {
-            return false;
-        }
-
-        let mut to_select: Vec<NodeId> = Vec::new();
-        for (id, brush, layer) in node::brushes_by_layer(&self.tree.world) {
-            if self.selection.contains(&id) || !self.layer_is_editable(layer) {
-                continue;
+    ) -> HashSet<NodeId> {
+        let open = self.open_group_contents();
+        let eligible =
+            |id, layer| !self.selection.contains(&id) && self.is_editable_on(id, layer, &open);
+        let mut targets = HashSet::new();
+        node::visit_brushes(&self.tree.world, |id, brush, layer| {
+            if eligible(id, layer) && lasso.iter().any(|source| touch(source, brush)) {
+                targets.insert(id);
             }
-            if lasso.iter().any(|source| touch(source, brush)) {
-                to_select.push(id);
-            }
-        }
-        for id in self.selectable_ids() {
-            if self.selection.contains(&id) || to_select.contains(&id) {
-                continue;
-            }
-            let Some(bounds) = self.node_bounds(id) else {
-                continue;
-            };
+        });
+        let mut consider = |id, bounds: Bbox3d| {
             if lasso.iter().any(|source| reach_bounds(source, &bounds)) {
-                to_select.push(id);
+                targets.insert(id);
             }
-        }
+        };
+        node::visit_patches(&self.tree.world, |id, patch, layer| {
+            if eligible(id, layer) {
+                if let Some(bounds) =
+                    Bbox3d::merge_all(patch.control_points.iter().map(|p| p.position))
+                {
+                    consider(id, bounds);
+                }
+            }
+        });
+        node::visit_point_entities(&self.tree.world, |id, entity, layer| {
+            if eligible(id, layer) {
+                if let Some(b) = self.entity_box_of(id, entity) {
+                    consider(id, b.bounds);
+                }
+            }
+        });
+        targets
+    }
 
-        let doomed: Vec<Node> = self
-            .selection
-            .iter()
-            .filter_map(|id| node::find_node(&self.tree.world, *id).cloned())
-            .collect();
-        if !self.apply_and_record(Edit::Removed {
-            layer: 0,
-            nodes: doomed,
-        }) {
+    fn consume_lasso(&mut self, targets: HashSet<NodeId>) -> bool {
+        // Use the ordinary structural delete so Undo restores parents and order.
+        if self.delete_selection() == 0 {
             return false;
         }
-
-        self.selection = to_select.into_iter().collect();
+        self.selection = targets;
         self.mark_selection_changed();
         true
     }
@@ -927,7 +940,9 @@ impl Document {
             ));
         }
 
-        self.select_by_lasso(tall, Brush::contains_brush, Brush::contains_bbox)
+        let refs: Vec<_> = tall.iter().collect();
+        let targets = self.lasso_targets(&refs, Brush::contains_brush, Brush::contains_bbox);
+        self.consume_lasso(targets)
     }
 
     /// Extends the selection to every node sharing a container with something selected.

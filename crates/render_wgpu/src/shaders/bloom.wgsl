@@ -65,7 +65,7 @@ fn downsample(uv: vec2<f32>, first: bool) -> vec3<f32> {
 
 @fragment
 fn fs_downsample_first(in: FullscreenOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(downsample(in.uv, true), 1.0);
+    return vec4<f32>(downsample(in.uv, true) / BLOOM_HEADROOM, 1.0);
 }
 
 @fragment

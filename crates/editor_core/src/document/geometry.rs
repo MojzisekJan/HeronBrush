@@ -292,77 +292,56 @@ impl Document {
     ///
     /// Returns how many brushes the subtraction changed.
     pub fn subtract_selection(&mut self) -> usize {
-        let all = node::brushes_with_ids(&self.tree.world);
         let open = self.open_group_contents();
-        let editable: HashSet<_> = node::brushes_by_layer(&self.tree.world)
-            .into_iter()
-            .filter(|(id, _, layer)| self.is_editable_on(*id, *layer, &open))
-            .map(|(id, _, _)| id)
-            .collect();
-        if all
-            .iter()
-            .any(|(id, _)| self.selection.contains(id) && !editable.contains(id))
-        {
-            return 0;
-        }
-        let tools: Vec<Brush> = all
-            .iter()
-            .filter(|(id, _)| self.selection.contains(id))
-            .map(|(_, brush)| (*brush).clone())
-            .collect();
-        if tools.is_empty() {
-            return 0;
-        }
-
-        // Only a brush whose box meets a tool's can be cut by it; the rest of the map is
-        // left alone without being copied (copying every unselected brush of a big map
-        // was most of the cost).
-        let tool_bounds: Vec<geometry_math::bbox::Bbox3d> =
-            tools.iter().map(|tool| tool.bounds()).collect();
-        let targets: Vec<(NodeId, Brush)> = all
-            .iter()
-            .filter(|(id, _)| !self.selection.contains(id) && editable.contains(id))
-            .filter(|(_, brush)| {
-                let bounds = brush.bounds();
-                tool_bounds.iter().any(|tool| tool.intersects(&bounds))
-            })
-            .map(|(id, brush)| (*id, (*brush).clone()))
-            .collect();
-
+        let mut tools = Vec::new();
         let mut replacements = HashMap::new();
-        let mut added: Vec<Node> = Vec::new();
-        let mut changed = 0usize;
-
-        for (id, target) in targets {
-            let pieces = csg::subtract_all(&target, &tools);
-            // One piece with the same shape means nothing was taken out of it.
-            let untouched = pieces.len() == 1
-                && pieces[0].bounds() == target.bounds()
-                && pieces[0].faces().len() == target.faces().len();
-            if untouched {
-                continue;
-            }
-
-            changed += 1;
-            let pieces: Vec<_> = pieces
-                .into_iter()
-                .map(|piece| Node::new(NodeKind::Brush(piece)))
-                .collect();
-            added.extend(pieces.iter().cloned());
-            replacements.insert(id, pieces);
-        }
-        for (id, _) in node::brushes_with_ids(&self.tree.world) {
+        let mut blocked = false;
+        node::visit_brushes(&self.tree.world, |id, brush, layer| {
             if self.selection.contains(&id) {
+                if !self.is_editable_on(id, layer, &open) {
+                    blocked = true;
+                }
+                tools.push(brush);
                 replacements.insert(id, Vec::new());
             }
+        });
+        if blocked || tools.is_empty() {
+            return 0;
         }
+        let tool_bounds: Vec<_> = tools.iter().map(|brush| brush.bounds()).collect();
+        let mut added = HashSet::new();
+        let mut changed = 0;
+        node::visit_brushes(&self.tree.world, |id, target, layer| {
+            if self.selection.contains(&id) || !self.is_editable_on(id, layer, &open) {
+                return;
+            }
+            let bounds = target.bounds();
+            if !tool_bounds.iter().any(|tool| tool.intersects(&bounds)) {
+                return;
+            }
+            let pieces = csg::subtract_all_refs(target, tools.iter().copied());
+            // Cutting a bevel deeper can leave the extents and face count unchanged.
+            if pieces.len() == 1 && pieces[0].faces() == target.faces() {
+                return;
+            }
+            changed += 1;
+            let nodes = pieces
+                .into_iter()
+                .map(|piece| {
+                    let node = Node::new(NodeKind::Brush(piece));
+                    added.insert(node.id);
+                    node
+                })
+                .collect();
+            replacements.insert(id, nodes);
+        });
         let Some(edit) = self.object_replacement_edit(&replacements, None) else {
             return 0;
         };
         if !self.apply_object_edit(edit) {
             return 0;
         }
-        self.selection = added.iter().map(|node| node.id).collect();
+        self.selection = added;
         self.face_selection.clear();
         self.mark_selection_changed();
 
@@ -442,10 +421,9 @@ impl Document {
             let mut moved = patch.clone();
             let mut any = false;
             for point in &mut moved.control_points {
-                if positions
-                    .iter()
-                    .any(|position| vec::squared_distance(*position, point.position) <= epsilon)
-                {
+                if positions.iter().any(|position| {
+                    vec::squared_distance(*position, point.position) <= epsilon * epsilon
+                }) {
                     point.position += delta;
                     any = true;
                 }
@@ -610,8 +588,8 @@ impl Document {
             }.map_err(|_|"The face region cannot take this inset/depth without collapsing or separating its boundary.")?;
             replacements.insert(id, vec![result]);
         }
-        if !replacements.is_empty() {
-            self.replace_geometry_in_place(replacements);
+        if !replacements.is_empty() && !self.replace_geometry_in_place(replacements) {
+            return Err("The bevel could not be applied.".into());
         }
         Ok(count)
     }
@@ -655,8 +633,8 @@ impl Document {
                 count += n;
             }
         }
-        if count > 0 {
-            self.replace_geometry_in_place(replacements);
+        if count > 0 && !self.replace_geometry_in_place(replacements) {
+            return 0;
         }
         count
     }
@@ -1032,16 +1010,13 @@ impl Document {
         // A drag that ended where it started changes nothing, and recording it would
         // leave a step in the history that undoes nothing. `translate_selection` and
         // `move_handles` refuse the same way.
-        if delta == Vec3d::zero() {
+        if delta == Vec3d::zero() || !delta.v.iter().all(|v| v.is_finite()) {
             return false;
         }
         let world_bounds = self.world_bounds;
-        let selected: Vec<(NodeId, Brush)> = self.selected_brushes_with_ids();
-
-        let mut before: Vec<Node> = Vec::new();
-        let mut after: Vec<Node> = Vec::new();
-        let mut added: Vec<Node> = Vec::new();
-
+        let selected = self.selected_brushes_with_ids();
+        let mut replacements = HashMap::new();
+        let mut ids = Vec::new();
         for (id, brush) in selected {
             let Some(index) = brush.find_face_by_polygon(polygon, EXTRUDE_EPSILON) else {
                 continue;
@@ -1058,7 +1033,9 @@ impl Document {
                 let Some(slab) = stretched.clip(&face_plane.flip()).clipped() else {
                     return false;
                 };
-                added.push(Node::new(NodeKind::Brush(slab)));
+                let node = Node::new(NodeKind::Brush(slab));
+                ids.push(node.id);
+                replacements.insert(id, vec![brush_node(id, brush), node]);
             } else {
                 // The plane where the face has been dragged to, cutting the brush in two.
                 let cut =
@@ -1069,33 +1046,12 @@ impl Document {
                 let Some(back) = brush.clip(&cut).clipped() else {
                     return false;
                 };
-                before.push(brush_node(id, brush));
-                after.push(brush_node(id, front));
-                added.push(Node::new(NodeKind::Brush(back)));
+                let node = Node::new(NodeKind::Brush(back));
+                ids.push(node.id);
+                replacements.insert(id, vec![brush_node(id, front), node]);
             }
         }
-
-        if added.is_empty() {
-            return false;
-        }
-
-        let added_ids: Vec<_> = added.iter().map(|node| node.id).collect();
-        let addition = Edit::Added {
-            layer: 0,
-            nodes: added,
-        };
-        // Both halves form one operation. A rejected addition must never leave
-        // the original brush shortened.
-        let edit = if after.is_empty() {
-            addition
-        } else {
-            Edit::Batch(vec![Edit::Changed { before, after }, addition])
-        };
-        if !self.apply_and_record(edit) {
-            return false;
-        }
-        self.select_slabs(added_ids, true);
-        true
+        self.apply_slabs(replacements, ids, true)
     }
 
     /// Adds a brush filling what the given face would sweep, leaving the originals alone.
@@ -1107,13 +1063,12 @@ impl Document {
         // A drag that ended where it started changes nothing, and recording it would
         // leave a step in the history that undoes nothing. `translate_selection` and
         // `move_handles` refuse the same way.
-        if delta == Vec3d::zero() {
+        if delta == Vec3d::zero() || !delta.v.iter().all(|v| v.is_finite()) {
             return false;
         }
-        let selected = self.selected_brushes_with_ids();
-        let mut added: Vec<Node> = Vec::new();
-
-        for (_, brush) in selected {
+        let mut replacements = HashMap::new();
+        let mut ids = Vec::new();
+        for (id, brush) in self.selected_brushes_with_ids() {
             let Some(index) = brush.find_face_by_polygon(polygon, EXTRUDE_EPSILON) else {
                 continue;
             };
@@ -1124,44 +1079,57 @@ impl Document {
                 continue;
             };
 
-            let mut points = vertices.clone();
-            points.extend(vertices.iter().map(|point| *point + delta));
+            let mut points = vertices;
+            let count = points.len();
+            points.reserve(count);
+            for i in 0..count {
+                let p = points[i] + delta;
+                if !self.world_bounds.contains_point(p) {
+                    return false;
+                }
+                points.push(p);
+            }
             let Ok(geometry) = Polyhedron::from_points(&points, EXTRUDE_EPSILON) else {
                 return false;
             };
-            added.push(Node::new(NodeKind::Brush(Brush::from_polyhedron(
+            let node = Node::new(NodeKind::Brush(Brush::from_polyhedron(
                 geometry,
                 &brush.faces()[index].material_name,
-            ))));
+            )));
+            ids.push(node.id);
+            replacements.insert(id, vec![brush_node(id, brush), node]);
         }
-
-        if added.is_empty() {
-            return false;
-        }
-        let added_ids = added.iter().map(|node| node.id).collect();
-        if !self.apply_and_record(Edit::Added {
-            layer: 0,
-            nodes: added,
-        }) {
-            return false;
-        }
-        self.select_slabs(added_ids, false);
-        true
+        self.apply_slabs(replacements, ids, false)
     }
 
-    fn select_slabs(&mut self, ids: Vec<NodeId>, keep_originals: bool) {
+    /// Keep a slab next to its source, including within a group or brush entity.
+    /// Each drag step follows rollback_transaction and owns one structural edit.
+    fn apply_slabs(
+        &mut self,
+        replacements: HashMap<NodeId, Vec<Node>>,
+        ids: Vec<NodeId>,
+        keep_originals: bool,
+    ) -> bool {
+        if ids.is_empty() || self.pending_slabs.is_some() || !self.selected_brushes_are_editable() {
+            return false;
+        }
+        let Some(edit) = self.object_replacement_edit(&replacements, None) else {
+            return false;
+        };
         if self.transaction.is_some() {
-            if let Some((pending, _)) = &mut self.pending_slabs {
-                pending.extend_from_slice(&ids);
-            } else {
-                self.pending_slabs = Some((ids.clone(), self.selection_snapshot()));
-            }
+            let selection = self.selection_snapshot();
+            self.apply(&edit);
+            self.pending_slabs = Some((edit, selection));
+        } else if !self.apply_and_record(edit) {
+            return false;
         }
         if !keep_originals {
             self.selection.clear();
         }
         self.selection.extend(ids);
+        self.face_selection.clear();
         self.mark_selection_changed();
+        true
     }
 
     /// The selected brushes with the ids they are stored under.
@@ -1738,4 +1706,52 @@ mod merge_audit_tests {
         d.redo();
         assert_eq!(d.to_map_text(), after);
     }
+}
+
+#[test]
+fn subtraction_deepens_a_bevel_without_changing_bounds_or_face_count() {
+    let mut d = Document::new(Default::default());
+    let mut points = Vec::new();
+    for x in [0., 64.] {
+        for y in [0., 64.] {
+            for z in [0., 64.] {
+                if x + y + z < 192. {
+                    points.push(Vec3d::new(x, y, z));
+                }
+            }
+        }
+    }
+    points.extend([
+        Vec3d::new(56., 64., 64.),
+        Vec3d::new(64., 56., 64.),
+        Vec3d::new(64., 64., 56.),
+    ]);
+    let brush = |p: &[Vec3d]| {
+        Brush::from_polyhedron(
+            Polyhedron::from_points(p, f64::ALMOST_ZERO).unwrap(),
+            "stone",
+        )
+    };
+    let target = brush(&points);
+    // The cutting plane moves from x + y + z = 184 to 160. Only the
+    // diagonal plane of the tool crosses the target.
+    let tool = brush(&[
+        Vec3d::new(80., 80., 80.),
+        Vec3d::new(0., 80., 80.),
+        Vec3d::new(80., 0., 80.),
+        Vec3d::new(80., 80., 0.),
+    ]);
+    let pieces = csg::subtract(&target, &tool);
+    assert_eq!(pieces.len(), 1);
+    assert_eq!(pieces[0].bounds(), target.bounds());
+    assert_eq!(pieces[0].faces().len(), target.faces().len());
+    assert_ne!(pieces[0].faces(), target.faces());
+    d.add_brushes(vec![target]);
+    d.add_brushes(vec![tool]);
+    let before = d.to_map_text();
+    assert_eq!(d.subtract_selection(), 1);
+    assert_eq!(d.brush_count(), 1);
+    assert_eq!(d.selected_brushes()[0].faces(), pieces[0].faces());
+    d.undo().unwrap();
+    assert_eq!(d.to_map_text(), before);
 }

@@ -134,7 +134,7 @@ impl ClipTool {
     ///
     /// `ClipStrategy::getPoints`.
     fn plane_points(&self) -> Option<[Vec3d; 3]> {
-        match &self.strategy {
+        let points = match &self.strategy {
             Some(Strategy::Face(points)) => Some(*points),
             Some(Strategy::Points(points)) => match points.len() {
                 3 => Some([points[0].point, points[1].point, points[2].point]),
@@ -144,7 +144,11 @@ impl ClipTool {
                 _ => None,
             },
             None => None,
-        }
+        }?;
+        // A nearly collinear triple can pass the absolute area test yet fail
+        // the angular test in half(). An invalid plane must never erase a brush.
+        geometry_math::plane::from_points(points[0], points[1], points[2])?;
+        Some(points)
     }
 
     /// The third point, worked out from the two placed and the help vectors.
@@ -763,6 +767,30 @@ mod tests {
 
         assert_eq!(tool.begin_drag_point(Vec3d::new(64.0, 0.0, 0.0), 8.0), None);
         assert!(!tool.is_dragging());
+    }
+
+    #[test]
+    fn a_rejected_plane_cannot_discard_either_half() {
+        let mut tool = ClipTool::new();
+        let a = Vec3d::zero();
+        let b = Vec3d::new(12000., 11995., 0.);
+        let c = Vec3d::new(11999.5, 11994.5, 0.);
+        assert!(tool.add_point(a, looking_down()));
+        assert!(tool.add_point(b, looking_down()));
+        assert!(tool.toggle_side());
+        assert_eq!(tool.clip_side(), ClipSide::Both);
+        assert!(tool.add_point(c, looking_down()));
+        let original = cube();
+        for points in [None, Some([a, b, b])] {
+            if let Some(points) = points {
+                tool.set_face(points);
+            }
+            assert!(!tool.can_clip());
+            assert!(tool.clipped_away(&original).is_empty());
+            let kept = tool.clip_brush(&world(), &original);
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0].bounds(), original.bounds());
+        }
     }
 
     #[test]

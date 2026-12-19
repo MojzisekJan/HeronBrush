@@ -507,19 +507,37 @@ pub fn build(
     settings: &Settings,
     options: &BuildOptions,
 ) -> BuildResult {
+    build_with_collision(map, classes, settings, options, true)
+}
+
+/// Build a Godot scene with a global switch for generated collision geometry.
+/// An enabled switch leaves the per-class choice intact.
+pub fn build_with_collision(
+    map: &MapFile,
+    classes: &IndexMap<String, EntityClass>,
+    settings: &Settings,
+    options: &BuildOptions,
+    collision: bool,
+) -> BuildResult {
     let Prepared {
         entities,
-        recipes,
+        mut recipes,
         library,
         mut warnings,
         mut stats,
     } = prepare(map, Cow::Borrowed(&map.entities), classes, settings);
 
+    if !collision {
+        for recipe in &mut recipes {
+            recipe.collision = CollisionKind::None;
+        }
+    }
     let mut sub_resources: Vec<SubResource> = Vec::new();
     let material_refs = build_material_resources(&library, &mut sub_resources);
 
     let mut root = Node::new(options.scene_name.clone(), "Node3D");
     let mut meshes: Vec<MeshFile> = Vec::new();
+    let mut mesh_stems = IndexMap::new();
 
     // Layers and groups become Node3D parents, when asked for.
     let groups = visible_groups(map, settings);
@@ -558,6 +576,7 @@ pub fn build(
             options,
             &mut sub_resources,
             &mut meshes,
+            &mut mesh_stems,
             &mut stats,
             &mut warnings,
         );
@@ -720,14 +739,14 @@ fn link_entities(
     placements: &mut [(Option<i64>, Node)],
 ) -> Vec<Connection> {
     // Several entities may share one targetname, as they do in Quake.
-    let mut by_name: IndexMap<String, Vec<usize>> = IndexMap::new();
+    let mut by_name: IndexMap<&str, Vec<usize>> = IndexMap::new();
     for (i, entity) in entities.iter().enumerate() {
         let key = entity
             .get(&recipes[i].link_name_property)
             .unwrap_or_default()
             .trim();
         if !key.is_empty() {
-            by_name.entry(key.to_string()).or_default().push(i);
+            by_name.entry(key).or_default().push(i);
         }
     }
 
@@ -809,6 +828,7 @@ fn build_entity_node(
     options: &BuildOptions,
     sub_resources: &mut Vec<SubResource>,
     meshes: &mut Vec<MeshFile>,
+    mesh_stems: &mut IndexMap<String, usize>,
     stats: &mut Stats,
     warnings: &mut Vec<String>,
 ) -> Node {
@@ -867,10 +887,6 @@ fn build_entity_node(
             },
             &library.sizes,
         );
-        let recipe = &Recipe {
-            occluder: recipe.occluder || wants_occluders,
-            ..recipe.clone()
-        };
 
         for brush in &geo.unbounded_brushes {
             warnings.push(format!(
@@ -880,7 +896,7 @@ fn build_entity_node(
             ));
         }
 
-        let shared = if recipe.origin == OriginKind::Brush && !recipe.occluder {
+        let shared = if recipe.origin == OriginKind::Brush && !recipe.occluder && !wants_occluders {
             crate::instancing::apply(entity, &mut geo, settings.scale_factor)
         } else {
             None
@@ -940,22 +956,17 @@ fn build_entity_node(
             // Godot's meshes stop at 256 surfaces and drop the rest, which a solid with
             // a gradient painted on every face can pass. Such a solid becomes several
             // meshes, the first still called `mesh`.
-            let parts = geo
-                .mesh
-                .surfaces
-                .chunks(GODOT_MAX_SURFACES)
-                .collect::<Vec<_>>();
-            for (part, surfaces) in parts.iter().enumerate() {
+            for (part, surfaces) in geo.mesh.surfaces.chunks(GODOT_MAX_SURFACES).enumerate() {
                 let suffix = if part == 0 {
                     String::new()
                 } else {
                     format!("_{}", part + 1)
                 };
-                let file_name = format!("{node_name}{suffix}.obj");
-                let contents = crate::writer::obj::write(
-                    &geometry::Mesh {
-                        surfaces: surfaces.to_vec(),
-                    },
+                // A node named model_2 can also be the second part of model.
+                let stem = scene::unique_name(format!("{node_name}{suffix}"), mesh_stems, "_", 2);
+                let file_name = format!("{stem}.obj");
+                let contents = crate::writer::obj::write_surfaces(
+                    surfaces,
                     &options.scene_name,
                     ObjOptions {
                         flip_faces: settings.flip_faces,
@@ -981,7 +992,7 @@ fn build_entity_node(
                             Some(Material::FromTextures { albedo, .. }) => Some(albedo.as_str()),
                             _ => None,
                         };
-                        let id = format!("HeronWater_{node_name}{suffix}_{i}");
+                        let id = format!("HeronWater_{stem}_{i}");
                         let material =
                             crate::writer::godot_water::material(id, water, albedo, sub_resources);
                         mesh_node.set(format!("surface_material_override/{i}"), material);
@@ -1001,20 +1012,24 @@ fn build_entity_node(
             stats.merged_hulls += geo.merged_hulls;
             stats.triangles += geo.mesh.triangle_count();
 
-            if recipe.occluder {
+            // A filtered set with no qualifying walls must stay empty. Only
+            // an unfiltered class-level request uses the entire mesh.
+            if !geo.occluder_faces.is_empty() || (recipe.occluder && !wants_occluders) {
                 add_occluder(&mut node, &geo, node_name, sub_resources, stats);
             }
         }
 
         // Match the editor's implicit keyframe pivot, even when an origin brush
         // or explicit entity origin makes the exported mesh origin different.
-        if merged.contains_key("animation_keys") && entity.get("animation_pivot").is_none() {
+        if (merged.contains_key("animation_keys") || merged.contains_key("animation_curves"))
+            && entity.get("animation_pivot").is_none()
+        {
             if let Some(bounds) = geo.bounds {
                 let p = bounds.center();
                 merged.insert("animation_pivot".into(), format!("{} {} {}", p.x, p.y, p.z));
             }
         }
-        add_collision(&mut node, &geo, node_name, sub_resources, stats);
+        add_collision(&mut node, geo, node_name, sub_resources, stats);
         if let Some(water) = &water {
             crate::writer::godot_water::attach(&mut node, water, sub_resources);
         }
@@ -1055,7 +1070,7 @@ fn put_areas_on_their_own_layer(node: &mut Node, recipe: &Recipe, settings: &Set
 
 fn add_collision(
     node: &mut Node,
-    geo: &SolidGeometry,
+    geo: SolidGeometry,
     node_name: &str,
     sub_resources: &mut Vec<SubResource>,
     stats: &mut Stats,
@@ -1064,12 +1079,12 @@ fn add_collision(
         // A plain Node3D has nowhere to hang a shape.
         return;
     }
-    for (i, hull) in geo.convex_hulls.iter().enumerate() {
+    for (i, hull) in geo.convex_hulls.into_iter().enumerate() {
         let id = format!("Convex_{node_name}_{i}");
         sub_resources.push(SubResource {
             id: id.clone(),
             ty: "ConvexPolygonShape3D".into(),
-            properties: vec![("points".into(), GdValue::PackedVec3(hull.clone()))],
+            properties: vec![("points".into(), GdValue::PackedVec3(hull))],
         });
         let mut shape = Node::new(format!("shape_{i}"), "CollisionShape3D");
         shape.set("shape", GdValue::SubResource(id));
@@ -1081,10 +1096,7 @@ fn add_collision(
         sub_resources.push(SubResource {
             id: id.clone(),
             ty: "ConcavePolygonShape3D".into(),
-            properties: vec![(
-                "data".into(),
-                GdValue::PackedVec3(geo.concave_triangles.clone()),
-            )],
+            properties: vec![("data".into(), GdValue::PackedVec3(geo.concave_triangles))],
         });
         let mut shape = Node::new("shape", "CollisionShape3D");
         shape.set("shape", GdValue::SubResource(id));
@@ -1366,7 +1378,7 @@ fn build_material_resources(
     let mut refs = IndexMap::new();
     // Distinct names can sanitize to one id (`brick/wall`, `brick_wall`); a later one gets
     // a numbered id so each keeps its own resource.
-    let mut taken_ids = std::collections::HashSet::new();
+    let mut taken_ids = IndexMap::new();
     for (texture, material) in &library.materials {
         match material {
             Material::External { res_path } => {
@@ -1380,12 +1392,7 @@ fn build_material_resources(
             }
             Material::FromTextures { albedo, maps } => {
                 let base_id = format!("Material_{}", crate::map::sanitize_node_name(texture));
-                let mut id = base_id.clone();
-                let mut n = 2;
-                while !taken_ids.insert(id.clone()) {
-                    id = format!("{base_id}_{n}");
-                    n += 1;
-                }
+                let id = scene::unique_name(base_id, &mut taken_ids, "_", 2);
                 let mut properties = vec![
                     ("resource_name".to_string(), GdValue::Str(texture.clone())),
                     (
@@ -1444,8 +1451,18 @@ fn build_material_resources(
                             let encode =
                                 |component: f32| ((component * 0.5 + 0.5) * 255.0).round() as u8;
                             let (r, g) = (encode(x), encode(y));
-                            let image_id = format!("{id}_AnisotropyImage");
-                            let texture_id = format!("{id}_AnisotropyFlow");
+                            let image_id = scene::unique_name(
+                                format!("{id}_AnisotropyImage"),
+                                &mut taken_ids,
+                                "_",
+                                2,
+                            );
+                            let texture_id = scene::unique_name(
+                                format!("{id}_AnisotropyFlow"),
+                                &mut taken_ids,
+                                "_",
+                                2,
+                            );
                             sub_resources.push(SubResource {
                                 id: image_id.clone(),
                                 ty: "Image".into(),
@@ -1580,6 +1597,127 @@ fn build_material_resources(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scene_audit_godot(map: &MapFile) -> BuildResult {
+        build(
+            map,
+            &IndexMap::new(),
+            &Settings::default(),
+            &BuildOptions {
+                scene_name: "test".into(),
+                mesh_dir: "res://meshes".into(),
+            },
+        )
+    }
+
+    #[test]
+    fn scene_audit_split_mesh_stems_do_not_shadow_other_entities() {
+        let entity = |name: &str, count: usize| {
+            let mut out = Entity::default();
+            out.properties.insert("classname".into(), name.into());
+            out.external_surfaces = (0..count)
+                .map(|i| geometry::Surface {
+                    texture: format!("{name}_{i}"),
+                    vertices: [Vec3::ZERO, Vec3::X, Vec3::Y]
+                        .map(|position| geometry::Vertex {
+                            position,
+                            normal: Vec3::Z,
+                            uv: math::Vec2::ZERO,
+                        })
+                        .to_vec(),
+                    indices: vec![0, 1, 2],
+                })
+                .collect();
+            out
+        };
+        for entities in [
+            vec![entity("model", 257), entity("model_2", 1)],
+            vec![entity("model_2", 1), entity("model", 257)],
+        ] {
+            let built = scene_audit_godot(&MapFile {
+                entities,
+                ..Default::default()
+            });
+            let files: IndexSet<_> = built.meshes.iter().map(|m| m.file_name.as_str()).collect();
+            assert_eq!(files.len(), 3);
+            let mut linked = IndexSet::new();
+            for node in &built.scene.root.children {
+                for part in &node.children {
+                    for (_, v) in &part.properties {
+                        if let GdValue::ExtResource { path, ty } = v {
+                            if ty == "ArrayMesh" {
+                                assert!(files.contains(path.strip_prefix("res://meshes/").unwrap()));
+                                linked.insert(path);
+                            }
+                        }
+                    }
+                }
+            }
+            assert_eq!(linked.len(), 3);
+        }
+    }
+
+    #[test]
+    fn scene_audit_no_occluder_if_every_wall_is_too_small() {
+        let mut map = crate::map::parse(
+            r#"{
+            "classname" "worldspawn"
+            "occluders" "1"
+            "occluder_min_size" "128"
+            {
+                ( -32 -32 -32 ) ( -32 -31 -32 ) ( -32 -32 -31 ) wall 0 0 0 1 1
+                ( -32 -32 -32 ) ( -32 -32 -31 ) ( -31 -32 -32 ) wall 0 0 0 1 1
+                ( -32 -32 -32 ) ( -31 -32 -32 ) ( -32 -31 -32 ) wall 0 0 0 1 1
+                ( 32 32 32 ) ( 32 33 32 ) ( 33 32 32 ) wall 0 0 0 1 1
+                ( 32 32 32 ) ( 33 32 32 ) ( 32 32 33 ) wall 0 0 0 1 1
+                ( 32 32 32 ) ( 32 32 33 ) ( 32 33 32 ) wall 0 0 0 1 1
+            }
+        }"#,
+            "small.map",
+        )
+        .unwrap();
+        let built = scene_audit_godot(&map);
+        assert_eq!(built.stats.triangles, 12);
+        assert_eq!(built.stats.occluders, 0);
+        map.entities[0]
+            .properties
+            .insert("occluder_min_size".into(), "32".into());
+        assert_eq!(scene_audit_godot(&map).stats.occluders, 1);
+    }
+
+    #[test]
+    fn scene_audit_anisotropy_uses_distinct_resource_ids() {
+        let mut library = MaterialLibrary::default();
+        for name in ["stone_AnisotropyImage", "stone", "stone_AnisotropyFlow"] {
+            library.materials.insert(
+                name.into(),
+                Material::FromTextures {
+                    albedo: format!("res://{name}.png"),
+                    maps: Vec::new(),
+                },
+            );
+        }
+        library.generated.insert(
+            "stone".into(),
+            materials::GeneratedMaterial {
+                path: "res://stone.png".into(),
+                width: 1,
+                height: 1,
+                png: Vec::new(),
+                alpha: false,
+                surface: None,
+                repeat: true,
+                pbr: Some(materials::GeneratedPbr {
+                    layers: [0., 0., 1., 0.],
+                    ..Default::default()
+                }),
+            },
+        );
+        let mut resources = Vec::new();
+        build_material_resources(&library, &mut resources);
+        let ids: IndexSet<_> = resources.iter().map(|r| &r.id).collect();
+        assert_eq!(ids.len(), 5);
+    }
 
     #[test]
     fn groups_can_precede_their_layer_and_inherit_its_omission() {
@@ -2531,7 +2669,9 @@ fn build_level_from(
                 .insert(key, level::Value::from_fgd(definition, &raw));
         }
 
-        if out.properties.contains_key("animation_keys") && entity.get("animation_pivot").is_none()
+        if (out.properties.contains_key("animation_keys")
+            || out.properties.contains_key("animation_curves"))
+            && entity.get("animation_pivot").is_none()
         {
             if let Some(p) = animation_pivot {
                 out.properties.insert(

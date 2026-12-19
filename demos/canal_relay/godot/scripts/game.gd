@@ -72,7 +72,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func _physics_process(dt: float) -> void:
 	if not won:
 		elapsed += dt
-	if Input.is_action_just_pressed("use"):
+	if not won and Input.is_action_just_pressed("use"):
 		use_nearest_station()
 	if Input.is_action_just_pressed("restart"):
 		energy = 0; claimed.clear(); powered.clear(); won = false; elapsed = 0

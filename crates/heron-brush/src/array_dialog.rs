@@ -1,6 +1,6 @@
 //! The Array window: copies of the selection in a line, a grid, a ring or a scatter,
 //! shown in the map as the values change, then kept with Apply or taken away with
-//! Cancel. Closing the window keeps them, as the shape settings window does.
+//! Cancel. Closing the window cancels the preview.
 use crate::{dialog, editor::Editor, form, theme, widgets};
 use editor_core::document::{ArrayKind, ArrayParameters};
 use editor_core::i18n::{fill, tr, translation_key};
@@ -62,6 +62,14 @@ impl ArrayDialog {
         };
     }
 
+    fn apply(&mut self, editor: &Editor) -> bool {
+        let mut document = editor.document.borrow_mut();
+        if self.failed || document.array_preview_parameters() != Some(self.parameters) {
+            return false;
+        }
+        document.finish_array_preview()
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, editor: &Editor) {
         if !self.open {
             return;
@@ -75,7 +83,8 @@ impl ArrayDialog {
                 let width = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).min(120.0);
                 if previewing {
                     cancel |= theme::button(ui, tr("Cancel"), width, true).clicked();
-                    apply |= form::accent_button_width(ui, tr("Apply"), width, true).clicked();
+                    apply |=
+                        form::accent_button_width(ui, tr("Apply"), width, !self.failed).clicked();
                 } else {
                     make |= form::accent_button_width(ui, tr("Make array"), width * 2.0, true)
                         .clicked();
@@ -114,13 +123,14 @@ impl ArrayDialog {
         }
         // The window's own close and Escape cancel, as Cancel does: only Apply keeps
         // the copies.
+        // Controls can change after the action row in the same frame.
+        let apply = apply && !cancel && self.apply(editor);
         let cancel = cancel || (!open && !apply);
         if cancel {
             editor.document.borrow_mut().cancel_array_preview();
             self.status.clear();
         }
         if apply {
-            editor.document.borrow_mut().finish_array_preview();
             self.status.clear();
         }
         self.open = open && !apply && !cancel;
@@ -264,6 +274,45 @@ impl ArrayDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_count_cannot_apply_a_previous_preview() {
+        let editor = Editor::open(&egui::Context::default(), None);
+        let cube = map_model::shapes::create_cuboid(
+            &editor.document.borrow().world_bounds(),
+            &geometry_math::bbox::Bbox3d::from_scalars(-8., 8.),
+            "stone",
+        )
+        .unwrap();
+        editor.document.borrow_mut().add_brushes(vec![cube]);
+        let before = editor.document.borrow().to_map_text();
+        let initial_count = editor.document.borrow().brush_count();
+        let mut dialog = ArrayDialog::default();
+        dialog.open(&editor);
+        assert!(editor.document.borrow().has_array_preview());
+        dialog.parameters.count[0] = 1;
+        dialog.report(
+            editor
+                .document
+                .borrow_mut()
+                .update_array_preview(dialog.parameters),
+        );
+        assert!(dialog.failed);
+        assert!(!dialog.apply(&editor));
+        assert!(editor.document.borrow().has_array_preview());
+        dialog.parameters.count[0] = 3;
+        dialog.report(
+            editor
+                .document
+                .borrow_mut()
+                .update_array_preview(dialog.parameters),
+        );
+        assert!(dialog.apply(&editor));
+        assert!(!editor.document.borrow().has_array_preview());
+        assert_eq!(editor.document.borrow().brush_count(), initial_count + 2);
+        editor.document.borrow_mut().undo().unwrap();
+        assert_eq!(editor.document.borrow().to_map_text(), before);
+    }
 
     /// Opening previews the copies, a change makes them again, Cancel takes them away and
     /// Apply keeps them.

@@ -15,7 +15,10 @@ pub struct BuildPage {
     store_path: Option<PathBuf>,
     store: Store,
     selected: usize,
+    // A failed load blocks saving. A failed save can be retried after editing.
     error: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    save_error: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     status: String,
     dirty: bool,
@@ -72,6 +75,10 @@ impl BuildPage {
             self.selected = 0;
             self.dirty = false;
             self.error = None;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.save_error = None;
+            }
             if let Some(path) = &self.store_path {
                 match Store::load(path) {
                     Ok(store) => self.store = store,
@@ -104,13 +111,36 @@ impl BuildPage {
         self.open &= !close;
     }
     #[cfg(not(target_arch = "wasm32"))]
+    fn save_profiles(&mut self) -> bool {
+        let Some(path) = self.store_path.as_ref() else {
+            return false;
+        };
+        if self.error.is_some() {
+            return false;
+        }
+        match self.store.save(path) {
+            Ok(()) => {
+                self.dirty = false;
+                self.save_error = None;
+                self.status = tr("Profiles saved").into();
+                true
+            }
+            Err(error) => {
+                self.status.clear();
+                self.save_error = Some(error);
+                false
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn body(&mut self, ui: &mut egui::Ui, editor: &Editor) {
         let running = self.job.is_some();
         if self.store_path.is_none() {
             ui.label(tr("Save the map once before using build profiles"));
             return;
         }
-        if let Some(error) = &self.error {
+        if let Some(error) = self.error.as_ref().or(self.save_error.as_ref()) {
             ui.colored_label(crate::theme::error(), error);
         }
         ui.horizontal(|ui| {
@@ -157,6 +187,7 @@ impl BuildPage {
                         self.store = store;
                         self.selected = 0;
                         self.error = None;
+                        self.save_error = None;
                         self.dirty = false;
                     }
                     Err(error) => self.error = Some(error),
@@ -169,13 +200,7 @@ impl BuildPage {
                 )
                 .clicked()
             {
-                match self.store.save(self.store_path.as_ref().unwrap()) {
-                    Ok(()) => {
-                        self.dirty = false;
-                        self.status = tr("Profiles saved").into();
-                    }
-                    Err(error) => self.error = Some(error),
-                }
+                self.save_profiles();
             }
         });
         ui.horizontal(|ui| {
@@ -199,12 +224,8 @@ impl BuildPage {
                 )
                 .clicked()
             {
-                if self.dirty {
-                    if let Err(error) = self.store.save(self.store_path.as_ref().unwrap()) {
-                        self.error = Some(error);
-                        return;
-                    }
-                    self.dirty = false;
+                if self.dirty && !self.save_profiles() {
+                    return;
                 }
                 match editor_core::build_profiles::runner::Snapshot::capture(
                     &editor.document.borrow(),
@@ -348,4 +369,52 @@ fn step_fields(ui: &mut egui::Ui, step: &mut Step) -> bool {
         }
     }
     changed
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    #[test]
+    fn invalid_profile_can_be_corrected_without_reloading() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = (0u64..)
+            .find_map(|i| {
+                let path = std::env::temp_dir()
+                    .join(format!("heron-build-retry-{}-{i}", std::process::id()));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => Some(Scratch(path)),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    Err(e) => panic!("{e}"),
+                }
+            })
+            .unwrap();
+        let path = dir.0.join("build.json");
+        let mut page = BuildPage {
+            store_path: Some(path.clone()),
+            dirty: true,
+            ..Default::default()
+        };
+        page.store.profiles.push(Profile {
+            name: String::new(),
+            workdir: String::new(),
+            steps: vec![],
+        });
+        assert!(!page.save_profiles());
+        assert!(page.dirty && page.error.is_none() && page.save_error.is_some());
+        assert!(!path.exists());
+        page.store.profiles[0].name = "Corrected".into();
+        assert!(page.save_profiles());
+        assert!(!page.dirty && page.save_error.is_none());
+        assert_eq!(Store::load(&path).unwrap().profiles[0].name, "Corrected");
+        std::fs::write(&path, "broken").unwrap();
+        page.error = Store::load(&path).err();
+        assert!(page.error.is_some());
+        assert!(!page.save_profiles());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "broken");
+    }
 }

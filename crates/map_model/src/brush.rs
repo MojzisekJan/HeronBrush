@@ -402,6 +402,7 @@ impl Brush {
     /// This is how a brush is made from geometry rather than from planes — a shape
     /// generator, or an edit that moved vertices.
     pub fn from_polyhedron(geometry: Polyhedron<f64>, material_name: &str) -> Self {
+        let material_name = crate::brush_face::MaterialName::from(material_name);
         let mut faces = Vec::with_capacity(geometry.face_count());
         for index in 0..geometry.face_count() {
             let face_id = FaceId(index as u32);
@@ -413,7 +414,7 @@ impl Brush {
                         .expect("a face has at least three vertices")
                 }),
                 plane: geometry.face_plane(face_id),
-                material_name: material_name.into(),
+                material_name: material_name.clone(),
                 uv_coord_system: crate::uv::UvCoordSystem::Paraxial,
                 uv_attributes: crate::uv::UvAttributes::default(),
                 surface_attributes: None,
@@ -681,9 +682,10 @@ impl Brush {
     /// wholly within the selection.
     pub fn contains_brush(&self, other: &Self) -> bool {
         other
-            .vertex_positions()
+            .geometry
+            .vertices()
             .iter()
-            .all(|&vertex| self.contains_point(vertex))
+            .all(|vertex| self.contains_point(vertex.position))
     }
 
     /// Returns whether every corner of the given box lies inside this brush.
@@ -710,9 +712,10 @@ impl Brush {
             .iter()
             .any(|&corner| self.contains_point(corner))
             || self
-                .vertex_positions()
+                .geometry
+                .vertices()
                 .iter()
-                .any(|&vertex| bbox.contains_point(vertex))
+                .any(|vertex| bbox.contains_point(vertex.position))
     }
 
     /// Returns this brush with the given vertices moved by the given delta.
@@ -1206,6 +1209,15 @@ impl Brush {
         })
     }
 
+    /// Reuse a completed attribute buffer when it describes the exact same planes.
+    pub fn with_owned_face_attributes(&self, faces: Vec<BrushFace>) -> Option<Self> {
+        self.faces_preserve_geometry(&faces).then(|| Self {
+            faces: Arc::new(faces),
+            geometry: self.geometry.clone(),
+            face_of_geometry: self.face_of_geometry.clone(),
+        })
+    }
+
     /// Updates the faces, keeping the existing hull when only attributes changed.
     /// Plane, defining points and face order must match exactly. Geometry changes or
     /// tighter world bounds use the same validated rebuild as `from_faces`.
@@ -1391,9 +1403,20 @@ impl Brush {
                 color: source.color.clone(),
                 surface_material: source.surface_material,
                 export_hidden: source.export_hidden,
-                // A rebuilt face is real geometry, so any pending primitive matrix has
-                // already been resolved or is not this face's concern.
-                primitive_uv: None,
+                // A surviving plane still uses its original brushDef basis when no
+                // UV transform was applied. A new cap must not inherit that matrix.
+                primitive_uv: source
+                    .primitive_uv
+                    .as_ref()
+                    .filter(|_| {
+                        locked.is_none()
+                            && geometry_math::plane::is_equal(
+                                &source.plane,
+                                &plane,
+                                f64::ALMOST_ZERO,
+                            )
+                    })
+                    .cloned(),
                 heretic2_lighting: source.heretic2_lighting.clone(),
                 line: source.line,
             });
@@ -1712,6 +1735,27 @@ mod bevel_tests {
             "stone",
         )
         .expect("a cube")
+    }
+
+    #[test]
+    fn generated_faces_share_their_material_and_remain_independently_editable() {
+        let bounds = Bbox3d::from_scalars(-32., 32.);
+        let original =
+            crate::shapes::create_cuboid(&Bbox3d::from_scalars(-4096., 4096.), &bounds, "source")
+                .unwrap();
+        let mut brush = Brush::from_polyhedron(original.geometry().clone(), "stone");
+        let name = brush.faces()[0].material_name.as_str();
+        assert!(brush
+            .faces()
+            .iter()
+            .all(|face| std::ptr::eq(face.material_name.as_str(), name)));
+        Arc::make_mut(&mut brush.faces)[0].material_name = "paint".into();
+        assert!(brush.faces()[1..]
+            .iter()
+            .all(|face| face.material_name == "stone"));
+        assert!(brush.contains_brush(&original));
+        assert!(brush.intersects_bbox(&Bbox3d::from_scalars(-48., 48.)));
+        assert!(!brush.intersects_bbox(&Bbox3d::from_scalars(48., 64.)));
     }
 
     #[test]

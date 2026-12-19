@@ -19,10 +19,10 @@ pub(super) fn node_id(value: &Value) -> Result<u64, String> {
 /// Validate the subset of JSON Schema used by our tool definitions before mutations.
 pub(super) fn validate(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
     if let Some(variants) = schema.get("anyOf").and_then(Value::as_array) {
-        if variants.iter().any(|s| validate(value, s, path).is_ok()) {
-            return Ok(());
+        if !variants.iter().any(|s| validate(value, s, path).is_ok()) {
+            return Err(format!("{path}: value does not match any allowed type"));
         }
-        return Err(format!("{path}: value does not match any allowed type"));
+        // Sibling constraints (e.g. gradient properties) still apply.
     }
     if let Some(kind) = schema.get("type").and_then(Value::as_str) {
         let valid = match kind {
@@ -165,7 +165,7 @@ fn options(document: &Document, args: &Value) -> Result<Options, String> {
         }
     }
     let options: Options = serde_json::from_value(value).map_err(|e| e.to_string())?;
-    if !options.scale.is_finite() || options.scale <= 0.0 {
+    if !options.valid_scale() {
         return Err("scale must be positive".into());
     }
     if options.name.trim().is_empty()
@@ -499,6 +499,28 @@ mod tests {
             json!({"path":"unused.png","size":-1})
         )
         .is_err());
+    }
+
+    #[test]
+    fn rejected_gradient_arguments_leave_paint_and_revision_alone() {
+        let mut document = doc();
+        let before = document.to_map_text();
+        let revision = document.revision();
+        for gradient in [
+            json!({"from":[0,0,0],"to":[255,256,255]}),
+            json!({"from":[0,0,0],"to":[0,0,0],"typo":1}),
+            json!({"stops":[{"position":0,"color":[-1,0,0]},{"position":1,"color":[0,0,0]}]}),
+            json!({"from":[0,0,0],"to":[0,0,0],"start":[1e60,0],"end":[0,1]}),
+        ] {
+            assert!(call(
+                &mut document,
+                "set_face_color",
+                json!({"gradient":gradient})
+            )
+            .is_err());
+            assert_eq!(document.revision(), revision);
+            assert_eq!(document.to_map_text(), before);
+        }
     }
 
     #[test]

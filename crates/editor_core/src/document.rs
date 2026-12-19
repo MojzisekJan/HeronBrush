@@ -107,7 +107,7 @@ pub struct LivePaint {
 
 /// One held-button material stroke, with a fixed material and one Undo step.
 pub struct MaterialStroke {
-    material: String,
+    material: map_model::brush_face::MaterialName,
     visited: HashSet<FaceRef>,
     mark: usize,
     revision: u64,
@@ -311,6 +311,8 @@ pub struct Document {
     /// The 3D view's surfaces, kept per node; an edit rebuilds only the nodes it reached.
     /// See [`SurfaceCache`].
     surface_cache: RefCell<SurfaceCache>,
+    /// One temporary replacement shared by the flat views and pinned 3D previews.
+    fillet_cache: RefCell<crate::fillet_tool::PreviewCache>,
     /// Whether [`Document::edge_cache`] has to be walked again before it is read.
     edges_stale: Cell<bool>,
     /// Whether everything that went stale since the last walk was the geometry of selected
@@ -469,7 +471,7 @@ pub struct Document {
     // A copy drag is provisional until the pointer is released.
     pending_duplicate: Option<(Edit, SelectionSnapshot)>,
     // Split and stamp create provisional slabs outside the drag's original nodes.
-    pending_slabs: Option<(Vec<NodeId>, SelectionSnapshot)>,
+    pending_slabs: Option<(Edit, SelectionSnapshot)>,
     gesture_repeat: Vec<Repeatable>,
     shape_preview: Option<shape_preview::ShapePreview>,
     text_preview: Option<text::TextPreview>,
@@ -827,17 +829,6 @@ fn model_triangles(
 }
 
 /// Wraps a brush in a node with the given id, for building an edit.
-/// Where a node's brush has its corners, for telling one snapshot from another.
-///
-/// A drag is over when the geometry has moved; comparing the vertices is enough to see
-/// that, and is what the views draw anyway.
-fn brush_vertices(node: &Node) -> Vec<Vec3d> {
-    match &node.kind {
-        NodeKind::Brush(brush) => brush.vertex_positions(),
-        _ => Vec::new(),
-    }
-}
-
 fn brush_node(id: NodeId, brush: Brush) -> Node {
     Node {
         id,
@@ -1278,18 +1269,17 @@ pub struct LinkKeys {
 impl LinkKeys {
     /// Whether a property under this key aims at another entity.
     pub fn is_target(&self, key: &str) -> bool {
-        self.targets.contains(&Self::base(key))
+        self.targets.contains(Self::base(key))
     }
 
     /// Whether a property under this key gives this entity a name others aim at.
     pub fn is_source(&self, key: &str) -> bool {
-        self.sources.contains(&Self::base(key))
+        self.sources.contains(Self::base(key))
     }
 
     /// The key without its trailing number: `target2` links the same way `target` does.
-    fn base(key: &str) -> String {
+    fn base(key: &str) -> &str {
         key.trim_end_matches(|c: char| c.is_ascii_digit())
-            .to_string()
     }
 }
 
@@ -1531,6 +1521,7 @@ impl Document {
             trigger_preview: Default::default(),
             animation_path: RefCell::new(crate::animation_path::Cache::default()),
             pick_section: Cell::new(Default::default()),
+            fillet_cache: RefCell::default(),
             surface_cache: RefCell::new(SurfaceCache::default()),
             edges_stale: Cell::new(true),
             edges_stale_selected_only: Cell::new(false),
@@ -1649,99 +1640,85 @@ impl Document {
     /// the one being targeted. An entity can be targeted by several, so this is every
     /// pair rather than one line each.
     pub fn entity_links(&self) -> Vec<crate::view_filters::EntityLink> {
-        let entities = node::entities_with_ids(&self.tree.world);
+        // Parent indices refer to the same dense order as positions. No edge
+        // lists are needed just to decide whether two nodes are connected.
+        fn root(parents: &mut [usize], mut at: usize) -> usize {
+            while parents[at] != at {
+                parents[at] = parents[parents[at]];
+                at = parents[at];
+            }
+            at
+        }
         let keys = self.link_keys();
-
-        // Where each entity is, and what it answers to.
-        let positions: Vec<(NodeId, Vec3d, Option<&str>)> = entities
-            .iter()
-            .filter_map(|(id, entity)| {
-                let origin = entity.origin().or_else(|| {
-                    // A brush entity has no origin of its own; the middle of its brushes
-                    // is where a link to it should point.
-                    fold_contents(&entity.children, &self.selection)
-                        .bounds
-                        .map(|bounds| bounds.center())
-                })?;
-                Some((*id, origin, None))
-            })
-            .collect();
-
-        // What each entity answers to: every value under a name key it carries.
-        let names: Vec<(NodeId, Vec<&str>)> = entities
-            .iter()
-            .map(|(id, entity)| {
-                let held = entity
-                    .properties
-                    .iter()
-                    .filter(|(key, value)| keys.is_source(key) && !value.is_empty())
-                    .map(|(_, value)| value.as_str())
-                    .collect();
-                (*id, held)
-            })
-            .collect();
-
-        let mut links = Vec::new();
-        // The pairs first, then which of them the selection reaches, since transitive
-        // reach is a question about the whole graph rather than about one link.
-        let mut pairs: Vec<(NodeId, NodeId, Vec3d, Vec3d, &str, &str)> = Vec::new();
-        // Looked up by id rather than searched for, once per entity and per target.
-        let position_of: HashMap<NodeId, Vec3d> =
-            positions.iter().map(|(id, at, _)| (*id, *at)).collect();
-        let names_of: HashMap<NodeId, &[&str]> = names
-            .iter()
-            .map(|(id, held)| (*id, held.as_slice()))
-            .collect();
-        for (id, entity) in &entities {
-            let Some(from) = position_of.get(id) else {
-                continue;
+        let mut positions = Vec::new();
+        let mut answers: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut targets = Vec::new();
+        let mut touched = Vec::new();
+        node::visit_entities(&self.tree.world, |id, entity, _| {
+            let Some(position) = entity.origin().or_else(|| {
+                fold_contents(&entity.children, &self.selection)
+                    .bounds
+                    .map(|b| b.center())
+            }) else {
+                return;
             };
-            for (key, target) in &entity.properties {
-                if !keys.is_target(key) || target.is_empty() {
+            let index = positions.len();
+            positions.push(position);
+            touched.push(entity_touched(id, &entity.children, &self.selection));
+            for (key, value) in &entity.properties {
+                if value.is_empty() {
                     continue;
                 }
-                for (target_id, to, _) in &positions {
-                    let answers = names_of
-                        .get(target_id)
-                        .is_some_and(|held| held.iter().any(|name| name == target));
-                    if !answers || target_id == id {
-                        continue;
+                if keys.is_source(key) {
+                    let indices = answers.entry(value).or_default();
+                    if indices.last() != Some(&index) {
+                        indices.push(index);
                     }
-                    pairs.push((*id, *target_id, *from, *to, key.as_str(), target.as_str()));
+                }
+                if keys.is_target(key) {
+                    targets.push((index, key, value));
                 }
             }
-        }
-
-        // `CollectTransitiveSelectedLinksVisitor`: from the selection, out along links
-        // either way, and on from whatever those reach.
-        let touched: std::collections::HashSet<NodeId> = entities
-            .iter()
-            .filter(|(id, entity)| entity_touched(*id, &entity.children, &self.selection))
-            .map(|(id, _)| *id)
-            .collect();
-        let mut reached = touched.clone();
-        loop {
-            let before = reached.len();
-            for (source, target, _, _, _, _) in &pairs {
-                if reached.contains(source) || reached.contains(target) {
-                    reached.insert(*source);
-                    reached.insert(*target);
+        });
+        let mut parents: Vec<_> = (0..positions.len()).collect();
+        let mut sizes = vec![1usize; positions.len()];
+        let mut links = Vec::new();
+        let mut sources = Vec::new();
+        for (from, key, value) in targets {
+            let Some(indices) = answers.get(value.as_str()) else {
+                continue;
+            };
+            for &to in indices {
+                if from == to {
+                    continue;
                 }
-            }
-            if reached.len() == before {
-                break;
+                let mut a = root(&mut parents, from);
+                let mut b = root(&mut parents, to);
+                if a != b {
+                    if sizes[a] < sizes[b] {
+                        std::mem::swap(&mut a, &mut b);
+                    }
+                    parents[b] = a;
+                    sizes[a] += sizes[b];
+                }
+                sources.push(from);
+                links.push(crate::view_filters::EntityLink {
+                    from: positions[from],
+                    to: positions[to],
+                    touches_selection: touched[from] || touched[to],
+                    reaches_selection: false,
+                    key: key.clone(),
+                    name: value.clone(),
+                });
             }
         }
-
-        for (source, target, from, to, key, name) in pairs {
-            links.push(crate::view_filters::EntityLink {
-                from,
-                to,
-                key: key.to_string(),
-                name: name.to_string(),
-                touches_selection: touched.contains(&source) || touched.contains(&target),
-                reaches_selection: reached.contains(&source) || reached.contains(&target),
-            });
+        for i in 0..touched.len() {
+            if touched[i] {
+                touched[root(&mut parents, i)] = true;
+            }
+        }
+        for (link, from) in links.iter_mut().zip(sources) {
+            link.reaches_selection = touched[root(&mut parents, from)];
         }
         links
     }
@@ -1773,7 +1750,7 @@ impl Document {
         let link_id = groups
             .iter()
             .find(|(id, _)| *id == subject)
-            .and_then(|(_, group)| group.linked_group_id.clone())?;
+            .and_then(|(_, group)| group.linked_group_id.as_deref())?;
 
         let centre = |group: &node::Group| -> Option<Vec3d> {
             fold_contents(&group.children, &self.selection)
@@ -1789,7 +1766,7 @@ impl Document {
             groups
                 .iter()
                 .filter(|(id, group)| {
-                    *id != subject && group.linked_group_id.as_deref() == Some(link_id.as_str())
+                    *id != subject && group.linked_group_id.as_deref() == Some(link_id)
                 })
                 .filter_map(|(_, group)| centre(group).map(|to| (from, to)))
                 .collect(),
@@ -1822,10 +1799,7 @@ impl Document {
         // Every brush that seals, which is every brush in the world: a brush entity's
         // brushes hold the world out as well as a worldspawn brush does, and a hidden
         // layer is still solid to the game.
-        let solids: Vec<Brush> = node::brushes_with_ids(&self.tree.world)
-            .into_iter()
-            .map(|(_, brush)| brush.clone())
-            .collect();
+        let solids = node::brushes(&self.tree.world);
         // Where the check starts: every point entity, since any of them reaching the void
         // is a leak.
         let starts: Vec<Vec3d> = node::entities_with_ids(&self.tree.world)
@@ -1833,8 +1807,8 @@ impl Document {
             .filter_map(|(_, entity)| entity.origin())
             .collect();
 
-        let outcome = map_model::leak::find_leak(
-            &solids,
+        let outcome = map_model::leak::find_leak_in(
+            solids.iter().copied(),
             &starts,
             cell_size,
             map_model::leak::DEFAULT_CELL_BUDGET,
@@ -1965,14 +1939,16 @@ impl Document {
     /// Returns how many points were read.
     pub fn load_point_file(&mut self, path: &Path) -> std::io::Result<usize> {
         let text = std::fs::read_to_string(path)?;
-        let points: Vec<Vec3d> = text
+        let mut points: Vec<Vec3d> = text
             .lines()
             .filter_map(|line| {
                 let mut numbers = line.split_whitespace().map(str::parse::<f64>);
                 let mut next = || numbers.next()?.ok();
                 Some(Vec3d::new(next()?, next()?, next()?))
             })
+            .filter(|p| p.v.iter().all(|v| v.is_finite()))
             .collect();
+        points.dedup();
 
         let read = points.len();
         self.leak_trace = (read >= 2).then_some(map_model::leak::Trace { points });
@@ -2038,6 +2014,7 @@ impl Document {
     ///
     /// Nothing for a class with no model, or one whose file was not found: those are drawn
     /// as their box.
+    #[cfg(test)]
     fn model_of(
         &self,
         node: NodeId,
@@ -2052,7 +2029,7 @@ impl Document {
         }
     }
 
-    /// [`Document::model_of`] for an entity already in hand.
+    /// Resolve skins and scale for a borrowed point entity.
     fn model_of_entity(
         &self,
         entity: &EntityNode,
@@ -2088,16 +2065,6 @@ impl Document {
             return None;
         }
         Some((model, material, scale))
-    }
-
-    /// Where a point entity's model stands, and which way it faces.
-    fn entity_placement(&self, node: NodeId) -> (Vec3d, Mat4x4d) {
-        let Some(NodeKind::Entity(entity)) =
-            node::find_node(&self.tree.world, node).map(|n| &n.kind)
-        else {
-            return (Vec3d::zero(), Mat4x4d::identity());
-        };
-        self.entity_placement_of(entity)
     }
 
     /// Imported models already have their rotation baked into their cached geometry.
@@ -2403,23 +2370,30 @@ impl Document {
     /// `SweepSource`. A face selection is what the tool sweeps; with whole brushes
     /// selected there is no one face to sweep, so there is nothing to start from.
     pub fn sweep_source(&self) -> Option<crate::sweep_tool::SweepSource> {
+        self.collect_sweep_source(|_, _| {})
+    }
+
+    fn collect_sweep_source(
+        &self,
+        mut selected: impl FnMut(NodeId, usize),
+    ) -> Option<crate::sweep_tool::SweepSource> {
         let mut faces = Vec::new();
         let mut attributes = Vec::new();
         let mut total = Vec3d::zero();
         let mut count = 0usize;
         let mut normal = Vec3d::zero();
 
-        for (id, brush) in node::brushes_with_ids(&self.tree.world) {
-            for index in 0..brush.faces().len() {
-                if !self.is_face_selected(FaceRef {
-                    node: id,
-                    face: index,
-                }) {
+        node::visit_brushes(&self.tree.world, |id, brush, layer| {
+            for face in 0..brush.geometry().face_count() {
+                if !self.is_face_selected(FaceRef { node: id, face }) {
                     continue;
                 }
-                let Some(polygon) = brush.face_polygon(index) else {
+                let Some(index) = brush.source_face_index(face) else {
                     continue;
                 };
+                let polygon = brush
+                    .geometry()
+                    .face_positions(map_model::polyhedron::FaceId(face as u32));
                 for corner in &polygon {
                     total += *corner;
                     count += 1;
@@ -2428,8 +2402,9 @@ impl Document {
                 normal += source.normal();
                 attributes.push(source.clone());
                 faces.push(polygon);
+                selected(id, layer);
             }
-        }
+        });
 
         if faces.is_empty() || count == 0 {
             return None;
@@ -2469,18 +2444,16 @@ impl Document {
         if self.in_transaction() {
             return Err("Finish the current drag first.".into());
         }
-        let source = self.sweep_source().ok_or("Select faces to sweep.")?;
         let mut ids = Vec::new();
-        for (id, brush) in node::brushes_with_ids(&self.tree.world) {
-            for face in 0..brush.faces().len() {
-                if brush.geometry_face_of(face).is_some()
-                    && self.is_face_selected(FaceRef { node: id, face })
-                {
-                    ids.push(id);
-                }
-            }
-        }
-        if ids.iter().any(|id| !self.is_editable(*id)) {
+        let open = self.open_group_contents();
+        let mut editable = true;
+        let source = self
+            .collect_sweep_source(|id, layer| {
+                ids.push(id);
+                editable &= self.is_editable_on(id, layer, &open);
+            })
+            .ok_or("Select faces to sweep.")?;
+        if !editable {
             return Err("Every source face must be editable.".into());
         }
         let brushes = crate::sweep_tool::generate_checked(
@@ -2491,26 +2464,32 @@ impl Document {
         )?;
         if brushes
             .iter()
-            .flat_map(|b| b.vertex_positions())
-            .any(|p| !self.world_bounds.contains_point(p))
+            .flat_map(|b| b.geometry().vertices())
+            .any(|p| !self.world_bounds.contains_point(p.position))
         {
             return Err("The sweep extends outside the world bounds.".into());
         }
         let count = brushes.len();
         let per_face = parameters.segments * parameters.iterations;
         let mut replacements: HashMap<NodeId, Vec<Brush>> = HashMap::new();
-        for (id, cells) in ids.iter().zip(brushes.chunks(per_face)) {
-            let initial = self
-                .brush(*id)
-                .ok_or("A source brush no longer exists.")?
-                .clone();
-            replacements
-                .entry(*id)
-                .or_insert_with(|| vec![initial])
-                .extend(cells.iter().cloned());
+        let mut cells = brushes.into_iter();
+        for &id in &ids {
+            let group = match replacements.entry(id) {
+                std::collections::hash_map::Entry::Vacant(slot) => slot.insert(vec![self
+                    .brush(id)
+                    .ok_or("A source brush no longer exists.")?
+                    .clone()]),
+                std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut(),
+            };
+            group.extend(cells.by_ref().take(per_face));
         }
-        self.replace_geometry_in_place(replacements);
-        self.selection.retain(|id| !ids.contains(id));
+        if !self.replace_geometry_in_place(replacements) {
+            return Err("The sweep could not be applied.".into());
+        }
+        for id in ids {
+            self.selection.remove(&id);
+        }
+        self.mark_selection_changed();
         Ok(count)
     }
 
@@ -2531,19 +2510,20 @@ impl Document {
         let brushes = node::brushes_with_ids(&self.tree.world);
 
         // A face selection is more specific than a brush selection, so it wins.
-        for (id, brush) in &brushes {
-            for index in 0..brush.geometry().face_count() {
-                let reference = FaceRef {
-                    node: *id,
-                    face: index,
-                };
-                if self.is_face_selected(reference) {
-                    let source = brush.source_face_index(index)?;
-                    return Some((reference, &brush.faces()[source]));
+        if !self.face_selection.is_empty() {
+            for (id, brush) in &brushes {
+                for index in 0..brush.geometry().face_count() {
+                    let reference = FaceRef {
+                        node: *id,
+                        face: index,
+                    };
+                    if self.is_face_selected(reference) {
+                        let source = brush.source_face_index(index)?;
+                        return Some((reference, &brush.faces()[source]));
+                    }
                 }
             }
         }
-
         for (id, brush) in &brushes {
             if !self.selection.contains(id) {
                 continue;
@@ -2720,7 +2700,7 @@ impl Document {
             .unwrap_or_else(|| Bbox3d::from_scalars(-DEFAULT_ENTITY_RADIUS, DEFAULT_ENTITY_RADIUS));
         let color = definition
             .and_then(|d| d.color)
-            .unwrap_or(default_entity_color());
+            .unwrap_or_else(default_entity_color);
 
         Some(EntityBox {
             node: id,
@@ -2861,23 +2841,42 @@ impl Document {
             Some(time) => mesh.at(time),
             None => mesh.triangles,
         };
-        for entity in self.entity_boxes() {
-            if let Some((model, material, scale)) = self.model_of(entity.node) {
+        node::visit_point_entities(&self.tree.world, |id, entity, layer| {
+            if !self.node_is_drawn(id, layer) {
+                return;
+            }
+            if let Some((model, material, scale)) = self.model_of_entity(entity) {
                 triangles.extend(model_triangles(
                     &model,
                     material,
-                    self.entity_placement(entity.node),
+                    self.entity_placement_of(entity),
                     scale,
                     false,
                     false,
                 ));
             }
-        }
+        });
         for triangle in &mut triangles {
             triangle.selected = false;
             triangle.locked = false;
         }
         triangles
+    }
+
+    pub(crate) fn fillet_preview(
+        &self,
+        edges: Vec<(Vec3d, Vec3d)>,
+        parameters: crate::fillet_tool::FilletParameters,
+    ) -> Option<Rc<crate::fillet_tool::SurfacePreview>> {
+        // Inner joins depend on the selected solids, not the hovered edge.
+        let edges = if parameters.inner {
+            Vec::new()
+        } else if edges.is_empty() && self.face_selection_count() == 0 {
+            return None;
+        } else {
+            edges
+        };
+        self.fillet_cache.borrow_mut().get(self, edges, parameters)
     }
 
     /// Returns a counter that changes whenever the document's geometry does.
@@ -2897,15 +2896,18 @@ impl Document {
     /// surface; the views stopped painting it but the tests still lean on it.
     #[allow(dead_code)]
     pub fn brush_count(&self) -> usize {
-        node::brushes(&self.tree.world).len()
+        let mut count = 0;
+        node::visit_brushes(&self.tree.world, |_, _, _| count += 1);
+        count
     }
 
     /// Returns the smallest box containing every brush, or `None` if there are none.
     pub fn bounds(&self) -> Option<Bbox3d> {
-        let brushes = node::brushes(&self.tree.world);
-        let mut iter = brushes.iter();
-        let first = iter.next()?.bounds();
-        Some(iter.fold(first, |acc, brush| acc.merged(&brush.bounds())))
+        let mut bounds: Option<Bbox3d> = None;
+        node::visit_brushes(&self.tree.world, |_, b, _| {
+            bounds = Some(bounds.map_or_else(|| b.bounds(), |old| old.merged(&b.bounds())));
+        });
+        bounds
     }
 
     /// Returns the document's name for the window title.
@@ -2933,35 +2935,22 @@ impl Document {
     /// snapping would have collapsed them.
     pub fn snap_vertices_to_grid(&mut self, grid_size: f64) -> SnapReport {
         let mut report = SnapReport::default();
-        let mut changed = Vec::new();
-
-        for (id, brush) in node::brushes_with_ids(&self.tree.world) {
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        node::visit_brushes(&self.tree.world, |id, brush, _| {
             if brush.vertices_are_on_grid(grid_size) {
                 report.already_aligned += 1;
-                continue;
+            } else if let Ok(snapped) = brush.snap_vertices(grid_size) {
+                report.snapped += 1;
+                before.push(brush_node(id, brush.clone()));
+                after.push(brush_node(id, snapped));
+            } else {
+                report.refused += 1;
             }
-            match brush.snap_vertices(grid_size) {
-                Ok(snapped) => {
-                    report.snapped += 1;
-                    changed.push((id, brush.clone(), snapped));
-                }
-                Err(_) => report.refused += 1,
-            }
-        }
-
-        if !changed.is_empty() {
-            let before = changed
-                .iter()
-                .map(|(id, b, _)| brush_node(*id, b.clone()))
-                .collect();
-            let after = changed
-                .into_iter()
-                .map(|(id, _, a)| brush_node(id, a))
-                .collect();
-            if !self.apply_and_record(Edit::Changed { before, after }) {
-                report.refused += report.snapped;
-                report.snapped = 0;
-            }
+        });
+        if !after.is_empty() && !self.apply_and_record(Edit::Changed { before, after }) {
+            report.refused += report.snapped;
+            report.snapped = 0;
         }
         report
     }
@@ -3016,6 +3005,7 @@ impl Document {
 
     /// Selection and visibility do not change any entity or its model.
     fn invalidate_views(&mut self) {
+        *self.fillet_cache.get_mut() = Default::default();
         self.remember_selection_bounds();
         self.revision = self.revision.wrapping_add(1);
         self.surface_cache.get_mut().dirty_at = self.revision;
@@ -3237,7 +3227,14 @@ impl Document {
     /// The tree as an export writes it: the layers marked as left out are emptied, and
     /// for a game whose compiler drops `func_group` brushes the groups and layers are
     /// merged into the worldspawn.
-    fn world_for_export(&self) -> node::World {
+    fn world_for_export(&self) -> std::borrow::Cow<'_, node::World> {
+        if self.tree.world.layers.iter().all(|l| !l.omit_from_export) {
+            return if self.merge_groups_on_export {
+                std::borrow::Cow::Owned(node::merge_groups_and_layers(&self.tree.world))
+            } else {
+                std::borrow::Cow::Borrowed(&self.tree.world)
+            };
+        }
         let mut world = self.tree.world.clone();
         for layer in &mut world.layers {
             if layer.omit_from_export {
@@ -3247,13 +3244,18 @@ impl Document {
         if self.merge_groups_on_export {
             world = node::merge_groups_and_layers(&world);
         }
-        world
+        std::borrow::Cow::Owned(world)
     }
 
     /// Takes the game profile's `heron.mergeGroupsOnExport`: whether an exported map has
     /// its groups and layers merged into the worldspawn. A save keeps them either way.
     pub fn set_merge_groups_on_export(&mut self, merge: bool) {
         self.merge_groups_on_export = merge;
+    }
+
+    /// The game's group export policy can change without an edit to the map.
+    pub fn merges_groups_on_export(&self) -> bool {
+        self.merge_groups_on_export
     }
 
     /// Takes the game profile's `entities.setDefaultProperties`: whether a new entity is

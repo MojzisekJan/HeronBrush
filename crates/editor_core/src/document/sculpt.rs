@@ -498,7 +498,7 @@ impl Document {
         };
         let radius = parameters.radius;
         let strength = parameters.strength.clamp(0.0, 1.0);
-        let level = *stroke.level.get_or_insert(vec::dot(centre, along));
+        let level = stroke.level.unwrap_or_else(|| vec::dot(centre, along));
         let reach = |bounds: &Bbox3d| {
             let axes = if ball { 3 } else { 2 };
             (0..axes)
@@ -633,11 +633,14 @@ impl Document {
         let found = [1.0, 0.5, 0.25, 0.125]
             .into_iter()
             .find_map(|scale| changes(scale).map(|changed| (scale, changed)));
-        if parameters.snap {
+        let update_carry = |stroke: &mut SculptStroke, scale: f64| {
+            stroke.level = Some(level);
+            if !parameters.snap {
+                return;
+            }
             // What each corner the dab reached still owes, under the key it now has: all
             // of it when nothing landed on a new grid line yet. At most a step is kept,
             // so a corner the geometry holds back does not store up a jump.
-            let scale = found.as_ref().map_or(0.0, |(scale, _)| *scale);
             for k in &settled {
                 stroke.snap_left.0.remove(k);
             }
@@ -654,8 +657,10 @@ impl Document {
                     stroke.snap_left.0.insert(key(to), left);
                 }
             }
-        }
-        let Some((_, mut changed)) = found else {
+        };
+        let Some((scale, mut changed)) = found else {
+            // A sub-grid dab must still contribute to the next dab.
+            update_carry(stroke, 0.0);
             return false;
         };
 
@@ -702,16 +707,27 @@ impl Document {
             .into_iter()
             .map(|(id, brush)| brush_node(id, brush))
             .collect();
-        self.record_dab(stroke, before, after);
+        if !self.record_dab(stroke, before, after) {
+            return false;
+        }
+        update_carry(stroke, scale);
         true
     }
 
     /// Applies a dab's change and folds it into the stroke's one undo step.
-    fn record_dab(&mut self, stroke: &mut SculptStroke, before: Vec<Node>, after: Vec<Node>) {
-        self.grouped_since(stroke.mark, |doc| {
+    fn record_dab(
+        &mut self,
+        stroke: &mut SculptStroke,
+        before: Vec<Node>,
+        after: Vec<Node>,
+    ) -> bool {
+        if !self.grouped_since(stroke.mark, |doc| {
             doc.apply_and_record(Edit::Changed { before, after })
-        });
+        }) {
+            return false;
+        }
         stroke.revision = self.revision();
+        true
     }
 
     /// Cuts each selected brush into columns to sculpt, along the world's grid lines
@@ -727,6 +743,9 @@ impl Document {
         cell: f64,
         shape: ColumnShape,
     ) -> Result<usize, &'static str> {
+        if self.in_transaction() {
+            return Err(translation_key("Finish the current drag first."));
+        }
         if !(cell.is_finite() && cell > 0.0) {
             return Err(translation_key("Set a grid size first."));
         }
@@ -783,9 +802,14 @@ impl Document {
         let count: usize = plans
             .iter()
             .map(|(_, [a, b])| {
-                (a.end - a.start) as usize * (b.end - b.start) as usize * shape.per_cell()
+                let cells = |range: &std::ops::Range<i64>| {
+                    usize::try_from(range.end.saturating_sub(range.start)).unwrap_or(usize::MAX)
+                };
+                cells(a)
+                    .saturating_mul(cells(b))
+                    .saturating_mul(shape.per_cell())
             })
-            .sum();
+            .fold(0, usize::saturating_add);
         if count > MAX_COLUMNS {
             return Err(translation_key(
                 "That makes more than 8192 columns. Use a bigger grid size.",
@@ -922,11 +946,13 @@ impl Document {
             }
             replacements.insert(*id, pieces);
         }
-        self.run_as_one_edit(|document| {
-            document.replace_geometry_in_place(replacements);
+        self.grouped_since(self.history.mark(), |document| {
+            if !document.replace_geometry_in_place(replacements) {
+                return Err(translation_key("The columns could not be applied."));
+            }
             document.group_selection("Terrain");
-        });
-        Ok(made)
+            Ok(made)
+        })
     }
 }
 
@@ -1621,6 +1647,70 @@ mod tests {
             }
             assert!(holes(&d).is_empty(), "{shape:?}: {:?}", holes(&d));
         }
+    }
+
+    #[test]
+    fn rejected_dabs_do_not_advance_the_stroke() {
+        for blocks in [false, true] {
+            let mut d = square_terrain();
+            let at = Vec3d::new(72.0, 72.0, 32.0);
+            let params = SculptParameters {
+                radius: 48.0,
+                strength: 1.0,
+                snap: true,
+                snap_grid: 4.0,
+                ..Default::default()
+            };
+            let mut stroke = if blocks {
+                d.begin_block_stroke(4.0)
+            } else {
+                d.begin_sculpt_stroke()
+            };
+            let before = d.to_map_text();
+            let mark = d.history_mark();
+            d.set_on_edit(std::rc::Rc::new(|_, _| panic!("unexpected send")));
+            let old = crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.replace(1));
+            let changed = d.sculpt_dab(at, &params, &mut stroke);
+            crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.set(old));
+            d.clear_on_edit();
+            assert!(!changed);
+            assert_eq!(d.to_map_text(), before);
+            assert_eq!(d.history_mark(), mark);
+            assert_eq!(stroke.level, None);
+            assert!(stroke.snap_left.0.is_empty());
+            // A retry must apply only one dab, including in Blocks mode.
+            assert!(d.sculpt_dab(at, &params, &mut stroke));
+            assert_eq!(d.selection_bounds().unwrap().max.z(), 36.0);
+            d.undo().unwrap();
+            assert_eq!(d.to_map_text(), before);
+        }
+    }
+
+    #[test]
+    fn block_dab_respects_the_world_limit() {
+        let mut d = Document::new(WorldBounds::new(128.0));
+        let bounds = Bbox3d::new(Vec3d::new(0.0, 0.0, 96.0), Vec3d::new(16.0, 16.0, 128.0));
+        d.add_brushes(vec![map_model::shapes::create_cuboid(
+            &d.world_bounds(),
+            &bounds,
+            "stone",
+        )
+        .unwrap()]);
+        let mut stroke = d.begin_block_stroke(4.0);
+        let at = Vec3d::new(8.0, 8.0, 128.0);
+        let mut params = SculptParameters {
+            radius: 40.0,
+            strength: 1.0,
+            ..Default::default()
+        };
+        let before = d.to_map_text();
+        let mark = d.history_mark();
+        assert!(!d.sculpt_dab(at, &params, &mut stroke));
+        assert_eq!(d.to_map_text(), before);
+        assert_eq!(d.history_mark(), mark);
+        params.mode = SculptMode::Lower;
+        assert!(d.sculpt_dab(at, &params, &mut stroke));
+        assert_eq!(d.selection_bounds().unwrap().max.z(), 124.0);
     }
 
     #[test]

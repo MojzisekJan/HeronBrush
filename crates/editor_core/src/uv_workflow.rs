@@ -118,33 +118,33 @@ pub fn center(face: &BrushFace, polygon: &[Vec3d]) -> Vec2f {
 }
 /// Applies a transform to the selected faces, with an optional independent pivot.
 pub fn transform(document: &mut Document, change: Transform, pivot: PivotMode, origin: Vec2f) {
-    if let Transform::Offset(delta) = change {
-        if delta.x().is_finite() && delta.y().is_finite() {
-            document.edit_faces(|f| f.move_uv(delta));
+    let finite = |p: Vec2f| p.x().is_finite() && p.y().is_finite();
+    match change {
+        Transform::Offset(delta) => {
+            if finite(delta) {
+                document.edit_faces(|f| f.move_uv(delta));
+            }
+            return;
         }
-        return;
+        Transform::Rotate(d) if !d.is_finite() => return,
+        Transform::Scale(f) if !finite(f) || f.x().abs() <= 1e-6 || f.y().abs() <= 1e-6 => return,
+        _ => {}
     }
-    document.edit_faces_with_polygon(|face, polygon| {
-        let anchor = if pivot == PivotMode::Individual {
-            center(face, polygon)
-        } else {
-            origin
-        };
-        match change {
-            Transform::Rotate(degrees) if degrees.is_finite() => {
-                face.rotate_uv_about(anchor, degrees)
-            }
-            Transform::Scale(factor)
-                if factor.x().is_finite()
-                    && factor.y().is_finite()
-                    && factor.x().abs() > 1e-6
-                    && factor.y().abs() > 1e-6 =>
-            {
-                face.scale_uv_about(anchor, factor)
-            }
-            _ => {}
+    let apply = |face: &mut BrushFace, anchor: Vec2f| {
+        if !finite(anchor) {
+            return;
         }
-    });
+        match change {
+            Transform::Rotate(degrees) => face.rotate_uv_about(anchor, degrees),
+            Transform::Scale(factor) => face.scale_uv_about(anchor, factor),
+            Transform::Offset(_) => unreachable!(),
+        }
+    };
+    if pivot == PivotMode::Individual {
+        document.edit_faces_with_polygon(|face, polygon| apply(face, center(face, polygon)));
+    } else if finite(origin) {
+        document.edit_faces(|face| apply(face, origin));
+    }
 }
 /// Gives all selected faces the requested density while preserving each face's center.
 /// One call is one history edit, including mixed materials and brush selections.
@@ -267,5 +267,18 @@ mod tests {
         let old = d.brush(untouched).unwrap().faces().to_vec();
         assert!(set_density(&mut d, 3.0));
         assert_eq!(d.brush(untouched).unwrap().faces(), old);
+    }
+
+    #[test]
+    fn invalid_pivots_do_not_change_uv_or_history() {
+        let mut d = document();
+        let mark = d.revision();
+        transform(
+            &mut d,
+            Transform::Rotate(30.),
+            PivotMode::Cursor,
+            Vec2f::new(f32::NAN, 0.),
+        );
+        assert_eq!(mark, d.revision());
     }
 }

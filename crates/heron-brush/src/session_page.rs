@@ -96,9 +96,13 @@ pub struct SessionPage {
     /// What the window says while there is no session: why it stopped or failed.
     message: String,
     pending: Option<std::sync::mpsc::Receiver<Result<Connected, String>>>,
+    /// The retry worker wakes and exits when the owner stops waiting for it.
+    retry_guard: Option<std::sync::mpsc::Sender<()>>,
     connecting: Option<Connecting>,
     /// What this editor joined, so a dropped link can be dialled again.
     joined: Option<String>,
+    /// The App owns the unsaved-changes question for this target.
+    pub(crate) requested_join: Option<String>,
     sent: Option<web_time::Instant>,
     join_revision: Option<(u64, u64)>,
     state: FrontendState,
@@ -119,8 +123,10 @@ impl Default for SessionPage {
             details: String::new(),
             message: String::new(),
             pending: None,
+            retry_guard: None,
             connecting: None,
             joined: None,
+            requested_join: None,
             sent: None,
             join_revision: None,
             state: FrontendState::Idle,
@@ -158,6 +164,7 @@ impl SessionPage {
             }
         }) {
             self.pending = None;
+            self.retry_guard = None;
             let connecting = self.connecting.take();
             let result = match result {
                 Ok(Connected::Host(token, inbox)) => state.host_frontend(self.name.trim().to_string(), token, inbox).map(|token| {
@@ -166,7 +173,12 @@ impl SessionPage {
                 }),
                 Ok(Connected::Guest(session)) => {
                     let changed = self.join_revision.take().is_some_and(|revision| revision != map_version(editor));
-                    if connecting == Some(Connecting::Join) && changed && !crate::app_actions::can_leave(&mut editor.document.borrow_mut()) {
+                    if connecting == Some(Connecting::Join) && changed && !crate::app_actions::can_leave_now(&mut editor.document.borrow_mut()) {
+                        // A new edit invalidated the initial prompt. In-app answers
+                        // arrive later, so reconnect only after fresh consent.
+                        if crate::file_dialog::in_app() {
+                            self.requested_join = self.joined.clone();
+                        }
                         Err(tr("Cancelled").to_owned())
                     } else {
                         let peer = session.peer();
@@ -201,18 +213,13 @@ impl SessionPage {
             if let Some(target) = self.joined.clone() {
                 editor_core::say!("{}", tr("The connection was lost. Trying to rejoin"));
                 self.connecting = Some(Connecting::Rejoin);
+                let (guard, cancellation) = std::sync::mpsc::channel();
+                self.retry_guard = Some(guard);
                 self.start(move || {
-                    let mut last = String::new();
-                    for attempt in 0..REDIAL_ATTEMPTS {
-                        if attempt > 0 {
-                            std::thread::sleep(web_time::Duration::from_secs(2));
-                        }
-                        match connect(&target) {
-                            Ok(session) => return Ok(Connected::Guest(Box::new(session))),
-                            Err(error) => last = error,
-                        }
-                    }
-                    Err(last)
+                    redial(cancellation, web_time::Duration::from_secs(2), || {
+                        connect(&target)
+                    })
+                    .map(|session| Connected::Guest(Box::new(session)))
                 });
             }
         }
@@ -230,6 +237,7 @@ impl SessionPage {
     /// Back to no session, saying `message`.
     fn idle(&mut self, message: String) {
         self.pending = None;
+        self.retry_guard = None;
         self.join_revision = None;
         self.connecting = None;
         self.message = message;
@@ -279,7 +287,7 @@ impl SessionPage {
         ) && !close;
         if start {
             if joining {
-                self.join(editor);
+                self.request_join();
             } else {
                 self.host();
             }
@@ -397,13 +405,17 @@ impl SessionPage {
         });
     }
 
-    fn join(&mut self, editor: &Editor) {
+    fn request_join(&mut self) {
         let target: String = self.details.split_whitespace().collect();
         if target.is_empty() {
             self.message = tr("Paste connection details first").to_string();
             return;
         }
-        if !crate::app_actions::can_leave(&mut editor.document.borrow_mut()) {
+        self.requested_join = Some(target);
+    }
+
+    pub(crate) fn join_approved(&mut self, editor: &Editor, target: String) {
+        if self.busy() {
             return;
         }
         self.remember_name();
@@ -431,6 +443,29 @@ impl SessionPage {
         #[cfg(target_arch = "wasm32")]
         let _ = tx.send(connect());
     }
+}
+
+/// A pending call can finish, but stopping the session interrupts the retry delay.
+fn redial<T>(
+    cancellation: std::sync::mpsc::Receiver<()>,
+    delay: web_time::Duration,
+    mut connect: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let mut result = connect();
+    for _ in 1..REDIAL_ATTEMPTS {
+        if result.is_ok()
+            || cfg!(target_arch = "wasm32")
+            || !matches!(
+                cancellation.recv_timeout(delay),
+                Err(RecvTimeoutError::Timeout)
+            )
+        {
+            break;
+        }
+        result = connect();
+    }
+    result
 }
 
 /// Joins at `target`: `host:port` over the local network, anything else over iroh.
@@ -468,6 +503,36 @@ fn connect(target: &str) -> Result<Session, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_the_session_cancels_further_redials() {
+        let (guard, cancellation) = std::sync::mpsc::channel();
+        let mut page = SessionPage {
+            retry_guard: Some(guard),
+            ..SessionPage::default()
+        };
+        let mut attempts = 0;
+        let result: Result<(), _> = redial(cancellation, web_time::Duration::ZERO, || {
+            attempts += 1;
+            page.idle(String::new());
+            Err("offline".to_owned())
+        });
+        assert!(result.is_err());
+        assert_eq!(attempts, 1);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn redial_keeps_trying_until_connected() {
+        let (_guard, cancellation) = std::sync::mpsc::channel();
+        let mut attempts = 0;
+        let result = redial(cancellation, web_time::Duration::ZERO, || {
+            attempts += 1;
+            (attempts == 3).then_some(attempts).ok_or_else(String::new)
+        });
+        assert_eq!(result, Ok(3));
+        assert_eq!(attempts, 3);
+    }
 
     #[test]
     fn changing_maps_while_connecting_invalidates_the_leave_check() {

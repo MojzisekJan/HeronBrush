@@ -994,9 +994,10 @@ impl Renderer {
         };
 
         let handle_data = to_vertices(handles);
-        let guide_data = to_vertices(guides);
         self.handles
             .upload(&self.gl, &handle_data, glow::DYNAMIC_DRAW);
+        drop(handle_data);
+        let guide_data = to_vertices(guides);
         self.guides
             .upload(&self.gl, &guide_data, glow::DYNAMIC_DRAW);
     }
@@ -1218,10 +1219,14 @@ impl Renderer {
         };
 
         self.ensure_post_targets(width, height);
-        self.ensure_shadow_target();
+        if self.settings.shadows {
+            self.ensure_shadow_target();
+        }
         self.ensure_axis_colors();
 
-        self.render_shadow_map(&light_matrix);
+        if self.settings.shadows {
+            self.render_shadow_map(&light_matrix);
+        }
         self.render_occlusion(camera, width, height);
         self.render_scene(camera, width, height, sun, &light_matrix);
 
@@ -1543,6 +1548,7 @@ impl Renderer {
         // is used after it is deleted, and the white texture the material slots share is
         // deleted once, at the end.
         unsafe {
+            self.sprite_program.destroy(&self.gl);
             self.scene.destroy(&self.gl);
             self.sky_background.destroy(&self.gl);
             self.depth.destroy(&self.gl);
@@ -1788,6 +1794,8 @@ impl Renderer {
             // a closed brush's far side anyway.
             self.gl.disable(glow::CULL_FACE);
 
+            // The normals shader uses front-facing even without a shadow pass.
+            self.gl.front_face(glow::CW);
             self.gl.use_program(Some(self.normals.program));
             self.normals
                 .set_vec4(&self.gl, "section_plane", &self.settings.section_plane);
@@ -2104,8 +2112,7 @@ impl Renderer {
                 "shadow_bias",
                 SHADOW_BIAS_SCALE * self.settings.shadow_bias,
             );
-            // Turning shadows off is the shader taking every surface as lit rather than
-            // the pass being skipped: the map would otherwise hold whatever was in it.
+            // With the shadow pass disabled the shader returns before sampling the map.
             self.scene.set_f32(
                 &self.gl,
                 "shadow_strength",
@@ -2151,6 +2158,7 @@ impl Renderer {
             }
 
             self.scene.set_f32(&self.gl, "lit", 1.0);
+            self.scene.set_f32(&self.gl, "alpha_scale", 1.0);
             self.scene.set_i32(&self.gl, "material", 2);
             self.draw_batches();
         }
@@ -2189,15 +2197,9 @@ impl Renderer {
     /// and the weights the scene wrote alongside it. What it writes is the difference
     /// from the sky already reflected, so the composite adds it rather than blending.
     fn render_reflections(&self, camera: &Camera3d, width: i32, height: i32) {
-        let (Some(post), Some(screen)) = (self.post.as_ref(), self.screen.as_ref()) else {
+        let Some(post) = &self.post else {
             return;
         };
-
-        let projection = self.projection(camera, width, height);
-        let Some(inverse_projection) = mat::invert(projection) else {
-            return;
-        };
-
         // SAFETY: The context is current (see `Renderer::new`), and every framebuffer, texture
         // and program used here is a live object of the renderer's.
         unsafe {
@@ -2209,6 +2211,14 @@ impl Renderer {
             self.gl.clear(glow::COLOR_BUFFER_BIT);
             self.gl.disable(glow::DEPTH_TEST);
 
+            // Composite always adds this texture. Leave zero on all fallback paths.
+            let Some(screen) = self.screen.as_ref().filter(|_| self.settings.reflections) else {
+                return;
+            };
+            let projection = self.projection(camera, width, height);
+            let Some(inverse_projection) = mat::invert(projection) else {
+                return;
+            };
             self.gl.use_program(Some(self.ssr.program));
             self.ssr.set_matrix(&self.gl, "projection", &projection);
             self.ssr
@@ -2446,15 +2456,6 @@ impl Renderer {
                 bind_texture(&self.gl, 2, texture);
                 self.bind_normal_map(&self.scene, batch.material);
 
-                // A surface with no material gets the white pixel and a size of one, which
-                // leaves the vertex colour showing through unchanged.
-                let (width, height) = batch
-                    .material
-                    .and_then(|index| self.material_sizes.get(index).copied())
-                    .unwrap_or((1.0, 1.0));
-                self.scene
-                    .set_vec2(&self.gl, "material_size", width, height);
-
                 let mode = match batch.alpha {
                     map_model::material::Alpha::Opaque => 0.0,
                     map_model::material::Alpha::Masked => 1.0,
@@ -2524,32 +2525,34 @@ impl Renderer {
             self.gl.disable(glow::DEPTH_TEST);
             self.gl.disable(glow::CULL_FACE);
 
-            // What is bright enough to bloom, at half size: bloom is a wide, soft glow, so
-            // the resolution it is built at is not what decides how it looks.
-            self.gl
-                .bind_framebuffer(glow::FRAMEBUFFER, Some(post.bloom_framebuffers[0]));
-            self.gl.viewport(0, 0, post.bloom_width, post.bloom_height);
-            self.gl.use_program(Some(self.bright.program));
-            self.bright.set_i32(&self.gl, "source", 0);
-            self.bright
-                .set_f32(&self.gl, "threshold", self.settings.bloom_threshold);
-            self.bright.set_f32(&self.gl, "knee", BLOOM_KNEE);
-            bind_texture(&self.gl, 0, post.hdr_texture);
-            self.draw_fullscreen();
-
-            // Two passes of a separable blur, across and then down.
-            self.gl.use_program(Some(self.gaussian.program));
-            self.gaussian.set_i32(&self.gl, "source", 0);
-            for (pass, direction) in [
-                (1usize, (1.0 / post.bloom_width as f32, 0.0)),
-                (0usize, (0.0, 1.0 / post.bloom_height as f32)),
-            ] {
+            if self.settings.bloom {
+                // What is bright enough to bloom, at half size: bloom is a wide, soft glow, so
+                // the resolution it is built at is not what decides how it looks.
                 self.gl
-                    .bind_framebuffer(glow::FRAMEBUFFER, Some(post.bloom_framebuffers[pass]));
-                self.gaussian
-                    .set_vec2(&self.gl, "direction", direction.0, direction.1);
-                bind_texture(&self.gl, 0, post.bloom_textures[1 - pass]);
+                    .bind_framebuffer(glow::FRAMEBUFFER, Some(post.bloom_framebuffers[0]));
+                self.gl.viewport(0, 0, post.bloom_width, post.bloom_height);
+                self.gl.use_program(Some(self.bright.program));
+                self.bright.set_i32(&self.gl, "source", 0);
+                self.bright
+                    .set_f32(&self.gl, "threshold", self.settings.bloom_threshold);
+                self.bright.set_f32(&self.gl, "knee", BLOOM_KNEE);
+                bind_texture(&self.gl, 0, post.hdr_texture);
                 self.draw_fullscreen();
+
+                // Two passes of a separable blur, across and then down.
+                self.gl.use_program(Some(self.gaussian.program));
+                self.gaussian.set_i32(&self.gl, "source", 0);
+                for (pass, direction) in [
+                    (1usize, (1.0 / post.bloom_width as f32, 0.0)),
+                    (0usize, (0.0, 1.0 / post.bloom_height as f32)),
+                ] {
+                    self.gl
+                        .bind_framebuffer(glow::FRAMEBUFFER, Some(post.bloom_framebuffers[pass]));
+                    self.gaussian
+                        .set_vec2(&self.gl, "direction", direction.0, direction.1);
+                    bind_texture(&self.gl, 0, post.bloom_textures[1 - pass]);
+                    self.draw_fullscreen();
+                }
             }
 
             // The scene and its bloom, mapped and encoded, at full size.
@@ -2649,7 +2652,13 @@ impl Renderer {
             self.composite
                 .set_f32(&self.gl, "exposure", self.settings.exposure);
             bind_texture(&self.gl, 0, post.hdr_texture);
-            bind_texture(&self.gl, 1, post.bloom_textures[0]);
+            // Do not sample uninitialized or stale bloom data, even at zero strength.
+            let bloom = if self.settings.bloom {
+                post.bloom_textures[0]
+            } else {
+                post.hdr_texture
+            };
+            bind_texture(&self.gl, 1, bloom);
             self.draw_fullscreen();
 
             self.gl.enable(glow::DEPTH_TEST);

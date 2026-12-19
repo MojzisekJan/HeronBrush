@@ -19,6 +19,7 @@ pub struct Construction {
     measurement: Measurement,
     plane: Option<WorkingPlane>,
     drag: Option<PlaneDrag>,
+    cancel_pending: bool,
     preview: Vec<Brush>,
     height: f64,
     generation: Option<u64>,
@@ -44,9 +45,13 @@ impl Construction {
     pub fn busy(&self) -> bool {
         self.measuring || self.drag.is_some()
     }
-    fn cancel(&mut self) {
-        self.drag.take();
+    /// Keep a move that cannot yet borrow its document, then retry before input.
+    pub(crate) fn cancel(&mut self) {
         self.preview.clear();
+        self.cancel_pending = self.drag.as_mut().is_some_and(|drag| !drag.try_cancel());
+        if !self.cancel_pending {
+            self.drag = None;
+        }
     }
     pub fn keys(&mut self, ui: &egui::Ui, hovered: bool) {
         if ui.ctx().egui_wants_keyboard_input() || egui::Popup::is_any_open(ui.ctx()) {
@@ -89,6 +94,11 @@ impl Construction {
         hovered: bool,
         available: bool,
     ) -> bool {
+        if self.cancel_pending {
+            self.cancel();
+            ui.ctx().request_repaint();
+            return true;
+        }
         let generation = scene.document.borrow().generation();
         if self.generation != Some(generation) {
             *self = Self {
@@ -427,15 +437,27 @@ impl Construction {
         }
     }
 }
-impl Drop for PlaneDrag {
-    fn drop(&mut self) {
+impl PlaneDrag {
+    fn try_cancel(&mut self) -> bool {
+        if self.movement.is_none() {
+            return true;
+        }
+        let Ok(mut document) = self.document.try_borrow_mut() else {
+            return false;
+        };
         if let Some(movement) = self.movement.take() {
-            if let Ok(mut document) = self.document.try_borrow_mut() {
-                if self.generation == document.generation() {
-                    movement.cancel(&mut document);
-                }
+            if self.generation == document.generation() {
+                movement.cancel(&mut document);
             }
         }
+        true
+    }
+}
+
+impl Drop for PlaneDrag {
+    fn drop(&mut self) {
+        // A final fallback for unwinding. Normal teardown cancels explicitly.
+        self.try_cancel();
     }
 }
 /// Clip grid segments against the near plane before projecting, so moving close
@@ -770,15 +792,12 @@ mod tests {
         assert!(!c.measuring);
         assert_eq!(scene.document.borrow().selection_ids(), &selected);
     }
-    #[test]
-    fn dropping_the_view_cancels_an_unfinished_plane_move() {
-        let scene = scene();
-        let before = scene.document.borrow().to_map_text();
+    fn moving(scene: &Scene3d) -> Construction {
         let mut movement =
             editor_core::construction::PlaneMove::new(&scene.document.borrow(), false);
         movement.update(&mut scene.document.borrow_mut(), Vec3d::new(32., 0., 0.));
         let generation = scene.document.borrow().generation();
-        let c = Construction {
+        Construction {
             generation: Some(generation),
             drag: Some(PlaneDrag {
                 generation,
@@ -791,7 +810,30 @@ mod tests {
                 movement: Some(movement),
             }),
             ..Default::default()
-        };
+        }
+    }
+
+    #[test]
+    fn cancellation_keeps_the_move_until_the_document_is_available() {
+        let scene = scene();
+        let before = scene.document.borrow().to_map_text();
+        let mut c = moving(&scene);
+        let held = scene.document.borrow();
+        c.cancel();
+        assert!(held.in_transaction());
+        assert!(c.cancel_pending);
+        drop(held);
+        frame(&mut c, &scene, &egui::Context::default(), vec![]);
+        assert!(!c.busy());
+        assert!(!scene.document.borrow().in_transaction());
+        assert_eq!(scene.document.borrow().to_map_text(), before);
+    }
+
+    #[test]
+    fn dropping_the_view_cancels_an_unfinished_plane_move() {
+        let scene = scene();
+        let before = scene.document.borrow().to_map_text();
+        let c = moving(&scene);
         drop(c);
         assert_eq!(scene.document.borrow().to_map_text(), before);
         assert!(!scene.document.borrow().in_transaction());

@@ -61,13 +61,13 @@ fn half_life_light(entity: &EntityNode) -> Option<[f32; 4]> {
 /// The display colour, 0..1: `light_color` is 0..255; `_color` is 0..1 in Quake tools and
 /// 0..255 in some tools. Half-Life `_light` stores RGB plus brightness and takes
 /// precedence over editor defaults from another game profile.
-fn color(entity: &EntityNode, half_life: Option<[f32; 4]>) -> [f32; 3] {
+fn color(entity: &EntityNode, half_life: Option<[f32; 4]>) -> Option<[f32; 3]> {
     if let Some([r, g, b, _]) = half_life {
-        return [r, g, b].map(|v| (v / 255.).clamp(0., 1.));
+        return Some([r, g, b].map(|v| (v / 255.).clamp(0., 1.)));
     }
 
     if let Some(c) = triple(entity, "light_color") {
-        return c.map(|v| (v / 255.0).clamp(0.0, 1.0));
+        return Some(c.map(|v| (v / 255.0).clamp(0.0, 1.0)));
     }
     if let Some(c) = triple(entity, "_color") {
         let scale = if c.iter().any(|v| *v > 1.0) {
@@ -75,9 +75,15 @@ fn color(entity: &EntityNode, half_life: Option<[f32; 4]>) -> [f32; 3] {
         } else {
             1.0
         };
-        return c.map(|v| (v / scale).clamp(0.0, 1.0));
+        return Some(c.map(|v| (v / scale).clamp(0.0, 1.0)));
     }
-    [1.0; 3]
+    None
+}
+
+pub(super) fn marker_color(entity: &EntityNode) -> [f32; 3] {
+    // A dark light still needs a readable symbol in the editor.
+    color(entity, half_life_light(entity))
+        .map_or([1.0, 0.88, 0.48], |rgb| rgb.map(|c| 0.18 + 0.82 * c))
 }
 
 /// Which way an entity faces, from Quake's angle keys: pitch down positive, yaw about
@@ -107,6 +113,23 @@ fn facing(entity: &EntityNode) -> Vec3d {
     };
     let (p, y) = (f64::from(pitch).to_radians(), f64::from(yaw).to_radians());
     Vec3d::new(p.cos() * y.cos(), p.cos() * y.sin(), -p.sin())
+}
+
+fn spot_settings(entity: &EntityNode, d: Vec3d) -> ([f32; 3], f32, f32) {
+    let half_angle = number(entity, "spot_angle")
+        .or_else(|| number(entity, "_cone2"))
+        .or_else(|| number(entity, "_cone"))
+        .unwrap_or(45.0)
+        .clamp(0.5, 89.5);
+    let exponent = number(entity, "spot_angle_attenuation")
+        .unwrap_or(1.0)
+        .clamp(0.01, 64.0);
+
+    (
+        [d.x() as f32, d.y() as f32, d.z() as f32],
+        half_angle.to_radians().cos(),
+        exponent,
+    )
 }
 
 /// The light an entity gives, if it is a point or spot light. Suns and environment
@@ -158,26 +181,13 @@ pub(super) fn light(id: u64, entity: &EntityNode) -> Option<SceneLight> {
     let decay = number(entity, attenuation_key)
         .unwrap_or(1.0)
         .clamp(0.0, 8.0);
-    let spot = spot.then(|| {
-        let half_angle = number(entity, "spot_angle")
-            .or_else(|| number(entity, "_cone2"))
-            .or_else(|| number(entity, "_cone"))
-            .unwrap_or(45.0)
-            .clamp(0.5, 89.5);
-        let exponent = number(entity, "spot_angle_attenuation")
-            .unwrap_or(1.0)
-            .clamp(0.01, 64.0);
-        let d = facing(entity);
-        (
-            [d.x() as f32, d.y() as f32, d.z() as f32],
-            half_angle.to_radians().cos(),
-            exponent,
-        )
-    });
+    let spot = spot.then(|| spot_settings(entity, facing(entity)));
     // Engines multiply a light's energy by pi so that energy 1 at a metre lights a white
     // wall about as brightly as a sun of energy 1; the view's sun is calibrated the same
     // way, so the two balance as they will in Godot.
-    let linear = color(entity, half_life).map(|c| to_linear(c) * energy * std::f32::consts::PI);
+    let linear = color(entity, half_life)
+        .unwrap_or([1.0; 3])
+        .map(|c| to_linear(c) * energy * std::f32::consts::PI);
     if !range.is_finite() || linear.iter().any(|v| !v.is_finite()) {
         return None;
     }
@@ -214,13 +224,13 @@ impl super::Document {
             }
             if let Some(light) = light(id.0, entity).filter(|l| l.color.iter().any(|c| *c > 0.0)) {
                 if let Some(name) = entity.property("target") {
-                    aimed.push((lights.len(), name));
+                    aimed.push((lights.len(), name, entity));
                 }
                 lights.push(light);
             }
         });
         // Targets may appear later in the file. The first matching name wins.
-        for (index, name) in aimed {
+        for (index, name, entity) in aimed {
             let light = &mut lights[index];
             if let Some(target) = targets.get(name) {
                 let delta = *target - light.position;
@@ -228,10 +238,7 @@ impl super::Document {
                 if length.is_finite() && length > 1e-9 {
                     let d = delta / length;
                     // A targeted Quake light is also a spotlight.
-                    let spot = light
-                        .spot
-                        .get_or_insert(([0.; 3], 45f32.to_radians().cos(), 1.));
-                    spot.0 = [d.x() as f32, d.y() as f32, d.z() as f32];
+                    light.spot = Some(spot_settings(entity, d));
                 }
             }
         }

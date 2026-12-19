@@ -120,7 +120,7 @@ fn scene_light(p: vec2<i32>, uv: vec2<f32>) -> vec4<f32> {
         light = vec4<f32>(light.rgb + textureSampleLevel(reflections, post_sampler, uv, 0.0).rgb, light.a);
     }
     if (frame.post.y > 0.0) {
-        light = vec4<f32>(light.rgb + textureSampleLevel(bloom, post_sampler, uv, 0.0).rgb * frame.post.y, light.a);
+        light = vec4<f32>(light.rgb + textureSampleLevel(bloom, post_sampler, uv, 0.0).rgb * (frame.post.y * BLOOM_HEADROOM), light.a);
     }
     return vec4<f32>(light.rgb * cavity_factor(p), light.a);
 }
@@ -266,8 +266,11 @@ fn resolved_color(p: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
         light = depth_of_field(p, uv, light);
     }
     if (textureLoad(depth, p, 0) <= 0.0 && frame.params1.y < 0.5) {
-        if (light.a > 0.0) {
-            return mix(frame.background.rgb, linear_to_srgb(tonemap(light.rgb)), light.a);
+        // Blending over the transparent HDR clear already multiplied RGB by
+        // coverage. As in accumulated_color, grade the unassociated colour.
+        let coverage = clamp(light.a, 0.0, 1.0);
+        if (coverage > 1e-6) {
+            return mix(frame.background.rgb, linear_to_srgb(tonemap(light.rgb / coverage)), coverage);
         }
         return frame.background.rgb;
     }

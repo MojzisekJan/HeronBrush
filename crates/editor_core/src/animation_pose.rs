@@ -36,20 +36,23 @@ impl Pose {
         if !time.is_finite() || time < 0.0 || time > clip.duration {
             return Err(crate::i18n::translation_key("Frame outside animation duration").into());
         }
-        let values = e
-            .property("animation_pivot")
-            .unwrap_or("0 0 0")
-            .split_whitespace()
-            .map(str::parse::<f64>)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| crate::i18n::translation_key("Invalid pivot"))?;
-        if values.len() != 3 || values.iter().any(|v| !v.is_finite()) {
-            return Err(crate::i18n::translation_key("Invalid pivot").into());
-        }
+        let pivot = if let Some(text) = e.property("animation_pivot") {
+            let values = text
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| crate::i18n::translation_key("Invalid pivot"))?;
+            if values.len() != 3 || values.iter().any(|v| !v.is_finite()) {
+                return Err(crate::i18n::translation_key("Invalid pivot").into());
+            }
+            Vec3d::new(values[0], values[1], values[2])
+        } else {
+            crate::animation_editor::implicit_pivot(e).unwrap_or_else(Vec3d::zero)
+        };
         Ok(Self {
             entity,
             clip,
-            pivot: Vec3d::new(values[0], values[1], values[2]),
+            pivot,
             time,
         })
     }
@@ -118,6 +121,43 @@ impl Pose {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_implicit_pivot_uses_every_brush_even_with_a_partial_selection() {
+        let mut d = Document::new(Default::default());
+        for x in [0., 128.] {
+            d.add_brushes(vec![map_model::shapes::create_cuboid(
+                &d.world_bounds(),
+                &geometry_math::bbox::Bbox3d::new(
+                    Vec3d::new(x, 0., 0.),
+                    Vec3d::new(x + 32., 32., 32.),
+                ),
+                "stone",
+            )
+            .unwrap()]);
+        }
+        d.select_all();
+        let id = d.create_brush_entity("func_animate").unwrap();
+        d.set_entity_property(id, "animation_keys", "0 0 0 0 0 0 0; 1 0 0 0 0 0 90");
+        d.remove_entity_property_on(&[id], "animation_pivot");
+        d.set_entity_property(id, "origin", "0 0 0");
+        let members = map_model::node::contents_of(d.tree_world(), id);
+        assert_eq!(members.len(), 3);
+        assert_eq!(members[0], id);
+        // Test the owner by itself and each of the two individual brushes.
+        for member in members {
+            d.select_only(member);
+            let centre = Vec3d::new(80., 16., 16.);
+            let actual = Pose::selected(&d, 0.5).unwrap().pivot;
+            geometry_math::assert_approx_eq!(actual, centre, 1e-9);
+            assert_eq!(
+                crate::animation_editor::Draft::read(&d).unwrap().pivot,
+                actual.v
+            );
+        }
+        d.set_entity_property(id, "animation_pivot", "0 0 0");
+        assert_eq!(Pose::selected(&d, 0.5).unwrap().pivot, Vec3d::zero());
+    }
+
     #[test]
     fn full_position_keys_make_a_sharp_l_and_pingpong_returns_the_same_way() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/crate.map");

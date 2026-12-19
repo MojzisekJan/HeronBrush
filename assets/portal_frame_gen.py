@@ -62,6 +62,7 @@ if __name__=='__main__':
     })
 
     from asset_radial import apply
+    from prefabs_gen import Editor
     editor=Editor()
     try:
         apply("portal_frame", editor)

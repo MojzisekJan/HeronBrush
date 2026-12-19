@@ -115,13 +115,13 @@ impl Autosaver {
                 self.saved_revision = revision;
                 Some(path)
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                // A competing editor is rotating copies. Keep this revision pending.
-                self.retry_after = Some(Instant::now() + MIN_RETRY);
-                None
-            }
             Err(error) => {
-                crate::complain!("{}", fill("Autosave failed: {}", &[&error.to_string()]));
+                // A failed attempt must not restart on every repaint. A competing
+                // editor rotating copies is expected and doesn't need a warning.
+                self.retry_after = Some(Instant::now() + MIN_RETRY);
+                if error.kind() != std::io::ErrorKind::WouldBlock {
+                    crate::complain!("{}", fill("Autosave failed: {}", &[&error.to_string()]));
+                }
                 None
             }
         }
@@ -878,6 +878,40 @@ mod tests {
             1
         );
         assert!(saver.next_due(&doc).is_none());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn backup_directory_error_defers_retry_without_losing_the_pending_edit() {
+        let dir = scratch(&format!("retry-io-{}", std::process::id()));
+        let (mut doc, mut saver) = saved_document(&dir, 1);
+        add_cube(&mut doc, 0., 8.);
+        let folder = dir.join("autosave");
+        fs::write(&folder, "not a directory").unwrap();
+        let start = Instant::now();
+        assert!(saver.poll(&doc).is_none());
+        assert!(saver.writer.is_none());
+        assert!(saver.retry_after.unwrap() >= start + MIN_RETRY);
+        assert_ne!(saver.saved_revision, revision(&doc));
+
+        fs::remove_file(&folder).unwrap();
+        saver.retry_after = Some(Instant::now() + Duration::from_secs(60));
+        assert!(saver.poll(&doc).is_none());
+        assert!(saver.writer.is_none());
+        assert!(!folder.exists());
+
+        saver.retry_after = Some(Instant::now());
+        assert!(saver.poll(&doc).is_none());
+        let path = saver.finish().unwrap();
+        assert_eq!(
+            Document::open(path, WorldBounds::default())
+                .unwrap()
+                .brush_count(),
+            1
+        );
+        assert_eq!(saver.saved_revision, revision(&doc));
+        assert!(saver.retry_after.is_none());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

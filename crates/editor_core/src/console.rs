@@ -115,6 +115,24 @@ pub fn lines() -> Vec<(Kind, String)> {
     LOG.with(|log| log.borrow().lines.iter().cloned().collect())
 }
 
+/// The most recent messages, newest first, for export error reports.
+pub fn recent_text(count: usize) -> String {
+    LOG.with(|log| {
+        let log = log.borrow();
+        let recent = log.lines.iter().rev().take(count);
+        let capacity = recent.clone().map(|(_, line)| line.len()).sum::<usize>()
+            + recent.len().saturating_sub(1);
+        let mut text = String::with_capacity(capacity);
+        for (i, (_, line)) in recent.enumerate() {
+            if i != 0 {
+                text.push('\n');
+            }
+            text.push_str(line);
+        }
+        text
+    })
+}
+
 /// Only the line in the status strip, without copying the entire history.
 pub fn last_line() -> Option<(Kind, String)> {
     LOG.with(|log| log.borrow().lines.back().cloned())
@@ -176,4 +194,13 @@ fn listener_survives_unwinding() {
     assert!(catch_unwind(|| crate::console::record_said("one".into())).is_err());
     crate::console::record_said("two".into());
     assert_eq!(n.get(), 2);
+}
+
+#[test]
+fn recent_text_keeps_empty_lines_and_stops_at_the_limit() {
+    record_said("older".into());
+    record_said("štětec".into());
+    record_said(String::new());
+    assert_eq!(recent_text(0), "");
+    assert_eq!(recent_text(2), "\nštětec");
 }

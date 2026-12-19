@@ -216,25 +216,28 @@ fn publish(root: &Path, document: &Document, options: &Options) -> Result<(), St
     if root.join(".heron-brush-live.json").exists() {
         return Err("Stop the live link before re-exporting the saved source map".into());
     }
-    for (path, contents) in files {
-        let bytes = match contents {
-            export::Contents::Text(s) => s.into_bytes(),
-            export::Contents::Bytes(b) => b,
-        };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        crate::files::write_atomic(&path, bytes).map_err(|e| e.to_string())?;
-    }
-    bump_revision(root)
+    let directory = Path::new(&options.directory);
+    safe_destination(root, &directory.join(".heron-export.lock"))?;
+    let (path, script) = revision_file(root)?;
+    let mut batch = Vec::with_capacity(files.len() + 1);
+    batch.extend(
+        files
+            .iter()
+            .map(|(path, contents)| (path.clone(), contents.as_bytes())),
+    );
+    // Publish the revision last, under the same rollback as all of its resources.
+    batch.push((path, script.as_bytes()));
+    crate::files::write_batch_atomic(directory, &batch).map_err(|e| e.to_string())
 }
 fn bump_revision(root: &Path) -> Result<(), String> {
-    safe_destination(
-        root,
-        &root
-            .join(crate::defold_live::FOLDER)
-            .join("revision.script"),
-    )?;
+    let (path, script) = revision_file(root)?;
+    crate::files::write_atomic(&path, script).map_err(|e| e.to_string())
+}
+fn revision_file(root: &Path) -> Result<(PathBuf, String), String> {
+    let path = root
+        .join(crate::defold_live::FOLDER)
+        .join("revision.script");
+    safe_destination(root, &path)?;
     let revision = format!(
         "{}-{}",
         std::process::id(),
@@ -243,13 +246,7 @@ fn bump_revision(root: &Path) -> Result<(), String> {
             .map_err(|e| e.to_string())?
             .as_nanos()
     );
-    crate::files::write_atomic(
-        &root
-            .join(crate::defold_live::FOLDER)
-            .join("revision.script"),
-        revision_script(&revision),
-    )
-    .map_err(|e| e.to_string())
+    Ok((path, revision_script(&revision)))
 }
 /// Run a headless project action from the editor addon or command line.
 pub fn command(args: &[String]) -> Result<(), String> {
@@ -490,6 +487,56 @@ mod tests {
         let bad: Config =
             serde_json::from_value(serde_json::json!({"options":{"scsale":16}})).unwrap();
         assert!(super::options(&p.0, &bad).is_err());
+    }
+    #[test]
+    fn failed_revision_write_keeps_previous_preview_and_allows_retry() {
+        use geometry_math::{bbox::Bbox3d, vec::Vec3d};
+        let p = Project::new();
+        let opts = Options {
+            target: Target::Defold,
+            sky: false,
+            ..Default::default()
+        };
+        let mut doc = Document::new(Default::default());
+        let bounds = doc.world_bounds();
+        let cube = |x| {
+            map_model::shapes::create_cuboid(
+                &bounds,
+                &Bbox3d::new(Vec3d::new(x, 0., 0.), Vec3d::new(x + 32., 32., 32.)),
+                "stone",
+            )
+            .unwrap()
+        };
+        doc.add_brushes(vec![cube(0.)]);
+        install(&p.0, &opts, Some(&doc)).unwrap();
+        publish(&p.0, &doc, &opts).unwrap();
+        let dir = p.0.join(crate::defold_live::FOLDER);
+        let revision = dir.join("revision.script");
+        let preview = dir.join("preview.collection");
+        let config = live_options(&p.0, &opts).unwrap();
+        let (_, files) = export::export_files(&doc, &dir, &config).unwrap();
+        let before: Vec<_> = files
+            .into_iter()
+            .map(|(path, _)| {
+                let bytes = std::fs::read(&path).unwrap();
+                (path, bytes)
+            })
+            .collect();
+        assert!(before.iter().any(|(path, _)| path == &preview));
+        doc.add_brushes(vec![cube(128.)]);
+        std::fs::remove_file(&revision).unwrap();
+        std::fs::create_dir(&revision).unwrap();
+        assert!(publish(&p.0, &doc, &opts).is_err());
+        for (path, bytes) in &before {
+            assert_eq!(&std::fs::read(path).unwrap(), bytes, "{}", path.display());
+        }
+        assert!(revision.is_dir());
+        std::fs::remove_dir(&revision).unwrap();
+        publish(&p.0, &doc, &opts).unwrap();
+        assert!(revision.is_file());
+        assert!(before
+            .iter()
+            .any(|(path, bytes)| &std::fs::read(path).unwrap() != bytes));
     }
     #[test]
     fn binding_resources_must_exist_inside_project() {

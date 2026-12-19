@@ -44,16 +44,16 @@ struct Asset {
     digest: Option<String>,
 }
 pub fn repository(value: &str) -> Result<(), String> {
-    let parts = value.split('/').collect::<Vec<_>>();
-    if parts.len() != 2
-        || parts.iter().any(|p| {
-            p.is_empty()
-                || *p == "."
-                || *p == ".."
-                || !p
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        })
+    let valid = |p: &str| {
+        !p.is_empty()
+            && p != "."
+            && p != ".."
+            && p.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+    };
+    if !value
+        .split_once('/')
+        .is_some_and(|(owner, name)| valid(owner) && valid(name))
     {
         return Err("Use a GitHub repository in owner/name form".into());
     }
@@ -196,85 +196,91 @@ fn install_stream(
     }
     let pending = target.with_extension("update-pending");
     let backup = target.with_extension("update-backup");
-    let mut created = false;
-    let staged = (|| -> Result<(), String> {
-        let mut output = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&pending)
-            .map_err(|e| e.to_string())?;
-        created = true;
-        let mut hash = Sha256::new();
-        let mut count = 0;
-        let mut bytes = [0; 65536];
-        let mut header = vec![];
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("Update stopped".into());
+    // Arm the guard only after exclusive creation. Closing the output first also
+    // permits cleanup on platforms that do not unlink an open file.
+    struct Pending<'a>(Option<&'a Path>);
+    impl Drop for Pending<'_> {
+        fn drop(&mut self) {
+            if let Some(path) = self.0 {
+                let _ = std::fs::remove_file(path);
             }
-            let size = input.read(&mut bytes).map_err(|e| e.to_string())?;
-            if size == 0 {
-                break;
-            }
-            count += size as u64;
-            if count > artifact.size {
-                return Err("Update is larger than its published size".into());
-            }
-            if header.len() < 20 {
-                header.extend_from_slice(&bytes[..size.min(20 - header.len())]);
-            }
-            hash.update(&bytes[..size]);
-            output
-                .write_all(&bytes[..size])
-                .map_err(|e| e.to_string())?;
-            progress(count, artifact.size);
         }
-        let digest = hash
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-        if count != artifact.size || digest != artifact.sha256 {
-            return Err(
-                "Update size or SHA-256 digest does not match; application retained".into(),
-            );
-        }
-        if header.len() < 20 || &header[..4] != b"\x7fELF" || header[4] != 2 || header[5] != 1 {
-            return Err("The update is not a supported Linux executable".into());
-        }
-        let machine = u16::from_le_bytes([header[18], header[19]]);
-        let expected = match std::env::consts::ARCH {
-            "x86_64" => 62,
-            "aarch64" => 183,
-            _ => return Err("Automatic installation is unavailable on this architecture".into()),
-        };
-        if machine != expected {
-            return Err("Update architecture does not match this application".into());
-        }
-        output.sync_all().map_err(|e| e.to_string())?;
-        std::fs::set_permissions(&pending, old.permissions()).map_err(|e| e.to_string())?;
+    }
+    let mut guard = Pending(None);
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&pending)
+        .map_err(|e| e.to_string())?;
+    guard.0 = Some(&pending);
+    let mut hash = Sha256::new();
+    let mut count = 0;
+    let mut bytes = [0; 65536];
+    let mut header = Vec::with_capacity(20);
+    loop {
         if cancel.load(Ordering::Relaxed) {
             return Err("Update stopped".into());
         }
-        if backup.exists() {
-            std::fs::remove_file(&backup).map_err(|e| e.to_string())?;
+        let size = input.read(&mut bytes).map_err(|e| e.to_string())?;
+        if size == 0 {
+            break;
         }
-        std::fs::rename(target, &backup).map_err(|e| e.to_string())?;
-        if let Err(error) = std::fs::rename(&pending, target) {
-            std::fs::rename(&backup, target).map_err(|rollback| {
-                format!(
-                    "Install failed: {error}; restore failed: {rollback}. Backup: {}",
-                    backup.display()
-                )
-            })?;
-            return Err(error.to_string());
+        count += size as u64;
+        if count > artifact.size {
+            return Err("Update is larger than its published size".into());
         }
-        Ok(())
-    })();
-    if staged.is_err() && created {
-        let _ = std::fs::remove_file(pending);
+        if header.len() < 20 {
+            header.extend_from_slice(&bytes[..size.min(20 - header.len())]);
+        }
+        hash.update(&bytes[..size]);
+        output
+            .write_all(&bytes[..size])
+            .map_err(|e| e.to_string())?;
+        progress(count, artifact.size);
     }
-    staged
+    let digest = hash
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    if count != artifact.size || digest != artifact.sha256 {
+        return Err("Update size or SHA-256 digest does not match; application retained".into());
+    }
+    if header.len() < 20 || &header[..4] != b"\x7fELF" || header[4] != 2 || header[5] != 1 {
+        return Err("The update is not a supported Linux executable".into());
+    }
+    let machine = u16::from_le_bytes([header[18], header[19]]);
+    let expected = match std::env::consts::ARCH {
+        "x86_64" => 62,
+        "aarch64" => 183,
+        _ => return Err("Automatic installation is unavailable on this architecture".into()),
+    };
+    if machine != expected {
+        return Err("Update architecture does not match this application".into());
+    }
+    output
+        .set_permissions(old.permissions())
+        .map_err(|e| e.to_string())?;
+    output.sync_all().map_err(|e| e.to_string())?;
+    drop(output);
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Update stopped".into());
+    }
+    if backup.exists() {
+        std::fs::remove_file(&backup).map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(target, &backup).map_err(|e| e.to_string())?;
+    if let Err(error) = std::fs::rename(&pending, target) {
+        std::fs::rename(&backup, target).map_err(|rollback| {
+            format!(
+                "Install failed: {error}; restore failed: {rollback}. Backup: {}",
+                backup.display()
+            )
+        })?;
+        return Err(error.to_string());
+    }
+    guard.0 = None;
+    Ok(())
 }
 #[cfg(test)]
 mod tests {
@@ -374,6 +380,18 @@ mod tests {
         .is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"original");
         let pending = target.with_extension("update-pending");
+        let unwind = std::panic::catch_unwind(|| {
+            let _ = install_stream(
+                bytes.as_slice(),
+                &good,
+                &target,
+                &AtomicBool::new(false),
+                |_, _| panic!("interrupted progress"),
+            );
+        });
+        assert!(unwind.is_err());
+        assert!(!pending.exists());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
         std::fs::write(&pending, b"another operation").unwrap();
         assert!(install_stream(
             bytes.as_slice(),

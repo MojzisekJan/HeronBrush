@@ -91,7 +91,7 @@ impl NormalMap {
     /// The pixels, `width * height * 4` bytes, decoded now if nobody holds them;
     /// `None` when the file no longer decodes to that size.
     pub fn pixels(&self) -> Option<PixelBytes> {
-        self.pixels.get((self.width, self.height))
+        self.pixels.get((self.width, self.height), None)
     }
 }
 
@@ -150,6 +150,14 @@ impl PixelInfo {
 #[derive(Clone)]
 struct Pixels(Arc<PixelsInner>);
 
+type FileStamp = (u64, u128);
+
+struct KnownInfo {
+    info: PixelInfo,
+    // Only the file version that produced these pixels may reuse this info.
+    stamp: Option<FileStamp>,
+}
+
 struct PixelsInner {
     source: Source,
     palette: Option<Arc<[u8; 768]>>,
@@ -157,7 +165,7 @@ struct PixelsInner {
     /// a copy, and it goes away once neither needs it.
     resident: Mutex<Option<Resident>>,
     /// Known after the first decode, or from a cache of earlier ones.
-    info: OnceLock<PixelInfo>,
+    info: OnceLock<KnownInfo>,
     /// The file's header said it has no alpha channel, so it is opaque whatever else.
     opaque: bool,
 }
@@ -259,7 +267,7 @@ impl Pixels {
 
     /// Check both dimensions before publishing. A changed aspect ratio can
     /// preserve the byte count while changing the stride of every row.
-    fn get(&self, size: (u32, u32)) -> Option<PixelBytes> {
+    fn get(&self, size: (u32, u32), name: Option<&str>) -> Option<PixelBytes> {
         if matches!(self.0.source, Source::Memory(..)) {
             return self.resident(size);
         }
@@ -271,9 +279,16 @@ impl Pixels {
                 return (last.size == size).then_some(bytes);
             }
         }
-        let (encoded, path) = match &self.0.source {
-            Source::File(path) => (file_store::read(path).ok()?, path.as_path()),
-            Source::Asset(asset) => (asset.read().ok()?, Path::new(&asset.name)),
+        let (encoded, path, stamp) = match &self.0.source {
+            Source::File(path) => {
+                let cacheable =
+                    name.is_some() && self.0.palette.is_none() && self.0.info.get().is_none();
+                let before = cacheable.then(|| file_stamp(path)).flatten();
+                let bytes = file_store::read(path).ok()?;
+                let stamp = before.filter(|stamp| file_stamp(path) == Some(*stamp));
+                (bytes, path.as_path(), stamp)
+            }
+            Source::Asset(asset) => (asset.read().ok()?, Path::new(&asset.name), None),
             Source::Memory(..) => unreachable!(),
         };
         let skin = if is_wal(path) {
@@ -295,6 +310,15 @@ impl Pixels {
         };
         if (skin.width, skin.height) != size || skin.pixels.len() != len {
             return None;
+        }
+        // Publish the classification and its provenance together before another
+        // caller can obtain the resident image. Normal maps need neither.
+        drop(encoded);
+        if let Some(name) = name {
+            self.0.info.get_or_init(|| KnownInfo {
+                info: PixelInfo::of(name, &skin.pixels),
+                stamp,
+            });
         }
         let bytes = Arc::new(skin.pixels);
         *resident = Some(Resident {
@@ -418,7 +442,7 @@ impl Material {
     pub fn rgba(name: String, path: PathBuf, width: u32, height: u32, pixels: Vec<u8>) -> Self {
         let info = PixelInfo::of(&name, &pixels);
         let pixels = Pixels::memory(width, height, pixels);
-        let _ = pixels.0.info.set(info);
+        let _ = pixels.0.info.set(KnownInfo { info, stamp: None });
         Material {
             name,
             path,
@@ -471,7 +495,7 @@ impl Material {
             let header = if asset.is_archived() {
                 asset.read().ok()
             } else {
-                header_bytes(&asset.origin, 100)
+                header_bytes(&asset.origin, crate::wal::HEADER_BYTES)
             };
             surface_defaults = header.as_deref().and_then(crate::wal::surface_defaults);
             // Daikatana's carry their own palette.
@@ -524,12 +548,7 @@ impl Material {
     /// Decoding also settles [`Material::info`]. Hold the result only as long as it is
     /// needed: that is what keeps unused images out of memory.
     pub fn pixels(&self) -> Option<PixelBytes> {
-        let pixels = self.pixels.get((self.width, self.height))?;
-        self.pixels
-            .0
-            .info
-            .get_or_init(|| PixelInfo::of(&self.name, &pixels));
-        Some(pixels)
+        self.pixels.get(self.size(), Some(&self.name))
     }
 
     /// The pixels if they are in memory now (held by someone, or never on disk), without
@@ -546,13 +565,13 @@ impl Material {
     /// The alpha class and average colour, once a decode (or [`Material::set_info`])
     /// has said.
     pub fn info(&self) -> Option<PixelInfo> {
-        self.pixels.0.info.get().copied()
+        self.pixels.0.info.get().map(|known| known.info)
     }
 
     /// Settles [`Material::info`] from elsewhere (a cache of earlier decodes); ignored
-    /// once it is known.
+    /// once it is known. Unstamped information is not persisted.
     pub fn set_info(&self, info: PixelInfo) {
-        let _ = self.pixels.0.info.set(info);
+        let _ = self.pixels.0.info.set(KnownInfo { info, stamp: None });
     }
 
     /// The average colour, when known.
@@ -1117,7 +1136,7 @@ pub struct InfoCache {
     changed: bool,
 }
 
-fn file_stamp(path: &Path) -> Option<(u64, u128)> {
+fn file_stamp(path: &Path) -> Option<FileStamp> {
     let metadata = std::fs::metadata(path).ok()?;
     let modified = metadata
         .modified()
@@ -1213,8 +1232,15 @@ impl InfoCache {
             let Some((len, time, info)) = self.entries.get(&material.path) else {
                 continue;
             };
-            if file_stamp(&material.path) == Some((*len, *time)) {
-                material.set_info(*info);
+            let stamp = Some((*len, *time));
+            if file_stamp(&material.path) == stamp
+                && material
+                    .pixels
+                    .0
+                    .info
+                    .set(KnownInfo { info: *info, stamp })
+                    .is_ok()
+            {
                 known += 1;
             }
         }
@@ -1227,19 +1253,19 @@ impl InfoCache {
             .iter()
             .filter(|m| m.is_lazy() && m.pixels.0.palette.is_none())
         {
-            let Some(info) = material.info() else {
+            let Some(KnownInfo {
+                info,
+                stamp: Some((len, time)),
+            }) = material.pixels.0.info.get()
+            else {
                 continue;
             };
-            if self
-                .entries
-                .get(&material.path)
-                .is_some_and(|(_, _, known)| *known == info)
-            {
+            let entry = (*len, *time, *info);
+            if self.entries.get(&material.path) == Some(&entry) {
                 continue;
             }
-            if let Some((len, time)) = file_stamp(&material.path) {
-                self.entries
-                    .insert(material.path.clone(), (len, time, info));
+            if file_stamp(&material.path) == Some((*len, *time)) {
+                self.entries.insert(material.path.clone(), entry);
                 self.changed = true;
             }
         }
@@ -2031,6 +2057,26 @@ mod tests {
     }
 
     #[test]
+    fn replacing_image_before_record_does_not_stamp_old_alpha_as_new() {
+        let dir = temp_dir("cache-changed-before-save");
+        let path = dir.join("glass.png");
+        write_png(&path, 1, 1, [1, 2, 3, 255]);
+        let first = MaterialCollection::load_directory(&dir).unwrap();
+        drop(first.get("glass").unwrap().pixels().unwrap());
+        let old_len = std::fs::metadata(&path).unwrap().len();
+        write_png(&path, 64, 64, [1, 2, 3, 100]);
+        assert_ne!(old_len, std::fs::metadata(&path).unwrap().len());
+        let mut cache = InfoCache::default();
+        cache.record(first.materials());
+        let second = MaterialCollection::load_directory(&dir).unwrap();
+        cache.apply(second.materials());
+        let glass = second.get("glass").unwrap();
+        assert_eq!(glass.pixels().unwrap()[3], 100);
+        assert_eq!(glass.alpha(), Alpha::Blended);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn the_header_says_opaque_and_the_cache_remembers_what_a_decode_said() {
         let root = temp_dir("info-cache");
         image::RgbImage::from_pixel(4, 4, image::Rgb([10, 20, 30]))
@@ -2215,6 +2261,22 @@ mod wal_material_tests {
         bytes[8..12].copy_from_slice(&(directory.len() as u32).to_le_bytes());
         bytes.extend(directory);
         bytes
+    }
+    #[test]
+    fn loose_daikatana_defaults_match_folder_when_mounted() {
+        let dir = root("loose-dk-defaults");
+        let mut bytes = crate::wal::tests::daikatana_fixture();
+        bytes[112..116].copy_from_slice(&4i32.to_le_bytes());
+        bytes[116..120].copy_from_slice(&8i32.to_le_bytes());
+        bytes[888..892].copy_from_slice(&600i32.to_le_bytes());
+        std::fs::write(dir.join("textures/base/wall.wal"), bytes).unwrap();
+        let folder = MaterialCollection::load_directory(dir.join("textures")).unwrap();
+        let fs = crate::asset_fs::AssetFileSystem::mount(std::slice::from_ref(&dir));
+        let game = MaterialCollection::load_assets(&fs, "textures");
+        let expected = folder.get("base/wall").unwrap().surface_defaults;
+        assert_eq!(expected.unwrap().value, 600);
+        assert_eq!(game.get("base/wall").unwrap().surface_defaults, expected);
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn a_wal_s_header_flags_reach_the_material_from_every_source() {

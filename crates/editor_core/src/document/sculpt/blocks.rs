@@ -50,7 +50,7 @@ impl Document {
     ) -> bool {
         let radius = parameters.radius;
         let strength = parameters.strength.clamp(0.0, 1.0);
-        let level = *stroke.level.get_or_insert(centre.z());
+        let level = stroke.level.unwrap_or(centre.z());
         let Some(blocks) = stroke.blocks.as_mut() else {
             return false;
         };
@@ -111,14 +111,13 @@ impl Document {
                 }
             };
             let lowest = brush.bounds().min.z() + step;
-            heights.push((h + (target - h) * weight).max(lowest));
+            heights.push((*id, (h + (target - h) * weight).max(lowest)));
         }
 
         // Each top rounded to a step, never thinner than one.
         let mut changed: HashMap<NodeId, Brush> = HashMap::new();
         let mut reach = Vec::new();
-        for ((id, brush, _), h) in columns.iter().zip(heights) {
-            blocks.heights.insert(*id, h);
+        for ((id, brush, _), &(_, h)) in columns.iter().zip(&heights) {
             let bounds = brush.bounds();
             let top = ((h / step).round() * step).max(bounds.min.z() + step);
             if (top - bounds.max.z()).abs() < 1e-9 {
@@ -134,12 +133,18 @@ impl Document {
             }) else {
                 continue;
             };
+            if !self.world_bounds.contains(&moved.bounds()) {
+                return false;
+            }
             let padding = step.max(1.0);
             reach.push(bounds.expand(padding));
             reach.push(moved.bounds().expand(padding));
             changed.insert(*id, moved);
         }
         if changed.is_empty() {
+            // Preserve fractional progress even before a top crosses a grid line.
+            stroke.level = Some(level);
+            blocks.heights.extend(heights);
             return false;
         }
 
@@ -192,7 +197,11 @@ impl Document {
                 after.push(brush_node(id, new));
             }
         }
-        self.record_dab(stroke, before, after);
+        if !self.record_dab(stroke, before, after) {
+            return false;
+        }
+        stroke.level = Some(level);
+        stroke.blocks.as_mut().unwrap().heights.extend(heights);
         true
     }
 }

@@ -21,7 +21,6 @@ import os
 import shutil
 import subprocess
 import sys
-import threading
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -91,21 +90,16 @@ def main():
             '"' + argument.replace("\\", "\\\\").replace('"', '\\"') + '"'
             if argument == str(project_arg) or any(c.isspace() for c in argument) else argument
             for argument in command[1:])]
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               text=True, errors="replace", env=env)
-    # A script compile error leaves the editor open on its error bar; stop it then.
-    timer = threading.Timer(900, process.kill)
-    timer.start()
-    with log.open("w") as out:
-        for line in process.stdout:
-            out.write(line)
-    status = process.wait(timeout=60)
-    timer.cancel()
+    # Give the editor a bounded wait even if compilation stalls or it
+    # stops logging. subprocess.run kills and waits on timeout.
+    with log.open("wb") as out:
+        status = subprocess.run(command, stdout=out, stderr=subprocess.STDOUT,
+                                env=env, timeout=900).returncode
     lines = [line for line in log.read_text(errors="replace").splitlines() if "FEATURE_LAB" in line]
     print("\n".join(lines))
     print(f"Flax editor status {status}; log {log}")
     failures = compare_extracted_images(project / "Content")
-    if failures or not any("FEATURE_LAB_DONE 0" in line for line in lines):
+    if status or failures or not any("FEATURE_LAB_DONE 0" in line for line in lines):
         sys.exit(status or 1)
 
 
@@ -116,22 +110,29 @@ def compare_extracted_images(content):
     from PIL import Image
 
     def pixels(path):
-        image = Image.open(path).convert("RGBA")
-        return image.size, image.tobytes()
+        with Image.open(path) as image:
+            return image.size, image.convert("RGBA").tobytes()
 
     sources = {}
+    paints = {}
     for folder in ["textures", "feature_lab_paint"]:
         for path in sorted((content / folder).glob("*.png")):
-            sources.setdefault(pixels(path), path.name)
+            key = pixels(path)
+            sources.setdefault(key, path)
+            if folder == "feature_lab_paint":
+                paints[path.name] = sources[key]
     extracted = sorted((content / "feature_lab").glob("*_tex_*.png"))
-    unmatched = [path.name for path in extracted if pixels(path) not in sources]
-    matched = {sources[pixels(path)] for path in extracted if pixels(path) in sources}
+    unmatched, matched = [], set()
+    for path in extracted:
+        name = sources.get(pixels(path))
+        if name is None:
+            unmatched.append(path.name)
+        else:
+            matched.add(name)
     ok = extracted and not unmatched
     print(f"{'PASS' if ok else 'FAIL'} extracted images: {len(extracted)} PNGs, "
           f"{len(matched)} distinct sources, unmatched {unmatched}")
-    found = {pixels(path) for path in extracted}
-    missing = sorted(p.name for p in (content / "feature_lab_paint").glob("*.png")
-                     if pixels(p) not in found)
+    missing = sorted(name for name, source in paints.items() if source not in matched)
     print(f"INFO export images not among Flax's extracted ones: {missing}")
     return 0 if ok else 1
 

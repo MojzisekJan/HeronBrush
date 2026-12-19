@@ -55,6 +55,7 @@ struct Solid {
     place: Where,
     points: Vec<Vec3>,
     planes: Vec<Plane>,
+    edges: Vec<Vec3>,
     bounds: Aabb,
 }
 
@@ -83,7 +84,20 @@ pub fn find(entities: &[Entity], skip: impl Fn(&Entity, &Brush) -> bool) -> Vec<
     let make = |(entity_index, brush_index): &(usize, usize)| -> Option<Solid> {
         let entity = &entities[*entity_index];
         let planes = entity.brushes[*brush_index].planes();
-        let points = corners_of(&planes);
+        let mut edges = Vec::new();
+        let points = clipped_corners(&planes, Vec3::splat(-1.0e5), Vec3::splat(1.0e5), |face| {
+            for i in 0..face.len() {
+                let edge = face[(i + 1) % face.len()] - face[i];
+                if let Some(dir) = edge.try_normalize() {
+                    if !edges
+                        .iter()
+                        .any(|e: &Vec3| e.cross(dir).length_squared() < 1e-20)
+                    {
+                        edges.push(dir);
+                    }
+                }
+            }
+        });
         let bounds = Aabb::from_points(points.iter().copied())?;
         Some(Solid {
             place: Where {
@@ -93,6 +107,7 @@ pub fn find(entities: &[Entity], skip: impl Fn(&Entity, &Brush) -> bool) -> Vec<
             },
             points,
             planes,
+            edges,
             bounds,
         })
     };
@@ -155,6 +170,15 @@ pub fn corners_of(planes: &[Plane]) -> Vec<Vec3> {
 /// windings are sized to that box instead of to 100000 units, so a large merged plane
 /// set does not spend its time clipping enormous polygons down.
 pub fn corners_within(planes: &[Plane], min: Vec3, max: Vec3) -> Vec<Vec3> {
+    clipped_corners(planes, min, max, |_| {})
+}
+
+fn clipped_corners(
+    planes: &[Plane],
+    min: Vec3,
+    max: Vec3,
+    mut visit: impl FnMut(&[Vec3]),
+) -> Vec<Vec3> {
     let around = (min + max) * 0.5;
     // Half the box diagonal, with room to spare, so the square always covers the face.
     let size = ((max - min).length() * 0.75).max(1.0);
@@ -173,6 +197,7 @@ pub fn corners_within(planes: &[Plane], min: Vec3, max: Vec3) -> Vec<Vec3> {
             }
         }
         math::dedup_winding_in_place(&mut winding, 1.0e-3);
+        visit(&winding);
         points.extend_from_slice(&winding);
     }
     points
@@ -184,23 +209,20 @@ pub fn corners_within(planes: &[Plane], min: Vec3, max: Vec3) -> Vec<Vec3> {
 /// at an angle, where the separating plane runs along an edge of each, so the
 /// cross products of the edge directions go in as well.
 fn overlap_of(a: &Solid, b: &Solid) -> Option<(f64, Vec3)> {
-    let mut axes: Vec<Vec3> = Vec::with_capacity(64);
-    axes.extend(a.planes.iter().map(|p| p.normal));
-    axes.extend(b.planes.iter().map(|p| p.normal));
-    for one in a.planes.iter() {
-        for two in b.planes.iter() {
-            let cross = one.normal.cross(two.normal);
-            if cross.length_squared() > 1.0e-8 {
-                axes.push(cross.normalize());
-            }
-        }
-    }
-
+    let face_axes = a.planes.iter().chain(&b.planes).map(|p| p.normal);
+    let edge_axes = a.edges.iter().flat_map(|one| {
+        b.edges.iter().filter_map(move |two| {
+            let axis = one.cross(*two);
+            (axis.length_squared() > 1e-20).then(|| axis.normalize())
+        })
+    });
     let mut least = f64::INFINITY;
-    for axis in axes {
+    for axis in face_axes.chain(edge_axes) {
         let (a_min, a_max) = span(&a.points, axis);
         let (b_min, b_max) = span(&b.points, axis);
-        let overlap = (a_max.min(b_max)) - (a_min.max(b_min));
+        // Even when one span is completely contained in the other, we
+        // have to move an endpoint all the way to the opposite endpoint.
+        let overlap = (a_max - b_min).min(b_max - a_min);
         if overlap <= TOUCHING {
             return None;
         }
@@ -388,5 +410,46 @@ mod tests {
             brush.faces.iter().all(|f| f.texture == "clip")
         });
         assert!(filtered.is_empty(), "a clip volume is meant to sit inside");
+    }
+
+    #[test]
+    fn scene_audit_containment_depth_reaches_the_outer_boundary() {
+        let world = entity(
+            "worldspawn",
+            vec![
+                box_brush(Vec3::ZERO, Vec3::splat(64.), "outer"),
+                box_brush(Vec3::splat(16.), Vec3::splat(32.), "inner"),
+            ],
+        );
+        let found = find_all(&[world]);
+        assert_eq!(found.len(), 1);
+        assert!((found[0].depth - 32.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn scene_audit_tetrahedra_separated_by_two_edges_do_not_overlap() {
+        fn tetrahedron(v: [Vec3; 4]) -> Brush {
+            let mut brush = box_brush(Vec3::ZERO, Vec3::ONE, "stone");
+            brush.faces.truncate(4);
+            for (i, f) in brush.faces.iter_mut().enumerate() {
+                let [a, b, c] = [v[(i + 1) % 4], v[(i + 2) % 4], v[(i + 3) % 4]];
+                let plane = Plane::from_points(a, b, c).unwrap();
+                (f.points, f.plane) = if plane.distance_to(v[i]) > 0. {
+                    ([a, c, b], Plane::from_points(a, c, b).unwrap())
+                } else {
+                    ([a, b, c], plane)
+                };
+            }
+            brush
+        }
+        // x-y-z is at least -24 on a and at most -32 on b.
+        let a = tetrahedron([Vec3::ZERO, Vec3::X * 24., Vec3::Y * 24., Vec3::Z * 24.]);
+        let b = tetrahedron([
+            Vec3::new(-16., 32., 24.),
+            Vec3::new(8., 8., 32.),
+            Vec3::new(-16., 24., -8.),
+            Vec3::new(-16., 16., 40.),
+        ]);
+        assert!(find_all(&[entity("worldspawn", vec![a, b])]).is_empty());
     }
 }

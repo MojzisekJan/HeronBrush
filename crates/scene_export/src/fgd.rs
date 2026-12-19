@@ -277,6 +277,8 @@ impl std::fmt::Display for Tok {
 fn tokenize(text: &str) -> Vec<(Tok, usize)> {
     let mut out = Vec::new();
     let mut line = 1usize;
+    // A continuation byte (e.g. 0xA0 in Š) can look like Unicode whitespace
+    // when cast to char. Only ASCII delimiters may split a byte-scanned token.
     let bytes = text.as_bytes();
     let mut i = 0usize;
 
@@ -287,7 +289,7 @@ fn tokenize(text: &str) -> Vec<(Tok, usize)> {
             i += 1;
             continue;
         }
-        if c.is_whitespace() {
+        if c.is_ascii_whitespace() {
             i += 1;
             continue;
         }
@@ -321,7 +323,7 @@ fn tokenize(text: &str) -> Vec<(Tok, usize)> {
         let start = i;
         while i < bytes.len() {
             let c = bytes[i] as char;
-            if c.is_whitespace()
+            if c.is_ascii_whitespace()
                 || matches!(
                     c,
                     '(' | ')' | '[' | ']' | ':' | ',' | '=' | '"' | '{' | '}' | '+'
@@ -901,5 +903,11 @@ mod tests {
         assert_eq!(d.get("node"), Some("Area3D"));
         assert_eq!(d.get("name"), Some("my thing"));
         assert_eq!(d.bool("flag"), Some(true));
+    }
+
+    #[test]
+    fn scene_audit_unicode_class_and_property_names() {
+        let fgd = parse("@PointClass = Šipka [ Šířka(integer) ]", "cz.fgd").unwrap();
+        assert!(fgd.classes["Šipka"].properties.contains_key("Šířka"));
     }
 }

@@ -1,6 +1,52 @@
 use super::*;
 
 #[test]
+fn unavailable_or_invalid_counts_are_not_a_successful_empty_update() {
+    assert_eq!(tracking_counts(Ok("0\t0".into())).unwrap(), (0, 0));
+    assert_eq!(tracking_counts(Ok("4\t23\n".into())).unwrap(), (4, 23));
+    assert_eq!(
+        tracking_counts(Err("timeout".into())).unwrap_err(),
+        "timeout"
+    );
+    for invalid in ["", "0", "0 x", "-1 2", "0 0 1"] {
+        assert!(tracking_counts(Ok(invalid.into())).is_err());
+    }
+}
+
+#[test]
+fn a_completed_revision_copy_finishes_bookkeeping_after_cancellation() {
+    let f = Fixture::new();
+    let id = "a".repeat(40);
+    f.client.cancel();
+    finish_revision_copy(&f.client, &f.root, &id, |completed| {
+        completed.check_cancelled()?;
+        assert_eq!(completed.options.trusted, f.client.options.trusted);
+        Ok(f.root.clone())
+    })
+    .unwrap();
+    let marker = f.root.join("heron-revision-copy");
+    assert_eq!(fs::read_to_string(&marker).unwrap(), id);
+    assert!(f.client.check_cancelled().is_err());
+    let error = finish_revision_copy(&f.client, &f.root, &id, |_| Ok(marker)).unwrap_err();
+    assert!(error.contains(f.root.to_str().unwrap()));
+    let error =
+        finish_revision_copy(&f.client, &f.root, &id, |_| Err("lookup failed".into())).unwrap_err();
+    assert!(error.contains(f.root.to_str().unwrap()) && error.contains("lookup failed"));
+}
+
+#[test]
+fn revision_object_preserves_literal_backslashes_where_valid() {
+    let id = "b".repeat(40);
+    let joined = revision_object(&id, &Path::new("folder").join("room.map")).unwrap();
+    assert_eq!(joined, format!("{id}:folder/room.map"));
+    let other = revision_object(&id, Path::new(r"folder\room.map")).unwrap();
+    #[cfg(unix)]
+    assert_eq!(other, format!(r"{id}:folder\room.map"));
+    #[cfg(windows)]
+    assert_eq!(other, joined);
+}
+
+#[test]
 fn copied_files_never_pull_their_source_into_a_partial_commit() {
     let changes = parse_status(b"C  new.map\0source.map\0 M source.map\0").unwrap();
     let paths = [PathBuf::from("new.map")];
@@ -634,6 +680,7 @@ fn git_first_commit_preview_matches_worktree() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn git_status_disables_fsmonitor() {
     use std::os::unix::fs::PermissionsExt;

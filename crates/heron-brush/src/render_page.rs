@@ -134,6 +134,8 @@ pub struct RenderPage {
     last_seen: Option<Seen>,
     polled: Option<Instant>,
     job: Option<Job>,
+    /// Geometry and materials are uploaded again at each animation frame.
+    video_source: (u64, u64),
     /// The renderer's own context, shared: in WebGL one glow context cannot use objects
     /// another made.
     gl: Option<std::rc::Rc<glow::Context>>,
@@ -239,6 +241,7 @@ impl Default for RenderPage {
             last_seen: None,
             polled: None,
             job: None,
+            video_source: (0, 0),
             gl: None,
             renderer: None,
             gl_materials: MaterialStamp::default(),
@@ -358,6 +361,27 @@ impl RenderPage {
         self.job = None;
     }
 
+    fn start_job(&mut self, doc: &editor_core::document::Document, job: Job) {
+        self.video_source = (doc.content_revision(), doc.materials_revision());
+        self.job = Some(job);
+    }
+
+    fn cancel_job(&mut self) {
+        self.job = None;
+        self.drawn = None;
+        self.status = tr("Render cancelled. No image was written.").to_string();
+        self.uploaded = None;
+        self.progress.1 = tr("Cancelled").to_string();
+    }
+
+    fn check_video_source(&mut self, doc: &editor_core::document::Document) {
+        if self.job.as_ref().is_some_and(|job| job.video.is_some())
+            && self.video_source != (doc.content_revision(), doc.materials_revision())
+        {
+            self.cancel_job();
+        }
+    }
+
     /// Called every frame with the main window's GL context current, outside child
     /// viewport callbacks: follows the map and the 3D view, and draws the preview or the
     /// next sample of a render.
@@ -373,6 +397,10 @@ impl RenderPage {
             return;
         }
         let stale = self.stale(editor);
+        // Check before polling readback or drawing another sample on either backend.
+        if !stale {
+            self.check_video_source(&editor.document.borrow());
+        }
         #[cfg(feature = "wgpu")]
         if let Some(preview) = self.wgpu.as_mut().filter(|_| stale || self.job.is_none()) {
             preview.readback = None;
@@ -1369,11 +1397,7 @@ impl RenderPage {
         form::progress(ui, self.progress.0, &self.progress.1);
         ui.add_space(4.0);
         if theme::button(ui, tr("Cancel render"), width, self.job.is_some()).clicked() {
-            self.job = None;
-            self.drawn = None;
-            self.status = tr("Render cancelled. No image was written.").to_string();
-            self.uploaded = None;
-            self.progress.1 = tr("Cancelled").to_string();
+            self.cancel_job();
         }
     }
 
@@ -1472,16 +1496,19 @@ impl RenderPage {
         if let Some(preview) = &mut self.wgpu {
             preview.readback = None;
         }
-        self.job = Some(Job {
-            probes: environment.probes,
-            environment: environment.environment,
-            path,
-            hdr,
-            camera,
-            settings,
-            completed: 0,
-            video,
-        });
+        self.start_job(
+            &editor.document.borrow(),
+            Job {
+                probes: environment.probes,
+                environment: environment.environment,
+                path,
+                hdr,
+                camera,
+                settings,
+                completed: 0,
+                video,
+            },
+        );
     }
 }
 
@@ -1616,6 +1643,56 @@ mod tests {
     }
 
     #[test]
+    fn gif_does_not_mix_map_revisions_across_frames() {
+        let mut doc = editor_core::document::Document::new(Default::default());
+        let brush = map_model::shapes::create_cuboid(
+            &doc.world_bounds(),
+            &geometry_math::bbox::Bbox3d::from_scalars(-32., 32.),
+            "stone",
+        )
+        .unwrap();
+        doc.add_brushes(vec![brush.clone()]);
+        doc.clear_selection();
+        let mut page = RenderPage::default();
+        let animated = || {
+            let settings = Settings {
+                width: 16,
+                height: 16,
+                video_seconds: 1.,
+                video_fps: 2,
+                ..Default::default()
+            };
+            let mut video = render_camera::Video::new(&settings).unwrap();
+            assert!(!video.push(&[255; 16 * 16 * 4]).unwrap());
+            Job {
+                settings,
+                video: Some(video),
+                path: Default::default(),
+                camera: Default::default(),
+                environment: None,
+                probes: None,
+                hdr: false,
+                completed: 0,
+            }
+        };
+        page.start_job(&doc, animated());
+        doc.select_all();
+        page.check_video_source(&doc);
+        assert!(
+            page.job.is_some(),
+            "selection alone does not change the GIF"
+        );
+        doc.add_brushes(vec![brush]);
+        page.check_video_source(&doc);
+        assert!(page.job.is_none());
+        assert_eq!(page.progress.1, tr("Cancelled"));
+        page.start_job(&doc, animated());
+        page.video_source.1 = page.video_source.1.wrapping_add(1);
+        page.check_video_source(&doc);
+        assert!(page.job.is_none());
+    }
+
+    #[test]
     fn an_eight_bit_frame_never_overwrites_an_exr() {
         assert!(!RenderPage::default().uses_wgpu());
         let path = std::env::temp_dir().join(format!("heron-gl-frame-{}.exr", std::process::id()));
@@ -1663,7 +1740,11 @@ mod tests {
             let mut frame: Vec<_> = (0..h as u8 * 8).collect();
             let original = frame.clone();
             assert!(flip_rgba(&mut frame, 2, h));
-            assert!(frame.chunks_exact(8).eq(original.rchunks_exact(8)));
+            assert!(frame
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .eq(original.as_chunks::<8>().0.iter().rev()));
             assert!(!flip_rgba(&mut frame, 0, h));
             assert!(!flip_rgba(&mut frame, 2, h + 1));
             assert!(flip_rgba(&mut frame, 2, h));

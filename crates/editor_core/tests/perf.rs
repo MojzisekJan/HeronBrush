@@ -705,12 +705,18 @@ fn perf_materials() {
         );
         rows.push(collection);
         let mut document = Document::new(WorldBounds::default());
-        rows.push(bench::measure(
+        let load = bench::measure(
             &format!("{count} textures: Document::load_materials"),
             1,
             || (),
             |_| document.load_materials(&scratch.0).unwrap(),
-        ));
+        );
+        // A filtered-out benchmark runs neither setup nor body. The decode
+        // samples and RSS report still require a populated document.
+        if load.runs.is_empty() {
+            document.load_materials(&scratch.0).unwrap();
+        }
+        rows.push(load);
         let pixels: usize = document
             .materials()
             .materials()
@@ -730,42 +736,52 @@ fn perf_materials() {
         // of them pays: on one thread, and spread over eight as the renderer's workers
         // and the browser's do (the decodes are dropped again, as streaming does once the
         // mips are uploaded).
-        let sample: Vec<map_model::material::Material> = document
-            .materials()
-            .materials()
+        fn sample_of(
+            collection: &map_model::material::MaterialCollection,
+            count: usize,
+        ) -> Vec<&map_model::material::Material> {
+            let sample: Vec<_> = collection
+                .materials()
+                .iter()
+                .filter(|m| m.is_lazy())
+                .step_by((count / 200).max(1))
+                .take(200)
+                .collect();
+            // The fixture includes four large textures in addition to count.
+            assert_eq!(sample.len(), (count + 4).min(200));
+            sample
+        }
+        let serial = sample_of(document.materials(), count);
+        let size = serial.len();
+        let expected = serial
             .iter()
-            .filter(|m| m.is_lazy())
-            .step_by((count / 200).max(1))
-            .take(200)
-            .cloned()
-            .collect();
+            .map(|m| m.width as usize * m.height as usize * 4)
+            .sum::<usize>();
+        assert!(expected > 0);
         rows.push(bench::measure(
-            &format!("{count} textures: decode 200 on demand, 1 thread"),
+            &format!("{count} textures: decode {size} on demand, 1 thread"),
             1,
             || (),
             |_| {
-                sample
+                let decoded = serial
                     .iter()
                     .map(|m| m.pixels().map_or(0, |p| p.len()))
-                    .sum::<usize>()
+                    .sum::<usize>();
+                assert_eq!(decoded, expected);
+                decoded
             },
         ));
         let fresh = map_model::material::MaterialCollection::load_directory(&scratch.0).unwrap();
-        let sample: Vec<map_model::material::Material> = fresh
-            .materials()
-            .iter()
-            .filter(|m| m.is_lazy())
-            .step_by((count / 200).max(1))
-            .take(200)
-            .cloned()
-            .collect();
+        let parallel = sample_of(&fresh, count);
+        assert!(serial.iter().zip(&parallel).all(|(a, b)| a.name == b.name));
+        let workers = size.div_ceil(25);
         rows.push(bench::measure(
-            &format!("{count} textures: decode 200 on demand, 8 threads"),
+            &format!("{count} textures: decode {size} on demand, {workers} threads"),
             1,
             || (),
             |_| {
-                std::thread::scope(|scope| {
-                    let parts: Vec<_> = sample
+                let decoded = std::thread::scope(|scope| {
+                    let parts: Vec<_> = parallel
                         .chunks(25)
                         .map(|part| {
                             scope.spawn(move || {
@@ -776,7 +792,9 @@ fn perf_materials() {
                         })
                         .collect();
                     parts.into_iter().map(|p| p.join().unwrap()).sum::<usize>()
-                })
+                });
+                assert_eq!(decoded, expected);
+                decoded
             },
         ));
         drop(fresh);

@@ -63,7 +63,7 @@ fn texture(name: &str, resource: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Opt
             if u64::from(image.width()) * u64::from(image.height()) > 16_777_216 {
                 continue;
             }
-            let pixels = image.to_rgba8();
+            let pixels = image.into_rgba8();
             return Some(Skin {
                 width: pixels.width(),
                 height: pixels.height(),

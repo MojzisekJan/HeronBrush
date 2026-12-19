@@ -153,13 +153,17 @@ const SAVE_AS: &str = "save-map-as";
 /// Saves the map, asking where first for Save As or a map never saved. Returns whether it
 /// was saved; an in-app chooser answers later, through [`saved_as`].
 pub fn save(document: &mut editor_core::document::Document, save_as: bool) -> bool {
+    save_with_key(document, save_as, SAVE_AS)
+}
+
+fn save_with_key(document: &mut editor_core::document::Document, save_as: bool, key: &str) -> bool {
     let chosen = save_as || document.path.is_none();
     if !chosen {
         let result = document.save();
         return finish_save(document, result, false);
     }
     let mut picker = FileDialog::new()
-        .id(SAVE_AS)
+        .id(key)
         .set_title(tr("Save map as"))
         .add_filter(tr("Quake maps"), &["map"]);
     match &document.path {
@@ -249,52 +253,141 @@ pub fn unsaved_message(document: &editor_core::document::Document) -> String {
     )
 }
 
-/// The unsaved-changes question, by its key in [`file_dialog::question`].
-const UNSAVED: &str = "unsaved-changes";
+type Document = editor_core::document::Document;
 
-thread_local! {
-    /// An in-app answer of Discard, letting the next [`can_leave`] through.
-    static LEAVE_GRANTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Version(u64, u64, u64);
+
+impl Version {
+    pub(crate) fn of(document: &Document) -> Self {
+        Self(
+            document.generation(),
+            document.revision(),
+            document.modification_count(),
+        )
+    }
 }
 
-/// Offers to save before replacing or closing a modified document: Save, Discard or
-/// Cancel. Returns whether the document may go.
-///
-/// The in-app question (Android) answers frames later: this returns false at once, and
-/// [`leave_answer`] says when the caller may try again.
-pub fn can_leave(document: &mut editor_core::document::Document) -> bool {
-    if !document.is_modified() || LEAVE_GRANTED.with(|granted| granted.replace(false)) {
-        return true;
+/// One answer resumes one operation, never a later call to the unsaved-changes prompt.
+pub(crate) enum LeaveAction {
+    Map(Option<std::path::PathBuf>),
+    Close,
+    Join(String),
+    #[cfg(not(target_arch = "wasm32"))]
+    Restore(crate::recovery_offer::Orphan),
+}
+
+pub(crate) struct LeaveRequest {
+    version: Version,
+    action: LeaveAction,
+    key: String,
+    saving: bool,
+}
+
+enum Reply {
+    Question(Option<usize>),
+    SaveAs(Option<std::path::PathBuf>),
+}
+
+impl LeaveRequest {
+    fn new(document: &Document, action: LeaveAction) -> Self {
+        thread_local! {
+            static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        }
+        let id = NEXT.with(|next| next.replace(next.get().wrapping_add(1)));
+        Self {
+            version: Version::of(document),
+            action,
+            key: format!("unsaved-changes-{id}"),
+            saving: false,
+        }
     }
-    let buttons = [tr("Save"), tr("Discard"), tr("Cancel")];
-    let in_app = file_dialog::in_app();
-    match file_dialog::question(
-        UNSAVED,
+
+    fn poll(pending: &mut Option<Self>, document: &mut Document) -> Option<LeaveAction> {
+        let request = pending.as_ref()?;
+        let reply = if request.saving {
+            Reply::SaveAs(file_dialog::file_reply(&request.key)?)
+        } else {
+            Reply::Question(file_dialog::question_reply(&request.key)?)
+        };
+        Self::apply(pending, document, reply)
+    }
+
+    fn apply(
+        pending: &mut Option<Self>,
+        document: &mut Document,
+        reply: Reply,
+    ) -> Option<LeaveAction> {
+        // Consume even on failure. Only waiting for this request's own Save As
+        // chooser may put the request back.
+        let mut request = pending.take()?;
+        if request.version != Version::of(document) {
+            editor_core::complain!("{}", tr("Cancelled"));
+            return None;
+        }
+        let proceed = match reply {
+            Reply::Question(Some(1)) if !request.saving => true,
+            Reply::Question(Some(0)) if !request.saving => {
+                if document.path.is_some() {
+                    save(document, false)
+                } else {
+                    if save_with_key(document, false, &request.key) {
+                        return Some(request.action);
+                    }
+                    request.saving = true;
+                    *pending = Some(request);
+                    return None;
+                }
+            }
+            Reply::SaveAs(Some(path)) if request.saving => {
+                let result = document.save_as(with_map_extension(path));
+                finish_save(document, result, true)
+            }
+            _ => false,
+        };
+        proceed.then_some(request.action)
+    }
+}
+
+fn ask_leave(document: &Document, key: &str) -> Option<usize> {
+    file_dialog::question(
+        key,
         true,
         tr("Unsaved changes"),
         &unsaved_message(document),
-        &buttons,
-    ) {
-        _ if in_app => false,
+        &[tr("Save"), tr("Discard"), tr("Cancel")],
+    )
+}
+
+/// A connection that completed after another edit cannot use the original answer.
+pub(crate) fn can_leave_now(document: &mut Document) -> bool {
+    if !document.is_modified() {
+        return true;
+    }
+    if file_dialog::in_app() {
+        return false;
+    }
+    match ask_leave(document, "unsaved-changes") {
         Some(0) => save(document, false),
         Some(1) => true,
         _ => false,
     }
 }
 
-/// The in-app answer to [`can_leave`]'s question: `Some(true)` when the document may go
-/// now (saved or discarded; the next `can_leave` lets it through), `Some(false)` for
-/// Cancel, or a Save that waits for a chooser. Call every frame.
-pub fn leave_answer(document: &mut editor_core::document::Document) -> Option<bool> {
-    let answer = file_dialog::question(UNSAVED, false, "", "", &[])?;
-    Some(match answer {
-        0 => save(document, false),
-        1 => {
-            LEAVE_GRANTED.with(|granted| granted.set(true));
-            true
+impl App {
+    pub(crate) fn may_leave(&mut self, action: LeaveAction) -> bool {
+        if self.leave_retry.is_some() {
+            return false;
         }
-        _ => false,
-    })
+        let mut document = self.editor.document.borrow_mut();
+        if !document.is_modified() || !file_dialog::in_app() {
+            return can_leave_now(&mut document);
+        }
+        let request = LeaveRequest::new(&document, action);
+        let _ = ask_leave(&document, &request.key);
+        self.leave_retry = Some(request);
+        false
+    }
 }
 
 /// The revert question, by its key in [`file_dialog::question`].
@@ -389,10 +482,7 @@ pub fn run_document_command(editor: &Editor, action: Action) {
             ),
             Some(Err(why)) => editor_core::complain!(
                 "{}",
-                fill(
-                    "Could not read the portal file again: {}",
-                    &[&why]
-                )
+                fill("Could not read the portal file again: {}", &[&why])
             ),
             None => editor_core::say!("{}", tr("There is no portal file to read again")),
         },
@@ -830,17 +920,32 @@ impl App {
         if revert_answer() {
             self.revert_now();
         }
-        let saved = saved_as(&mut self.editor.document.borrow_mut());
-        let answer = leave_answer(&mut self.editor.document.borrow_mut());
-        // A map waiting on the unsaved-changes question opens once the old one is saved
-        // or discarded.
-        match answer {
-            Some(true) => self.pending_map = self.leave_retry.take(),
-            Some(false) if !file_dialog::showing() => self.leave_retry = None,
-            _ if saved && self.leave_retry.is_some() => self.pending_map = self.leave_retry.take(),
-            _ => {}
+        saved_as(&mut self.editor.document.borrow_mut());
+        let reply = LeaveRequest::poll(
+            &mut self.leave_retry,
+            &mut self.editor.document.borrow_mut(),
+        );
+        match reply {
+            Some(LeaveAction::Map(path)) => self.replace_map_inner(ctx, path, true),
+            Some(LeaveAction::Close) => {
+                // egui-winit delivers this as a fresh close event on the next frame.
+                self.close_once = Some((
+                    ctx.cumulative_frame_nr().wrapping_add(1),
+                    Version::of(&self.editor.document.borrow()),
+                ));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Some(LeaveAction::Join(target)) => self.session.join_approved(&self.editor, target),
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(LeaveAction::Restore(orphan)) if self.recovery.offer.first() == Some(&orphan) => {
+                self.recovery.offer.remove(0);
+                self.restore_copy_inner(ctx, orphan, true);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(LeaveAction::Restore(_)) => {}
+            None => {}
         }
-        if self.pending_map.is_some() {
+        if self.pending_map.is_some() && self.leave_retry.is_none() {
             ctx.request_repaint();
         }
     }
@@ -915,6 +1020,15 @@ impl App {
     }
 
     pub(crate) fn replace_map(&mut self, ctx: &egui::Context, path: Option<std::path::PathBuf>) {
+        self.replace_map_inner(ctx, path, false);
+    }
+
+    fn replace_map_inner(
+        &mut self,
+        ctx: &egui::Context,
+        path: Option<std::path::PathBuf>,
+        approved: bool,
+    ) {
         // Validate before replacing the current editor: document_setup falls back to an
         // empty map on a read error, which is suitable at startup but not for File/Open.
         if let Some(path) = &path {
@@ -929,11 +1043,11 @@ impl App {
                 return;
             }
         }
-        self.render_page.finish_navigation(&self.editor);
-        if !can_leave(&mut self.editor.document.borrow_mut()) {
-            // An in-app question answers later; the map opens then (`chooser_answers`).
-            self.leave_retry = Some(path);
-            return;
+        if !approved {
+            self.render_page.finish_navigation(&self.editor);
+            if !self.may_leave(LeaveAction::Map(path.clone())) {
+                return;
+            }
         }
         self.swap_in(
             ctx,
@@ -951,6 +1065,15 @@ impl App {
         ctx: &egui::Context,
         orphan: crate::recovery_offer::Orphan,
     ) {
+        self.restore_copy_inner(ctx, orphan, false);
+    }
+
+    fn restore_copy_inner(
+        &mut self,
+        ctx: &egui::Context,
+        orphan: crate::recovery_offer::Orphan,
+        approved: bool,
+    ) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let document = match orphan.restore(self.editor.bounds) {
@@ -966,10 +1089,12 @@ impl App {
                     return;
                 }
             };
-            self.render_page.finish_navigation(&self.editor);
-            if !can_leave(&mut self.editor.document.borrow_mut()) {
-                self.recovery.offer.insert(0, orphan);
-                return;
+            if !approved {
+                self.render_page.finish_navigation(&self.editor);
+                if !self.may_leave(LeaveAction::Restore(orphan.clone())) {
+                    self.recovery.offer.insert(0, orphan);
+                    return;
+                }
             }
             let rest = std::mem::take(&mut self.recovery.offer);
             if self.swap_in(
@@ -994,7 +1119,7 @@ impl App {
             }
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = (ctx, orphan);
+        let _ = (ctx, orphan, approved);
     }
 
     /// Builds the editor for `startup` and puts it in place of this one, keeping the
@@ -1032,10 +1157,7 @@ impl App {
                 true
             }
             Err(error) => {
-                editor_core::complain!(
-                    "{}",
-                    fill("Could not open the editor: {}", &[&error])
-                );
+                editor_core::complain!("{}", fill("Could not open the editor: {}", &[&error]));
                 false
             }
         }
@@ -1380,5 +1502,64 @@ mod model_placement_tests {
             model_insert_target(Some(Vec3d::new(1., 2., 3.)), reference),
             Vec3d::new(1., 2., 3.)
         );
+    }
+}
+
+#[cfg(test)]
+mod leave_tests {
+    use super::*;
+
+    #[test]
+    fn discard_does_not_authorize_another_operation_after_an_open_failure() {
+        let mut document = Document::new(Default::default());
+        let path =
+            std::env::temp_dir().join(format!("heron-missing-map-{}.map", std::process::id()));
+        let mut pending = Some(LeaveRequest::new(
+            &document,
+            LeaveAction::Map(Some(path.clone())),
+        ));
+        let answer = LeaveRequest::apply(&mut pending, &mut document, Reply::Question(Some(1)));
+        assert!(matches!(answer, Some(LeaveAction::Map(Some(p))) if p == path));
+        assert!(Document::open(&path, Default::default()).is_err());
+        assert!(pending.is_none());
+        assert!(LeaveRequest::poll(&mut pending, &mut document).is_none());
+        let mut next = Some(LeaveRequest::new(&document, LeaveAction::Map(None)));
+        assert!(LeaveRequest::apply(&mut next, &mut document, Reply::Question(Some(2))).is_none());
+    }
+
+    #[test]
+    fn discard_cannot_follow_an_edit_or_a_document_replacement() {
+        let mut document = Document::new(Default::default());
+        for replace in [false, true] {
+            let mut pending = Some(LeaveRequest::new(&document, LeaveAction::Close));
+            if replace {
+                document = Document::new(Default::default());
+            } else {
+                document.mark_changed();
+            }
+            assert!(
+                LeaveRequest::apply(&mut pending, &mut document, Reply::Question(Some(1)))
+                    .is_none()
+            );
+            assert!(pending.is_none());
+        }
+    }
+
+    #[test]
+    fn cancellation_and_dismissal_consume_only_the_request_that_asked() {
+        let mut document = Document::new(Default::default());
+        for reply in [
+            Reply::SaveAs(None),
+            Reply::Question(None),
+            Reply::Question(Some(2)),
+        ] {
+            let mut request = LeaveRequest::new(&document, LeaveAction::Map(None));
+            request.saving = matches!(reply, Reply::SaveAs(_));
+            let other = LeaveRequest::new(&document, LeaveAction::Close);
+            assert_ne!(request.key, other.key);
+            let mut pending = Some(request);
+            assert!(LeaveRequest::apply(&mut pending, &mut document, reply).is_none());
+            assert!(pending.is_none());
+        }
     }
 }

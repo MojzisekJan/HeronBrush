@@ -564,7 +564,7 @@ export async function loadLevel(pc, app, source, options = {}) {
       const model = asset.resource.instantiateRenderEntity();
       node.addChild(model);
       const renderers = model.findComponents('render');
-      if (waterData?.surface_material) {
+      if (record.water?.data.surface_material) {
         for (const render of renderers) render.castShadows = false;
       }
       record.meshes = renderers.flatMap(render => render.meshInstances);

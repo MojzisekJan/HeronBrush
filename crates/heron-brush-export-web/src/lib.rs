@@ -82,13 +82,7 @@ mod web {
             Ok((html, report.warnings))
         };
         let (html, warnings) = run().map_err(|error| {
-            let details = editor_core::console::lines()
-                .into_iter()
-                .rev()
-                .take(8)
-                .map(|(_, line)| line)
-                .collect::<Vec<_>>()
-                .join("\n");
+            let details = editor_core::console::recent_text(8);
             JsValue::from_str(&format!("{error}\n{details}"))
         })?;
         let result = js_sys::Object::new();

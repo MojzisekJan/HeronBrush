@@ -28,9 +28,12 @@ impl WorldBounds {
     ///
     /// # Panics
     ///
-    /// Panics if `half_extent` is not positive.
+    /// Panics unless `half_extent` is finite and positive.
     pub fn new(half_extent: f64) -> Self {
-        assert!(half_extent > 0.0, "the world must have a positive extent");
+        assert!(
+            half_extent.is_finite() && half_extent > 0.0,
+            "the world must have a positive extent"
+        );
         Self { half_extent }
     }
 
@@ -54,5 +57,11 @@ mod tests {
     #[should_panic(expected = "positive extent")]
     fn a_world_must_have_a_positive_extent() {
         WorldBounds::new(0.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "positive extent")]
+    fn infinite_worlds_are_not_supported() {
+        WorldBounds::new(f64::INFINITY);
     }
 }

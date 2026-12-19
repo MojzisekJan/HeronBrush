@@ -1,4 +1,6 @@
 //! Grid-four tower variant: snap, drop collapsed details, merge convex neighbours.
+mod common;
+
 use geometry_math::{
     bbox::Bbox3d,
     vec::{self, Vec3d},
@@ -6,7 +8,7 @@ use geometry_math::{
 use map_model::{
     brush::Brush,
     csg,
-    io::{map_reader::read_map, map_writer::write_map},
+    io::map_reader::read_map,
     polyhedron::{FaceId, Polyhedron},
 };
 fn signature(b: &Brush) -> Option<String> {
@@ -154,13 +156,7 @@ fn main() {
         }
         entity.brushes = entries.into_iter().map(|(r, _)| r).collect();
     }
-    let mut text = String::new();
-    for l in source.lines().take_while(|l| !l.starts_with("// Format:")) {
-        text.push_str(l);
-        text.push('\n');
-    }
-    text.push_str(&write_map(&map));
-    let check = read_map(&text, None).unwrap();
+    let (text, check) = common::write_and_check(&source, &map);
     let mut count = 0;
     for raw in check.entities.iter().flat_map(|e| &e.brushes) {
         let b = Brush::from_faces(&world, raw.faces.clone()).unwrap();

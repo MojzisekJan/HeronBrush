@@ -17,6 +17,22 @@ pub(super) struct Transform {
     face: Option<editor_core::document::FaceRef>,
 }
 impl Transform {
+    fn number(&self) -> Option<f32> {
+        let inverse = self.text.strip_suffix('/');
+        let value = inverse.unwrap_or(&self.text).parse::<f32>().ok()?;
+        if !value.is_finite() {
+            return None;
+        }
+        let value = if inverse.is_some() {
+            value.recip()
+        } else {
+            value
+        };
+        // Match the minimum absolute scale accepted by UvCanvas.
+        (value.is_finite() && (self.kind != TransformKind::Scale || value.abs() >= 1e-4))
+            .then_some(value)
+    }
+
     pub(super) fn label(&self) -> String {
         let kind = match self.kind {
             TransformKind::Move => "G",
@@ -32,6 +48,12 @@ impl Transform {
         } else {
             self.text.clone()
         };
+        if !self.text.is_empty() && self.number().is_none() {
+            return format!(
+                "{kind}{axis}  {value}   · {}   · Esc",
+                tr("Enter numbers for every value.")
+            );
+        }
         format!("{kind}{axis}  {value}   · Enter / Esc")
     }
 }
@@ -217,20 +239,13 @@ pub(super) fn handle(panel: &mut UvPanel, ui: &egui::Ui, document: &Rc<RefCell<D
             session.base * ratio
         }
     };
-    let numeric = if session.text.is_empty() {
-        None
-    } else {
-        let inverse = session.text.ends_with('/');
-        session
-            .text
-            .trim_end_matches('/')
-            .parse::<f32>()
-            .ok()
-            .and_then(|v| {
-                let v = if inverse { 1.0 / v } else { v };
-                v.is_finite().then_some(v)
-            })
-    };
+    let numeric = session.number();
+    if !session.text.is_empty() && numeric.is_none() {
+        // Do not commit the last successful preview on Enter or primary click.
+        panel.keyboard = Some(session);
+        ui.ctx().request_repaint();
+        return;
+    }
     if let Some(number) = numeric {
         value = match session.kind {
             TransformKind::Move => {
@@ -249,16 +264,14 @@ pub(super) fn handle(panel: &mut UvPanel, ui: &egui::Ui, document: &Rc<RefCell<D
         Some(1) => [false, true],
         _ => [true, true],
     };
-    if session.text.is_empty() || numeric.is_some() {
-        panel.canvas.preview_transform(
-            &mut document.borrow_mut(),
-            session.kind,
-            value,
-            axes,
-            numeric.is_some() || held.command || held.ctrl,
-        );
-        session.value = value;
-    }
+    panel.canvas.preview_transform(
+        &mut document.borrow_mut(),
+        session.kind,
+        value,
+        axes,
+        numeric.is_some() || held.command || held.ctrl,
+    );
+    session.value = value;
     if confirm {
         panel.canvas.drag_end(&mut document.borrow_mut());
     } else {

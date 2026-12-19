@@ -46,6 +46,17 @@ func run() -> void:
  check(named(main, 'canal_water').playing, 'positional ambience plays')
  check(named(main, 'square_checkpoint') is Area3D, 'checkpoint is a sensor')
  check(named(main, 'amber_key') != null and named(main, 'market_gate') != null, 'key and collectible gate are present')
+ # The first update after F3 must retain the camera pose and undo the export axes.
+ var camera: Camera3D = player.get_node("Head/Camera")
+ camera.global_rotation = Vector3(0.2, 0.6, 0.0)
+ var expected_forward := -camera.global_basis.z
+ var inspector = main.get_node("Inspector")
+ inspector.detach()
+ var spectator = inspector.spectator
+ check(spectator.to_map(Vector3(1.0625, 1.3125, 13.75)) == Vector3(440, 34, 42), "spectator maps the spawn back to editor coordinates")
+ spectator._process(0.0)
+ check((-spectator.global_basis.z).is_equal_approx(expected_forward), "spectator keeps the initial camera direction")
+ inspector.reattach()
  # Finish the audio voices before shutting down the headless server.
  for stream in main.find_children("*", "AudioStreamPlayer3D", true, false):
   stream.stop()

@@ -83,20 +83,30 @@ impl Document {
         }
     }
 
-    /// The materials in the loaded set whose name matches `tag`'s glob, sorted, no repeats.
-    fn materials_matching_tag(&self, tag: &crate::games::Tag) -> Vec<String> {
-        let mut names: Vec<String> = self
+    /// Pick the same first name as the sorted list, and remember distinct matches.
+    fn tag_material(
+        &self,
+        tag: &crate::games::Tag,
+    ) -> Option<(map_model::brush_face::MaterialName, bool)> {
+        use text_utils::string_compare::ci::str_compare;
+        let mut names = self
             .materials
             .materials()
             .iter()
-            .filter(|material| tag.matches_name(&material.name))
-            .map(|material| material.name.clone())
-            .collect();
-        names.sort_unstable_by(|a, b| {
-            text_utils::string_compare::ci::str_compare(a, b).then_with(|| a.cmp(b))
-        });
-        names.dedup();
-        names
+            .map(|m| m.name.as_str())
+            .filter(|name| tag.matches_name(name));
+        let mut first = names.next()?;
+        let mut ambiguous = false;
+        for name in names {
+            ambiguous |= name != first;
+            if str_compare(name, first)
+                .then_with(|| name.cmp(first))
+                .is_lt()
+            {
+                first = name;
+            }
+        }
+        Some((first.into(), ambiguous))
     }
 
     /// The bit(s) a flag tag names, if it is one and the map format carries flags.
@@ -151,20 +161,19 @@ impl Document {
 
         match tag.rule {
             crate::games::TagRule::Material => {
-                let matches = self.materials_matching_tag(tag);
-                let Some(material) = matches.first().cloned() else {
+                let Some((material, ambiguous)) = self.tag_material(tag) else {
                     return TagOutcome::NoMaterial;
                 };
                 let mut changed = 0;
                 self.edit_faces(|face| {
                     if face.material_name != material {
-                        face.material_name = material.clone().into();
+                        face.material_name = material.clone();
                         changed += 1;
                     }
                 });
-                if matches.len() > 1 {
+                if ambiguous {
                     TagOutcome::Ambiguous {
-                        used: material,
+                        used: material.into(),
                         changed,
                     }
                 } else {
@@ -316,5 +325,61 @@ pub(super) fn face_carries(
             })
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tag_material_tests {
+    use super::*;
+    use crate::games::{Tag, TagRule};
+    use map_model::material::Material;
+
+    #[test]
+    fn ambiguous_material_tag_keeps_order_shares_names_and_undoes() {
+        let mut d = Document::new(Default::default());
+        let brush = map_model::shapes::create_cuboid(
+            &d.world_bounds(),
+            &geometry_math::bbox::Bbox3d::new(
+                super::super::Vec3d::zero(),
+                super::super::Vec3d::new(32., 32., 32.),
+            ),
+            "stone",
+        )
+        .unwrap();
+        d.add_brushes(vec![brush]);
+        d.select_all();
+        let before = d.to_map_text();
+        for name in ["auditclipZ", "AuditClipB", "auditclipA"] {
+            d.materials.insert(Material::rgba(
+                name.to_string(),
+                Default::default(),
+                1,
+                1,
+                vec![0, 0, 0, 255],
+            ));
+        }
+        let tag = Tag {
+            name: "Clip".into(),
+            rule: TagRule::Material,
+            pattern: "auditclip*".into(),
+            transparent: false,
+        };
+        assert_eq!(
+            d.enable_tag(&tag),
+            TagOutcome::Ambiguous {
+                used: "auditclipA".into(),
+                changed: 6
+            }
+        );
+        let faces = map_model::node::brushes_with_ids(d.tree_world())[0]
+            .1
+            .faces();
+        assert!(faces.iter().all(|face| face.material_name == "auditclipA"));
+        assert!(faces.iter().all(|face| std::ptr::eq(
+            face.material_name.as_str(),
+            faces[0].material_name.as_str()
+        )));
+        d.undo().unwrap();
+        assert_eq!(d.to_map_text(), before);
     }
 }

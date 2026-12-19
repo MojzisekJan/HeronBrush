@@ -228,9 +228,23 @@ impl Capture {
     }
 }
 
+/// The UV panel draws one tiled material. Keep just its current upload.
+struct UvTexture {
+    key: String,
+    size: [u32; 2],
+    texture: egui::TextureHandle,
+}
+
+#[derive(Default)]
+pub(crate) struct UvTextureCache {
+    version: [u64; 2],
+    tile: Option<UvTexture>,
+}
+
 /// An egui painter seen as a [`Canvas`], with the origin at `rect`'s top left.
 pub struct EguiCanvas<'a> {
     painter: &'a egui::Painter,
+    tiles: Option<&'a mut UvTextureCache>,
     /// Where the drawing goes instead of the painter, for a picture kept between frames.
     capture: Option<std::cell::RefCell<Capture>>,
     /// Physical pixels per point, for the segments a capture tessellates itself.
@@ -247,6 +261,7 @@ impl<'a> EguiCanvas<'a> {
     pub fn new(painter: &'a egui::Painter, rect: Rect) -> Self {
         Self {
             painter,
+            tiles: None,
             capture: None,
             pixels_per_point: painter.ctx().pixels_per_point(),
             state: State {
@@ -265,6 +280,23 @@ impl<'a> EguiCanvas<'a> {
             paths: Vec::new(),
             current: None,
         }
+    }
+
+    /// Invalidate uploads on document or material changes even if the name,
+    /// dimensions and memory address are reused by the loader.
+    pub(crate) fn for_uv(
+        painter: &'a egui::Painter,
+        rect: Rect,
+        tiles: &'a mut UvTextureCache,
+        version: [u64; 2],
+    ) -> Self {
+        if tiles.version != version {
+            tiles.tile = None;
+            tiles.version = version;
+        }
+        let mut canvas = Self::new(painter, rect);
+        canvas.tiles = Some(tiles);
+        canvas
     }
 
     /// A canvas over `rect` that records what is drawn instead of painting it; see
@@ -687,31 +719,28 @@ impl Canvas for EguiCanvas<'_> {
         {
             return;
         }
-        // The upload is kept in egui's memory under the key, with a signature of the
-        // pixels, so a material is sent to the GPU once rather than every frame, and again
-        // when it is reloaded with new pixels under the same name and size.
-        let ctx = self.painter.ctx().clone();
-        let id = egui::Id::unique(("tiled-image", key));
-        let signature = pixel_signature(width, height, pixels);
-        let cached = ctx.data_mut(|d| d.get_temp::<(u64, egui::TextureHandle)>(id));
-        let texture = match cached {
-            Some((seen, texture)) if seen == signature => texture,
-            _ => {
-                let image = egui::ColorImage::from_rgba_unmultiplied(
-                    [width as usize, height as usize],
-                    pixels,
-                );
-                let options = egui::TextureOptions {
-                    magnification: egui::TextureFilter::Nearest,
-                    minification: egui::TextureFilter::Nearest,
-                    wrap_mode: egui::TextureWrapMode::Repeat,
-                    ..Default::default()
-                };
-                let texture = ctx.load_texture(key, image, options);
-                ctx.data_mut(|d| d.insert_temp(id, (signature, texture.clone())));
-                texture
-            }
-        };
+        let mut transient = UvTextureCache::default();
+        let cache = self.tiles.as_deref_mut().unwrap_or(&mut transient);
+        if cache
+            .tile
+            .as_ref()
+            .is_none_or(|t| t.key != key || t.size != [width, height])
+        {
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], pixels);
+            let options = egui::TextureOptions {
+                magnification: egui::TextureFilter::Nearest,
+                minification: egui::TextureFilter::Nearest,
+                wrap_mode: egui::TextureWrapMode::Repeat,
+                ..Default::default()
+            };
+            cache.tile = Some(UvTexture {
+                key: key.to_owned(),
+                size: [width, height],
+                texture: self.painter.ctx().load_texture(key, image, options),
+            });
+        }
+        let texture = &cache.tile.as_ref().unwrap().texture;
         let clip = self.state.clip;
         let mut mesh = egui::Mesh::with_texture(texture.id());
         for pos in [
@@ -810,25 +839,6 @@ fn halo_offsets(reach: f32) -> Vec<egui::Vec2> {
         offsets.extend(ring(reach / 2.0, 8));
     }
     offsets
-}
-
-/// A signature of an image's pixels: its size, where they live, and a hash of them (every
-/// byte for an image up to a megabyte, an even sample of a larger one).
-fn pixel_signature(width: u32, height: u32, pixels: &[u8]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (width, height, pixels.len(), pixels.as_ptr() as usize).hash(&mut hasher);
-    if pixels.len() <= 1 << 20 {
-        pixels.hash(&mut hasher);
-    } else {
-        // Sample all colour channels. A byte stride divisible by four
-        // sampled red alone on typical power-of-two textures.
-        let stride = pixels.len().div_ceil(16_384);
-        for block in pixels.chunks(stride) {
-            block[..block.len().min(4)].hash(&mut hasher);
-        }
-    }
-    hasher.finish()
 }
 
 /// Cuts a polyline into the pieces a dash pattern keeps on, Cairo's way: the pattern
@@ -1014,24 +1024,49 @@ pub(crate) fn fill_mesh(rings: &[&[Pos2]], rule: FillRule, color: Color32) -> eg
     mesh
 }
 
+#[cfg(test)]
 fn cross(o: Pos2, a: Pos2, b: Pos2) -> f32 {
     (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
 }
 
 fn is_convex(points: &[Pos2]) -> bool {
+    let points = if points.len() > 1 && points.first() == points.last() {
+        &points[..points.len() - 1]
+    } else {
+        points
+    };
     let n = points.len();
+    if n < 3 {
+        return false;
+    }
     let mut sign = 0.0f32;
+    // Equal turn signs alone admit stars and rings wound twice. For a convex
+    // ring the direction of its edges makes one turn, crossing the boundary
+    // between the two angular half-planes exactly twice, in either orientation.
+    let upper = |v: egui::Vec2| v.y > 0.0 || (v.y == 0.0 && v.x >= 0.0);
+    let mut transitions = 0;
     for i in 0..n {
-        let c = cross(points[i], points[(i + 1) % n], points[(i + 2) % n]);
-        if c.abs() > 1e-6 {
+        let a = points[(i + 1) % n] - points[i];
+        let b = points[(i + 2) % n] - points[(i + 1) % n];
+        if a == egui::Vec2::ZERO || !a.is_finite() {
+            return false;
+        }
+        if upper(a) != upper(b) {
+            transitions += 1;
+        }
+        let turn = a.x * b.y - a.y * b.x;
+        if !turn.is_finite() || (turn == 0.0 && a.dot(b) < 0.0) {
+            return false;
+        }
+        if turn != 0.0 {
             if sign == 0.0 {
-                sign = c.signum();
-            } else if c.signum() != sign {
+                sign = turn.signum();
+            } else if sign != turn.signum() {
                 return false;
             }
         }
     }
-    true
+    sign != 0.0 && transitions == 2
 }
 
 #[cfg(test)]
@@ -1147,6 +1182,38 @@ mod tests {
                 Pos2::new(50.0 + 40.0 * angle.cos(), 50.0 + 40.0 * angle.sin())
             })
             .collect();
+        assert!(!is_convex(&star));
+        for winding in [true, false] {
+            let square = square(50., 40., winding);
+            assert!(is_convex(&square));
+            assert!(!is_convex(&square.repeat(2)));
+        }
+        let ctx = egui::Context::default();
+        for (rule, filled) in [(FillRule::EvenOdd, false), (FillRule::Winding, true)] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mut canvas = EguiCanvas::new(
+                    ui.painter(),
+                    Rect::from_min_size(Pos2::ZERO, egui::vec2(100., 100.)),
+                );
+                canvas.set_fill_rule(rule);
+                canvas.move_to(star[0].x.into(), star[0].y.into());
+                for p in &star[1..] {
+                    canvas.line_to(p.x.into(), p.y.into());
+                }
+                canvas.close_path();
+                canvas.fill_preserve();
+            });
+            output.textures_delta.clear();
+            let mesh = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Mesh(mesh) => Some(mesh),
+                    _ => None,
+                })
+                .expect("star requires a scanline fill");
+            assert_eq!(covered(mesh, Pos2::new(50., 52.)), filled);
+        }
         assert!(!covered(
             &fill_mesh(&[&star], FillRule::EvenOdd, Color32::WHITE),
             Pos2::new(50.0, 52.0)
@@ -1213,22 +1280,53 @@ mod tests {
         assert_eq!(dash_polyline(&points, &[1., 2.], 0.), vec![points.to_vec()]);
     }
 
-    #[test]
-    fn large_texture_samples_include_alpha() {
-        let mut pixels = vec![0; 1024 * 1024 * 4];
-        let before = pixel_signature(1024, 1024, &pixels);
-        for pixel in pixels.chunks_exact_mut(4) {
-            pixel[3] = 255;
-        }
-        assert_ne!(before, pixel_signature(1024, 1024, &pixels));
+    fn draw_tile(
+        ctx: &egui::Context,
+        cache: &mut UvTextureCache,
+        key: &str,
+        version: [u64; 2],
+        pixels: &[u8],
+    ) -> egui::TextureId {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut canvas = EguiCanvas::for_uv(ui.painter(), ui.max_rect(), cache, version);
+            canvas.paint_tiled_image(key, 2, 2, pixels, (0.0, 0.0), 1.0);
+        });
+        output.textures_delta.clear();
+        cache.tile.as_ref().unwrap().texture.id()
     }
 
     #[test]
-    fn a_reloaded_material_has_a_new_signature() {
-        let a = vec![10u8; 16];
-        let mut b = a.clone();
-        b[5] = 11;
-        assert_ne!(pixel_signature(2, 2, &a), pixel_signature(2, 2, &b));
+    fn reloading_uv_pixels_or_switching_documents_replaces_the_upload() {
+        let ctx = egui::Context::default();
+        let mut cache = UvTextureCache::default();
+        let mut pixels = [255; 16];
+        let first = draw_tile(&ctx, &mut cache, "stone", [1, 1], &pixels);
+        assert_eq!(first, draw_tile(&ctx, &mut cache, "stone", [1, 1], &pixels));
+        pixels[7] = 0;
+        let reload = draw_tile(&ctx, &mut cache, "stone", [1, 2], &pixels);
+        assert_ne!(first, reload);
+        assert_ne!(
+            reload,
+            draw_tile(&ctx, &mut cache, "stone", [2, 2], &pixels)
+        );
+    }
+
+    #[test]
+    fn browsing_uv_materials_retains_only_the_current_upload() {
+        let ctx = egui::Context::default();
+        let mut cache = UvTextureCache::default();
+        let mut previous = draw_tile(&ctx, &mut cache, "stone", [1, 1], &[255; 16]);
+        let manager = ctx.tex_manager();
+        let live = manager.read().num_allocated();
+        for n in 0..64 {
+            let current = draw_tile(&ctx, &mut cache, &n.to_string(), [1, 1], &[255; 16]);
+            assert_ne!(previous, current);
+            assert!(manager.read().meta(previous).is_none());
+            assert_eq!(manager.read().num_allocated(), live);
+            previous = current;
+        }
+        drop(cache);
+        assert_eq!(manager.read().num_allocated(), live - 1);
     }
 
     #[test]

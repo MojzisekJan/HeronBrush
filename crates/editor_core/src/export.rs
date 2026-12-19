@@ -289,6 +289,10 @@ impl Default for Options {
 }
 
 impl Options {
+    pub(crate) fn valid_scale(&self) -> bool {
+        self.scale.is_finite() && self.scale > 0. && self.scale.recip().is_finite()
+    }
+
     /// The settings the builder works from.
     ///
     /// The chosen game's own tool materials are handed over where it names them: a face
@@ -298,7 +302,7 @@ impl Options {
     pub fn settings(&self, directory: &Path) -> Settings {
         let game = crate::games::current();
         let mut settings = Settings {
-            scale_factor: 1.0 / self.scale.max(1.0),
+            scale_factor: self.scale.recip(),
             cull_hidden: self.cull_hidden,
             merge_faces: self.merge_faces,
             static_cell_size: if self.static_cells { 1024.0 } else { 0.0 },
@@ -513,11 +517,6 @@ pub fn export_files(
     directory: &Path,
     options: &Options,
 ) -> Result<(Report, Vec<(PathBuf, Contents)>), Error> {
-    if !options.scale.is_finite() || options.scale <= 0. {
-        return Err(Error::Map(
-            "Units per metre must be finite and greater than zero".into(),
-        ));
-    }
     build(document, directory, options, false)
 }
 
@@ -544,6 +543,11 @@ fn build(
     options: &Options,
     checking: bool,
 ) -> Result<(Report, Vec<(PathBuf, Contents)>), Error> {
+    if !options.valid_scale() {
+        return Err(Error::Map(
+            "Units per metre must be finite and greater than zero".into(),
+        ));
+    }
     for (_, entity, layer) in map_model::node::point_entities_by_layer(document.tree_world()) {
         if !document.tree_world().layers[layer].omit_from_export
             && entity.property("_heron_model").is_some()
@@ -613,7 +617,7 @@ fn build(
 
     match options.target {
         Target::Godot => {
-            let mut built = builder::build(
+            let mut built = builder::build_with_collision(
                 &map,
                 &classes,
                 &settings,
@@ -621,6 +625,7 @@ fn build(
                     scene_name: options.name.clone(),
                     mesh_dir: options.name.clone(),
                 },
+                options.collision,
             );
             crate::godot_animation::attach(
                 &mut built.scene,
@@ -725,7 +730,7 @@ fn build(
                     selection_only: false,
                     y_up: true,
                 },
-                1. / options.scale,
+                settings.scale_factor,
                 &settings,
                 &classes,
             );
@@ -1410,7 +1415,17 @@ fn build(
                         })
                         .collect();
                     // The scene goes into the project already in the export folder, if any.
-                    let existing = std::fs::read_to_string(directory.join("game.json")).ok();
+                    let project = directory.join("game.json");
+                    let existing = match crate::files::read_to_string(&project) {
+                        Ok(text) => Some(text),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                        Err(error) => {
+                            return Err(Error::Map(format!(
+                                "GDevelop: could not read {}: {error}",
+                                project.display()
+                            )));
+                        }
+                    };
                     // A project further up is not looked into: GDevelop would not see a
                     // second game.json, so the export would start a project of its own.
                     if let Some(root) = settings.project_root.as_deref().filter(|root| {
@@ -1523,17 +1538,11 @@ fn build(
                 mesh_start..mesh_start,
                 built.meshes.into_iter().map(|mesh| {
                     let bytes = if target == Target::Unity && mesh.file_name.ends_with(".obj") {
-                        let mut bytes = if settings.generated_materials.is_empty() {
-                            Vec::new()
-                        } else {
-                            format!("mtllib {unity_mtl}\n").into_bytes()
-                        };
-                        bytes.extend_from_slice(
-                            String::from_utf8_lossy(&mesh.bytes)
-                                .replace("\no ", "\ng ")
-                                .as_bytes(),
-                        );
-                        bytes
+                        crate::unity_live::grouped_obj(
+                            mesh.bytes,
+                            (!settings.generated_materials.is_empty())
+                                .then_some(unity_mtl.as_str()),
+                        )
                     } else {
                         mesh.bytes
                     };
@@ -1856,7 +1865,7 @@ pub enum Contents {
 }
 
 impl Contents {
-    fn as_bytes(&self) -> &[u8] {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
         match self {
             Self::Text(text) => text.as_bytes(),
             Self::Bytes(bytes) => bytes,
@@ -2150,6 +2159,47 @@ mod tests {
     }
 
     #[test]
+    fn scale_is_shared_by_geometry_checks_godot_and_plain_obj() {
+        let doc = one_cube();
+        let scratch = Scratch::new("scale-consistency");
+        for target in [Target::Obj, Target::Godot] {
+            let mut opts = Options {
+                target,
+                sky: false,
+                ..Default::default()
+            };
+            for scale in [0., -1., f64::NAN, f64::INFINITY, f64::from_bits(1)] {
+                opts.scale = scale;
+                assert!(check(&doc, &scratch.0, &opts).is_err());
+                assert!(export_files(&doc, &scratch.0, &opts).is_err());
+            }
+            for scale in [0.5, 1., 32.] {
+                opts.scale = scale;
+                check(&doc, &scratch.0, &opts).unwrap();
+                let (_, files) = export_files(&doc, &scratch.0, &opts).unwrap();
+                let mesh = files
+                    .iter()
+                    .find(|(path, _)| path.extension().is_some_and(|ext| ext == "obj"))
+                    .unwrap();
+                let text = std::str::from_utf8(mesh.1.as_bytes()).unwrap();
+                let x = text
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("v "))
+                    .map(|line| {
+                        line.split_whitespace()
+                            .next()
+                            .unwrap()
+                            .parse::<f64>()
+                            .unwrap()
+                    });
+                let lo = x.clone().fold(f64::INFINITY, f64::min);
+                let hi = x.fold(f64::NEG_INFINITY, f64::max);
+                assert_eq!(hi - lo, 64. / scale, "{target:?} at {scale}");
+            }
+        }
+    }
+
+    #[test]
     fn hidden_faces_roundtrip_export_one_quad_and_keep_collision() {
         let mut doc = one_cube();
         doc.select_all();
@@ -2310,7 +2360,20 @@ mod tests {
                 assert!(texts.contains("metallic = 0.8"));
                 assert!(texts.contains("emission_energy_multiplier = 2.5"));
             } else if target == Target::Unity {
-                assert!(texts.contains("0.200000f, 0.800000f, 2.500000f"));
+                let setup = texts
+                    .lines()
+                    .find(|line| {
+                        line.contains("ApplyPbr(root, here,")
+                            && line.contains(
+                                "0.200000f, 0.800000f, new Color(2.500000f,2.500000f,2.500000f,1f)",
+                            )
+                    })
+                    .expect("roughness, metallic and emission must reach the same material");
+                assert!(
+                    setup.contains("false, false, false, false, true, 0,"),
+                    "{setup}"
+                );
+                assert!(texts.contains("useAlbedoEmission ? replacement.mainTexture : emissive"));
                 assert!(texts.contains("1f - roughness"));
             } else {
                 assert!(
@@ -2737,6 +2800,29 @@ mod tests {
         let report = export(&document, &scratch.0, &options).expect("the export is written");
         let directory = scratch.0.clone();
         (report, directory, scratch)
+    }
+
+    #[test]
+    fn gdevelop_preserves_an_unreadable_project_and_retries_when_missing() {
+        let scratch = Scratch::new(&format!("gdevelop-read-{}", std::process::id()));
+        let project = scratch.0.join("game.json");
+        let options = Options {
+            target: Target::GDevelop,
+            name: "arena".to_string(),
+            sky: false,
+            ..Options::default()
+        };
+        let document = one_cube();
+        let original = b"{\xff}";
+        std::fs::write(&project, original).unwrap();
+        let error = export(&document, &scratch.0, &options).unwrap_err();
+        assert!(error.to_string().contains("game.json"), "{error}");
+        assert_eq!(std::fs::read(&project).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&scratch.0).unwrap().count(), 1);
+        std::fs::remove_file(&project).unwrap();
+        export(&document, &scratch.0, &options).unwrap();
+        let created = std::fs::read_to_string(&project).unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(&created).is_ok());
     }
 
     #[test]

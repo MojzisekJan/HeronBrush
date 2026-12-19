@@ -654,3 +654,34 @@ fn solve_quartic() {
         scalar::solve_quartic(1.0, 4.0, -11.0, -30.0, 50.0, eps).as_slice(),
     );
 }
+
+#[test]
+fn normalization_handles_large_positive_angles_and_ordinary_turns() {
+    for degrees in [0_f32, 90., -90., 720., -1080., 1e11] {
+        assert_eq!(scalar::normalize_degrees(degrees), degrees.rem_euclid(360.));
+    }
+    for radians in [0_f64, -0.5, 0.5, -12.25, 30., 1e18] {
+        assert_eq!(
+            scalar::normalize_radians(radians),
+            radians.rem_euclid(f64::TWO_PI)
+        );
+    }
+}
+
+#[test]
+fn normalization_handles_negative_angles_larger_than_one_turn_in_precision() {
+    for degrees in [-1e11_f32, -f32::MAX] {
+        assert_eq!(scalar::normalize_degrees(degrees), degrees.rem_euclid(360.));
+    }
+    for radians in [-1e18_f64, -f64::MAX] {
+        assert_eq!(
+            scalar::normalize_radians(radians),
+            radians.rem_euclid(f64::TWO_PI)
+        );
+    }
+    // A tiny negative remainder can round up to a full turn.
+    assert_eq!(scalar::normalize_degrees(-f64::EPSILON), 0.);
+    assert_eq!(scalar::normalize_radians(-f32::EPSILON), 0.);
+    assert!(scalar::normalize_radians(f32::NEG_INFINITY).is_nan());
+    assert!(scalar::normalize_degrees(f64::NAN).is_nan());
+}

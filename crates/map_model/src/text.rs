@@ -527,42 +527,33 @@ fn prism(
 
 /// Cuts the filled regions the outlines describe into convex polygons.
 pub(crate) fn convex_pieces(outlines: &[Outline]) -> Vec<Vec<geometry_math::vec::Vec2d>> {
-    let rings: Vec<Outline> = outlines
-        .iter()
-        .filter(|ring| ring.len() >= 3)
-        .cloned()
-        .collect();
+    let rings: Vec<&Outline> = outlines.iter().filter(|ring| ring.len() >= 3).collect();
 
-    // Which rings are holes: a ring inside an odd number of others, which is the even-odd
-    // rule a font's outlines are drawn by.
+    // For non-intersecting contours an odd depth marks a hole. Precompute depths
+    // once so we can also identify the holes directly inside a nested island.
+    let depths: Vec<usize> = rings
+        .iter()
+        .enumerate()
+        .map(|(index, ring)| {
+            rings
+                .iter()
+                .enumerate()
+                .filter(|(other, candidate)| *other != index && contains_ring(candidate, ring))
+                .count()
+        })
+        .collect();
     let mut pieces = Vec::new();
-    for (index, ring) in rings.iter().enumerate() {
-        let depth = rings
-            .iter()
-            .enumerate()
-            .filter(|(other, _)| *other != index)
-            .filter(|(_, candidate)| contains_ring(candidate, ring))
-            .count();
+    for (&ring, &depth) in rings.iter().zip(&depths) {
         if depth % 2 == 1 {
             continue;
         }
 
-        // The holes directly inside this one.
         let holes: Vec<Outline> = rings
             .iter()
-            .enumerate()
-            .filter(|(other, _)| *other != index)
-            .filter(|(_, candidate)| contains_ring(ring, candidate))
-            .filter(|(other, candidate)| {
-                // Only the holes of *this* ring: one nested deeper belongs to whatever
-                // island sits inside the hole.
-                rings
-                    .iter()
-                    .enumerate()
-                    .filter(|(third, _)| *third != index && *third != *other)
-                    .all(|(_, third)| !contains_ring(third, candidate))
-            })
-            .map(|(_, candidate)| candidate.clone())
+            .zip(&depths)
+            .filter(|(_, other_depth)| **other_depth == depth + 1)
+            .filter(|(candidate, _)| contains_ring(ring, candidate))
+            .map(|(&candidate, _)| candidate.clone())
             .collect();
 
         // Scan symmetric counters in horizontal bands. Ear clipping followed by
@@ -971,6 +962,40 @@ mod outline_tests {
         assert_eq!(brushes.len(), 1, "a convex outline is one brush");
         let bounds = brushes[0].bounds();
         assert_eq!(bounds.size(), Vec3d::new(32.0, 8.0, 32.0));
+    }
+
+    #[test]
+    fn an_island_inside_a_hole_can_have_its_own_hole() {
+        let mut rings = [
+            square(2., 2., 8., 8.),
+            square(0., 0., 10., 10.),
+            square(3., 3., 7., 7.),
+            square(1., 1., 9., 9.),
+        ];
+        for _ in 0..2 {
+            let area: f64 = convex_pieces(&rings)
+                .iter()
+                .map(|r| signed_area(r).abs() / 2.)
+                .sum();
+            // The outer frame and island enclose 100 - 64 + 36 - 16 square units.
+            assert!((area - 56.).abs() < 1e-8, "area was {area}");
+            let brushes = brushes_from_outlines(
+                &rings,
+                8.,
+                4.,
+                "stone",
+                Vec3d::zero(),
+                &Bbox3d::from_scalars(-256., 256.),
+            );
+            for (x, expected) in [(4., true), (12., false), (20., true), (40., false)] {
+                let point = Vec3d::new(x, 2., 40.);
+                assert_eq!(brushes.iter().any(|b| b.contains_point(point)), expected);
+            }
+            rings.reverse();
+            for ring in &mut rings {
+                ring.reverse();
+            }
+        }
     }
 
     #[test]

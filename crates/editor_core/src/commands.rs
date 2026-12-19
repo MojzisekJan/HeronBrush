@@ -550,18 +550,7 @@ impl Commands {
                 // The assemble tool's keys: Return makes the brush the points enclose,
                 // Backspace takes back the last one.
                 Key::Enter if *tool.borrow() == tool::Tool::Assemble => {
-                    let mut assemble = assemble.borrow_mut();
-                    let mut document = document.borrow_mut();
-                    let world = document.world_bounds();
-                    let material = document.current_material().to_string();
-                    match assemble.brush(&world, &material) {
-                        Some(brush) => {
-                            document.add_brushes(vec![brush]);
-                            assemble.reset();
-                            crate::say!("{}", tr("Assembled a brush"));
-                        }
-                        None => crate::say!("{}", tr("The points do not enclose a volume yet")),
-                    }
+                    commit_assembly(&mut document.borrow_mut(), &mut assemble.borrow_mut());
                 }
                 Key::Delete | Key::Backspace if *tool.borrow() == tool::Tool::Assemble => {
                     assemble.borrow_mut().remove_last_point();
@@ -670,9 +659,15 @@ impl Commands {
                 Key::Letter('o') if !ctrl => {
                     set_tool(tool, clip, handles, rotate, assemble, tool::Tool::Fillet)
                 }
-                Key::Letter('z') if ctrl && shift => report(document.borrow_mut().redo(), true),
-                Key::Letter('z') if ctrl => report(document.borrow_mut().undo(), false),
-                Key::Letter('y') if ctrl => report(document.borrow_mut().redo(), true),
+                Key::Letter('z') if ctrl && shift && !alt => {
+                    report(document.borrow_mut().redo(), true)
+                }
+                Key::Letter('z') if ctrl && !shift && !alt => {
+                    report(document.borrow_mut().undo(), false)
+                }
+                Key::Letter('y') if ctrl && !shift && !alt => {
+                    report(document.borrow_mut().redo(), true)
+                }
                 // Join brushes, beside Ctrl+J's merge into one: as few convex brushes as
                 // keep the shape.
                 Key::Letter('j') if ctrl && shift => {
@@ -883,8 +878,13 @@ impl Commands {
                     };
                     window.with_clipboard(Box::new({
                         let document = Rc::clone(document);
-                        let window = Rc::clone(window);
+                        // The window can own this callback while awaiting a paste event.
+                        // A missing event must not keep the window and map alive.
+                        let window = Rc::downgrade(window);
                         move |text: String| {
+                            let Some(window) = window.upgrade() else {
+                                return;
+                            };
                             let pasted = document.borrow_mut().paste_at(&text, target);
                             crate::say!("{}", fill("Pasted {}", &[&counted(pasted, "object")]));
                             window.redraw();
@@ -1451,4 +1451,59 @@ pub fn select_shape_kind(
     parameters.borrow_mut().kind = kind;
     crate::say!("{}", fill("Shape: {}", &[tr(kind.name())]));
     true
+}
+
+fn commit_assembly(document: &mut Document, assemble: &mut assemble_tool::AssembleBrushTool) {
+    let Some(brush) = assemble.brush(&document.world_bounds(), document.current_material()) else {
+        crate::say!("{}", tr("The points do not enclose a volume yet"));
+        return;
+    };
+    if document.try_add_brushes(vec![brush]) {
+        assemble.reset();
+        crate::say!("{}", tr("Assembled a brush"));
+    }
+}
+
+#[test]
+fn refused_assembly_preserves_input_selection_and_history_until_retry() {
+    use crate::collab::net::TEST_EDIT_LIMIT;
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_EDIT_LIMIT.with(|v| v.set(self.0));
+        }
+    }
+
+    let mut doc = Document::new(Default::default());
+    let mut tool = assemble_tool::AssembleBrushTool::new();
+    let points = [
+        Vec3d::zero(),
+        Vec3d::new(32., 0., 0.),
+        Vec3d::new(0., 32., 0.),
+        Vec3d::new(0., 0., 32.),
+    ];
+    tool.set_points(&points.map(|p| p + Vec3d::new(64., 0., 0.)));
+    commit_assembly(&mut doc, &mut tool);
+    assert_eq!(doc.brush_count(), 1);
+    assert!(tool.points().is_empty());
+    let text = doc.to_map_text();
+    let selected = doc.selection_snapshot();
+    let history = doc.history_mark();
+    tool.set_points(&points);
+    doc.set_on_edit(Rc::new(|_, _| panic!("refused edit was sent")));
+    {
+        let _restore = Restore(TEST_EDIT_LIMIT.with(|v| v.replace(1)));
+        commit_assembly(&mut doc, &mut tool);
+    }
+    doc.clear_on_edit();
+    assert_eq!(tool.points(), points.as_slice());
+    assert_eq!(doc.to_map_text(), text);
+    assert!(selected == doc.selection_snapshot());
+    assert_eq!(doc.history_mark(), history);
+
+    commit_assembly(&mut doc, &mut tool);
+    assert_eq!(doc.brush_count(), 2);
+    assert!(tool.points().is_empty());
+    doc.undo().unwrap();
+    assert_eq!(doc.to_map_text(), text);
 }

@@ -126,9 +126,9 @@ impl EntityPage {
         // A protected-property toggle on each row is only worth showing when the entity
         // is in a linked group -- that is the only time the flag does anything.
         let in_linked_group = selection.protected.is_some();
-        let pins = editor_core::workflow_library::Library::with(|l| {
-            l.pins.get(&classname).cloned().unwrap_or_default()
-        });
+        let library = editor_core::workflow_library::Library::snapshot();
+        let empty = std::collections::BTreeSet::new();
+        let pins = library.pins.get(&classname).unwrap_or(&empty);
         ui.menu_button(tr("Pinned properties"), |ui| {
             let mut keys: std::collections::BTreeSet<String> =
                 entity.properties.iter().map(|(k, _)| k.clone()).collect();
@@ -164,7 +164,7 @@ impl EntityPage {
                 true,
                 |ui| {
                     let columns = Columns::new(ui, in_linked_group);
-                    for key in &pins {
+                    for key in pins {
                         if map_model::entity_properties::is_editor_property(key) {
                             continue;
                         }
@@ -651,21 +651,24 @@ impl EntityPage {
             DefinitionKind::Point
         };
         let needle = self.filter.to_lowercase();
-        let loaded = document.borrow().definitions().is_some();
-        let names: Vec<(String, String)> = document
-            .borrow()
+        let doc = document.borrow();
+        let loaded = doc.definitions().is_some();
+        let names: Vec<_> = doc
             .definitions()
-            .map(|definitions| {
-                definitions
-                    .placeable()
-                    .filter(|d| {
-                        d.kind == wanted
-                            && (needle.is_empty() || d.name.to_lowercase().contains(&needle))
-                    })
-                    .map(|d| (d.name.clone(), d.description.clone()))
-                    .collect()
+            .into_iter()
+            .flat_map(|defs| defs.placeable())
+            .filter(|d| {
+                d.kind == wanted && (needle.is_empty() || d.name.to_lowercase().contains(&needle))
             })
-            .unwrap_or_default();
+            .collect();
+        if self
+            .chosen
+            .as_ref()
+            .is_some_and(|s| !names.iter().any(|d| d.name == *s))
+        {
+            self.chosen = None;
+        }
+        let mut activate = false;
         widgets::list(ui, 0.0, |ui| {
             if names.is_empty() {
                 widgets::empty(
@@ -688,66 +691,72 @@ impl EntityPage {
                 .max_height(height)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    for (name, _) in &names {
+                    for class in &names {
+                        let name = &class.name;
                         let picked = self.chosen.as_deref() == Some(name.as_str());
                         let response = class_row(ui, name, picked);
-                        // Dragging a class onto a view places the entity at that position.
-                        response.dnd_set_drag_payload(Dragged::Class(name.clone()));
-                        if response.clicked() {
-                            self.chosen = Some(name.clone());
+                        // View drops place points. A solid needs the selected brushes.
+                        if !making && response.drag_started() {
+                            response.dnd_set_drag_payload(Dragged::Class(name.clone()));
                         }
-                        if response.double_clicked() {
-                            let size = grid.borrow().actual_size();
-                            editor_core::entity_placement::place_entity(document, name, size);
+                        if response.clicked() || response.double_clicked() {
+                            self.chosen = Some(name.clone());
+                            activate |= response.double_clicked();
                         }
                     }
                 });
         });
         class_list_separator(ui);
-        let description = match &self.chosen {
-            Some(name) => names
-                .iter()
-                .find(|(n, _)| n == name)
-                .map(|(n, d)| if d.is_empty() { n.clone() } else { d.clone() })
-                .unwrap_or_else(|| name.clone()),
-            None if names.is_empty() => {
-                format!("No definitions loaded; placing a {FALLBACK_CLASS}")
-            }
-            None => "Choose a class".to_string(),
+        let chosen = self
+            .chosen
+            .as_deref()
+            .and_then(|name| names.iter().find(|d| d.name == name));
+        let description = match chosen {
+            Some(d) if !d.description.is_empty() => d.description.as_str(),
+            Some(d) => d.name.as_str(),
+            None if !loaded && !making => FALLBACK_CLASS,
+            None => tr("Choose a class"),
         };
-        widgets::status(ui, &description);
+        widgets::status(ui, description);
         let width = ui.available_width();
-        if theme::button(
+        let fallback = !loaded && !making;
+        activate |= theme::button(
             ui,
             if making { tr("Make") } else { tr("Place") },
             width,
-            true,
+            chosen.is_some() || fallback,
         )
-        .clicked()
-        {
-            let classname = self
+        .clicked();
+        drop(doc);
+        if activate {
+            if let Some(classname) = self
                 .chosen
-                .clone()
-                .unwrap_or_else(|| FALLBACK_CLASS.to_string());
-            // A solid class is not placed but made out of what is selected.
-            if making {
-                let made = document
-                    .borrow_mut()
-                    .create_brush_entity(&classname)
-                    .is_some();
-                if made {
-                    editor_core::say!("{}", fill("Made {} out of the selection", &[&classname]));
-                } else {
-                    editor_core::say!(
-                        "{}",
-                        fill("Select some brushes to make {} from", &[&classname])
-                    );
-                }
-            } else {
-                let size = grid.borrow().actual_size();
-                editor_core::entity_placement::place_entity(document, &classname, size);
+                .as_deref()
+                .or(fallback.then_some(FALLBACK_CLASS))
+            {
+                activate_class(document, classname, making, grid.borrow().actual_size());
             }
         }
+    }
+}
+
+/// Double-click and the action button must use the same kind of entity.
+fn activate_class(document: &Rc<RefCell<Document>>, classname: &str, making: bool, size: f64) {
+    if making {
+        let made = document
+            .borrow_mut()
+            .create_brush_entity(classname)
+            .is_some();
+        if made {
+            editor_core::say!("{}", fill("Made {} out of the selection", &[classname]));
+        } else {
+            editor_core::say!(
+                "{}",
+                fill("Select some brushes to make {} from", &[classname])
+            );
+        }
+    } else {
+        editor_core::entity_placement::place_entity(document, classname, size);
     }
 }
 
@@ -997,6 +1006,42 @@ fn class_row(ui: &mut egui::Ui, name: &str, picked: bool) -> egui::Response {
 #[cfg(test)]
 mod workflow_tests {
     use super::*;
+    #[test]
+    fn class_activation_uses_brush_selection_and_undo_restores_the_original() {
+        let mut d = Document::new(Default::default());
+        let brush = map_model::shapes::create_cuboid(
+            &d.world_bounds(),
+            &geometry_math::bbox::Bbox3d::from_scalars(-32., 32.),
+            "stone",
+        )
+        .unwrap();
+        d.add_brushes(vec![brush]);
+        d.select_all();
+        let before = d.to_map_text();
+        let mut page = EntityPage::default();
+        let doc = Rc::new(RefCell::new(d));
+        let making = page.selection(&doc.borrow()).making;
+        assert!(making);
+        activate_class(&doc, "func_door", making, 1.);
+        {
+            let d = doc.borrow();
+            let entities = map_model::node::entities_with_ids(d.tree_world());
+            assert_eq!(entities.len(), 1);
+            assert_eq!(entities[0].1.classname(), Some("func_door"));
+            assert_eq!(entities[0].1.children.len(), 1);
+        }
+        doc.borrow_mut().undo().unwrap();
+        assert_eq!(doc.borrow().to_map_text(), before);
+        doc.borrow_mut().clear_selection();
+        let making = page.selection(&doc.borrow()).making;
+        assert!(!making);
+        activate_class(&doc, "light", making, 1.);
+        assert_eq!(
+            doc.borrow().selected_entity().unwrap().1.classname(),
+            Some("light")
+        );
+    }
+
     #[test]
     fn properties_are_reused_only_for_an_unchanged_selection_and_map() {
         let mut page = EntityPage::default();

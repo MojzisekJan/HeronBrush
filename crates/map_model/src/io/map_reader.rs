@@ -373,7 +373,7 @@ struct Reader<'a> {
     notes_version: Option<u32>,
     warnings: Vec<Warning>,
     /// Every distinct material name seen so far, so faces that share one share the `Arc`.
-    materials: rustc_hash::FxHashMap<String, MaterialName>,
+    materials: rustc_hash::FxHashSet<MaterialName>,
     /// Whether the deferred brush-primitive UV warning has already been given, so a
     /// map full of `brushDef` brushes warns once rather than once a brush.
     warned_about_primitive_uv: bool,
@@ -398,7 +398,8 @@ impl<'a> Reader<'a> {
             source_len: source.len(),
             tokens: std::cell::RefCell::new(TokenCursor {
                 lexer: Tokenizer::new(source).with_literal_strings(literal_strings),
-                pending: std::collections::VecDeque::with_capacity(3),
+                // Distinguish Daikatana's three light channels from Heretic II's four.
+                pending: std::collections::VecDeque::with_capacity(4),
                 last_line: 1,
                 error: None,
                 ended: false,
@@ -407,7 +408,7 @@ impl<'a> Reader<'a> {
             game: None,
             notes_version: None,
             warnings: Vec::new(),
-            materials: rustc_hash::FxHashMap::default(),
+            materials: rustc_hash::FxHashSet::default(),
             warned_about_primitive_uv: false,
             literal_strings,
             saw_hexen2_value: false,
@@ -532,7 +533,7 @@ impl<'a> Reader<'a> {
             Some(interned) => interned.clone(),
             None => {
                 let interned = MaterialName::from(raw.as_ref());
-                self.materials.insert(raw.into_owned(), interned.clone());
+                self.materials.insert(interned.clone());
                 interned
             }
         })
@@ -971,7 +972,7 @@ impl<'a> Reader<'a> {
             );
             let distance = self.expect_number()?;
             self.expect(&Token::CloseParen)?;
-            points_on_plane(normal, distance).ok_or(ReadError::Parse {
+            points_on_plane(normal, distance).ok_or_else(|| ReadError::Parse {
                 message: "the brushDef3 face plane has no direction".to_string(),
                 line,
             })?
@@ -994,8 +995,8 @@ impl<'a> Reader<'a> {
         let material_name = self.expect_material_name()?;
         let surface_attributes = self.read_optional_surface_attributes()?;
 
-        let plane = geometry_math::plane::from_points(points[0], points[1], points[2]).ok_or(
-            ReadError::Parse {
+        let plane = geometry_math::plane::from_points(points[0], points[1], points[2]).ok_or_else(
+            || ReadError::Parse {
                 message: "the three points of the face do not define a plane".to_string(),
                 line,
             },
@@ -1063,8 +1064,8 @@ impl<'a> Reader<'a> {
             self.saw_hexen2_value = true;
         }
 
-        let plane = geometry_math::plane::from_points(points[0], points[1], points[2]).ok_or(
-            ReadError::Parse {
+        let plane = geometry_math::plane::from_points(points[0], points[1], points[2]).ok_or_else(
+            || ReadError::Parse {
                 message: "the three points of the face do not define a plane".to_string(),
                 line,
             },
@@ -1499,14 +1500,67 @@ mod streaming_tests {
     }
 
     #[test]
-    fn lookahead_keeps_at_most_three_tokens() {
+    fn both_lighting_dialects_fit_the_initial_lookahead_and_share_materials() {
+        let source = "( 0 0 0 ) ( 0 1 0 ) ( 0 0 1 ) 0012 0 0 0 1 1 0 1 2 3 4 5\n\
+                      ( 0 0 0 ) ( 0 1 0 ) ( 0 0 1 ) \"0012\" 0 0 0 1 1 0 1 2 3 4 5 6\n}";
+        let mut reader = Reader::new(source, None, false);
+        let capacity = reader.tokens.borrow().pending.capacity();
+        let first = reader.read_face().unwrap();
+        let second = reader.read_face().unwrap();
+        assert_eq!(first.surface_attributes.unwrap().color, Some([3, 4, 5]));
+        assert!(first.heretic2_lighting.is_none());
+        assert_eq!(second.surface_attributes.unwrap().color, None);
+        assert_eq!(second.heretic2_lighting.as_deref(), Some(&[3., 4., 5., 6.]));
+        assert_eq!(reader.advance().unwrap().token, Token::CloseBrace);
+        assert_eq!(reader.materials.len(), 1);
+        assert_eq!(first.material_name, "0012");
+        assert!(std::ptr::eq(
+            first.material_name.as_str(),
+            second.material_name.as_str()
+        ));
+        assert_eq!(reader.tokens.borrow().pending.capacity(), capacity);
+    }
+
+    #[test]
+    fn plane_errors_still_report_the_face_line_and_reason() {
+        let points = "( 0 0 0 ) ( 1 0 0 ) ( 2 0 0 )";
+        let normal = "\n\n( 0 0 0 0 )";
+        let standard = format!("\n\n{points} stone 0 0 0 1 1");
+        let primitive = format!("\n\n{points} ( ( 1 0 0 ) ( 0 1 0 ) ) stone");
+        for error in [
+            Reader::new(&standard, None, false).read_face().unwrap_err(),
+            Reader::new(&primitive, None, false)
+                .read_primitive_face(false)
+                .unwrap_err(),
+        ] {
+            assert_eq!(
+                error,
+                ReadError::Parse {
+                    message: "the three points of the face do not define a plane".into(),
+                    line: 3,
+                }
+            );
+        }
+        assert_eq!(
+            Reader::new(normal, None, false)
+                .read_primitive_face(true)
+                .unwrap_err(),
+            ReadError::Parse {
+                message: "the brushDef3 face plane has no direction".into(),
+                line: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn lookahead_keeps_at_most_four_tokens() {
         let source = "( 1 2 3 ) // comment\n".repeat(100);
         let reader = Reader::new(&source, None, false);
         let mut cursor = reader.tokens.into_inner();
         let mut count = 0;
         while cursor.peek(0).is_some() {
-            cursor.peek(2);
-            assert!(cursor.pending.len() <= 3);
+            cursor.peek(3);
+            assert!(cursor.pending.len() <= 4);
             cursor.pending.pop_front();
             count += 1;
         }

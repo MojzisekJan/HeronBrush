@@ -16,6 +16,7 @@ use std::{
 #[derive(Default)]
 pub struct GitProjectPage {
     pub open: bool,
+    counts_stale: bool,
     initialized: bool,
     project: Option<Project>,
     snapshot: Option<Snapshot>,
@@ -29,7 +30,7 @@ pub struct GitProjectPage {
     selected: BTreeSet<PathBuf>,
     revision: String,
     diff: String,
-    diff_lines: Vec<String>,
+    diff_lines: Vec<usize>,
     upstream: String,
     push_url: String,
     branch_source: String,
@@ -54,7 +55,7 @@ struct Finished {
 pub enum Request {
     Open(PathBuf),
     Reload(PathBuf),
-    Compare(Comparison),
+    Compare(u64, Comparison),
     ClearComparison,
 }
 #[derive(Clone)]
@@ -76,7 +77,8 @@ enum Job {
         PathBuf,
         map_model::io::map_reader::MapFile,
         geometry_math::bbox::Bbox3d,
-        u64,
+        u64, // document generation
+        u64, // content revision
     ),
     Upstream(String),
     PushUrl(String),
@@ -108,6 +110,9 @@ impl GitProjectPage {
     fn start(&mut self, ctx: &egui::Context, job: Job, map: Option<PathBuf>) {
         if self.pending.is_some() {
             return;
+        }
+        if !matches!(job, Job::Diff(..) | Job::Compare(..)) {
+            self.counts_stale = true;
         }
         self.status.clear();
         let project = self.project.clone();
@@ -225,7 +230,7 @@ impl GitProjectPage {
                         diff = Some(project.diff(&client, &path)?);
                         tr("Ready").into()
                     }
-                    Job::Compare(id, path, current, bounds, revision) => {
+                    Job::Compare(id, path, current, bounds, generation, revision) => {
                         let source = project.file_at(&client, &id, &path)?;
                         client.check_cancelled()?;
                         let previous = map_model::io::map_reader::read_map(&source, None)
@@ -238,7 +243,7 @@ impl GitProjectPage {
                             revision,
                             &|| client.check_cancelled(),
                         )?;
-                        request = Some(Request::Compare(comparison));
+                        request = Some(Request::Compare(generation, comparison));
                         tr("Ready").into()
                     }
                     Job::Copy(id, path, parent) => {
@@ -275,7 +280,11 @@ impl GitProjectPage {
                     match project.snapshot(&client, relative.as_deref()) {
                         Ok(snapshot) => Some(snapshot),
                         Err(error) => {
-                            status = format!("{status}\n{error}");
+                            status = if status == tr("Ready") {
+                                error
+                            } else {
+                                format!("{status}\n{error}")
+                            };
                             None
                         }
                     }
@@ -295,7 +304,11 @@ impl GitProjectPage {
                 let relative = fallback_map
                     .as_ref()
                     .and_then(|path| project.relative_file(path).ok());
-                worker.check_cancelled()?;
+                // Keep the original error, especially the path of a completed
+                // revision copy if its marker could not be saved.
+                if worker.check_cancelled().is_err() {
+                    return Err(error);
+                }
                 match project.snapshot(&worker, relative.as_deref()) {
                     Ok(snapshot) => Ok(Finished {
                         project,
@@ -342,8 +355,8 @@ impl GitProjectPage {
                         self.revision.clear();
                         self.branch_source.clear();
                         self.new_branch.clear();
-                        self.diff.clear();
-                        self.diff_lines.clear();
+                        self.diff = String::new();
+                        self.diff_lines = Vec::new();
                     }
                     if let Some(diff) = finished.diff {
                         self.diff_lines = preview_lines(&diff);
@@ -371,6 +384,7 @@ impl GitProjectPage {
                                 .map(|r| r.id.clone())
                                 .unwrap_or_default();
                         }
+                        self.counts_stale = false;
                         self.snapshot = Some(snapshot);
                     }
                     self.status = finished.status;
@@ -563,7 +577,7 @@ impl GitProjectPage {
                         ui.label(format!("{}: {}", tr("Branch"), snapshot.branch.as_deref().unwrap_or("HEAD")));
                         if let Some(url) = &snapshot.remote_url { ui.label(format!("Fetch: {url}")); }
                         for url in &snapshot.push_urls { ui.label(format!("Push: {url}")); }
-                        ui.label(format!("↑ {}   ↓ {}", snapshot.ahead, snapshot.behind));
+                        ui.label(tracking_label(snapshot, self.counts_stale));
                     });
                     ui.horizontal_wrapped(|ui| {
                         if ui.button(tr("Refresh")).clicked() { job = Some(Job::Refresh); }
@@ -644,10 +658,10 @@ impl GitProjectPage {
                     });
                     ui.horizontal_wrapped(|ui| {
                         if ui.add_enabled(project_map.is_some() && !self.revision.is_empty(), egui::Button::new(tr("Compare map"))).clicked() {
-                            job = Some(Job::Compare(self.revision.clone(), project_map.clone().unwrap(), doc.comparison_snapshot(), doc.world_bounds(), doc.content_revision()));
+                            job = Some(Job::Compare(self.revision.clone(), project_map.clone().unwrap(), doc.comparison_snapshot(), doc.world_bounds(), doc.generation(), doc.content_revision()));
                         }
                         if ui.add_enabled(project_map.is_some() && snapshot.incoming_revision.is_some(), egui::Button::new(tr("Compare incoming map"))).clicked() {
-                            job = Some(Job::Compare(snapshot.incoming_revision.clone().unwrap(), project_map.clone().unwrap(), doc.comparison_snapshot(), doc.world_bounds(), doc.content_revision()));
+                            job = Some(Job::Compare(snapshot.incoming_revision.clone().unwrap(), project_map.clone().unwrap(), doc.comparison_snapshot(), doc.world_bounds(), doc.generation(), doc.content_revision()));
                         }
                         copy = ui.add_enabled(project_map.is_some() && !self.revision.is_empty(), egui::Button::new(tr("Open revision copy"))).clicked();
                         clear = ui.button(tr("Clear comparison")).clicked();
@@ -660,7 +674,7 @@ impl GitProjectPage {
                 if !self.diff.is_empty() {
                     ui.collapsing(tr("Preview"), |ui| {
                         egui::ScrollArea::both().max_height(180.0).show_rows(ui, ui.text_style_height(&egui::TextStyle::Monospace), self.diff_lines.len(), |ui, rows| {
-                            for row in rows { ui.add(egui::Label::new(egui::RichText::new(&self.diff_lines[row]).monospace()).wrap_mode(egui::TextWrapMode::Extend)); }
+                            for row in rows { ui.add(egui::Label::new(egui::RichText::new(preview_row(&self.diff,&self.diff_lines,row)).monospace()).wrap_mode(egui::TextWrapMode::Extend)); }
                         });
                     });
                 }
@@ -713,8 +727,8 @@ impl GitProjectPage {
         }
         if let Some(job) = job {
             if matches!(job, Job::Diff(_)) {
-                self.diff.clear();
-                self.diff_lines.clear();
+                self.diff = String::new();
+                self.diff_lines = Vec::new();
             }
             self.start(&ctx, job, map);
         }
@@ -817,7 +831,7 @@ impl App {
                 self.pending_map = Some(Some(path));
                 ctx.request_repaint();
             }
-            Some(Request::Compare(mut comparison)) => {
+            Some(Request::Compare(generation, mut comparison)) => {
                 preferences::pref(|p| {
                     comparison.recolor(
                         p.git_added_color.rgba_f32(),
@@ -826,12 +840,11 @@ impl App {
                         p.git_comparison_opacity,
                     )
                 });
-                if self
-                    .editor
-                    .document
-                    .borrow_mut()
-                    .apply_revision_comparison(comparison)
-                {
+                if apply_comparison(
+                    &mut self.editor.document.borrow_mut(),
+                    generation,
+                    comparison,
+                ) {
                     self.git_project.open = false;
                 } else {
                     self.git_project.status =
@@ -852,6 +865,22 @@ impl App {
     }
 }
 
+fn tracking_label(snapshot: &Snapshot, stale: bool) -> String {
+    if stale || snapshot.upstream.is_none() {
+        "↑ —   ↓ —".into()
+    } else {
+        format!("↑ {}   ↓ {}", snapshot.ahead, snapshot.behind)
+    }
+}
+
+fn apply_comparison(
+    document: &mut editor_core::document::Document,
+    generation: u64,
+    comparison: Comparison,
+) -> bool {
+    document.generation() == generation && document.apply_revision_comparison(comparison)
+}
+
 fn project_set(text: &str) -> BTreeSet<PathBuf> {
     serde_json::from_str(text).unwrap_or_default()
 }
@@ -865,20 +894,36 @@ fn set_project(text: &mut String, path: &Path, present: bool) {
     *text = serde_json::to_string(&projects).unwrap_or_default();
 }
 
-fn preview_lines(text: &str) -> Vec<String> {
-    let mut result = Vec::new();
-    for line in text.lines() {
-        let mut chars = line.chars().peekable();
-        loop {
-            let row: String = chars.by_ref().take(1024).collect();
-            result.push(row);
-            if chars.peek().is_none() {
-                break;
-            }
-        }
+/// Store only UTF-8 start offsets. Rendering a visible row borrows the
+/// original diff, including for lines split at the 1024-character limit.
+fn preview_lines(text: &str) -> Vec<usize> {
+    let mut rows = Vec::new();
+    let mut base = 0;
+    for segment in text.split_inclusive('\n') {
+        rows.push(base);
+        let line = without_newline(segment);
+        rows.extend(
+            line.char_indices()
+                .skip(1024)
+                .step_by(1024)
+                .map(|(byte, _)| base + byte),
+        );
+        base += segment.len();
     }
-    result
+    rows
 }
+fn without_newline(segment: &str) -> &str {
+    if let Some(line) = segment.strip_suffix('\n') {
+        line.strip_suffix('\r').unwrap_or(line)
+    } else {
+        segment
+    }
+}
+fn preview_row<'a>(text: &'a str, rows: &[usize], index: usize) -> &'a str {
+    let end = rows.get(index + 1).copied().unwrap_or(text.len());
+    without_newline(&text[rows[index]..end])
+}
+
 fn save_project_policy() {
     if let Err(error) = preferences::current().save(&preferences::Preferences::default_path()) {
         editor_core::complain!("Could not save Git project settings: {error}");
@@ -888,6 +933,47 @@ fn save_project_policy() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn comparison_belongs_to_the_document_that_requested_it() {
+        use editor_core::document::Document;
+        let mut original = Document::new(Default::default());
+        let mut other = Document::new(Default::default());
+        let generation = original.generation();
+        assert_ne!(generation, other.generation());
+        let revision = original.content_revision();
+        assert_eq!(revision, other.content_revision());
+        let bounds = original.world_bounds();
+        let data = original.comparison_snapshot();
+        let comparison = |version| {
+            Comparison::build_maps(
+                "test",
+                data.clone(),
+                data.clone(),
+                &bounds,
+                version,
+                &|| Ok(()),
+            )
+            .unwrap()
+        };
+        assert!(!apply_comparison(
+            &mut other,
+            generation,
+            comparison(revision)
+        ));
+        assert!(other.revision_comparison().is_none());
+        assert!(!apply_comparison(
+            &mut original,
+            generation,
+            comparison(revision.wrapping_add(1))
+        ));
+        assert!(apply_comparison(
+            &mut original,
+            generation,
+            comparison(revision)
+        ));
+        assert!(original.revision_comparison().is_some());
+    }
+
     fn branch_snapshot() -> Snapshot {
         Snapshot {
             root: PathBuf::from("/project"),
@@ -923,6 +1009,15 @@ mod tests {
             operation_in_progress: false,
         }
     }
+    #[test]
+    fn only_a_current_tracking_snapshot_displays_zero_counts() {
+        let mut snapshot = branch_snapshot();
+        assert_eq!(tracking_label(&snapshot, false), "↑ —   ↓ —");
+        snapshot.upstream = Some("origin/main".into());
+        assert_eq!(tracking_label(&snapshot, false), "↑ 0   ↓ 0");
+        assert_eq!(tracking_label(&snapshot, true), "↑ —   ↓ —");
+    }
+
     #[test]
     fn branch_checkout_requires_saved_map_clean_project_and_no_session() {
         let mut snapshot = branch_snapshot();
@@ -1111,8 +1206,25 @@ mod tests {
     #[test]
     fn long_unicode_diff_lines_are_bounded_and_lossless() {
         let text = "ž".repeat(4097);
-        let lines = preview_lines(&text);
+        let rows = preview_lines(&text);
+        let lines: Vec<_> = (0..rows.len())
+            .map(|i| preview_row(&text, &rows, i))
+            .collect();
+        assert_eq!(lines.len(), 5);
         assert!(lines.iter().all(|line| line.chars().count() <= 1024));
         assert_eq!(lines.concat(), text);
+        for text in [
+            "",
+            "\n",
+            "ž\r\n\nβ\r",
+            "a\n\nb\r\n",
+            &format!("{}\r\n", "ř".repeat(1024)),
+        ] {
+            let rows = preview_lines(text);
+            let visible: Vec<_> = (0..rows.len())
+                .map(|i| preview_row(text, &rows, i))
+                .collect();
+            assert_eq!(visible, text.lines().collect::<Vec<_>>());
+        }
     }
 }

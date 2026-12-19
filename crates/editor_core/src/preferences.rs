@@ -143,6 +143,15 @@ impl Color {
 trait Stored: Sized {
     /// Writes the value in the form [`Stored::parse`] reads.
     fn write(&self, out: &mut String);
+    /// Write one physical line. Strings that need escaping use a distinct key so
+    /// existing Windows paths, quotes and backslashes keep their literal meaning.
+    fn write_entry(&self, key: &str, out: &mut String) {
+        out.push_str(key);
+        out.push('=');
+        self.write(out);
+        out.push('\n');
+    }
+
     /// Reads a value, returning nothing if the text does not hold one.
     ///
     /// A value that does not parse leaves the preference at its default rather than
@@ -287,9 +296,16 @@ impl Stored for ToneMapper {
 
 impl Stored for String {
     fn write(&self, out: &mut String) {
-        // A store line is `key=value` to the end of the line, so anything but a newline
-        // survives the trip; one is turned into a space rather than breaking the file.
-        out.push_str(&self.replace('\n', " "));
+        out.push_str(self);
+    }
+
+    fn write_entry(&self, key: &str, out: &mut String) {
+        if self.contains(['\n', '\r']) || self.trim() != self {
+            let encoded = serde_json::to_string(self).expect("strings serialize as JSON");
+            let _ = writeln!(out, "json/{key}={encoded}");
+        } else {
+            let _ = writeln!(out, "{key}={self}");
+        }
     }
 
     fn parse(text: &str) -> Option<Self> {
@@ -388,11 +404,17 @@ impl Stored for Color {
     }
 
     fn parse(text: &str) -> Option<Self> {
-        let mut channels = text.split_whitespace().map(str::parse::<f32>);
-        let mut next = || channels.next().transpose().ok().flatten();
-        let (r, g, b) = (next()?, next()?, next()?);
-        // Three colour channels imply full opacity.
-        let a = next().unwrap_or(1.0);
+        let mut channels = text.split_whitespace();
+        let r = <f32 as Stored>::parse(channels.next()?)?;
+        let g = <f32 as Stored>::parse(channels.next()?)?;
+        let b = <f32 as Stored>::parse(channels.next()?)?;
+        let a = match channels.next() {
+            Some(text) => <f32 as Stored>::parse(text)?,
+            None => 1.0,
+        };
+        if channels.next().is_some() {
+            return None;
+        }
         Some(Color { r, g, b, a })
     }
 }
@@ -497,10 +519,7 @@ macro_rules! preferences {
             fn write(&self) -> String {
                 let mut out = String::new();
                 $(
-                    out.push_str($key);
-                    out.push('=');
-                    Stored::write(&self.$field, &mut out);
-                    out.push('\n');
+                    Stored::write_entry(&self.$field, $key, &mut out);
                 )*
                 out
             }
@@ -926,7 +945,13 @@ impl Preferences {
                     version = value.parse().unwrap_or(1);
                     continue;
                 }
-                preferences.set(key, value);
+                if let Some(plain_key) = key.strip_prefix("json/") {
+                    if let Ok(plain) = serde_json::from_str::<String>(value) {
+                        preferences.set(plain_key, &plain);
+                    }
+                } else {
+                    preferences.set(key, value);
+                }
             }
         }
         preferences.upgrade(version);
@@ -1310,6 +1335,46 @@ mod tests {
         let preferences = Preferences::load(&path);
         assert_eq!(preferences.camera_fov, Preferences::default().camera_fov);
         assert!(!preferences.show_axes);
+    }
+
+    #[test]
+    fn library_folders_survive_restart_and_legacy_paths_stay_literal() {
+        let path = std::env::temp_dir().join(format!("heron-library-prefs-{}", std::process::id()));
+        let mut prefs = Preferences {
+            asset_library: "/data/First library\nC:\\New folder\\With=equals\n/data/Žluť".into(),
+            collab_nickname: "   name with \"quotes\"   ".into(),
+            ..Default::default()
+        };
+        prefs.save(&path).unwrap();
+        assert_eq!(Preferences::load(&path), prefs);
+        let literal = r#"C:\new\text\name=stone"#;
+        prefs.asset_library = literal.into();
+        prefs.save(&path).unwrap();
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .any(|line| line == format!("ui/Asset library={literal}")));
+        std::fs::write(
+            &path,
+            format!("store/Version=4\nui/Asset library={literal}\njson/ui/Asset library=broken\n"),
+        )
+        .unwrap();
+        assert_eq!(Preferences::load(&path).asset_library, literal);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn malformed_colour_channels_do_not_replace_the_default() {
+        for text in [
+            "NaN 0 0",
+            "0 inf 0",
+            "0 0 -inf",
+            "0 0 0 ?",
+            "0 0 0 NaN",
+            "1 1 1 1 1",
+        ] {
+            assert!(<Color as Stored>::parse(text).is_none());
+        }
     }
 
     #[test]

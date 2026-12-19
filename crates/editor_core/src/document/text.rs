@@ -103,18 +103,35 @@ impl Document {
         grid: &Grid,
     ) -> usize {
         let brushes = self.text_brushes(text, height, depth, origin, grid);
-        self.insert_text_brushes(text, brushes)
+        let children = brushes
+            .into_iter()
+            .map(|brush| Node::new(NodeKind::Brush(brush)))
+            .collect();
+        self.insert_text_group(text, self.current_layer(), children)
     }
 
-    fn insert_text_brushes(&mut self, text: &str, brushes: Vec<Brush>) -> usize {
-        let count = brushes.len();
-        if count == 0 {
+    fn insert_text_group(&mut self, text: &str, layer: usize, children: Vec<Node>) -> usize {
+        let count = children.len();
+        if count == 0 || self.in_transaction() || !self.layer_is_editable(layer) {
             return 0;
         }
-        self.run_as_one_edit(|d| {
-            d.add_brushes(brushes);
-            d.group_selection(text.trim());
-        });
+        let selection = children.iter().map(|n| n.id).collect();
+        let group = Node::new(NodeKind::Group(Group {
+            id: self.fresh_id(),
+            name: text.trim().to_owned(),
+            linked_group_id: None,
+            transformation: None,
+            children,
+        }));
+        if !self.apply_and_record(Edit::Added {
+            layer,
+            nodes: vec![group],
+        }) {
+            return 0;
+        }
+        self.selection = selection;
+        self.face_selection.clear();
+        self.mark_selection_changed();
         count
     }
 
@@ -187,17 +204,17 @@ impl Document {
         }
         let preview = self.text_preview.take().expect("checked");
         self.remove_text_preview_nodes(&preview);
-        let brushes = preview
-            .nodes
-            .into_iter()
-            .filter_map(|n| match n.kind {
-                NodeKind::Brush(b) => Some(b),
-                _ => None,
-            })
-            .collect();
         self.selection = preview.selection;
         self.face_selection = preview.faces;
-        self.insert_text_brushes(text, brushes)
+        if preview.saved {
+            self.history.invalidate_saved();
+            self.modified = true;
+        }
+        let count = self.insert_text_group(text, preview.layer, preview.nodes);
+        if count == 0 {
+            self.mark_changed();
+        }
+        count
     }
 
     /// Discards the provisional object and restores selection without changing Undo/Redo.

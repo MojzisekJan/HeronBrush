@@ -118,7 +118,7 @@ pub fn read_variant(
                 limits.max_image_width = Some(8192);
                 limits.max_image_height = Some(8192);
                 reader.limits(limits);
-                let image = reader.decode().ok()?.to_rgba8();
+                let image = reader.decode().ok()?.into_rgba8();
                 Some(Skin {
                     width: image.width(),
                     height: image.height(),

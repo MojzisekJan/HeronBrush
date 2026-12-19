@@ -18,7 +18,23 @@ use std::sync::{Arc, Mutex};
 use map_model::material::{Material, PixelInfo};
 
 /// One level of a mip chain: width, height, RGBA8 texels.
-pub(crate) type Mip = (u32, u32, Vec<u8>);
+pub(crate) type Mip = (u32, u32, Texels);
+
+/// Share the decoded base until upload. Generated levels own their bytes directly.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Texels {
+    Shared(map_model::material::PixelBytes),
+    Owned(Vec<u8>),
+}
+impl std::ops::Deref for Texels {
+    type Target = [u8];
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Shared(bytes) => bytes,
+            Self::Owned(bytes) => bytes,
+        }
+    }
+}
 
 /// Asked of a worker: decode and mip one material.
 struct Job {
@@ -67,7 +83,14 @@ pub(crate) fn decode(generation: u64, index: usize, material: &Material) -> Deco
     let albedo = material
         .pixels()
         .filter(|_| material.width > 0 && material.height > 0)
-        .map(|pixels| mip_chain(material.width, material.height, &pixels, true));
+        .map(|pixels| {
+            mip_levels(
+                material.width,
+                material.height,
+                Texels::Shared(pixels),
+                true,
+            )
+        });
     if albedo.is_none() {
         // No GPU texture can be created. Avoid decoding the remaining maps.
         return Decoded {
@@ -86,7 +109,10 @@ pub(crate) fn decode(generation: u64, index: usize, material: &Material) -> Deco
         .filter(|n| n.width > 0 && n.height > 0)
         .and_then(|n| {
             let pixels = n.pixels()?;
-            Some((mip_chain(n.width, n.height, &pixels, false), n.flip_y))
+            Some((
+                mip_levels(n.width, n.height, Texels::Shared(pixels), false),
+                n.flip_y,
+            ))
         });
     let pbr = material.model_pbr.as_ref().map(|p| {
         let orm = p.preview_orm();
@@ -120,10 +146,35 @@ pub(crate) fn decode(generation: u64, index: usize, material: &Material) -> Deco
     }
 }
 
+// A worker must always answer for a queued job, even if a decoder unwinds.
+// The result carries the original epoch so normal failure handling can run.
+#[cfg(not(target_arch = "wasm32"))]
+fn run_job(
+    job: Job,
+    decoder: impl FnOnce(u64, usize, &Material) -> Decoded + std::panic::UnwindSafe,
+) -> Decoded {
+    let Job {
+        generation,
+        index,
+        material,
+    } = job;
+    std::panic::catch_unwind(|| decoder(generation, index, &material)).unwrap_or(Decoded {
+        generation,
+        index,
+        albedo: None,
+        normal: None,
+        pbr: None,
+        sheen: None,
+        info: None,
+    })
+}
+
 /// The worker threads and the queues to and from them.
 pub(crate) struct Workers {
     jobs: Option<mpsc::Sender<Job>>,
     results: mpsc::Receiver<Decoded>,
+    // At most one deferred upload. Still counted as in flight.
+    deferred: Option<Box<Decoded>>,
     /// Jobs sent and not yet taken back.
     pub in_flight: usize,
     /// The browser has no threads: there the queue, the way back and when the frame
@@ -154,6 +205,7 @@ impl Workers {
                 jobs: Some(jobs),
                 results,
                 in_flight: 0,
+                deferred: None,
                 inline: (inbox, done, std::cell::Cell::new(None)),
             }
         }
@@ -176,10 +228,7 @@ impl Workers {
                             Err(_) => return,
                         };
                         let Ok(job) = job else { return };
-                        if done
-                            .send(decode(job.generation, job.index, &job.material))
-                            .is_err()
-                        {
+                        if done.send(run_job(job, decode)).is_err() {
                             return;
                         }
                     });
@@ -188,6 +237,7 @@ impl Workers {
                 jobs: Some(jobs),
                 results,
                 in_flight: 0,
+                deferred: None,
             }
         }
     }
@@ -210,8 +260,19 @@ impl Workers {
         false
     }
 
+    /// Keep a ready item at the front for the next frame or offline drain.
+    pub fn defer(&mut self, item: Decoded) {
+        debug_assert!(self.deferred.is_none());
+        self.deferred = Some(Box::new(item));
+        self.in_flight += 1;
+    }
+
     /// The next finished decode, if any.
     pub fn next(&mut self) -> Option<Decoded> {
+        if let Some(done) = self.deferred.take() {
+            self.in_flight -= 1;
+            return Some(*done);
+        }
         // In the browser, decode for about 8 ms once a frame (`next` is called in a loop).
         #[cfg(target_arch = "wasm32")]
         {
@@ -237,7 +298,10 @@ impl Workers {
         if self.in_flight == 0 {
             return None;
         }
-        let done = self.results.recv().ok()?;
+        let done = match self.deferred.take() {
+            Some(done) => *done,
+            None => self.results.recv().ok()?,
+        };
         self.in_flight -= 1;
         Some(done)
     }
@@ -265,6 +329,9 @@ pub(crate) fn mip_chain(width: u32, height: u32, pixels: &[u8], srgb: bool) -> V
 
 /// The packed preview maps already own exactly the required number of bytes.
 fn mip_owned(width: u32, height: u32, pixels: Vec<u8>, srgb: bool) -> Vec<Mip> {
+    mip_levels(width, height, Texels::Owned(pixels), srgb)
+}
+fn mip_levels(width: u32, height: u32, pixels: Texels, srgb: bool) -> Vec<Mip> {
     use map_model::material::{linear_to_srgb, srgb_to_linear};
     debug_assert_eq!(pixels.len(), width as usize * height as usize * 4);
     let mut out = vec![(width, height, pixels)];
@@ -336,7 +403,7 @@ fn mip_owned(width: u32, height: u32, pixels: Vec<u8>, srgb: bool) -> Vec<Mip> {
                 next[o + 3] = (sum[3] + 0.5) as u8;
             }
         }
-        out.push((nw, nh, next));
+        out.push((nw, nh, Texels::Owned(next)));
     }
     out
 }
@@ -387,12 +454,12 @@ mod tests {
         pixels[16..].fill(255);
         for (w, h) in [(5, 1), (1, 5)] {
             let mips = mip_chain(w, h, &pixels, false);
-            assert_eq!(mips[1].2, [0, 0, 0, 0, 102, 102, 102, 102]);
-            assert_eq!(mips[2].2, [51; 4]);
+            assert_eq!(mips[1].2[..], [0, 0, 0, 0, 102, 102, 102, 102]);
+            assert_eq!(mips[2].2[..], [51; 4]);
         }
         let mut pixels = [0; 3 * 3 * 4];
         pixels[32..].fill(255);
-        assert_eq!(mip_chain(3, 3, &pixels, false)[1].2, [28; 4]);
+        assert_eq!(mip_chain(3, 3, &pixels, false)[1].2[..], [28; 4]);
     }
 
     #[test]
@@ -403,6 +470,28 @@ mod tests {
             assert_eq!(done.bytes(8192), 0);
             assert!(done.albedo.is_none());
         }
+    }
+
+    #[test]
+    #[cfg(all(not(target_arch = "wasm32"), panic = "unwind"))]
+    fn a_decoder_unwind_answers_the_correct_job_and_the_worker_can_continue() {
+        let job = |index| Job {
+            generation: 23,
+            index,
+            material: Material::rgba("m".into(), "m.png".into(), 1, 1, vec![255; 4]),
+        };
+        let failed = run_job(job(4), |_, _, _| panic!("decoder"));
+        assert_eq!((failed.generation, failed.index), (23, 4));
+        assert!(failed.albedo.is_none());
+        let next = run_job(job(5), decode);
+        assert!(next.albedo.is_some());
+        let mut workers = Workers::new();
+        workers.defer(failed);
+        assert!(workers.busy());
+        assert_eq!(workers.next().unwrap().index, 4);
+        workers.defer(next);
+        assert_eq!(workers.wait_next().unwrap().index, 5);
+        assert!(!workers.busy());
     }
 
     #[test]
@@ -430,5 +519,21 @@ mod tests {
         assert_eq!((done.generation, done.index), (7, 3));
         assert_eq!(done.albedo.unwrap().len(), 2);
         assert!(!workers.busy());
+    }
+
+    #[test]
+    fn decoded_texture_keeps_the_shared_base_without_copying_pixels() {
+        let pixels: Vec<u8> = (0..60).collect();
+        let m = Material::rgba("m".into(), "m.png".into(), 5, 3, pixels);
+        let source = m.pixels().unwrap();
+        let done = decode(2, 7, &m);
+        let levels = done.albedo.unwrap();
+        assert_eq!(levels[0].2.as_ptr(), source.as_ptr());
+        let reference = mip_chain(5, 3, &source, true);
+        assert_eq!(levels.len(), reference.len());
+        for ((w, h, bytes), (x, y, old)) in levels.iter().zip(reference) {
+            assert_eq!((*w, *h), (x, y));
+            assert_eq!(bytes[..], old[..]);
+        }
     }
 }

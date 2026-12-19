@@ -388,6 +388,25 @@ fn a_layout_change_drops_the_maximised_view() {
         output.textures_delta.clear();
         out
     };
+    arrange(&mut panes, Layout::One);
+    panes.focused = Some(0);
+    panes.toggle_maximised();
+    for view in [1, 2, 3, 0] {
+        panes.cycle(Layout::One);
+        assert_eq!(panes.focused, Some(view));
+        assert_eq!(arrange(&mut panes, Layout::One), vec![(view, area)]);
+    }
+    panes.toggle_maximised();
+    let before = arrange(&mut panes, Layout::Two);
+    panes.cycle(Layout::Two);
+    assert_eq!(panes.focused, Some(0), "3D is fixed in the two-pane layout");
+    assert_eq!(arrange(&mut panes, Layout::Two), before);
+    panes.focused = Some(1);
+    panes.toggle_maximised();
+    panes.cycle(Layout::Two);
+    assert_eq!(arrange(&mut panes, Layout::Two), vec![(2, area)]);
+    panes.toggle_maximised();
+    assert_eq!(arrange(&mut panes, Layout::Two)[1].0, 2);
     arrange(&mut panes, Layout::Four);
     panes.focused = Some(1);
     panes.toggle_maximised();
@@ -476,4 +495,61 @@ fn navigation_previous_view_restores_camera_after_framing_a_face() {
     );
     assert_eq!(editor.camera.borrow().position, before.position);
     assert_eq!(editor.camera.borrow().yaw, before.yaw);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_unanswered_paste_does_not_keep_the_window_alive() {
+    use editor_core::input::{Key, Modifiers};
+    use std::rc::Rc;
+    let (ctx, editor) = setup();
+    let refs = Rc::strong_count(&editor.document);
+    let (commands, window, _) = keyboard(&ctx, &editor);
+    let weak = Rc::downgrade(&window);
+
+    assert!(commands.key_pressed_canonical(
+        Key::Letter('v'),
+        None,
+        Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    ));
+    assert!(window.borrow().waiting.is_some());
+    drop(commands);
+    drop(window);
+    assert!(weak.upgrade().is_none());
+    assert_eq!(Rc::strong_count(&editor.document), refs);
+}
+
+#[test]
+fn y_and_z_mirror_shortcuts_do_not_run_redo() {
+    use geometry_math::util::Axis;
+    let cmd_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    for (key, mods, axis) in [
+        (egui::Key::Y, cmd_shift, Axis::Y),
+        (egui::Key::Z, cmd_shift | egui::Modifiers::ALT, Axis::Z),
+    ] {
+        let (ctx, editor) = setup();
+        let (commands, window, mut animation) = keyboard(&ctx, &editor);
+        editor.document.borrow_mut().select_all();
+        let before = editor.document.borrow().history_mark();
+        crate::dispatch_keys(
+            &commands,
+            &window,
+            &mut animation,
+            &editor,
+            vec![press(key, mods)],
+            mods,
+            None,
+            false,
+        );
+        let mut doc = editor.document.borrow_mut();
+        assert_ne!(doc.history_mark(), before);
+        let actual = doc.to_map_text();
+        doc.undo().unwrap();
+        doc.select_all();
+        assert!(doc.flip_selection(axis));
+        assert_eq!(actual, doc.to_map_text());
+    }
 }

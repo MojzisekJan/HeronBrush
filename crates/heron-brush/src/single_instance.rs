@@ -239,7 +239,8 @@ pub fn claim(endpoint: &Endpoint, request: &Request) -> Claim {
     // Twice: two launches at once may both find nobody and race for the endpoint; the
     // loser hands its request to the winner.
     let mut error = String::new();
-    for _ in 0..2 {
+    let started = web_time::Instant::now();
+    for attempt in 0..2 {
         match forward(endpoint, request) {
             Ok(true) => return Claim::Forwarded,
             Ok(false) => return Claim::Alone("the running editor refused the request".into()),
@@ -247,7 +248,13 @@ pub fn claim(endpoint: &Endpoint, request: &Request) -> Claim {
         }
         match Server::bind(endpoint) {
             Ok(server) => return Claim::Primary(server),
-            Err(e) if e.kind() == io::ErrorKind::AddrInUse => error = e.to_string(),
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
+                error = e.to_string();
+                if attempt == 0 && started.elapsed() < TIMEOUT {
+                    // A concurrent primary may still be publishing its endpoint.
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
             Err(e) => return Claim::Alone(e.to_string()),
         }
     }
@@ -310,6 +317,10 @@ struct Cleanup {
     path: PathBuf,
     #[cfg(unix)]
     identity: Option<(u64, u64)>,
+    #[cfg(not(unix))]
+    registration: String,
+    #[cfg(not(unix))]
+    _owner: std::fs::File,
 }
 
 #[cfg(unix)]
@@ -325,7 +336,7 @@ impl Drop for Cleanup {
         #[cfg(unix)]
         let ours = self.identity.is_some() && identity(&self.path) == self.identity;
         #[cfg(not(unix))]
-        let ours = true;
+        let ours = std::fs::read_to_string(&self.path).is_ok_and(|text| text == self.registration);
         if ours {
             let _ = std::fs::remove_file(&self.path);
         }
@@ -351,11 +362,11 @@ impl Server {
                 }
                 Err(e) => return Err(e),
             };
-            std::fs::set_permissions(&endpoint.path, std::fs::Permissions::from_mode(0o600))?;
             let cleanup = Cleanup {
                 path: endpoint.path.clone(),
                 identity: identity(&endpoint.path),
             };
+            std::fs::set_permissions(&endpoint.path, std::fs::Permissions::from_mode(0o600))?;
             Ok(Self { listener, cleanup })
         }
         #[cfg(not(unix))]
@@ -365,15 +376,27 @@ impl Server {
             if let Some(dir) = endpoint.path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            std::fs::write(
-                &endpoint.path,
-                format!("{} {token}\n", listener.local_addr()?.port()),
-            )?;
+            // The lock file stays in place. The OS releases ownership on exit,
+            // including crashes. Readers can still read the separate registration.
+            let owner = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(endpoint.path.with_extension("instance.lock"))?;
+            owner.try_lock().map_err(|error| match error {
+                std::fs::TryLockError::WouldBlock => io::Error::from(io::ErrorKind::AddrInUse),
+                std::fs::TryLockError::Error(error) => error,
+            })?;
+            let registration = format!("{} {token}\n", listener.local_addr()?.port());
+            std::fs::write(&endpoint.path, &registration)?;
             Ok(Self {
                 listener,
                 token,
                 cleanup: Cleanup {
                     path: endpoint.path.clone(),
+                    registration,
+                    _owner: owner,
                 },
             })
         }
@@ -382,7 +405,7 @@ impl Server {
     /// Answers launches on a thread of its own, handing each request to `deliver`.
     /// Returns what removes the endpoint when dropped, which the editor keeps until it
     /// closes.
-    pub fn serve(self, deliver: impl Fn(Request) + Send + 'static) -> Listening {
+    pub fn serve(self, deliver: impl Fn(Request) + Send + 'static) -> io::Result<Listening> {
         let Self {
             listener, cleanup, ..
         } = self;
@@ -390,26 +413,60 @@ impl Server {
         let token = self.token;
         #[cfg(unix)]
         let token = String::new();
-        std::thread::Builder::new()
+        listener.set_nonblocking(true)?;
+        let (stop, closed) = std::sync::mpsc::channel();
+        let worker = std::thread::Builder::new()
             .name("single-instance".into())
             .spawn(move || {
-                for stream in listener.incoming() {
-                    let Ok(stream) = stream else { continue };
-                    let _ = stream.set_read_timeout(Some(TIMEOUT));
-                    let _ = stream.set_write_timeout(Some(TIMEOUT));
-                    if let Some(request) = receive(stream, &token) {
-                        deliver(request);
+                use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
+                while matches!(closed.try_recv(), Err(TryRecvError::Empty)) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            if stream.set_nonblocking(false).is_err()
+                                || stream.set_read_timeout(Some(TIMEOUT)).is_err()
+                                || stream.set_write_timeout(Some(TIMEOUT)).is_err()
+                            {
+                                continue;
+                            }
+                            if let Some(request) = receive(stream, &token) {
+                                deliver(request);
+                            }
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(_) => {
+                            // Wait interruptibly even if the pathname was replaced.
+                            if !matches!(
+                                closed.recv_timeout(Duration::from_millis(125)),
+                                Err(RecvTimeoutError::Timeout)
+                            ) {
+                                break;
+                            }
+                        }
                     }
                 }
-            })
-            .ok();
-        Listening { _cleanup: cleanup }
+            })?;
+        Ok(Listening {
+            _cleanup: cleanup,
+            worker: Some((stop, worker)),
+        })
     }
 }
 
-/// A running editor's endpoint; dropping it removes the endpoint file.
+/// A running editor's endpoint. Finish delivery before releasing the name.
 pub struct Listening {
     _cleanup: Cleanup,
+    worker: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        if let Some((stop, worker)) = self.worker.take() {
+            drop(stop);
+            if worker.thread().id() != std::thread::current().id() {
+                let _ = worker.join();
+            }
+        }
+    }
 }
 
 #[cfg(not(unix))]
@@ -522,13 +579,47 @@ mod tests {
     }
 
     #[test]
+    fn dropping_the_listener_releases_its_callback_and_allows_rebinding() {
+        let endpoint = scratch("shutdown");
+        let primary = Server::bind(&endpoint).unwrap();
+        let state = std::sync::Arc::new(());
+        let observer = std::sync::Arc::downgrade(&state);
+        let listening = primary
+            .serve(move |_| {
+                let _ = &state;
+            })
+            .unwrap();
+        assert!(observer.upgrade().is_some());
+        assert!(matches!(Server::bind(&endpoint), Err(e) if e.kind() == io::ErrorKind::AddrInUse));
+        drop(listening);
+        assert!(observer.upgrade().is_none());
+        drop(Server::bind(&endpoint).unwrap());
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn a_replaced_registration_is_not_unlinked_on_shutdown() {
+        let endpoint = scratch("replaced");
+        let primary = Server::bind(&endpoint).unwrap();
+        std::fs::write(&endpoint.path, "replacement").unwrap();
+        drop(primary);
+        assert_eq!(
+            std::fs::read_to_string(&endpoint.path).unwrap(),
+            "replacement"
+        );
+        std::fs::remove_file(endpoint.path).unwrap();
+    }
+
+    #[test]
     fn the_second_launch_hands_its_map_to_the_first() {
         let endpoint = scratch("handover");
         let Claim::Primary(server) = claim(&endpoint, &Request::Activate) else {
             panic!("nobody ran, so the first launch listens")
         };
         let (tx, rx) = std::sync::mpsc::channel();
-        let listening = server.serve(move |request| tx.send(request).unwrap());
+        let listening = server
+            .serve(move |request| tx.send(request).unwrap())
+            .unwrap();
         let map = Request::Open(PathBuf::from("/maps/crate.map"));
         assert!(matches!(claim(&endpoint, &map), Claim::Forwarded));
         assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), map);

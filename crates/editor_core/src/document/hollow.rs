@@ -1,23 +1,29 @@
 use super::*;
 impl Document {
     /// Atomic replacement which retains each brush's immediate parent and first ID.
-    pub(super) fn replace_geometry_in_place(&mut self, replacements: HashMap<NodeId, Vec<Brush>>) {
-        self.replace_brushes(replacements, false);
+    pub(super) fn replace_geometry_in_place(
+        &mut self,
+        replacements: HashMap<NodeId, Vec<Brush>>,
+    ) -> bool {
+        self.replace_brushes(replacements, false)
     }
 
     /// Sculpting with an empty selection continues to reach everything. Otherwise
     /// retain the untouched selection along with all pieces of the affected brushes.
-    pub(super) fn replace_sculpt_geometry(&mut self, replacements: HashMap<NodeId, Vec<Brush>>) {
-        self.replace_brushes(replacements, true);
+    pub(super) fn replace_sculpt_geometry(
+        &mut self,
+        replacements: HashMap<NodeId, Vec<Brush>>,
+    ) -> bool {
+        self.replace_brushes(replacements, true)
     }
 
     fn replace_brushes(
         &mut self,
         mut replacements: HashMap<NodeId, Vec<Brush>>,
         preserve_selection: bool,
-    ) {
+    ) -> bool {
         if replacements.is_empty() {
-            return;
+            return false;
         }
         let select_pieces = !preserve_selection || !self.selection.is_empty();
         let mut selected = HashSet::new();
@@ -47,7 +53,7 @@ impl Document {
                 }
             });
             if !replacements.is_empty() || after.is_empty() {
-                return;
+                return false;
             }
             Edit::Changed { before, after }
         } else {
@@ -70,12 +76,12 @@ impl Document {
                 })
                 .collect();
             let Some(edit) = self.object_replacement_edit(&nodes, None) else {
-                return;
+                return false;
             };
             edit
         };
         if !self.apply_and_record(edit) {
-            return;
+            return false;
         }
         if self.selection != selected || !self.face_selection.is_empty() {
             self.selection = selected;
@@ -85,6 +91,7 @@ impl Document {
             self.edges_stale_selected_only.set(false);
             self.remember_selection_bounds();
         }
+        true
     }
 
     pub fn hollow_selection_options(
@@ -252,7 +259,9 @@ impl Document {
                 }
             }
         }
-        self.replace_geometry_in_place(changes);
+        if !self.replace_geometry_in_place(changes) {
+            return Err("The shell could not be applied.".into());
+        }
         Ok(count)
     }
 }

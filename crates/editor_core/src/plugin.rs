@@ -497,10 +497,13 @@ fn build_engine(
                 let reference = face_ref(&handles.borrow(), brush, face)?;
                 let colour = parse_color(value)?;
                 let mut document = document.borrow_mut();
-                if document.face_at(reference).is_none() {
+                let Some(current) = document.face_at(reference) else {
                     return Err(runtime(format!("brush {brush} has no face {face}")));
+                };
+                let differs = current.paint() != colour;
+                if document.set_face_color_on(&[reference], colour) == 0 && differs {
+                    return Err(runtime("The face colour was not applied".into()));
                 }
-                document.set_face_color_on(&[reference], colour);
                 Ok(())
             },
         );
@@ -519,8 +522,13 @@ fn build_engine(
                 if document.brush(node).is_none() {
                     return Err(runtime(format!("brush {brush} is gone")));
                 }
-                document.select_only(node);
-                document.translate_selection(delta);
+                if delta == geometry_math::vec::Vec3d::zero() {
+                    return Ok(());
+                }
+                exact_selection(&mut document, &[node])?;
+                if !document.translate_selection(delta) {
+                    return Err(runtime("The brush was not moved".into()));
+                }
                 Ok(())
             },
         );
@@ -579,8 +587,10 @@ fn build_engine(
                 if document.brush(node).is_none() {
                     return Err(runtime(format!("brush {brush} is gone")));
                 }
-                document.select_only(node);
-                document.delete_selection();
+                exact_selection(&mut document, &[node])?;
+                if document.delete_selection() == 0 {
+                    return Err(runtime("The brush was not deleted".into()));
+                }
                 Ok(())
             },
         );
@@ -595,7 +605,12 @@ fn build_engine(
             "select",
             move |chosen: Dynamic| -> Result<(), Box<EvalAltResult>> {
                 let wanted = handle_list(chosen)?;
-                set_selection(&mut document.borrow_mut(), &handles.borrow(), &wanted)
+                set_selection(
+                    &mut document.borrow_mut(),
+                    &handles.borrow(),
+                    &wanted,
+                    false,
+                )
             },
         );
     }
@@ -610,7 +625,7 @@ fn build_engine(
             move |cutters: Dynamic| -> Result<i64, Box<EvalAltResult>> {
                 let wanted = handle_list(cutters)?;
                 let mut document = document.borrow_mut();
-                set_selection(&mut document, &handles.borrow(), &wanted)?;
+                set_selection(&mut document, &handles.borrow(), &wanted, true)?;
                 Ok(document.subtract_selection() as i64)
             },
         );
@@ -626,7 +641,7 @@ fn build_engine(
             move |chosen: Dynamic| -> Result<Dynamic, Box<EvalAltResult>> {
                 let wanted = handle_list(chosen)?;
                 let mut document = document.borrow_mut();
-                set_selection(&mut document, &handles.borrow(), &wanted)?;
+                set_selection(&mut document, &handles.borrow(), &wanted, true)?;
                 if !document.merge_selection() {
                     return Ok(Dynamic::UNIT);
                 }
@@ -726,13 +741,39 @@ fn set_selection(
     document: &mut Document,
     handles: &Handles,
     wanted: &[i64],
+    editing: bool,
 ) -> Result<(), Box<EvalAltResult>> {
-    document.clear_selection();
-    for handle in wanted {
-        let node = handles.node_of(*handle)?;
-        if document.brush(node).is_some() {
-            document.toggle_selected(node);
-        }
+    // Resolve every handle before changing either selection. Missing brushes can
+    // have been removed earlier in this run. Retain the old skip behaviour.
+    let mut ids = wanted
+        .iter()
+        .map(|&h| handles.node_of(h))
+        .collect::<Result<Vec<_>, _>>()?;
+    if ids.len() <= 2 {
+        ids.retain(|&id| document.brush(id).is_some());
+    } else {
+        let mut present = std::collections::HashSet::new();
+        map_model::node::visit_brushes(document.tree_world(), |id, _, _| {
+            present.insert(id);
+        });
+        ids.retain(|id| present.contains(id));
+    }
+    if editing {
+        exact_selection(document, &ids)
+    } else {
+        document
+            .select_nodes(&ids)
+            .map_err(|_| runtime("A selected brush is gone".into()))
+    }
+}
+
+/// A script may select a closed group by a child. Editing only one child must
+/// never move, remove or merge the child's unrequested siblings as well.
+fn exact_selection(document: &mut Document, ids: &[NodeId]) -> Result<(), Box<EvalAltResult>> {
+    if !document.select_exact_brushes(ids) {
+        return Err(runtime(
+            "Open the group before editing individual brushes".into(),
+        ));
     }
     Ok(())
 }
@@ -801,7 +842,11 @@ fn vec3(array: &Array) -> Result<geometry_math::vec::Vec3d, Box<EvalAltResult>> 
     if array.len() != 3 {
         return Err(runtime("a point is three numbers".into()));
     }
-    let at = |i: usize| number(&array[i]).ok_or_else(|| runtime("a point is three numbers".into()));
+    let at = |i: usize| {
+        number(&array[i])
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| runtime("a point is three finite numbers".into()))
+    };
     Ok(geometry_math::vec::Vec3d::new(at(0)?, at(1)?, at(2)?))
 }
 
@@ -852,15 +897,17 @@ fn parse_color(value: Dynamic) -> Result<Option<FaceColor>, Box<EvalAltResult>> 
                     .clone()
                     .into_array()
                     .map_err(|_| runtime("the ends are [su, sv, eu, ev]".into()))?;
-                let numbers: Vec<f32> = values
-                    .iter()
-                    .filter_map(number)
-                    .map(|v| v as f32)
-                    .filter(|v| v.is_finite())
-                    .collect();
-                let [su, sv, eu, ev] = numbers[..] else {
-                    return Err(runtime("the ends are [su, sv, eu, ev]".into()));
+                let invalid = || runtime("the ends are [su, sv, eu, ev]".into());
+                let [su, sv, eu, ev] = values.as_slice() else {
+                    return Err(invalid());
                 };
+                let coord = |value| {
+                    number(value)
+                        .map(|v| v as f32)
+                        .filter(|v| v.is_finite())
+                        .ok_or_else(invalid)
+                };
+                let [su, sv, eu, ev] = [coord(su)?, coord(sv)?, coord(eu)?, coord(ev)?];
                 Some(map_model::brush_face::GradientEnds {
                     start: [su, sv],
                     end: [eu, ev],
@@ -890,9 +937,11 @@ fn parse_color(value: Dynamic) -> Result<Option<FaceColor>, Box<EvalAltResult>> 
         let (from, from_a) = parse_rgba(&array[1])?;
         let (to, _to_a) = parse_rgba(&array[2])?;
         let angle = number(&array[3])
-            .ok_or_else(|| runtime("the gradient angle is not a number".into()))?;
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| runtime("the gradient angle is not a finite number".into()))?;
         return Ok(Some(
-            FaceColor::gradient(from, to, angle as f32).with_alpha(from_a),
+            FaceColor::gradient(from, to, angle).with_alpha(from_a),
         ));
     }
 
@@ -1030,6 +1079,76 @@ mod tests {
     }
 
     #[test]
+    fn plugin_selection_is_a_union_and_invalid_input_does_not_change_it() {
+        let mut d = cube_with_colours();
+        run_with(&mut d, "let b = brushes()[0]; select([b,b]);", &[]).unwrap();
+        assert_eq!(d.selection_count(), 1);
+        let before = d.selection_snapshot();
+        assert!(run_with(&mut d, "select([999]);", &[]).is_err());
+        assert!(d.selection_snapshot() == before);
+        run_with(&mut d, "let b = brushes()[0]; delete(b); select(b);", &[]).unwrap();
+        assert_eq!(d.selection_count(), 0);
+    }
+
+    #[test]
+    fn plugin_never_edits_unrequested_closed_group_members() {
+        let mut d = cube_with_colours();
+        run_with(&mut d, "add_cuboid([80,0,0],[96,16,16],());", &[]).unwrap();
+        d.select_all();
+        d.group_selection("Pair").unwrap();
+        run_with(&mut d, "select(selection());", &[]).unwrap();
+        assert_eq!(d.selection_count(), 2);
+        let before = d.to_map_text();
+        for script in [
+            "delete(brushes()[0]);",
+            "translate(brushes()[0], [1,2,3]);",
+            "csg_subtract(brushes()[0]);",
+            "csg_merge(brushes()[0]);",
+        ] {
+            assert!(run_with(&mut d, script, &[])
+                .unwrap_err()
+                .contains("Open the group"));
+            assert_eq!(d.to_map_text(), before);
+            assert_eq!(d.selection_count(), 2);
+        }
+        assert!(d.open_selected_group());
+        run_with(&mut d, "delete(brushes()[0]);", &[]).unwrap();
+        assert_eq!(d.brush_count(), 1);
+    }
+
+    #[test]
+    fn plugin_rejects_malformed_gradient_ends_and_unrepresentable_angles() {
+        let mut d = cube_with_colours();
+        let before = d.to_map_text();
+        for script in [
+            r#"set_face_color(brushes()[0],0,["grad",[1,2,3],[4,5,6],1.0e50]);"#,
+            r#"set_face_color(brushes()[0],0,["linear",[[0,[1,2,3]],[1,[4,5,6]]],0,[0,0,"bad",1,1]]);"#,
+        ] {
+            assert!(run_with(&mut d, script, &[]).is_err());
+            assert_eq!(d.to_map_text(), before);
+        }
+    }
+
+    #[test]
+    fn plugin_reports_refused_brush_and_face_changes() {
+        let mut d = cube_with_colours();
+        let before = d.to_map_text();
+        d.set_on_edit(std::rc::Rc::new(|_, _| panic!("unexpected send")));
+        let old = crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.replace(256));
+        let results = [
+            "translate(brushes()[0], [16,0,0]);",
+            "set_face_color(brushes()[0],0,[1,2,3]);",
+            "delete(brushes()[0]);",
+        ]
+        .map(|script| run_with(&mut d, script, &[]));
+        crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.set(old));
+        for result in results {
+            assert!(result.is_err());
+        }
+        assert_eq!(d.to_map_text(), before);
+    }
+
+    #[test]
     fn script_multicolor_gradient_round_trips() {
         for kind in ["linear", "radial"] {
             let value = Dynamic::from_array(vec![
@@ -1064,6 +1183,66 @@ mod tests {
             assert_eq!(radial, kind == "radial");
             assert_eq!(angle, 45.0);
             assert_eq!(alpha, 123);
+        }
+    }
+
+    #[test]
+    fn bundled_plugins_handle_multistop_gradients() {
+        let mut document = cube_with_colours();
+        run_with(
+            &mut document,
+            r#"
+            let b = selection()[0];
+            let stops = [[0.0, [255, 0, 0, 123]], [0.25, [0, 255, 0, 123]], [1.0, [0, 0, 255, 123]]];
+            set_face_color(b, 1, ["linear", stops, 45.0]);
+            set_face_color(b, 2, ["radial", stops, 45.0, [1.0, 2.0, 3.0, 4.0]]);
+            "#,
+            &[],
+        )
+        .unwrap();
+        let report = run_with(
+            &mut document,
+            include_str!("../../../assets/plugins/export-face-list/main.rhai"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(report[1], "6 painted, 3 of them a gradient");
+        run_with(
+            &mut document,
+            include_str!("../../../assets/plugins/desaturate.rhai"),
+            &[],
+        )
+        .unwrap();
+
+        let node = document.selectable_brushes()[0].0;
+        for face in [1, 2] {
+            let Some(FaceColor::MultiGradient {
+                stops,
+                radial,
+                angle,
+                alpha,
+                ends,
+            }) = document.face_at(FaceRef { node, face }).unwrap().paint()
+            else {
+                panic!("expected a multi-stop gradient")
+            };
+            assert_eq!(radial, face == 2);
+            assert_eq!(angle, 45.0);
+            assert_eq!(alpha, 123);
+            assert_eq!(
+                ends.map(|e| (e.start, e.end)),
+                (face == 2).then_some(([1.0, 2.0], [3.0, 4.0]))
+            );
+            assert_eq!(stops.as_slice().len(), 3);
+            for (stop, (position, grey)) in
+                stops
+                    .as_slice()
+                    .iter()
+                    .zip([(0.0, 76), (0.25, 149), (1.0, 29)])
+            {
+                assert_eq!(stop.position, position);
+                assert_eq!(stop.color, Rgb::new(grey, grey, grey));
+            }
         }
     }
 

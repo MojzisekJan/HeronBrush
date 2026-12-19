@@ -18,7 +18,6 @@ mod chrome;
 mod command_palette;
 mod console;
 mod construction;
-mod guide_overlay;
 mod context_menu;
 mod detached;
 mod dialog;
@@ -29,6 +28,7 @@ mod entity_page;
 mod export_page;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 mod git_project_page;
+mod guide_overlay;
 #[cfg(target_os = "ios")]
 pub mod ios;
 #[cfg(target_os = "macos")]
@@ -468,8 +468,10 @@ struct App {
     profiler: Option<profile::Profiler>,
     startup: bool,
     pending_map: Option<Option<PathBuf>>,
-    /// The map to open once the in-app unsaved-changes question is answered.
-    leave_retry: Option<Option<PathBuf>>,
+    /// The single operation, document version and dialog awaiting an answer.
+    leave_retry: Option<app_actions::LeaveRequest>,
+    /// egui-winit reports a programmatic Close as another close event.
+    close_once: Option<(u64, app_actions::Version)>,
     live: Rc<editor_core::godot_live::LiveLink>,
     dialogs: app_actions::Dialogs,
     exports: export_page::ExportPage,
@@ -541,17 +543,17 @@ pub(crate) struct Instance {
 impl Instance {
     /// Starts answering later launches, waking `ctx` for each.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    fn serve(server: single_instance::Server, ctx: &egui::Context) -> Self {
+    fn serve(server: single_instance::Server, ctx: &egui::Context) -> std::io::Result<Self> {
         let (tx, inbox) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         let listening = server.serve(move |request| {
             let _ = tx.send(request);
             ctx.request_repaint();
-        });
-        Self {
+        })?;
+        Ok(Self {
             _listening: listening,
             inbox,
-        }
+        })
     }
 }
 
@@ -623,6 +625,7 @@ impl App {
             startup: welcome,
             pending_map: None,
             leave_retry: None,
+            close_once: None,
             live,
             dialogs: app_actions::Dialogs::default(),
             exports: export_page::ExportPage::default(),
@@ -900,6 +903,7 @@ impl App {
                 at,
                 sections,
                 frame: ui.ctx().cumulative_frame_nr(),
+                stamp: context_menu::Stamp::of(&self.editor.document.borrow()),
             });
         }
     }
@@ -920,7 +924,7 @@ impl App {
     /// The right-click menu, while it is open.
     fn context_menu(&mut self, ctx: &egui::Context) {
         let Some(open) = &self.menu else { return };
-        let (picked, close) = context_menu::show(ctx, open);
+        let (picked, close) = context_menu::show(ctx, open, &self.editor.document.borrow());
         if let Some(action) = picked {
             self.run_context_action(ctx, action);
         }
@@ -929,14 +933,9 @@ impl App {
         }
     }
 
-    fn run_context_action(
-        &mut self,
-        ctx: &egui::Context,
-        action: editor_core::context_menu::Action,
-    ) {
+    fn run_context_action(&mut self, ctx: &egui::Context, action: context_menu::Picked) {
         let step = self.editor.grid.borrow().actual_size();
-        let outcome =
-            editor_core::context_menu::run(&action, &mut self.editor.document.borrow_mut(), step);
+        let outcome = action.run(&mut self.editor.document.borrow_mut(), step);
         match outcome {
             editor_core::context_menu::Outcome::Done => {}
             editor_core::context_menu::Outcome::Reveal(name) => {
@@ -1275,17 +1274,20 @@ impl App {
                 then(text);
             }
         }
-        #[cfg(target_os = "macos")]
-        if let Some(path) = macos::take_open(ui.ctx()) {
-            self.pending_map = Some(Some(path));
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
-        }
-        self.instance_requests(ui.ctx());
+        let awaiting_answer = self.leave_retry.is_some();
         self.chooser_answers(ui.ctx());
-        if let Some(path) = self.pending_map.take() {
-            self.replace_map(ui.ctx(), path);
+        if !awaiting_answer && self.leave_retry.is_none() {
+            if self.pending_map.is_none() {
+                self.pending_map =
+                    next_launch(ui.ctx(), self.instance.as_ref().map(|i| &i.inbox)).map(Some);
+            }
+            if let Some(path) = self.pending_map.take() {
+                self.replace_map(ui.ctx(), path);
+                ui.ctx().request_repaint();
+            }
+        } else if self.leave_retry.is_none() {
+            // Resume on the following frame, keeping the approved map visible first.
+            ui.ctx().request_repaint();
         }
         let action = self
             .chrome
@@ -1305,8 +1307,10 @@ impl App {
             );
         }
         self.recovery.tick(&self.editor.document.borrow());
-        if let Some(recovery_offer::Choice::Restore(orphan)) = self.recovery.dialog(ui.ctx()) {
-            self.restore_copy(ui.ctx(), orphan);
+        if self.leave_retry.is_none() {
+            if let Some(recovery_offer::Choice::Restore(orphan)) = self.recovery.dialog(ui.ctx()) {
+                self.restore_copy(ui.ctx(), orphan);
+            }
         }
         // Woken only for what waits on a clock, rather than every second regardless.
         let waiting = idle::Waiting {
@@ -1378,7 +1382,12 @@ impl App {
                     editor_core::i18n::fill("Autosaved to {}", &[&path.display().to_string()])
                 );
             }
-            if !app_actions::can_leave(&mut self.editor.document.borrow_mut()) {
+            let approved = self.close_once.take()
+                == Some((
+                    ui.ctx().cumulative_frame_nr(),
+                    app_actions::Version::of(&self.editor.document.borrow()),
+                ));
+            if !approved && !self.may_leave(app_actions::LeaveAction::Close) {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
@@ -1415,10 +1424,13 @@ impl App {
         }) {
             self.import_model_file(&path);
         }
+        let blocked = dialog::blocks_editor(ui.ctx());
         if ui.input(|i| {
             !i.focused
-                || i.key_pressed(egui::Key::Escape)
-                || ((i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Z))
+                || (!blocked
+                    && (i.key_pressed(egui::Key::Escape)
+                        || ((i.modifiers.command || i.modifiers.ctrl)
+                            && i.key_pressed(egui::Key::Z))))
         }) {
             // Escape that cancels a pose drag goes no further.
             if self.editor.animation_link.borrow().dragging {
@@ -1444,13 +1456,15 @@ impl App {
         }
         // View-local construction gestures consume Escape/Undo before global
         // shortcuts can clear the selection or roll back their transaction.
-        for pane in &mut self.flat {
-            pane.construction_keys(ui);
+        if !blocked {
+            for pane in &mut self.flat {
+                pane.construction_keys(ui);
+            }
+            if let Some(view) = &mut self.view3d {
+                view.construction_keys(ui);
+            }
+            self.keys(ui);
         }
-        if let Some(view) = &mut self.view3d {
-            view.construction_keys(ui);
-        }
-        self.keys(ui);
         if let Some(page) = self.window.borrow_mut().show_page.take() {
             self.inspector.tab = match page {
                 0 => Tab::Map,
@@ -1626,10 +1640,15 @@ impl App {
             self.inspector.show(ui, panel, &self.editor);
             #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
             if let Some(body) = self.inspector.git_body.take() {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-                    ui.set_clip_rect(body);
-                    self.git_panel(ui);
-                });
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(body)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| {
+                        ui.set_clip_rect(body);
+                        self.git_panel(ui);
+                    },
+                );
             }
             let response = ui.interact(
                 divider.expand2(egui::vec2(0.0, 8.0)),
@@ -1677,10 +1696,15 @@ impl App {
             self.inspector.show(ui, column, &self.editor);
             #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
             if let Some(body) = self.inspector.git_body.take() {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-                    ui.set_clip_rect(body);
-                    self.git_panel(ui);
-                });
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(body)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| {
+                        ui.set_clip_rect(body);
+                        self.git_panel(ui);
+                    },
+                );
             }
             let response = ui.interact(
                 divider.expand2(egui::vec2(4.0, 0.0)),
@@ -1705,7 +1729,9 @@ impl App {
             ui.painter().rect_filled(divider, 0.0, colour);
         }
 
-        self.chrome.popups(ui, &status);
+        if !blocked {
+            self.chrome.popups(ui, &status);
+        }
         resize_edges(ui, window);
 
         let ctx = ui.ctx().clone();
@@ -1745,6 +1771,11 @@ impl App {
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
         self.show_git_project(&ctx);
         self.session.show(&ctx, &self.editor, &mut self.mcp_state);
+        if let Some(target) = self.session.requested_join.take() {
+            if self.may_leave(app_actions::LeaveAction::Join(target.clone())) {
+                self.session.join_approved(&self.editor, target);
+            }
+        }
         self.entity_graph.show(&ctx, &self.editor);
         self.render_page.show(&ctx, &self.editor);
         self.context_menu(&ctx);
@@ -1853,22 +1884,6 @@ impl App {
         file_dialog::show(&ctx);
     }
 
-    /// What later launches asked for: the window comes to the front, and a map they
-    /// named opens as File > Open would open it, asking about unsaved changes first.
-    fn instance_requests(&mut self, ctx: &egui::Context) {
-        let Some(instance) = &self.instance else {
-            return;
-        };
-        while let Ok(request) = instance.inbox.try_recv() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            if let single_instance::Request::Open(path) = request {
-                self.pending_map = Some(Some(path));
-            }
-            ctx.request_repaint();
-        }
-    }
-
     fn welcome_request(&mut self, ctx: &egui::Context, request: welcome_page::Request) {
         match request {
             welcome_page::Request::Action(action) => self.action(ctx, action),
@@ -1878,6 +1893,46 @@ impl App {
             }
         }
     }
+}
+
+/// Consume at most one map. Any others stay queued until the user has
+/// answered the current save question and that map has had a frame.
+fn next_launch(
+    ctx: &egui::Context,
+    inbox: Option<&std::sync::mpsc::Receiver<single_instance::Request>>,
+) -> Option<PathBuf> {
+    let focus = || {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    };
+    #[cfg(target_os = "macos")]
+    if let Some(path) = macos::take_open(ctx) {
+        focus();
+        return Some(path);
+    }
+    let inbox = inbox?;
+    while let Ok(request) = inbox.try_recv() {
+        focus();
+        if let single_instance::Request::Open(path) = request {
+            return Some(path);
+        }
+    }
+    None
+}
+
+#[test]
+fn later_launches_open_in_order_in_separate_frames() {
+    let ctx = egui::Context::default();
+    let (tx, inbox) = std::sync::mpsc::channel();
+    for path in ["first.map", "second.map"] {
+        tx.send(single_instance::Request::Activate).unwrap();
+        tx.send(single_instance::Request::Open(path.into()))
+            .unwrap();
+    }
+    assert_eq!(next_launch(&ctx, Some(&inbox)), Some("first.map".into()));
+    assert_eq!(next_launch(&ctx, Some(&inbox)), Some("second.map".into()));
+    assert_eq!(next_launch(&ctx, Some(&inbox)), None);
 }
 
 /// Asks eframe's wgpu device for the optional features `render_wgpu` can use, as far as
@@ -2012,7 +2067,11 @@ pub fn run_desktop() -> eframe::Result {
     request_device(&mut options.wgpu_options);
     let creator: eframe::AppCreator = Box::new(move |cc| {
         let mut app = App::new(cc, startup)?;
-        app.instance = server.map(|server| Instance::serve(server, &cc.egui_ctx));
+        app.instance = server.and_then(|server| {
+            Instance::serve(server, &cc.egui_ctx)
+                .map_err(|error| eprintln!("heron-brush: running on its own ({error})"))
+                .ok()
+        });
         Ok(Box::new(app))
     });
     #[cfg(target_os = "macos")]

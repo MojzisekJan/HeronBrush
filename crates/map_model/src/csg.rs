@@ -74,6 +74,14 @@ pub fn intersect(a: &Brush, b: &Brush) -> Option<Brush> {
 /// Each piece of one subtraction is fed into the next, so the result is the target with
 /// all of the tools taken out of it.
 pub fn subtract_all(target: &Brush, tools: &[Brush]) -> Vec<Brush> {
+    subtract_all_refs(target, tools)
+}
+
+/// As [`subtract_all`], but also accepts tools borrowed from separate parts of a document.
+pub fn subtract_all_refs<'a>(
+    target: &Brush,
+    tools: impl IntoIterator<Item = &'a Brush>,
+) -> Vec<Brush> {
     let mut pieces = vec![target.clone()];
     let mut next = Vec::new();
     for tool in tools {

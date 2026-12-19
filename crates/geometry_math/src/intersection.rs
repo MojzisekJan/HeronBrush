@@ -170,8 +170,11 @@ pub fn intersect_ray_triangle<T: Float>(
     let e2 = p3 - p1;
     let p = vec::cross(r.direction, e2);
     let a = vec::dot(p, e1);
-    if scalar::is_zero(a, T::ALMOST_ZERO) {
-        // The ray is parallel to the triangle's plane.
+    // For a unit ray the determinant scales with twice the triangle area.
+    // Only the old rejection path needs the extra work for small triangles.
+    if scalar::is_zero(a, T::ALMOST_ZERO)
+        && scalar::is_zero(a, T::ALMOST_ZERO * vec::length(vec::cross(e1, e2)))
+    {
         return None;
     }
 
@@ -550,6 +553,32 @@ pub fn polygons_overlap<T: Float>(
         })
 }
 
+// Clip the segment's parameter interval [0, 1] against each axis.
+fn segment_intersects_bbox<T: Float>(
+    b: &Bbox<T, 3>,
+    start: Vector<T, 3>,
+    end: Vector<T, 3>,
+) -> bool {
+    let (mut lo, mut hi) = (T::ZERO, T::ONE);
+    for i in 0..3 {
+        let step = end[i] - start[i];
+        if step == T::ZERO {
+            if start[i] < b.min[i] || start[i] > b.max[i] {
+                return false;
+            }
+            continue;
+        }
+        let t0 = (b.min[i] - start[i]) / step;
+        let t1 = (b.max[i] - start[i]) / step;
+        lo = scalar::max(lo, scalar::min(t0, t1));
+        hi = scalar::min(hi, scalar::max(t0, t1));
+        if lo > hi {
+            return false;
+        }
+    }
+    true
+}
+
 /// Returns whether the given box and convex polygon intersect.
 ///
 /// Polygon edges already lie in their polygon plane, so intersecting them with that plane cannot
@@ -568,8 +597,15 @@ pub fn intersect_bbox_polygon<T: Float>(b: &Bbox<T, 3>, vertices: &[Vector<T, 3>
         return false;
     };
 
-    // Otherwise the polygon must cut through the box, which means one of the box's edges
-    // crosses the polygon.
+    // A narrow strip can pass through two faces without touching any box edge.
+    for (i, &start) in vertices.iter().enumerate() {
+        let end = vertices[scalar::succ(i, vertices.len(), 1)];
+        if segment_intersects_bbox(b, start, end) {
+            return true;
+        }
+    }
+
+    // The polygon can also contain the entire planar section of the box.
     b.edges().iter().any(|(start, end)| {
         let l = Line::new(*start, *end - *start);
         match intersect_line_plane(&l, &polygon_plane) {

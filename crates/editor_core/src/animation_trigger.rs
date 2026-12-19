@@ -64,7 +64,7 @@ impl Config {
             wait: wait.max(0.0),
         })
     }
-    pub fn targets(&self, d: &Document) -> Result<Vec<NodeId>, String> {
+    fn target_ids(&self, d: &Document) -> Result<Vec<NodeId>, String> {
         if self.target.is_empty() {
             return Err(translation_key("Choose an animation target").into());
         }
@@ -76,20 +76,56 @@ impl Config {
         if ids.is_empty() {
             return Err(MISSING_TARGET.replacen("{}", &self.target, 1));
         }
+        Ok(ids)
+    }
+
+    fn check_clip(&self, lib: &Library) -> Result<(), String> {
+        let clip = match self.action.as_str() {
+            "open" => "open",
+            "close" => "close",
+            "play" => &self.clip,
+            _ => "",
+        };
+        if !clip.is_empty() && !lib.clips.contains_key(clip) {
+            return Err(MISSING_ANIMATION.replacen("{}", clip, 1));
+        }
+        Ok(())
+    }
+
+    pub fn targets(&self, d: &Document) -> Result<Vec<NodeId>, String> {
+        let ids = self.target_ids(d)?;
         for id in &ids {
-            let (lib, _) = library(d, *id)?;
-            let clip = match self.action.as_str() {
-                "open" => "open",
-                "close" => "close",
-                "play" => &self.clip,
-                _ => "",
-            };
-            if !clip.is_empty() && !lib.clips.contains_key(clip) {
-                return Err(MISSING_ANIMATION.replacen("{}", clip, 1));
-            }
+            self.check_clip(&library(d, *id)?.0)?;
         }
         Ok(ids)
     }
+
+    /// Show clips shared by all targets even if the configured clip has
+    /// disappeared. The first validation error remains visible in the panel.
+    pub fn clip_choices(&self, d: &Document) -> (Vec<String>, Option<String>) {
+        let ids = match self.target_ids(d) {
+            Ok(ids) => ids,
+            Err(error) => return (Vec::new(), Some(error)),
+        };
+        let mut common: Option<Vec<String>> = None;
+        let mut problem = None;
+        for id in ids {
+            let lib = match library(d, id) {
+                Ok((lib, _)) => lib,
+                Err(error) => return (Vec::new(), Some(problem.unwrap_or(error))),
+            };
+            if problem.is_none() {
+                problem = self.check_clip(&lib).err();
+            }
+            if let Some(names) = &mut common {
+                names.retain(|name| lib.clips.contains_key(name));
+            } else {
+                common = Some(lib.clips.into_keys().collect());
+            }
+        }
+        (common.unwrap_or_default(), problem)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !ACTIONS.contains(&self.action.as_str()) {
             return Err(translation_key("Unknown animation action").into());
@@ -148,15 +184,7 @@ pub fn configure(
     };
     // Validate the requested clip even when the target has no name yet.
     if let Some((_, _, lib)) = &target_name {
-        let clip = match config.action.as_str() {
-            "open" => "open",
-            "close" => "close",
-            "play" => &config.clip,
-            _ => "",
-        };
-        if !clip.is_empty() && !lib.clips.contains_key(clip) {
-            return Err(MISSING_ANIMATION.replacen("{}", clip, 1));
-        }
+        config.check_clip(lib)?;
     } else if !config.target.is_empty() {
         config.targets(d)?;
     }
@@ -299,6 +327,7 @@ impl Document {
                         *playing = false;
                     }
                     "resume" => {
+                        *offset = time;
                         *epoch = now;
                         *playing = true;
                         *posed = true;
@@ -455,6 +484,33 @@ pub mod tests {
             .unwrap_err()
             .contains("Missing target"));
     }
+    #[test]
+    fn resuming_an_already_playing_clip_preserves_elapsed_time() {
+        let (mut d, target, source, brush) = fixture();
+        let mut c = Config::read(&d, source).unwrap();
+        c.action = "play".into();
+        c.clip = "route".into();
+        c.once = false;
+        c.wait = 0.;
+        configure(&mut d, source, c, Some(target), false).unwrap();
+        d.preview_trigger_at(source, 10.).unwrap();
+        d.set_entity_property(source, "animation_action", "resume");
+        let before = d.to_map_text();
+        for now in [10.5, 11., 11.5] {
+            let expected = d.preview_motions()[&brush].transform(Vec3d::zero(), now, false);
+            d.preview_trigger_at(source, now).unwrap();
+            assert_eq!(
+                d.preview_motions()[&brush].transform(Vec3d::zero(), now, false),
+                expected
+            );
+        }
+        assert_eq!(
+            d.preview_motions()[&brush].transform(Vec3d::zero(), 11.5, false),
+            Vec3d::new(64., 32., 0.)
+        );
+        assert_eq!(d.to_map_text(), before);
+    }
+
     #[test]
     fn preview_play_pause_resume_stop_and_once_never_edit_the_map() {
         let (mut d, target, source, brush) = fixture();

@@ -178,7 +178,10 @@ pub fn squared_distance_ray_segment<T: Float, const S: usize>(
         return LineDistance::parallel(point.position, point.distance, T::ZERO);
     }
 
-    if scalar::is_zero(denominator, T::ALMOST_ZERO) {
+    // The denominator scales with squared segment length. Reduce the
+    // tolerance on short edges without rejecting existing long-edge hits.
+    let tolerance = T::ALMOST_ZERO * scalar::min(a * c, T::ONE);
+    if scalar::is_zero(denominator, tolerance) {
         let p1_on_r = r.distance_to_projected_point(p1);
         let p2_on_r = r.distance_to_projected_point(p2);
 

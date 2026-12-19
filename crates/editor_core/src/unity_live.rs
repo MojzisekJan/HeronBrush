@@ -65,23 +65,46 @@ pub fn project(options: &Options) -> Result<PathBuf, String> {
     Ok(root)
 }
 pub fn installed(root: &Path) -> bool {
-    ADDON.iter().all(|(path, _)| root.join(path).is_file())
+    addon()
+        .into_iter()
+        .all(|(path, expected)| std::fs::read(root.join(path)).is_ok_and(|bytes| bytes == expected))
 }
 pub fn install(root: &Path) -> Result<(), String> {
-    for (path, bytes) in addon() {
+    let files = addon();
+    for (path, bytes) in &files {
         let path = root.join(path);
-        if path.exists() && std::fs::read(&path).map_err(|e| e.to_string())? != bytes {
+        if path.exists() && std::fs::read(&path).map_err(|e| e.to_string())? != *bytes {
             return Err(format!(
                 "{} has local edits. Move it aside before installing this addon.",
                 path.display()
             ));
         }
     }
-    for (path, bytes) in addon() {
+    for (path, bytes) in files {
         atomic_write(&root.join(path), &bytes).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
+/// The OBJ writer emits UTF-8. Unity needs each object declaration as a group.
+/// Keep the existing allocation unless we have to prepend a material library.
+pub(crate) fn grouped_obj(mut bytes: Vec<u8>, library: Option<&str>) -> Vec<u8> {
+    for line in bytes.split_mut(|b| *b == b'\n') {
+        if line.starts_with(b"o ") {
+            line[0] = b'g';
+        }
+    }
+    if let Some(name) = library {
+        let mut out = Vec::with_capacity(8 + name.len() + bytes.len());
+        out.extend_from_slice(b"mtllib ");
+        out.extend_from_slice(name.as_bytes());
+        out.push(b'\n');
+        out.extend_from_slice(&bytes);
+        out
+    } else {
+        bytes
+    }
+}
+
 pub fn prepare(
     text: &str,
     classes: &scene_export::indexmap::IndexMap<String, scene_export::fgd::EntityClass>,
@@ -126,16 +149,10 @@ pub fn prepare(
     }
     let mut replacements = std::collections::HashMap::with_capacity(built.meshes.len());
     for mesh in built.meshes {
-        let grouped = String::from_utf8_lossy(&mesh.bytes)
-            .replace("\no ", "\ng ")
-            .into_bytes();
-        let bytes = if settings.generated_materials.is_empty() {
-            grouped
-        } else {
-            let mut bytes = format!("mtllib {mtl_name}\n").into_bytes();
-            bytes.extend_from_slice(&grouped);
-            bytes
-        };
+        let bytes = grouped_obj(
+            mesh.bytes,
+            (!settings.generated_materials.is_empty()).then_some(mtl_name.as_str()),
+        );
         // Immutable mesh names prevent Unity auto-refresh from changing the old branch mid-batch.
         let hash = bytes.iter().fold(0xcbf29ce484222325u64, |h, b| {
             (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
@@ -299,5 +316,16 @@ mod tests {
         assert_eq!(light["light"]["kind"], "Spot");
         assert_eq!(light["light"]["cone"], 90.);
         assert!(light["metadata"].as_str().unwrap().contains("light_spot"));
+    }
+
+    #[test]
+    fn a_stale_live_addon_is_not_ready_for_use() {
+        let root = Temp::new("outdated");
+        install(&root.0).unwrap();
+        let path = root.0.join(ADDON[0].0);
+        std::fs::write(&path, "old version").unwrap();
+        assert!(!installed(&root.0));
+        assert!(install(&root.0).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "old version");
     }
 }

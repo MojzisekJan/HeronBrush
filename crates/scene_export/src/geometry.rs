@@ -219,10 +219,10 @@ fn standard_axes(normal: Vec3) -> (Vec3, Vec3) {
     }
 }
 
-/// True when the planes of a brush enclose a finite volume.
+/// Quick rejection of brushes open along a coordinate axis.
 ///
 /// A brush missing a plane would otherwise clip into a huge stray polygon.
-fn is_closed(planes: &[Plane]) -> bool {
+fn bounded_along_axes(planes: &[Plane]) -> bool {
     const AXES: [Vec3; 6] = [
         Vec3::X,
         Vec3::NEG_X,
@@ -233,6 +233,32 @@ fn is_closed(planes: &[Plane]) -> bool {
     ];
     AXES.iter()
         .all(|axis| planes.iter().any(|p| p.normal.dot(*axis) > 1e-6))
+}
+
+/// A brush can also be open along a diagonal. A nontrivial cone of escape
+/// directions has an extreme ray at the intersection of two plane directions
+/// (or a line perpendicular to all normals for a rank-two system). Only test
+/// suspicious, far-reaching windings to avoid cubic work for normal brushes.
+fn has_open_edge(planes: &[Plane]) -> bool {
+    for (i, a) in planes.iter().enumerate() {
+        for b in &planes[..i] {
+            let Some(ray) = a.normal.cross(b.normal).try_normalize() else {
+                continue;
+            };
+            if [ray, -ray]
+                .iter()
+                .any(|&r| planes.iter().all(|p| p.normal.dot(r) <= 1e-10))
+            {
+                return true;
+            }
+        }
+    }
+    // With just one independent normal, all tangents are escape directions.
+    planes.first().is_some_and(|first| {
+        planes
+            .iter()
+            .all(|p| first.normal.cross(p.normal).length_squared() < 1e-24)
+    })
 }
 
 /// True when a winding runs far past anything a real brush would cover, which
@@ -247,7 +273,8 @@ fn is_runaway(winding: &[Vec3]) -> bool {
 /// Clips every face of a brush against the others.
 fn brush_windings(brush: &Brush, settings: &Settings, merge_distance: f64) -> BrushWinding {
     let planes: Vec<Plane> = brush.planes();
-    let closed = is_closed(&planes);
+    let mut closed = bounded_along_axes(&planes);
+    let mut checked_edges = false;
     let mut faces = Vec::with_capacity(brush.faces.len());
     let mut is_origin = !brush.faces.is_empty();
     let mut scratch: Vec<Vec3> = Vec::new();
@@ -275,7 +302,12 @@ fn brush_windings(brush: &Brush, settings: &Settings, merge_distance: f64) -> Br
         }
 
         math::dedup_winding_in_place(&mut winding, VERTEX_EPSILON);
-        if winding.len() < 3 || (!closed && is_runaway(&winding)) {
+        let far = winding.len() >= 3 && is_runaway(&winding);
+        if far && closed && !checked_edges {
+            closed = !has_open_edge(&planes);
+            checked_edges = true;
+        }
+        if winding.len() < 3 || (!closed && far) {
             // The face was clipped away entirely, which happens on brushes with
             // redundant planes. Keep the entry so face indices stay aligned.
             faces.push(FaceWinding {
@@ -341,13 +373,13 @@ fn merge_coplanar_faces(brushes: &mut [BrushWinding], settings: &Settings) -> us
     }
 
     // Texture, plane and alignment: faces agreeing on all three can be joined.
-    type SurfaceKey = (String, [i64; 4], [i64; 12]);
+    type SurfaceKey<'a> = (&'a str, [i64; 4], [i64; 12]);
     let mut groups: HashMap<SurfaceKey, Vec<(usize, usize)>> = HashMap::default();
     for (bi, fi) in live.iter().copied() {
         let face = &brushes[bi].faces[fi];
         groups
             .entry((
-                face.texture.clone(),
+                face.texture.as_str(),
                 plane_key(&face.plane),
                 uv_key(&face.uv),
             ))
@@ -453,6 +485,19 @@ fn join_one_group(group: &[(usize, usize)], brushes: &[BrushWinding]) -> (usize,
 
                 let one = shapes[a].as_ref().unwrap();
                 let two = shapes[b].as_ref().unwrap();
+                // A convex join between adjacent convex faces needs a common
+                // edge. Equal windings traverse it in opposite directions.
+                // Otherwise overlap could cancel a dent in the area test.
+                let adjacent = one.iter().enumerate().any(|(i, &p)| {
+                    let q = one[(i + 1) % one.len()];
+                    two.iter().enumerate().any(|(j, &r)| {
+                        q.distance_squared(r) < 1e-8
+                            && p.distance_squared(two[(j + 1) % two.len()]) < 1e-8
+                    })
+                });
+                if !adjacent {
+                    continue;
+                }
                 let mut both = one.clone();
                 both.extend_from_slice(two);
                 let mut hull = convex_hull(&both);
@@ -467,7 +512,7 @@ fn join_one_group(group: &[(usize, usize)], brushes: &[BrushWinding]) -> (usize,
                 // The hull is bigger than the two faces together exactly when their
                 // union has a dent.
                 let together = polygon_area(one) + polygon_area(two);
-                if polygon_area(&hull) > together * 1.001 + 0.01 {
+                if polygon_area(&hull) > together * (1.0 + 1e-9) + 1e-7 {
                     continue;
                 }
                 shapes[a] = Some(hull);
@@ -569,9 +614,33 @@ fn weld_stray_corners(brushes: &mut [BrushWinding], settings: &Settings) -> usiz
     for changes in done {
         for (bi, fi, corners) in changes {
             welded += corners.len() - brushes[bi].faces[fi].vertices.len();
-            let normal = brushes[bi].faces[fi].plane.normal;
-            brushes[bi].faces[fi].normals = vec![normal; corners.len()];
-            brushes[bi].faces[fi].vertices = corners;
+            let face = &mut brushes[bi].faces[fi];
+            // weld_one_plane retains each original point in order and inserts
+            // zero or more points after it. Preserve its smoothing and interpolate
+            // only the normals of new points along the original edge.
+            let mut edge = 0;
+            let mut normals = Vec::with_capacity(corners.len());
+            for &point in &corners {
+                let next = (edge + 1) % face.vertices.len();
+                if point == face.vertices[next] {
+                    edge = next;
+                    normals.push(face.normals[edge]);
+                } else if point == face.vertices[edge] {
+                    normals.push(face.normals[edge]);
+                } else {
+                    let start = face.vertices[edge];
+                    let along = face.vertices[next] - start;
+                    let t = (point - start).dot(along) / along.length_squared();
+                    normals.push(
+                        face.normals[edge]
+                            .lerp(face.normals[next], t)
+                            .try_normalize()
+                            .unwrap_or(face.plane.normal),
+                    );
+                }
+            }
+            face.normals = normals;
+            face.vertices = corners;
         }
     }
     welded
@@ -705,11 +774,11 @@ fn add_patch(
                 for sv in 0..steps_v as u32 {
                     let a = base + su * row + sv;
                     let b = a + row;
-                    // Wound the same way as brush faces, which the axis swizzle
-                    // turns round on the way into Godot.
+                    // The editor splits cells from (u, v) to (u+1, v+1).
+                    // The diagonal determines the shape of non-planar cells.
                     surface
                         .indices
-                        .extend_from_slice(&[a, b, a + 1, b, b + 1, a + 1]);
+                        .extend_from_slice(&[a, b, b + 1, a, b + 1, a + 1]);
                 }
             }
             piece_v += 2;
@@ -748,7 +817,14 @@ fn triangles_of(points: &[Vec3]) -> Vec<[usize; 3]> {
             let before = points[left[(i + left.len() - 1) % left.len()]];
             let here = points[left[i]];
             let after = points[left[(i + 1) % left.len()]];
-            if (here - before).cross(after - here).length_squared() > 1e-12 {
+            // Do not remove the last off-line corner. That would leave only
+            // collinear points, silently skipping a welded boundary vertex.
+            if (here - before).cross(after - here).length_squared() > 1e-12
+                && left.iter().any(|&j| {
+                    j != left[i]
+                        && (points[j] - before).cross(after - before).length_squared() > 1e-12
+                })
+            {
                 turning = Some(i);
                 break;
             }
@@ -2958,5 +3034,144 @@ concrete
         let (u, v) = standard_axes(Vec3::new(0.0, 0.0, 1.0));
         assert_eq!(u, Vec3::new(1.0, 0.0, 0.0));
         assert_eq!(v, Vec3::new(0.0, -1.0, 0.0));
+    }
+
+    #[test]
+    fn scene_audit_partial_overlap_does_not_fill_empty_space() {
+        let a = cube_brush(0., 0., 0., 32., 32., 32.);
+        let b = cube_brush(16., 16., 0., 48., 48., 32.);
+        let map = map::parse(&format!("{{\n{a}\n{b}\n}}"), "overlap.map").unwrap();
+        let g = build_solid(
+            &map.entities[0],
+            &Settings::default(),
+            SolidOptions {
+                force_zero_origin: true,
+                collision: CollisionKind::Concave,
+                ..Default::default()
+            },
+            &TextureSizes::new(32.),
+        );
+        // (6, 36) lies inside the convex hull but outside both squares.
+        let p = math::to_godot(Vec3::new(6., 36., 32.)) / 32.;
+        let covers = |a: Vec3, b: Vec3, c: Vec3| {
+            let area = |x: Vec3, y: Vec3, z: Vec3| (y - x).cross(z - x).length();
+            (area(a, b, p) + area(b, c, p) + area(c, a, p) - area(a, b, c)).abs() < 1e-8
+        };
+        for s in &g.mesh.surfaces {
+            let point = |index: u32| s.vertices[index as usize].position;
+            for t in s.indices.as_chunks::<3>().0 {
+                assert!(!covers(point(t[0]), point(t[1]), point(t[2])));
+            }
+        }
+        for t in g.concave_triangles.as_chunks::<3>().0 {
+            assert!(!covers(t[0], t[1], t[2]));
+        }
+    }
+
+    #[test]
+    fn scene_audit_welded_boundary_survives_every_start_corner() {
+        let mut points = [(0., 0.), (32., 0.), (32., 32.), (16., 32.), (0., 32.)]
+            .map(|(x, y)| Vec3::new(x, y, 0.));
+        for _ in 0..2 {
+            for _ in 0..points.len() {
+                let tris = triangles_of(&points);
+                assert_eq!(tris.len(), points.len() - 2);
+                for i in 0..points.len() {
+                    let j = (i + 1) % points.len();
+                    assert!(tris.iter().any(|t| t.contains(&i) && t.contains(&j)));
+                }
+                points.rotate_left(1);
+            }
+            points.reverse();
+        }
+    }
+
+    #[test]
+    fn scene_audit_twisted_patch_uses_the_editor_diagonal() {
+        let points = (0..3)
+            .flat_map(|x| {
+                (0..3)
+                    .map(move |y| Vec3::new((32 * x) as f64, (32 * y) as f64, (16 * x * y) as f64))
+            })
+            .collect();
+        let entity = Entity {
+            patches: vec![map::Patch {
+                texture: "stone".into(),
+                width: 3,
+                height: 3,
+                points,
+                uvs: vec![Vec2::ZERO; 9],
+                subdivisions: Some((1, 1)),
+            }],
+            ..Default::default()
+        };
+        let g = build_solid(
+            &entity,
+            &Settings::default(),
+            SolidOptions {
+                force_zero_origin: true,
+                collision: CollisionKind::Concave,
+                ..Default::default()
+            },
+            &TextureSizes::new(32.),
+        );
+        let s = &g.mesh.surfaces[0];
+        let visual: Vec<_> = s
+            .indices
+            .iter()
+            .map(|&i| s.vertices[i as usize].position)
+            .collect();
+        for positions in [&visual, &g.concave_triangles] {
+            assert_eq!(positions.len(), 6);
+            for t in positions.as_chunks::<3>().0 {
+                assert!(t.contains(&Vec3::ZERO) && t.contains(&math::to_godot(Vec3::splat(2.))));
+            }
+        }
+    }
+
+    #[test]
+    fn scene_audit_welding_keeps_smoothed_normals() {
+        let a = cube_brush(0., 0., 0., 32., 32., 32.);
+        let b = cube_brush(32., 8., 0., 48., 24., 32.);
+        let map = map::parse(&format!("{{\n{a}\n{b}\n}}"), "weld.map").unwrap();
+        let settings = Settings::default();
+        let mut brushes: Vec<_> = map.entities[0]
+            .brushes
+            .iter()
+            .map(|b| brush_windings(b, &settings, 0.))
+            .collect();
+        smooth_normals(&mut brushes, 100.);
+        let top = &brushes[0].faces[5];
+        let before: Vec<_> = top
+            .vertices
+            .iter()
+            .copied()
+            .zip(top.normals.iter().copied())
+            .collect();
+        assert!(weld_stray_corners(&mut brushes, &settings) > 0);
+        let top = &brushes[0].faces[5];
+        assert_eq!(top.vertices.len(), 6);
+        for (&p, &n) in top.vertices.iter().zip(&top.normals) {
+            if let Some((_, old)) = before.iter().find(|(pos, _)| *pos == p) {
+                assert_eq!(&n, old);
+            } else {
+                let expected = Vec3::new(1., (p.y - 16.) / 16., 1.).normalize();
+                assert!(n.distance(expected) < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn scene_audit_open_rotated_brush_is_reported() {
+        let mut map = map::parse(&cube_map("stone"), "open.map").unwrap();
+        let brush = &mut map.entities[0].brushes[0];
+        brush.faces.pop();
+        for face in &mut brush.faces {
+            let n = face.plane.normal;
+            face.plane.normal = Vec3::new(n.x - n.y, n.x + n.y, n.z).normalize();
+        }
+        let winding = brush_windings(brush, &Settings::default(), 0.);
+        assert!(winding.unbounded);
+        assert!(winding.faces.iter().all(|face| !is_runaway(&face.vertices)));
     }
 }

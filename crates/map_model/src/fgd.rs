@@ -256,15 +256,15 @@ fn read_fgd_including(
     }
     visited.push(canonical);
 
-    let source = file_store::read_to_string(path).map_err(|error| FgdError {
-        message: format!("cannot read `{}`: {error}", path.display()),
-        line: 0,
-    })?;
-
-    let mut parser = Parser::new(&source);
-    let mut definitions = parser.parse_all()?;
-    let mut warnings = std::mem::take(&mut parser.warnings);
-    let includes = std::mem::take(&mut parser.includes);
+    // Do not retain both the UTF-8 input and the character buffer across includes.
+    let (mut definitions, mut warnings, includes) = {
+        let source = file_store::read_to_string(path).map_err(|error| FgdError {
+            message: format!("cannot read `{}`: {error}", path.display()),
+            line: 0,
+        })?;
+        let mut parser = Parser::new(&source);
+        (parser.parse_all()?, parser.warnings, parser.includes)
+    };
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
 
     // Included classes go first, so this file can inherit from them.
@@ -400,26 +400,59 @@ fn merge_spawnflags(class_flags: &[Flag], base_flags: &[Flag]) -> Vec<Flag> {
     flags.into_iter().cloned().collect()
 }
 
+/// Track expression strings and line comments without changing their contents.
+/// EL permits both delimiters but only double quotes have backslash escapes.
+#[derive(Default)]
+pub(crate) struct ExpressionText {
+    delimiter: Option<char>,
+    escaped: bool,
+    comment: bool,
+}
+
+impl ExpressionText {
+    pub(crate) fn syntax(&mut self, c: char, next: Option<char>) -> bool {
+        if self.comment {
+            self.comment = !matches!(c, '\n' | '\r');
+            return false;
+        }
+        if let Some(quote) = self.delimiter {
+            if c == quote && !(quote == '"' && self.escaped) {
+                self.delimiter = None;
+            }
+            self.escaped = c == '\\' && !self.escaped;
+            return false;
+        }
+        if matches!(c, '"' | '\'') {
+            self.delimiter = Some(c);
+            self.escaped = false;
+            return false;
+        }
+        if c == '/' && next == Some('/') {
+            self.comment = true;
+            return false;
+        }
+        true
+    }
+}
+
 /// Reads the FGD grammar from the source text.
-struct Parser<'a> {
+struct Parser {
     chars: Vec<char>,
     position: usize,
     line: usize,
     warnings: Vec<String>,
     /// The paths named by `@include` directives, in the order they were read.
     includes: Vec<String>,
-    source: &'a str,
 }
 
-impl<'a> Parser<'a> {
-    fn new(source: &'a str) -> Self {
+impl Parser {
+    fn new(source: &str) -> Self {
         Self {
             chars: source.chars().collect(),
             position: 0,
             line: 1,
             warnings: Vec::new(),
             includes: Vec::new(),
-            source,
         }
     }
 
@@ -428,7 +461,6 @@ impl<'a> Parser<'a> {
         loop {
             self.skip_trivia();
             if self.at_end() {
-                let _ = self.source;
                 return Ok(definitions);
             }
             if self.peek() != Some('@') {
@@ -860,10 +892,11 @@ impl<'a> Parser<'a> {
         self.advance(); // the `(`
         let mut value = String::new();
         let mut depth = 1usize;
-
+        let mut text = ExpressionText::default();
         loop {
             match self.advance() {
                 None => return Err(self.error("unterminated `(`")),
+                Some(c) if !text.syntax(c, self.peek()) => value.push(c),
                 Some('(') => {
                     depth += 1;
                     value.push('(');

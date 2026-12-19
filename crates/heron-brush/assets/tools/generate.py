@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Draws the editor's tool icons: an isometric cube with the worked element in colour.
 
-Run from this directory. Writes select.svg, brush.svg, ... into the same folder. Needs
-only the standard library.
+Writes candidate icons into generated/ for review. The shipped SVGs include
+manual adjustments and must not be overwritten. Shear is entirely hand drawn.
+Needs only the standard library.
 """
 import math
 import os
 
 S = 24
-OUT = os.path.dirname(__file__) or "."
+OUT = os.path.join(os.path.dirname(__file__) or ".", "generated")
+os.makedirs(OUT, exist_ok=True)
 C30, S30 = math.cos(math.radians(30)), math.sin(math.radians(30))
 
 
@@ -150,18 +152,6 @@ icons["scale"] = svg(cube(
     f'<path d="M {cc[0] + 5:.1f} {cc[1] + 7:.1f} l -4 0 m 4 0 l 0 -4"/></g>'))
 
 
-def _skew(x, y, z, k=2.0):
-    px, py = proj(x, y, z)
-    px += k * z
-    return ((px - minx) * SCALE + M, (py - miny) * SCALE + M)
-
-
-skew_top = " ".join(f"{_skew(*p)[0]:.2f},{_skew(*p)[1]:.2f}" for p in FACE_TOP)
-icons["shear"] = svg(cube(
-    f'<polygon points="{skew_top}" fill="{ACC}" fill-opacity="0.34" stroke="{ACC}" stroke-width="1.6"/>'
-    f'<g stroke="{ACC}" stroke-width="1.7" stroke-linecap="round" fill="none">'
-    '<line x1="2" y1="4" x2="8.5" y2="4"/><path d="M8.5 4 l -2.2 -1.8 m 2.2 1.8 l -2.2 1.8"/></g>'))
-
 piece = poly([(1, 1, 1), (1, 1, 0.45), (0.45, 1, 0.45), (0.45, 1, 1)],
              fill=ACCG, fill_opacity="0.6", stroke=ACCG, stroke_width="1.3")
 icons["assemble"] = svg(cube(
@@ -243,7 +233,8 @@ def _two_cubes():
         g.append("</g>")
         return "".join(g)
     return svg(small(9, 9, "0.55") + small(0, 0, "1"))
-open(f"{OUT}/duplicate.svg", "w").write(_two_cubes())
+with open(f"{OUT}/duplicate.svg", "w") as handle:
+    handle.write(_two_cubes())
 
 def _flip(horizontal):
     # a cube, its mirror ghosted across a dashed axis, and a two-headed arrow
@@ -268,6 +259,8 @@ def _flip(horizontal):
                  f'<path d="M{S-4} 4 l -2.4 2.6 m 2.4 -2.6 l 2.4 2.6"/>'
                  f'<path d="M{S-4} {S-4} l -2.4 -2.6 m 2.4 2.6 l 2.4 -2.6"/></g>')
     return svg(axis + ghost + cube() + arrow)
-open(f"{OUT}/flip-horizontal.svg", "w").write(_flip(True))
-open(f"{OUT}/flip-vertical.svg", "w").write(_flip(False))
+with open(f"{OUT}/flip-horizontal.svg", "w") as handle:
+    handle.write(_flip(True))
+with open(f"{OUT}/flip-vertical.svg", "w") as handle:
+    handle.write(_flip(False))
 print("wrote duplicate, flip-horizontal, flip-vertical")

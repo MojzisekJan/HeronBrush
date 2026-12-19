@@ -165,23 +165,42 @@ fn plain(keys: &str) -> String {
     }
 }
 
+thread_local! {
+    static SHORTCUTS: RefCell<Option<(u64,editor_core::custom_shortcuts::Bindings)>>=const {RefCell::new(None)};
+    #[cfg(test)]
+    static SHORTCUT_LOADS: std::cell::Cell<usize>=const {std::cell::Cell::new(0)};
+}
+
 fn shortcut(id: &str) -> String {
-    editor_core::preferences::pref(|prefs| {
-        let bindings =
-            editor_core::custom_shortcuts::load(&prefs.keyboard_bindings).unwrap_or_default();
-        let command = editor_core::custom_shortcuts::COMMANDS
-            .iter()
-            .find(|command| command.id == id)
-            .unwrap();
-        let keys = bindings
-            .get(id)
-            .map(String::as_str)
-            .unwrap_or_else(|| editor_core::custom_shortcuts::default_chord(command, prefs.keymap));
-        if let Some(keys) = keys.strip_prefix("Ctrl+") {
-            menu::ctrl(keys)
-        } else {
-            plain(keys)
-        }
+    // on_hover_text also describes the button to accessibility clients.
+    // Keep that description while parsing the bindings once per preference revision.
+    SHORTCUTS.with(|cache| {
+        editor_core::preferences::pref(|prefs| {
+            let version = editor_core::preferences::version();
+            let mut cache = cache.borrow_mut();
+            if cache.as_ref().is_none_or(|(seen, _)| *seen != version) {
+                #[cfg(test)]
+                SHORTCUT_LOADS.set(SHORTCUT_LOADS.get() + 1);
+                *cache = Some((
+                    version,
+                    editor_core::custom_shortcuts::load(&prefs.keyboard_bindings)
+                        .unwrap_or_default(),
+                ));
+            }
+            let bindings = &cache.as_ref().unwrap().1;
+            let command = editor_core::custom_shortcuts::COMMANDS
+                .iter()
+                .find(|command| command.id == id)
+                .unwrap();
+            let keys = bindings.get(id).map(String::as_str).unwrap_or_else(|| {
+                editor_core::custom_shortcuts::default_chord(command, prefs.keymap)
+            });
+            if let Some(keys) = keys.strip_prefix("Ctrl+") {
+                menu::ctrl(keys)
+            } else {
+                plain(keys)
+            }
+        })
     })
 }
 
@@ -230,13 +249,25 @@ pub fn menus(
     grid: &editor_core::grid::Grid,
     filters: &editor_core::view_filters::ViewFilters,
 ) -> Vec<Vec<Entry<Action>>> {
+    (0..MENUS.len())
+        .map(|index| build_menu(index, status, detached, grid, filters))
+        .collect()
+}
+
+fn build_menu(
+    index: usize,
+    status: &Status,
+    detached: bool,
+    grid: &editor_core::grid::Grid,
+    filters: &editor_core::view_filters::ViewFilters,
+) -> Vec<Entry<Action>> {
     use editor_core::sculpt::ColumnShape;
     use egui_phosphor::regular as icon;
     use menu::ctrl;
     let item = |label: &'static str, action| Entry::item(label, action);
-    vec![
+    match index {
         // File
-        vec![
+        0 => vec![
             item(tr("Welcome"), Action::Welcome).icon(icon::HOUSE),
             #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
             item(tr("Git project"), Action::GitProject).icon(icon::GIT_BRANCH),
@@ -278,7 +309,7 @@ pub fn menus(
                 .keys(&shortcut("preferences")),
         ],
         // Edit
-        vec![
+        1 => vec![
             item(tr("Undo"), Action::Undo)
                 .icon(icon::ARROW_U_UP_LEFT)
                 .keys(&shortcut("undo")),
@@ -338,7 +369,7 @@ pub fn menus(
                 .enabled(status.can_repeat),
         ],
         // View
-        vec![
+        2 => vec![
             item(tr("Section view"), Action::SectionView).checked(filters.section.enabled),
             Entry::sub(
                 tr("MatCap"),
@@ -386,7 +417,7 @@ pub fn menus(
             item(tr("Show omitted faces"), Action::ShowOmitted).checked(filters.show_export_hidden),
         ],
         // Geometry
-        vec![
+        3 => vec![
             item(tr("Import model"), Action::ImportModel)
                 .icon(icon::CUBE)
                 .icon_tone(menu::IconTone::Geometry)
@@ -424,7 +455,7 @@ pub fn menus(
             item(tr("Sync linked groups"), Action::Sync).icon(icon::ARROWS_CLOCKWISE),
         ],
         // Animation
-        vec![
+        4 => vec![
             item(tr("Keyframe animation"), Action::Animation)
                 .icon(icon::FILM_STRIP)
                 .icon_tone(menu::IconTone::Animation)
@@ -441,7 +472,7 @@ pub fn menus(
                 .keys(&ctrl("Alt+0")),
         ],
         // Map
-        vec![
+        5 => vec![
             item(tr("Load point file"), Action::LoadPoint).icon(icon::PATH),
             item(tr("Reload point file"), Action::ReloadPoint)
                 .icon(icon::ARROW_CLOCKWISE)
@@ -459,12 +490,12 @@ pub fn menus(
                 .enabled(status.portal_loaded),
         ],
         // Collaboration
-        vec![
+        6 => vec![
             item(tr("Live session"), Action::Session).icon(icon::USERS_THREE),
             item(tr("Serve for an agent (MCP)"), Action::Mcp).icon(icon::ROBOT),
         ],
         // Help
-        vec![
+        7 => vec![
             item(tr("Manual"), Action::Manual)
                 .icon(icon::BOOK_OPEN)
                 .icon_tone(menu::IconTone::Reference),
@@ -472,7 +503,8 @@ pub fn menus(
             Entry::Separator,
             item(tr("About"), Action::About).icon(icon::INFO),
         ],
-    ]
+        _ => Vec::new(),
+    }
 }
 
 /// The grid menu: the same toggles in both editor windows (`grid_settings_menu`).
@@ -785,13 +817,13 @@ impl Chrome {
             return;
         };
         let entries = match popup {
-            Popup::Menu(index) => menus(
+            Popup::Menu(index) => build_menu(
+                index,
                 status,
                 self.detach_3d,
                 &self.grid.borrow(),
                 &self.filters.borrow(),
-            )
-            .swap_remove(index),
+            ),
             Popup::AllMenus => MENUS
                 .iter()
                 .zip(menus(
@@ -1548,6 +1580,34 @@ pub fn draw_grid_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
 #[cfg(test)]
 mod shape_preview_tests {
     use super::*;
+    #[test]
+    fn shortcut_bindings_are_shared_and_invalidated_by_preferences() {
+        use editor_core::preferences;
+        let saved = preferences::current();
+        preferences::edit(|p| p.keyboard_bindings = r#"{"tool_brush":"F6","save":"F7"}"#.into());
+        let before = SHORTCUT_LOADS.get();
+        let status = Status::default();
+        for _ in 0..3 {
+            for tool in Tool::ALL {
+                let _ = tool_tip(tool);
+            }
+            let file = build_menu(0, &status, false, &Default::default(), &Default::default());
+            assert!(file.iter().any(
+                |e| matches!(e,Entry::Item{action:Action::Save,shortcut,..} if shortcut=="F7")
+            ));
+            assert_eq!(shortcut("tool_brush"), "F6");
+            let _ = palette_tools();
+        }
+        assert_eq!(SHORTCUT_LOADS.get(), before + 1);
+        preferences::edit(|p| {
+            p.keyboard_bindings.clear();
+            p.keymap = preferences::Keymap::Blender;
+        });
+        assert_eq!(shortcut("tool_brush"), "");
+        assert_eq!(shortcut("tool_select"), "G");
+        assert_eq!(SHORTCUT_LOADS.get(), before + 2);
+        preferences::set_current(saved);
+    }
     fn text_at(output: &egui::FullOutput, label: &str) -> Pos2 {
         output
             .shapes

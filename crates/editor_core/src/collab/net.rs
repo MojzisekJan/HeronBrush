@@ -285,12 +285,12 @@ pub struct Link {
     send_line: Box<dyn Fn(&str)>,
     peer: String,
     guard: Guard,
-    _teardown: Teardown,
+    teardown: std::cell::Cell<Option<Teardown>>,
 }
 
-impl Drop for Link {
+impl Drop for Teardown {
     fn drop(&mut self) {
-        match &self._teardown {
+        match self {
             Teardown::Tcp(stream) => {
                 let _ = stream.shutdown(std::net::Shutdown::Both);
             }
@@ -501,16 +501,14 @@ impl Link {
             role: Role::Host,
             inbox: in_rx,
             send_line: Box::new(move |line| {
-                if sender.queue_out(line) {
-                    if out_tx.send(line.to_string()).is_err() {
-                        sender.outgoing.pop(line.len() + 1);
-                        sender.closed.store(true, Ordering::Relaxed);
-                    }
+                if sender.queue_out(line) && out_tx.send(line.to_string()).is_err() {
+                    sender.outgoing.pop(line.len() + 1);
+                    sender.closed.store(true, Ordering::Relaxed);
                 }
             }),
             peer,
             guard,
-            _teardown: Teardown::Tcp(teardown),
+            teardown: std::cell::Cell::new(Some(Teardown::Tcp(teardown))),
         })
     }
 
@@ -594,12 +592,12 @@ impl Link {
             }),
             peer: url.to_string(),
             guard,
-            _teardown: Teardown::WebSocket {
+            teardown: std::cell::Cell::new(Some(Teardown::WebSocket {
                 socket,
                 _message: on_message,
                 _open: on_open,
                 _close: on_close,
-            },
+            })),
         })
     }
 
@@ -613,10 +611,13 @@ impl Link {
         Self::from_tcp(Role::Guest, stream, peer)
     }
 
-    fn from_tcp(role: Role, stream: TcpStream, peer: String) -> std::io::Result<Link> {
+    pub(super) fn from_tcp(role: Role, stream: TcpStream, peer: String) -> std::io::Result<Link> {
         stream.set_nodelay(true).ok();
         let read_half = stream.try_clone()?;
         let mut write_half = stream.try_clone()?;
+        let shut = stream.try_clone()?;
+        // Own cancellation before starting the reader, even if the second spawn fails.
+        let teardown = Teardown::Tcp(stream);
 
         let guard = Guard::default();
 
@@ -625,7 +626,6 @@ impl Link {
             .name(format!("collab-read {peer}"))
             .spawn({
                 let guard = guard.clone();
-                let shut = stream.try_clone()?;
                 move || {
                     // Framed by hand rather than with `lines`, so a message too large is
                     // refused before it is held.
@@ -647,7 +647,7 @@ impl Link {
                         }
                     }
                     guard.closed.store(true, Ordering::Relaxed);
-                    let _ = shut.shutdown(std::net::Shutdown::Both);
+                    let _ = reader.get_ref().shutdown(std::net::Shutdown::Both);
                 }
             })?;
 
@@ -663,6 +663,8 @@ impl Link {
                         let written = write_half.write_all(message.as_bytes());
                         guard.outgoing.pop(size);
                         if written.is_err() {
+                            guard.closed.store(true, Ordering::Relaxed);
+                            let _ = write_half.shutdown(std::net::Shutdown::Both);
                             break;
                         }
                     }
@@ -670,7 +672,6 @@ impl Link {
             })?;
 
         let sender = guard.clone();
-        let shut = stream.try_clone()?;
         Ok(Link {
             role,
             inbox: in_rx,
@@ -686,7 +687,7 @@ impl Link {
             }),
             peer,
             guard,
-            _teardown: Teardown::Tcp(stream),
+            teardown: std::cell::Cell::new(Some(teardown)),
         })
     }
 
@@ -740,11 +741,52 @@ impl Link {
 
     /// Every line waiting in the inbox right now, without blocking.
     pub fn drain(&self) -> Vec<String> {
-        let lines: Vec<String> = self.inbox.try_iter().collect();
+        self.drain_with_eof().0
+    }
+
+    /// The sender belongs to the reader. A write failure may close the
+    /// transport before the reader has delivered its last complete line.
+    /// Only a disconnected, empty inbox is final.
+    pub(super) fn drain_with_eof(&self) -> (Vec<String>, bool) {
+        if self.is_closed() {
+            // Wake the reader or release the browser callback holding the sender.
+            drop(self.teardown.take());
+        }
+        let mut lines = Vec::new();
+        let eof = loop {
+            match self.inbox.try_recv() {
+                Ok(line) => lines.push(line),
+                Err(mpsc::TryRecvError::Empty) => break false,
+                Err(mpsc::TryRecvError::Disconnected) => break true,
+            }
+        };
+        // Account the full batch until draining ends, as before.
         for line in &lines {
             self.guard.incoming.pop(line.len());
         }
-        lines
+        (lines, eof)
+    }
+
+    #[cfg(test)]
+    pub(super) fn closing_during_echo(first: String, last: String) -> Self {
+        let guard = Guard::default();
+        let (sender, inbox) = mpsc::channel();
+        assert!(guard.deliver(&sender, first));
+        let pending = std::cell::Cell::new(Some((sender, last)));
+        let reader = guard.clone();
+        Self {
+            role: Role::Host,
+            inbox,
+            send_line: Box::new(move |_| {
+                if let Some((sender, last)) = pending.take() {
+                    assert!(reader.deliver(&sender, last));
+                    reader.closed.store(true, Ordering::Relaxed);
+                }
+            }),
+            peer: "test".into(),
+            guard,
+            teardown: std::cell::Cell::new(None),
+        }
     }
 }
 
@@ -1021,16 +1063,14 @@ mod over_the_internet {
             role,
             inbox: in_rx,
             send_line: Box::new(move |line| {
-                if sender.queue_out(line) {
-                    if out_tx.send(line.to_string()).is_err() {
-                        sender.outgoing.pop(line.len() + 1);
-                        sender.closed.store(true, Ordering::Relaxed);
-                    }
+                if sender.queue_out(line) && out_tx.send(line.to_string()).is_err() {
+                    sender.outgoing.pop(line.len() + 1);
+                    sender.closed.store(true, Ordering::Relaxed);
                 }
             }),
             peer,
             guard,
-            _teardown: Teardown::Iroh(teardown_tx),
+            teardown: std::cell::Cell::new(Some(Teardown::Iroh(teardown_tx))),
         };
         if link_tx.send(Ok(link)).is_err() {
             return Err(()); // the caller gave up before the link was ready
@@ -1075,12 +1115,26 @@ mod tests {
         assert!(!encoded_fits(&message, length - 1));
     }
 
-    fn free_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
+    #[test]
+    fn cancelled_tcp_setup_releases_a_reader_even_with_an_open_peer() {
+        use std::io::Read;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = stream.try_clone().unwrap();
+        reader
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        drop(Teardown::Tcp(stream));
+        match reader.read(&mut [0]) {
+            Ok(0) => (),
+            Err(e)
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            other => panic!("read still active after teardown: {other:?}"),
+        }
     }
 
     fn recv_within(link: &Link, timeout: Duration) -> Option<String> {
@@ -1097,12 +1151,10 @@ mod tests {
     }
 
     fn linked_pair() -> (Link, Link) {
-        let port = free_port();
-        let addr = format!("127.0.0.1:{port}");
-        let host_thread = std::thread::spawn(move || Link::host(&addr).unwrap());
-        std::thread::sleep(Duration::from_millis(50));
-        let guest = Link::join(format!("127.0.0.1:{port}")).unwrap();
-        let host = host_thread.join().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let guest = Link::join(listener.local_addr().unwrap()).unwrap();
+        let (stream, peer) = listener.accept().unwrap();
+        let host = Link::from_tcp(Role::Host, stream, peer.to_string()).unwrap();
         (host, guest)
     }
 

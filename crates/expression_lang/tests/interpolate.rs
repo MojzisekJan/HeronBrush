@@ -101,3 +101,12 @@ fn closing_braces_in_strings_maps_and_comments_are_not_delimiters() {
         assert_eq!(interp(&vars, input), Ok(expected.to_owned()), "{input}");
     }
 }
+
+#[test]
+fn non_finite_numbers_can_be_rendered() {
+    let vars = VariableTable::new();
+    assert_eq!(
+        interp(&vars, "${1 / 0} ${-1 / 0} ${0 / 0} ${1e999}"),
+        Ok("inf -inf NaN inf".to_owned())
+    );
+}

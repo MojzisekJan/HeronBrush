@@ -42,8 +42,12 @@ extern "C" {
     async fn pick_open(extensions: Vec<String>) -> wasm_bindgen::JsValue;
     async fn pick_save(suggested: &str, extensions: Vec<String>) -> wasm_bindgen::JsValue;
     async fn pick_folder() -> wasm_bindgen::JsValue;
-    fn adopt_handle(path: &str);
-    async fn picked_file_path(root: &str, name: &str) -> wasm_bindgen::JsValue;
+    fn adopt_handle(path: &str, handle: &wasm_bindgen::JsValue);
+    async fn picked_file_path(
+        root: &str,
+        name: &str,
+        handle: &wasm_bindgen::JsValue,
+    ) -> wasm_bindgen::JsValue;
     fn save_user_file(path: &str, name: &str, bytes: &[u8]) -> js_sys::Promise;
     /// Hands the browser a file to keep in its downloads.
     pub fn download(name: &str, bytes: &[u8]);
@@ -231,6 +235,14 @@ pub fn set_title(title: &str) {
     }
 }
 
+/// Keep the owned WASM copy, but avoid duplicating a typed array first.
+fn owned_bytes(value: wasm_bindgen::JsValue) -> Vec<u8> {
+    value
+        .dyn_into::<js_sys::Uint8Array>()
+        .unwrap_or_else(|other| js_sys::Uint8Array::new(&other))
+        .to_vec()
+}
+
 /// `[path, bytes]` pairs from `web_files.js`: the bundled data, or what IndexedDB kept.
 fn pairs(value: wasm_bindgen::JsValue) -> Vec<(PathBuf, Vec<u8>)> {
     let Ok(entries) = value.dyn_into::<js_sys::Array>() else {
@@ -241,10 +253,7 @@ fn pairs(value: wasm_bindgen::JsValue) -> Vec<(PathBuf, Vec<u8>)> {
         .filter_map(|entry| {
             let entry = entry.dyn_into::<js_sys::Array>().ok()?;
             let path = entry.get(0).as_string()?;
-            Some((
-                PathBuf::from(path),
-                js_sys::Uint8Array::new(&entry.get(1)).to_vec(),
-            ))
+            Some((PathBuf::from(path), owned_bytes(entry.get(1))))
         })
         .collect()
 }
@@ -297,7 +306,11 @@ pub fn choose_folder(key: String) {
         let folder = async {
             let picked = pick_folder().await.dyn_into::<js_sys::Array>().ok()?;
             let name = picked.get(0).as_string()?;
-            let root = PathBuf::from(picked_file_path(FILES_DIR, &name).await.as_string()?);
+            let root = PathBuf::from(
+                picked_file_path(FILES_DIR, &name, &wasm_bindgen::JsValue::UNDEFINED)
+                    .await
+                    .as_string()?,
+            );
             for (relative, contents) in pairs(picked.get(1)) {
                 let path = root.join(relative);
                 store_file(&path.to_string_lossy(), &contents);
@@ -321,9 +334,14 @@ async fn open_file(extensions: Vec<String>) -> Option<PathBuf> {
         .dyn_into::<js_sys::Array>()
         .ok()?;
     let name = picked.get(0).as_string()?;
-    let contents = js_sys::Uint8Array::new(&picked.get(1)).to_vec();
-    let path = PathBuf::from(picked_file_path(PICKED_DIR, &name).await.as_string()?);
-    adopt_handle(&path.to_string_lossy());
+    let contents = owned_bytes(picked.get(1));
+    let handle = picked.get(2);
+    let path = PathBuf::from(
+        picked_file_path(PICKED_DIR, &name, &handle)
+            .await
+            .as_string()?,
+    );
+    adopt_handle(&path.to_string_lossy(), &handle);
     store_file(&path.to_string_lossy(), &contents);
     editor_core::files::store(path.clone(), contents);
     Some(path)
@@ -334,9 +352,12 @@ async fn save_target(extensions: &[String], suggested: Option<String>) -> Option
         "untitled.{}",
         extensions.first().map_or("map", String::as_str)
     );
-    let mut name = pick_save(&suggested.unwrap_or(fallback), extensions.to_vec())
+    let picked = pick_save(&suggested.unwrap_or(fallback), extensions.to_vec())
         .await
-        .as_string()?;
+        .dyn_into::<js_sys::Array>()
+        .ok()?;
+    let mut name = picked.get(0).as_string()?;
+    let handle = picked.get(1);
     // The path the editor will write to, extension and all, is the one the picked file
     // goes with.
     let has_extension = Path::new(&name).extension().is_some_and(|ext| {
@@ -349,8 +370,12 @@ async fn save_target(extensions: &[String], suggested: Option<String>) -> Option
             name = format!("{name}.{extension}");
         }
     }
-    let path = PathBuf::from(picked_file_path(PICKED_DIR, &name).await.as_string()?);
-    adopt_handle(&path.to_string_lossy());
+    let path = PathBuf::from(
+        picked_file_path(PICKED_DIR, &name, &handle)
+            .await
+            .as_string()?,
+    );
+    adopt_handle(&path.to_string_lossy(), &handle);
     Some(path)
 }
 

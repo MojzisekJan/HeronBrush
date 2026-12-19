@@ -93,7 +93,7 @@ pub fn build(
 
         Tool::Scale => {
             if let Some(bounds) = document.selection_bounds() {
-                for handle in scale_tool::all_handles() {
+                for handle in scale_tool::handles() {
                     points.push((handle.position(&bounds), handle_color()));
                 }
                 lines.extend(box_edges(&bounds, GUIDE_COLOR));
@@ -151,7 +151,7 @@ pub fn build(
 
         Tool::Shear => {
             if let Some(bounds) = document.selection_bounds() {
-                for (_, center) in crate::shear_tool::handles(&bounds) {
+                for (_, center) in crate::shear_tool::handle_array(&bounds) {
                     points.push((center, handle_color()));
                 }
                 lines.extend(box_edges(&bounds, GUIDE_COLOR));
@@ -193,14 +193,15 @@ pub fn build(
                 lines.push((destination, GUIDE_COLOR));
 
                 if !sweep.transform.is_no_op() {
-                    let preview = crate::sweep_tool::generate_brushes(
+                    let preview = crate::sweep_tool::preview_checked(
                         &source,
                         &sweep.transform,
                         &sweep.parameters,
                         document.current_material(),
-                    );
-                    for brush in &preview {
-                        for (a, b) in brush.edge_positions() {
+                    )
+                    .unwrap_or_default();
+                    for brush in preview.iter() {
+                        for (a, b) in brush.iter_edge_positions() {
                             lines.push((a, SWEEP_PREVIEW_COLOR));
                             lines.push((b, SWEEP_PREVIEW_COLOR));
                         }
@@ -243,7 +244,7 @@ pub fn build(
 /// The twelve edges of a box, as segment endpoints.
 pub(crate) fn box_edges(bounds: &Bbox3d, color: [f32; 4]) -> Vec<Marked> {
     let mut lines = Vec::with_capacity(24);
-    for (first, second) in scale_tool::all_edges() {
+    for (first, second) in scale_tool::edges() {
         let (a, b) = scale_tool::points_for_bbox_edge(bounds, first, second);
         lines.push((a, color));
         lines.push((b, color));

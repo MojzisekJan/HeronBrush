@@ -320,6 +320,31 @@ fn a_uv_sphere_fills_its_bounds() {
 }
 
 #[test]
+fn aligned_uv_spheres_keep_every_ring_between_the_poles() {
+    for circle in [edge_aligned(8), CircleShape::VertexAligned { num_sides: 8 }] {
+        for rings in [1, 2, 3, 8] {
+            let brush = shapes::create_uv_sphere(
+                &world_bounds(),
+                &cube_32(),
+                circle,
+                rings,
+                Axis::Z,
+                "stone",
+            )
+            .unwrap();
+            let vertices = brush.vertex_positions();
+            assert_eq!(vertices.len(), 2 + rings * 8);
+            for point in &vertices {
+                let mirror = Vec3d::new(point.x(), point.y(), -point.z());
+                assert!(vertices
+                    .iter()
+                    .any(|v| geometry_math::vec::distance(*v, mirror) < 1e-6));
+            }
+        }
+    }
+}
+
+#[test]
 fn an_ico_sphere_splits_each_triangle_into_four() {
     let brush =
         shapes::create_ico_sphere(&world_bounds(), &cube_32(), 1, "someName").expect("a sphere");
@@ -652,20 +677,49 @@ fn arch_segments_match_piece_count_for_odd_and_even_counts_on_every_axis() {
     for axis in [Axis::X, Axis::Y, Axis::Z] {
         for segments in 2..=16 {
             let bounds = Bbox3d::from_scalars(-64.0, 64.0);
-            let brushes = shapes::create_arch_segments(&world_bounds(), &bounds, 8.0, segments, axis, false, "stone").unwrap();
+            let brushes = shapes::create_arch_segments(
+                &world_bounds(),
+                &bounds,
+                8.0,
+                segments,
+                axis,
+                false,
+                "stone",
+            )
+            .unwrap();
             assert_eq!(brushes.len(), segments);
             assert_bounds_eq(&merged_bounds(&brushes), &bounds);
             for (i, brush) in brushes.iter().enumerate() {
                 for other in &brushes[..i] {
-                    assert!(map_model::csg::intersect(brush, other).is_none_or(|b| b.volume() < 1e-6));
+                    assert!(
+                        map_model::csg::intersect(brush, other).is_none_or(|b| b.volume() < 1e-6)
+                    );
                 }
             }
-            let filled = shapes::create_arch_segments(&world_bounds(), &bounds, 8.0, segments, axis, true, "stone").unwrap();
+            let filled = shapes::create_arch_segments(
+                &world_bounds(),
+                &bounds,
+                8.0,
+                segments,
+                axis,
+                true,
+                "stone",
+            )
+            .unwrap();
             assert!(filled.len() > segments);
             assert_bounds_eq(&merged_bounds(&filled), &bounds);
         }
     }
     for segments in [0, 1, 97, usize::MAX] {
-        assert!(shapes::create_arch_segments(&world_bounds(), &bounds(), 8.0, segments, Axis::Z, false, "stone").is_err());
+        assert!(shapes::create_arch_segments(
+            &world_bounds(),
+            &bounds(),
+            8.0,
+            segments,
+            Axis::Z,
+            false,
+            "stone"
+        )
+        .is_err());
     }
 }

@@ -22,7 +22,7 @@ use crate::widgets::{self, Dragged};
 /// A thumbnail, as far as it has got.
 enum Thumbnail {
     /// Being decoded on the worker.
-    Loading,
+    Loading(u64),
     /// Ready to draw.
     Ready(egui::TextureHandle),
     /// Nothing could be made.
@@ -31,6 +31,10 @@ enum Thumbnail {
 
 type PreviewPool = crate::pool::Pool<(u64, PathBuf, egui::Context), (u64, PathBuf, Option<Rgba>)>;
 const MAX_PENDING: usize = 48;
+/// Retain up to 256 decoded results (about 7 MiB at 84² RGBA), or the
+/// visible cells if the viewport is larger. In-flight requests are separate.
+const MAX_THUMBNAILS: usize = 256;
+type Signature = Vec<(PathBuf, Vec<SystemTime>)>;
 
 struct Filtered {
     filter: String,
@@ -52,9 +56,10 @@ pub struct AssetsPage {
     /// The prefabs found, and what the files looked like when they were found, so the
     /// grid is rebuilt only when files change.
     prefabs: Vec<Prefab>,
-    signature: Vec<(PathBuf, SystemTime)>,
+    signature: Signature,
     scanned: Option<Instant>,
-    thumbnails: HashMap<PathBuf, Thumbnail>,
+    thumbnails: HashMap<PathBuf, (u64, Thumbnail)>,
+    frame: u64,
     /// Paths to decode, with the context to wake once each is ready, and the decoded
     /// thumbnails coming back.
     previews: PreviewPool,
@@ -95,6 +100,7 @@ impl Default for AssetsPage {
             signature: Vec::new(),
             scanned: None,
             thumbnails: HashMap::new(),
+            frame: 0,
             previews,
             pending: 0,
             generation: 0,
@@ -118,9 +124,10 @@ impl AssetsPage {
         // every few seconds while the tab shows.
         ui.ctx()
             .request_repaint_after(web_time::Duration::from_secs(RESCAN_SECS));
+        self.frame = self.frame.wrapping_add(1);
         while let Some((generation, path, image)) = self.previews.try_recv() {
             self.pending -= 1;
-            if generation != self.generation {
+            if !self.waiting_for(&path, generation) {
                 continue;
             }
             let thumbnail = match image {
@@ -137,7 +144,9 @@ impl AssetsPage {
                 }
                 None => Thumbnail::None,
             };
-            self.thumbnails.insert(path, thumbnail);
+            if let Some((_, entry)) = self.thumbnails.get_mut(&path) {
+                *entry = thumbnail;
+            }
             ui.ctx().request_repaint();
         }
 
@@ -300,7 +309,10 @@ impl AssetsPage {
                                         ),
                                         egui::Vec2::splat(THUMBNAIL as f32),
                                     );
-                                    match self.thumbnails.get(&prefab.path) {
+                                    match self.thumbnails.get_mut(&prefab.path).map(|(seen, t)| {
+                                        *seen = self.frame;
+                                        &*t
+                                    }) {
                                         Some(Thumbnail::Ready(texture)) => {
                                             paint_thumbnail(ui.painter(), texture, image)
                                         }
@@ -321,7 +333,10 @@ impl AssetsPage {
                                                 self.pending += 1;
                                                 self.thumbnails.insert(
                                                     prefab.path.clone(),
-                                                    Thumbnail::Loading,
+                                                    (
+                                                        self.frame,
+                                                        Thumbnail::Loading(self.generation),
+                                                    ),
                                                 );
                                                 self.previews.send((
                                                     self.generation,
@@ -370,10 +385,13 @@ impl AssetsPage {
                                         response.on_hover_text(prefab.path.display().to_string());
                                     // Drag the cell onto a view to drop the prefab there; its thumbnail
                                     // follows the pointer as the drag icon.
-                                    response
-                                        .dnd_set_drag_payload(Dragged::Prefab(prefab.path.clone()));
+                                    if response.drag_started() {
+                                        response.dnd_set_drag_payload(Dragged::Prefab(
+                                            prefab.path.clone(),
+                                        ));
+                                    }
                                     if response.dragged() {
-                                        if let (Some(Thumbnail::Ready(texture)), Some(at)) = (
+                                        if let (Some((_, Thumbnail::Ready(texture))), Some(at)) = (
                                             self.thumbnails.get(&prefab.path),
                                             ui.ctx().pointer_interact_pos(),
                                         ) {
@@ -413,6 +431,7 @@ impl AssetsPage {
             }
             viewport
         });
+        self.trim_thumbnails();
         // The grid keeps the keyboard until a press lands somewhere else.
         if ui.input(|i| {
             i.pointer.any_pressed()
@@ -526,23 +545,74 @@ impl AssetsPage {
             .iter()
             .flat_map(|folder| assets::scan(folder))
             .collect();
-        let signature: Vec<(PathBuf, SystemTime)> = all
+        let signature = all
             .iter()
-            .flat_map(|prefab| {
-                std::iter::once(prefab.path.clone())
+            .map(|prefab| {
+                let dates = std::iter::once(prefab.path.clone())
                     .chain(assets::thumbnail_candidates(&prefab.path))
-                    .map(|path| {
-                        let when = assets::modified(&path);
-                        (path, when)
-                    })
+                    .map(|path| assets::modified(&path))
+                    .collect();
+                (prefab.path.clone(), dates)
             })
             .collect();
-        if signature != self.signature {
-            self.generation = self.generation.wrapping_add(1);
-            self.filtered = None;
-            self.signature = signature;
-            self.prefabs = all;
-            self.thumbnails.clear();
+        self.update_library(all, signature);
+    }
+
+    fn update_library(&mut self, all: Vec<Prefab>, signature: Signature) {
+        if signature == self.signature {
+            return;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.filtered = None;
+        // Keep ready results and pending work for unchanged files only.
+        let old: HashMap<_, _> = self
+            .signature
+            .iter()
+            .map(|(path, times)| (path, times))
+            .collect();
+        let same: std::collections::HashSet<_> = signature
+            .iter()
+            .filter_map(|(path, times)| (old.get(path) == Some(&times)).then_some(path))
+            .collect();
+        self.thumbnails.retain(|path, _| same.contains(path));
+        self.signature = signature;
+        self.prefabs = all;
+    }
+
+    fn waiting_for(&self, path: &std::path::Path, generation: u64) -> bool {
+        matches!(self.thumbnails.get(path),Some((_,Thumbnail::Loading(at))) if *at==generation)
+    }
+
+    fn trim_thumbnails(&mut self) {
+        if self.thumbnails.len() <= MAX_THUMBNAILS + self.pending {
+            return;
+        }
+        let mut visible = 0;
+        let mut candidates = Vec::new();
+        for (path, (seen, entry)) in &self.thumbnails {
+            if matches!(entry, Thumbnail::Loading(_)) {
+                continue;
+            }
+            if *seen == self.frame {
+                visible += 1;
+            } else {
+                candidates.push((*seen, path));
+            }
+        }
+        let excess = (candidates.len() + visible)
+            .saturating_sub(MAX_THUMBNAILS)
+            .min(candidates.len());
+        if excess == 0 {
+            return;
+        }
+        candidates.sort_unstable_by_key(|(seen, _)| *seen);
+        let expired: Vec<_> = candidates
+            .into_iter()
+            .take(excess)
+            .map(|(_, path)| path.clone())
+            .collect();
+        for path in expired {
+            self.thumbnails.remove(&path);
         }
     }
 
@@ -572,12 +642,13 @@ impl AssetsPage {
     /// Saves the selection as an asset map, where the chooser says; `open` asks where.
     /// Called every frame, since an in-app chooser answers frames later.
     fn save_selection(&mut self, document: &Rc<RefCell<Document>>, open: bool) {
-        if open && document.borrow().copy_selection().is_none() {
+        if open && !document.borrow().has_selection() {
             editor_core::complain!("{}", tr("Select something to save as an asset"));
             return;
         }
         let mut dialog = crate::file_dialog::FileDialog::new()
             .id("save-asset")
+            .add_filter(tr("Quake maps"), &["map"])
             .set_title(tr("Save asset"))
             .set_file_name("asset.map");
         if let Some(folder) = assets::folders().first() {
@@ -586,13 +657,15 @@ impl AssetsPage {
         let Some(mut path) = dialog.save_file(open) else {
             return;
         };
+        // Serialize only once, when the chooser has supplied a destination.
         let Some(text) = document.borrow().copy_selection() else {
+            editor_core::complain!("{}", tr("Select something to save as an asset"));
             return;
         };
         if path.extension().is_none() {
             path.set_extension("map");
         }
-        match std::fs::write(&path, &text) {
+        match editor_core::files::write_atomic(&path, text) {
             Ok(()) => editor_core::say!("{}", fill("Saved {}", &[&path.display().to_string()])),
             Err(error) => editor_core::complain!(
                 "{}",
@@ -637,6 +710,66 @@ mod tests {
     }
 
     #[test]
+    fn prefab_previews_survive_other_edits_but_not_their_own_changes() {
+        let mut page = page(&[]);
+        let a = PathBuf::from("a.map");
+        let b = PathBuf::from("b.map");
+        let times = vec![SystemTime::UNIX_EPOCH; 4];
+        page.update_library(
+            vec![],
+            vec![(a.clone(), times.clone()), (b.clone(), times.clone())],
+        );
+        let request = page.generation;
+        page.thumbnails
+            .insert(a.clone(), (0, Thumbnail::Loading(request)));
+        page.thumbnails.insert(b.clone(), (0, Thumbnail::None));
+        let mut updated = times.clone();
+        updated[2] += std::time::Duration::from_secs(1);
+        page.update_library(
+            vec![],
+            vec![(a.clone(), times), (b.clone(), updated.clone())],
+        );
+        assert!(page.waiting_for(&a, request));
+        assert!(!page.thumbnails.contains_key(&b));
+        page.update_library(vec![], vec![(a.clone(), updated)]);
+        page.thumbnails
+            .insert(a.clone(), (0, Thumbnail::Loading(page.generation)));
+        assert!(!page.waiting_for(&a, request));
+        assert!(page.waiting_for(&a, page.generation));
+    }
+
+    #[test]
+    fn thumbnail_eviction_preserves_visible_and_pending_cells() {
+        let mut page = page(&[]);
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture(
+            "old",
+            egui::ColorImage::filled([1, 1], egui::Color32::RED),
+            egui::TextureOptions::LINEAR,
+        );
+        let id = texture.id();
+        page.frame = 1000;
+        for i in 0..MAX_THUMBNAILS + 10 {
+            page.thumbnails
+                .insert(PathBuf::from(i.to_string()), (i as u64, Thumbnail::None));
+        }
+        page.thumbnails
+            .insert("0".into(), (0, Thumbnail::Ready(texture)));
+        page.pending = 1;
+        page.thumbnails
+            .insert("active".into(), (page.frame, Thumbnail::None));
+        page.thumbnails
+            .insert("pending".into(), (0, Thumbnail::Loading(0)));
+        page.trim_thumbnails();
+        assert!(ctx.tex_manager().read().meta(id).is_none());
+        assert_eq!(page.thumbnails.len(), MAX_THUMBNAILS + 1);
+        for name in ["active", "pending", "11"] {
+            assert!(page.thumbnails.contains_key(std::path::Path::new(name)));
+        }
+        assert!(!page.thumbnails.contains_key(std::path::Path::new("10")));
+    }
+
+    #[test]
     fn unchanged_filters_reuse_indices_and_project_switches_refresh_favourites() {
         let mut page = page(&["a", "b"]);
         let full = page.filtered();
@@ -661,7 +794,8 @@ mod tests {
         let mut page = page(&["a"; 120]);
         page.scanned = Some(Instant::now());
         for prefab in &page.prefabs {
-            page.thumbnails.insert(prefab.path.clone(), Thumbnail::None);
+            page.thumbnails
+                .insert(prefab.path.clone(), (0, Thumbnail::None));
         }
         let mut heights = Vec::new();
         for height in [600.0, 1000.0, 600.0] {

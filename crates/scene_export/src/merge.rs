@@ -15,7 +15,7 @@ const SAME_PLANE_DISTANCE: f64 = 0.05;
 const SAME_PLANE_ANGLE: f64 = 0.9995;
 /// How much bigger the joined solid may be before the join is refused, as a
 /// fraction of the two brushes together.
-const ROOM_TO_SPARE: f64 = 0.001;
+const ROOM_TO_SPARE: f64 = 1.0e-9;
 
 /// Joins what can be joined, and hands back the plane sets to build shapes from.
 ///
@@ -352,5 +352,14 @@ mod tests {
         let joined = convex_groups(brushes, 32);
         assert_eq!(joined.len(), 1);
         assert!((volume(&joined[0]) - 64.0 * 64.0 * 8.0).abs() < 8.0);
+    }
+
+    #[test]
+    fn scene_audit_small_step_in_large_colliders_stays_a_step() {
+        let brushes = vec![
+            box_planes(Vec3::ZERO, Vec3::new(32., 32., 1024.)),
+            box_planes(Vec3::new(32., 0., 0.), Vec3::new(64., 32., 1023.)),
+        ];
+        assert_eq!(convex_groups(brushes, 2).len(), 2);
     }
 }

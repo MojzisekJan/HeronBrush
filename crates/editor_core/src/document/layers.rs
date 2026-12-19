@@ -35,12 +35,9 @@ impl Document {
     /// How many objects sit on each layer.
     fn counts_per_layer(&self) -> Vec<usize> {
         let mut counts = vec![0usize; self.tree.world.layers.len()];
-        for (_, _, layer) in node::brushes_by_layer(&self.tree.world) {
-            counts[layer] += 1;
-        }
-        for (_, _, layer) in node::point_entities_by_layer(&self.tree.world) {
-            counts[layer] += 1;
-        }
+        node::visit_brushes(&self.tree.world, |_, _, layer| counts[layer] += 1);
+        node::visit_patches(&self.tree.world, |_, _, layer| counts[layer] += 1);
+        node::visit_point_entities(&self.tree.world, |_, _, layer| counts[layer] += 1);
         counts
     }
 
@@ -410,20 +407,7 @@ impl Document {
         if !self.layer_is_editable(index) {
             return 0;
         }
-        self.selection = node::brushes_by_layer(&self.tree.world)
-            .into_iter()
-            .filter(|(_, _, layer)| *layer == index)
-            .map(|(id, _, _)| id)
-            .chain(
-                node::point_entities_by_layer(&self.tree.world)
-                    .into_iter()
-                    .filter(|(_, _, layer)| *layer == index)
-                    .map(|(id, _, _)| id),
-            )
-            .collect();
-        self.face_selection.clear();
-        self.mark_changed();
-        self.selection.len()
+        self.select_layers(&[index])
     }
 
     /// Which layers the selection sits on, `collectContainingLayers`. Sorted, no repeats.
@@ -440,17 +424,17 @@ impl Document {
 
     /// Selects everything on all of the given layers, `selectAllInLayers`.
     pub fn select_layers(&mut self, indices: &[usize]) -> usize {
-        let brushes = node::brushes_by_layer(&self.tree.world)
-            .into_iter()
-            .map(|(id, _, layer)| (id, layer));
-        let entities = node::point_entities_by_layer(&self.tree.world)
-            .into_iter()
-            .map(|(id, _, layer)| (id, layer));
-        self.selection = brushes
-            .chain(entities)
-            .filter(|(_, layer)| indices.contains(layer) && self.layer_is_editable(*layer))
-            .map(|(id, _)| id)
-            .collect();
+        let open = self.open_group_contents();
+        let mut selected = HashSet::new();
+        let mut consider = |id, layer| {
+            if indices.contains(&layer) && self.is_editable_on(id, layer, &open) {
+                selected.insert(id);
+            }
+        };
+        node::visit_brushes(&self.tree.world, |id, _, layer| consider(id, layer));
+        node::visit_patches(&self.tree.world, |id, _, layer| consider(id, layer));
+        node::visit_point_entities(&self.tree.world, |id, _, layer| consider(id, layer));
+        self.selection = selected;
         self.face_selection.clear();
         self.mark_changed();
         self.selection.len()

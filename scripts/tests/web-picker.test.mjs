@@ -48,7 +48,7 @@ test('restricted save validates a basename and returns a download name without n
     assert.match(nodes().find(e=>e.attributes.role==='alert').textContent,/file name without folder/);
   }
   input.value=' level.map ';button('Save').click();
-  assert.equal(await saved,'level.map'); assert.equal(dialog(),undefined);
+  assert.deepEqual(await saved,['level.map']); assert.equal(dialog(),undefined);
 });
 test('native cancellation and explicit permission refusal do not open another picker', async () => {
   for (const name of ['AbortError','NotAllowedError']) {
@@ -86,7 +86,7 @@ test('Enter submits the save name without an HTML network form submission', asyn
   const saved=bridge.pick_save('keyboard.map',['map']); await tick();
   assert.equal(button('Save').type,'button');
   byTag('input').onkeydown({key:'Enter',preventDefault(){}});
-  assert.equal(await saved,'keyboard.map');
+  assert.deepEqual(await saved,['keyboard.map']);
 });
 test('unexpected native errors are visible instead of silently appearing as cancellation', async () => {
   window.showOpenFilePicker=async()=>{throw Error('Unreadable handle');};

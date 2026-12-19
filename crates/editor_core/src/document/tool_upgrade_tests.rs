@@ -177,11 +177,10 @@ fn sweep_keeps_source_parent_and_is_one_undo_step() {
         .next()
         .unwrap();
     let face = brush
-        .faces()
-        .iter()
-        .position(|f| f.normal()[2] > 0.99)
+        .geometry_faces()
+        .position(|(f, _)| f.normal()[2] > 0.99)
         .unwrap();
-    d.face_selection.insert(FaceRef { node: id, face });
+    d.select_face_only(FaceRef { node: id, face });
     let before = d.to_map_text();
     let transform = crate::sweep_tool::SweepTransform {
         translation: Vec3d::new(0.0, 0.0, 32.0),
@@ -225,11 +224,10 @@ fn sweep_and_fillet_face_selection_survive_reordered_source_planes() {
         .next()
         .unwrap();
     let face = brush
-        .faces()
-        .iter()
-        .position(|f| f.normal()[2] > 0.99)
+        .geometry_faces()
+        .position(|(f, _)| f.normal()[2] > 0.99)
         .unwrap();
-    d.face_selection.insert(FaceRef { node: id, face });
+    d.select_face_only(FaceRef { node: id, face });
     let source = d.sweep_source().unwrap();
     assert!(source.normal[2] > 0.99);
     assert!(source.faces[0].iter().all(|p| (p[2] - 16.0).abs() < 1e-7));

@@ -31,20 +31,44 @@ type Section = (&'static str, &'static [Row]);
 
 /// The categories after Overview, in sidebar order, with their headings and labels.
 const PAGES: [(&str, &[Section]); 8] = [
-    (translation_key("Git"), &[(translation_key("Git"), &[
-        ("git_executable", translation_key("Executable")),
-        ("git_local_timeout", translation_key("Local timeout (seconds)")),
-        ("git_network_timeout", translation_key("Network timeout (seconds)")),
-        ("git_history_limit", translation_key("History limit")),
-        ("git_preview_kib", translation_key("Preview limit (KiB)")),
-        ("git_fetch_minutes", translation_key("Fetch interval (minutes, 0 disables)")),
-        ("git_copy_directory", translation_key("Revision copies folder")),
-        ("git_reserve_mib", translation_key("Free space reserve (MiB)")),
-        ("git_comparison_opacity", translation_key("Comparison opacity")),
-        ("git_added_color", translation_key("Added colour")),
-        ("git_removed_color", translation_key("Removed colour")),
-        ("git_changed_color", translation_key("Changed colour")),
-    ])]),
+    (
+        translation_key("Git"),
+        &[(
+            translation_key("Git"),
+            &[
+                ("git_executable", translation_key("Executable")),
+                (
+                    "git_local_timeout",
+                    translation_key("Local timeout (seconds)"),
+                ),
+                (
+                    "git_network_timeout",
+                    translation_key("Network timeout (seconds)"),
+                ),
+                ("git_history_limit", translation_key("History limit")),
+                ("git_preview_kib", translation_key("Preview limit (KiB)")),
+                (
+                    "git_fetch_minutes",
+                    translation_key("Fetch interval (minutes, 0 disables)"),
+                ),
+                (
+                    "git_copy_directory",
+                    translation_key("Revision copies folder"),
+                ),
+                (
+                    "git_reserve_mib",
+                    translation_key("Free space reserve (MiB)"),
+                ),
+                (
+                    "git_comparison_opacity",
+                    translation_key("Comparison opacity"),
+                ),
+                ("git_added_color", translation_key("Added colour")),
+                ("git_removed_color", translation_key("Removed colour")),
+                ("git_changed_color", translation_key("Changed colour")),
+            ],
+        )],
+    ),
     (
         translation_key("Games"),
         &[
@@ -74,12 +98,19 @@ const PAGES: [(&str, &[Section]); 8] = [
                 translation_key("Window"),
                 &[
                     ("show_assets_tab", translation_key("Show Assets tab")),
-                    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+                    #[cfg(not(any(
+                        target_arch = "wasm32",
+                        target_os = "android",
+                        target_os = "ios"
+                    )))]
                     ("show_git_tab", translation_key("Show Git tab")),
                     ("interface_scale", translation_key("Interface scale (%)")),
                     ("map_view_layout", translation_key("Layout")),
                     ("color_scheme", translation_key("Colour scheme")),
-                    ("use_system_accent", translation_key("Use system accent colour")),
+                    (
+                        "use_system_accent",
+                        translation_key("Use system accent colour"),
+                    ),
                     ("custom_accent", translation_key("Custom accent colour")),
                     ("language", translation_key("Language")),
                     (
@@ -544,6 +575,8 @@ enum Action<'a> {
     Draw(&'a mut egui::Ui),
     /// Puts it back to its value in the defaults.
     Reset(&'a Preferences),
+    /// Record only fields changed by Restore, moving the previous values into its undo.
+    Restore(&'a Preferences, &'a mut Restore),
     /// Says whether it is at its value in the defaults.
     IsDefault(&'a Preferences, &'a mut bool),
 }
@@ -558,6 +591,12 @@ fn field(settings: &mut Preferences, name: &str, action: Action) -> bool {
                     match action {
                         Action::Draw(ui) => settings.$f.control(ui, name),
                         Action::Reset(defaults) => settings.$f = defaults.$f.clone(),
+                        Action::Restore(defaults, undo) => {
+                            if settings.$f != defaults.$f {
+                                undo.previous.$f = std::mem::replace(&mut settings.$f, defaults.$f.clone());
+                                undo.fields.push(stringify!($f));
+                            }
+                        }
                         Action::IsDefault(defaults, same) => *same = settings.$f.same(&defaults.$f),
                     }
                     true
@@ -588,7 +627,6 @@ fn field(settings: &mut Preferences, name: &str, action: Action) -> bool {
         git_added_color,
         git_removed_color,
         git_changed_color,
-
         show_simulation_preview_button,
         panel_opacity,
         interface_scale,
@@ -727,15 +765,12 @@ fn scheme_defaults() -> Preferences {
 /// change: the game is what names the tags, and its path is where a class's model is
 /// looked for. With no game the tags stay as they are.
 pub fn apply_game(document: &mut Document, game: Option<&Game>) {
-    document.set_offer_builtin_entities(game.is_none_or(|game| game.builtin_entities));
-    if let Some(game) = game {
-        document.set_tags(game.brush_tags.clone(), game.face_tags.clone());
-        document.set_face_flag_names(
-            game.surface_flag_names.clone(),
-            game.content_flag_names.clone(),
-        );
-        document.set_merge_groups_on_export(game.merge_groups_on_export);
-        document.set_default_uv_scale(game.default_uv_scale);
+    // Keep an open map's format, but apply the same profile as when opening it.
+    editor_core::document_setup::apply_game(document, game, true);
+    if game.is_none() {
+        document.set_merge_groups_on_export(false);
+        document.set_writes_default_properties(true);
+        document.set_default_uv_scale(None);
     }
     document.load_entity_models();
 }
@@ -748,6 +783,12 @@ struct Hit {
     row: Row,
 }
 
+struct Restore {
+    previous: Preferences,
+    fields: Vec<&'static str>,
+    until: f64,
+}
+
 #[derive(Default)]
 pub struct PreferencesPage {
     pub open: bool,
@@ -758,11 +799,14 @@ pub struct PreferencesPage {
     error: String,
     /// Whether the window was open last frame, so the games are read once per opening.
     was_open: bool,
-    /// The fields drawn last frame, for the tests.
+    /// Only the settings actually drawn are eligible for Restore.
     drawn: Vec<&'static str>,
-    /// The settings as they were before the last Restore, and until when its Undo is
-    /// offered.
-    restored: Option<(Preferences, f64)>,
+    restored: Option<Restore>,
+}
+
+/// Do not publish a stale frame if another callback replaced the preferences.
+fn has_changes(version: u64, settings: &Preferences) -> bool {
+    version == preferences::version() && preferences::pref(|current| current != settings)
 }
 
 /// How long the Undo after a Restore stays, in seconds.
@@ -779,18 +823,14 @@ impl PreferencesPage {
             self.was_open = true;
             GAMES.with(|games| *games.borrow_mut() = editor_core::games::all());
         }
+        let version = preferences::version();
         let mut settings = preferences::current();
-        let before = settings.clone();
         let defaults = scheme_defaults();
         let mut close = false;
         let mut restore = false;
         let mut undo = false;
         let now = ctx.input(|i| i.time);
-        if self
-            .restored
-            .as_ref()
-            .is_some_and(|(_, until)| now > *until)
-        {
+        if self.restored.as_ref().is_some_and(|undo| now > undo.until) {
             self.restored = None;
         }
         // The button says how much it puts back: the page in front, or what a search
@@ -828,45 +868,36 @@ impl PreferencesPage {
             self.body(ui, &mut settings, &defaults, embedded);
         }) && !close;
         if restore {
-            let earlier = settings.clone();
-            for name in self.visible_fields() {
-                field(&mut settings, name, Action::Reset(&defaults));
-            }
-            if earlier != settings {
-                self.restored = Some((earlier, now + UNDO_RESTORE));
-            }
+            self.restore_shown(&mut settings, &defaults, now);
         } else if undo {
-            if let Some((earlier, _)) = self.restored.take() {
-                settings = earlier;
-            }
+            self.undo_restore(&mut settings, &defaults);
         }
         if offer_undo {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
-        if before == settings {
+        // The controls edit only this local copy. Check against the live
+        // preferences after drawing, without holding a borrow across UI calls.
+        if !has_changes(version, &settings) {
             return false;
         }
         ctx.request_repaint();
-        self.commit(&before, settings, &Preferences::default_path())
+        self.commit(settings, &Preferences::default_path())
     }
 
     /// Puts `settings` in force and writes them to `path`. A store that cannot be written
     /// does not hold the change back: it applies for this session and the
     /// window says why it will not outlast it. Returns whether the game or its path
     /// changed.
-    fn commit(
-        &mut self,
-        before: &Preferences,
-        settings: Preferences,
-        path: &std::path::Path,
-    ) -> bool {
-        let game_changed = before.game != settings.game
-            || before.game_path != settings.game_path
-            || before.game_mods != settings.game_mods;
+    fn commit(&mut self, settings: Preferences, path: &std::path::Path) -> bool {
+        let game_changed = preferences::pref(|before| {
+            before.game != settings.game
+                || before.game_path != settings.game_path
+                || before.game_mods != settings.game_mods
+        });
         preferences::set_current(settings);
         // A view colour put back to its default lands on the scheme's side of it.
         preferences::follow_color_scheme(theme::is_dark());
-        match preferences::current().save(path) {
+        match preferences::pref(|settings| settings.save(path)) {
             Ok(()) => self.error.clear(),
             Err(error) => {
                 self.error = fill(
@@ -879,18 +910,31 @@ impl PreferencesPage {
         game_changed
     }
 
-    /// The fields the current category or search shows, which Restore defaults puts back.
-    fn visible_fields(&self) -> Vec<&'static str> {
-        if searching(&self.query) {
-            search(&self.query)
-                .into_iter()
-                .map(|hit| hit.row.0)
-                .collect()
-        } else {
-            sections(self.page)
-                .iter()
-                .flat_map(|(_, rows)| rows.iter().map(|(name, _)| *name))
-                .collect()
+    fn restore_shown(&mut self, settings: &mut Preferences, defaults: &Preferences, now: f64) {
+        let mut undo = Restore {
+            previous: Preferences::default(),
+            fields: Vec::new(),
+            until: now + UNDO_RESTORE,
+        };
+        for &name in &self.drawn {
+            field(settings, name, Action::Restore(defaults, &mut undo));
+        }
+        if !undo.fields.is_empty() {
+            self.restored = Some(undo);
+        }
+    }
+
+    fn undo_restore(&mut self, settings: &mut Preferences, defaults: &Preferences) {
+        let Some(undo) = self.restored.take() else {
+            return;
+        };
+        for name in undo.fields {
+            // Preserve any edits made since Restore, including changes in other panels.
+            let mut unchanged = false;
+            field(settings, name, Action::IsDefault(defaults, &mut unchanged));
+            if unchanged {
+                field(settings, name, Action::Reset(&undo.previous));
+            }
         }
     }
 
@@ -1046,7 +1090,9 @@ impl PreferencesPage {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (name, label) in rows.iter().filter(|(name, _)| offered(name)) {
                 let enabled = *name != "custom_accent" || !settings.use_system_accent;
-                ui.add_enabled_ui(enabled, |ui| { setting_row(ui, settings, defaults, name, label); });
+                ui.add_enabled_ui(enabled, |ui| {
+                    setting_row(ui, settings, defaults, name, label);
+                });
                 self.drawn.push(name);
                 notes(ui, name);
             }
@@ -1557,10 +1603,24 @@ impl Control for f32 {
 }
 impl Control for u32 {
     fn control(&mut self, ui: &mut egui::Ui, field: &str) {
-        if field.starts_with("git_") {
+        if field.starts_with("git_") || field == "texture_memory_mb" {
             let (min, max, step) = number_range(field, false);
             let mut value = f64::from(*self);
-            if widgets::spin_width(ui, &mut value, min..=max, step, 0, control_width(ui).min(SPIN_MAX)).changed() { *self = value as u32; }
+            if field == "texture_memory_mb" {
+                value = value.max(min);
+            }
+            if widgets::spin_width(
+                ui,
+                &mut value,
+                min..=max,
+                step,
+                0,
+                control_width(ui).min(SPIN_MAX),
+            )
+            .changed()
+            {
+                *self = value as u32;
+            }
             return;
         }
         // One of a fixed set; a size the list does not have shows
@@ -1599,8 +1659,14 @@ impl Control for Color {
     fn control(&mut self, ui: &mut egui::Ui, field: &str) {
         let (mut rgb, _) = bytes(self);
         let mut alpha = self.a;
-        if field == "custom_accent" { alpha = 1.0; }
-        let editable_alpha = if field == "custom_accent" { None } else { Some(&mut alpha) };
+        if field == "custom_accent" {
+            alpha = 1.0;
+        }
+        let editable_alpha = if field == "custom_accent" {
+            None
+        } else {
+            Some(&mut alpha)
+        };
         if colour_picker::button(ui, ui.scope_id().with("colour"), &mut rgb, editable_alpha)
             .changed()
         {
@@ -1712,6 +1778,7 @@ fn number_range(field: &str, overview: bool) -> (f64, f64, f64) {
         "default_metalness" => (0.0, 1.0, 0.05),
         "material_browser_face_height" | "material_browser_window_height" => (120.0, 1200.0, 10.0),
         "entity_browser_height" => (80.0, 1200.0, 10.0),
+        "texture_memory_mb" => (16.0, f64::from(u32::MAX), 16.0),
         "git_local_timeout" => (1.0, 600.0, 1.0),
         "git_network_timeout" => (10.0, 3600.0, 10.0),
         "git_history_limit" => (1.0, 1000.0, 10.0),
@@ -1773,7 +1840,10 @@ mod tests {
         let titles: Vec<&str> = (0..CATEGORIES).map(category_title).collect();
         assert_eq!(
             titles,
-            ["Overview", "Git", "Games", "View", "Colours", "Mouse", "Keyboard", "Renderer", "Updates"]
+            [
+                "Overview", "Git", "Games", "View", "Colours", "Mouse", "Keyboard", "Renderer",
+                "Updates"
+            ]
         );
     }
 
@@ -1844,7 +1914,9 @@ mod tests {
         let found: Vec<&str> = search("shadow").into_iter().map(|hit| hit.row.0).collect();
         assert_eq!(page.drawn, found);
         page.query.clear();
-        page.page = (0..CATEGORIES).find(|page| category_title(*page) == "Colours").unwrap();
+        page.page = (0..CATEGORIES)
+            .find(|page| category_title(*page) == "Colours")
+            .unwrap();
         for _ in 0..2 {
             ctx.run_ui(input(), |ui| {
                 page.show(ui.ctx());
@@ -1869,7 +1941,7 @@ mod tests {
             pattern: format!("{name}*"),
             transparent: false,
         };
-        let game = Game {
+        let mut game = Game {
             name: "Example".into(),
             icon: None,
             search_path: None,
@@ -1899,6 +1971,28 @@ mod tests {
         assert_eq!((brush, face), (&game.brush_tags[..], &game.face_tags[..]));
         assert_eq!(document.surface_flag_names(), &game.surface_flag_names[..]);
         assert_eq!(document.content_flag_names(), &game.content_flag_names[..]);
+
+        let fgd =
+            std::env::temp_dir().join(format!("heron-game-switch-{}.fgd", std::process::id()));
+        std::fs::write(
+            &fgd,
+            "@PointClass size(-8 -8 -8, 8 8 8) = lamp : \"A lamp\" [\nstyle(integer) : \"Style\" : 1\n]\n",
+        )
+        .unwrap();
+        let loaded = document.load_definitions(&fgd);
+        std::fs::remove_file(fgd).unwrap();
+        loaded.unwrap();
+        for writes in [false, true, false] {
+            game.set_default_properties = writes;
+            apply_game(&mut document, Some(&game));
+            document.create_point_entity("lamp", geometry_math::vec::Vec3d::zero());
+            let entity = document.selected_entity().unwrap().1;
+            assert_eq!(entity.property("style"), writes.then_some("1"));
+        }
+        apply_game(&mut document, None);
+        document.create_point_entity("lamp", geometry_math::vec::Vec3d::zero());
+        let entity = document.selected_entity().unwrap().1;
+        assert_eq!(entity.property("style"), Some("1"));
     }
 
     /// A store that cannot be written still lets the change apply, says why, and a game
@@ -1910,10 +2004,9 @@ mod tests {
             std::env::temp_dir().join(format!("heron-brush-prefs-blocker-{}", std::process::id()));
         std::fs::write(&blocker, "a file where a directory should be").unwrap();
         let mut page = PreferencesPage::default();
-        let before = preferences::current();
-        let mut after = before.clone();
+        let mut after = preferences::current();
         after.game = "Quake".into();
-        assert!(page.commit(&before, after, &blocker.join("preferences")));
+        assert!(page.commit(after, &blocker.join("preferences")));
         assert_eq!(preferences::pref(|p| p.game.clone()), "Quake");
         assert!(
             page.error.contains("Could not save the preferences"),
@@ -1921,11 +2014,80 @@ mod tests {
             page.error
         );
         let mut again = preferences::current();
-        let before = again.clone();
         again.show_axes = !again.show_axes;
-        assert!(!page.commit(&before, again, &blocker.join("preferences")));
+        assert!(!page.commit(again, &blocker.join("preferences")));
         let _ = std::fs::remove_file(&blocker);
         preferences::set_current(Preferences::default());
+    }
+
+    #[test]
+    fn only_a_changed_current_preferences_frame_is_published() {
+        let saved = preferences::current();
+        let mut frame = saved.clone();
+        let version = preferences::version();
+        assert!(!has_changes(version, &frame));
+        frame.show_axes = !frame.show_axes;
+        assert!(has_changes(version, &frame));
+        preferences::edit(|p| p.game = "another profile".into());
+        assert!(!has_changes(version, &frame));
+        preferences::set_current(saved);
+    }
+
+    #[test]
+    fn restoring_visible_settings_and_undo_preserve_unrelated_changes() {
+        let defaults = Preferences::default();
+        let mut settings = Preferences {
+            texture_memory_mb: 3072,
+            camera_fov: 105.0,
+            show_axes: !defaults.show_axes,
+            ..defaults.clone()
+        };
+        let mut page = PreferencesPage {
+            drawn: vec!["camera_fov", "show_axes", "alignment_lock"],
+            ..Default::default()
+        };
+        page.restore_shown(&mut settings, &defaults, 0.0);
+        assert_eq!(settings.texture_memory_mb, 3072);
+        assert_eq!(settings.camera_fov, defaults.camera_fov);
+        assert_eq!(settings.show_axes, defaults.show_axes);
+        settings.texture_memory_mb = 2048;
+        settings.camera_fov = 77.0;
+        settings.alignment_lock = !defaults.alignment_lock;
+        page.undo_restore(&mut settings, &defaults);
+        assert_eq!(settings.texture_memory_mb, 2048);
+        assert_eq!(settings.camera_fov, 77.0);
+        assert_ne!(settings.alignment_lock, defaults.alignment_lock);
+        assert_ne!(settings.show_axes, defaults.show_axes);
+        assert!(page.restored.is_none());
+    }
+
+    #[test]
+    fn texture_budget_shows_the_actual_mib_value() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for budget in [16, 512, Preferences::default().texture_memory_mb, 3072] {
+            let mut value = budget;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                value.control(ui, "texture_memory_mb");
+            });
+            output.textures_delta.clear();
+            assert_eq!(value, budget);
+            assert!(
+                output.shapes.iter().any(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => {
+                        let digits: String = text
+                            .galley
+                            .text()
+                            .chars()
+                            .filter(char::is_ascii_digit)
+                            .collect();
+                        digits == budget.to_string()
+                    }
+                    _ => false,
+                }),
+                "missing budget {budget} MiB"
+            );
+        }
     }
 
     /// Rows whose ranges are easy to get wrong keep the intended ones.

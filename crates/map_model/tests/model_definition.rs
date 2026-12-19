@@ -210,3 +210,28 @@ fn one_evaluation_preserves_last_binding_scale_and_fallback() {
     assert_eq!(plain.specification(), spec("current", 0, 0));
     assert_eq!(plain.scale(Some(invalid.expression())), Vec3d::one());
 }
+
+#[test]
+fn model_arguments_preserve_fallback_path_and_frame() {
+    for (input, frame) in [
+        ("{{ false -> 'a.mdl', 'b.mdl' }}", 0),
+        ("{path:'b.mdl', frame:[3..5][0]}", 3),
+        ("{path:'b.mdl', frame: 1 << 1 + 2 * 3}", 128),
+        ("{path:'b.mdl', frame:1 - (2) - 3 + 10}", 6),
+    ] {
+        let parsed = map_model::model_definition::parse_model_argument(input, 1).unwrap();
+        assert_eq!(
+            parsed.definition.resolve(&[]).unwrap(),
+            spec("b.mdl", 0, frame),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn invalid_index_with_infinity_returns_a_diagnostic() {
+    let input = "{path:'b.mdl', frame:[1/0][1]}";
+    let parsed = map_model::model_definition::parse_model_argument(input, 1).unwrap();
+    let error = parsed.definition.resolve(&[]).unwrap_err();
+    assert!(error.contains("out of bounds for '[inf]'"), "{error}");
+}

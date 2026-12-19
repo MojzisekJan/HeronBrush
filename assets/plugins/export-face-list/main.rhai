@@ -21,8 +21,8 @@ for b in brushes {
             continue;
         }
         painted += 1;
-        // A gradient comes back as ["grad", from, to, angle]; a solid colour as [r,g,b,a].
-        if colour[0] == "grad" {
+        // Both two-colour and multi-stop gradients use a string tag.
+        if colour[0] == "grad" || colour[0] == "linear" || colour[0] == "radial" {
             gradients += 1;
         }
     }

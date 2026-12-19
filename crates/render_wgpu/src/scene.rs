@@ -231,9 +231,48 @@ const MATERIAL_PENDING: u32 = 16;
 const MATERIAL_MODEL_PBR: u32 = 32;
 const MATERIAL_SHEEN_MAP: u32 = 64;
 
-/// Bytes of texture uploaded per frame at most, so streaming in a view full of new
-/// textures never stalls a frame for long (about 4 ms on the M4).
+/// Target bytes per frame. A single oversized material still needs to progress.
 const UPLOAD_BUDGET: u64 = 48 << 20;
+
+fn defer_upload(uploaded: u64, next: u64) -> bool {
+    uploaded != 0 && next > UPLOAD_BUDGET.saturating_sub(uploaded)
+}
+
+/// Only the textures sampled by this cached shadow map. Its casters can
+/// be outside the camera frustum. Pin their base images on cache hits too.
+#[derive(Default, Clone)]
+pub(crate) struct ShadowTextures(Vec<(usize, bool)>);
+impl ShadowTextures {
+    pub fn record(&mut self, scene: &RenderScene, slot: u32) {
+        if let Some(&Some(m)) = scene.instance_base.get(slot as usize) {
+            self.0.push((m, scene.base_texture_bind_group(m).is_some()));
+        }
+    }
+
+    pub fn matches(&self, scene: &RenderScene) -> bool {
+        self.same_residency(|m| scene.base_texture_bind_group(m).is_some())
+    }
+
+    fn same_residency(&self, resident: impl Fn(usize) -> bool) -> bool {
+        self.0
+            .iter()
+            .all(|&(m, was_ready)| resident(m) == was_ready)
+    }
+
+    pub fn reset(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn finish(&mut self, used: &mut Vec<usize>) {
+        self.0.sort_unstable();
+        self.0.dedup();
+        self.pin(used);
+    }
+
+    pub fn pin(&self, used: &mut Vec<usize>) {
+        used.extend(self.0.iter().map(|&(m, _)| m));
+    }
+}
 
 /// What a renderer holds of one base material's texture.
 enum Residency {
@@ -1064,6 +1103,25 @@ impl RenderScene {
     }
 }
 
+/// Bound spare capacity only. Do not truncate actual data if it is
+/// too large: the device must still diagnose that case.
+fn reserve_size(needed: u64, spare: u64, limit: u64) -> u64 {
+    let aligned = limit - limit % wgpu::COPY_BUFFER_ALIGNMENT;
+    needed
+        .saturating_add(spare)
+        .min(aligned)
+        .max(needed)
+        .next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+}
+
+fn table_size(device: &wgpu::Device, needed: u64, spare: u64) -> u64 {
+    let limits = device.limits();
+    let limit = limits
+        .max_buffer_size
+        .min(limits.max_storage_buffer_binding_size);
+    reserve_size(needed, spare, limit)
+}
+
 /// Writes `data` into `buffer`, growing it (by half again) when it does not fit.
 fn upload(
     device: &wgpu::Device,
@@ -1082,7 +1140,7 @@ fn upload(
     if buffer.as_ref().is_none_or(|b| b.size() < needed) {
         *buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
-            size: (needed + needed / 2).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT),
+            size: reserve_size(needed, needed / 2, device.limits().max_buffer_size),
             usage: usage | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         }));
@@ -1101,7 +1159,7 @@ fn upload(
 /// Drops the leading levels of a mip chain that are larger than the adapter takes, so
 /// an oversized image is drawn from its largest level that fits rather than failing
 /// texture validation. The last level is kept whatever its size.
-fn fitting_mips(mut mips: Vec<(u32, u32, Vec<u8>)>, limit: u32) -> Vec<(u32, u32, Vec<u8>)> {
+fn fitting_mips(mut mips: Vec<Mip>, limit: u32) -> Vec<Mip> {
     let fits = textures::first_fitting_level(&mips, limit);
     mips.drain(..fits);
     mips
@@ -1111,7 +1169,7 @@ pub(crate) fn upload_mips(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     format: wgpu::TextureFormat,
-    mips: Vec<(u32, u32, Vec<u8>)>,
+    mips: Vec<Mip>,
     label: &str,
 ) -> wgpu::Texture {
     let mips = fitting_mips(mips, device.limits().max_texture_dimension_2d);
@@ -1512,7 +1570,7 @@ impl RenderScene {
             self.object_buffer = storage_buffer(
                 &self.device,
                 "render_wgpu objects",
-                (needed + needed / 2).next_multiple_of(256),
+                table_size(&self.device, needed, needed / 2),
             );
             self.queue.write_buffer(
                 &self.object_buffer,
@@ -1536,7 +1594,7 @@ impl RenderScene {
                 self.material_buffer = storage_buffer(
                     &self.device,
                     "render_wgpu materials",
-                    (needed * 2).next_multiple_of(256),
+                    table_size(&self.device, needed, needed),
                 );
                 self.buffers_generation += 1;
                 self.material_table_dirty = true;
@@ -1593,13 +1651,12 @@ pub const DEFAULT_TEXTURE_BUDGET: u64 = 1 << 30;
 const PLACEHOLDER: [u8; 4] = [128, 128, 128, 255];
 
 impl RenderScene {
-    /// The base materials the visible draws of `chunks` and the sprites use.
+    /// Append to any shadow dependencies the base materials the visible draws of `chunks` and the sprites use.
     pub(crate) fn materials_of<'a>(
         &self,
         chunks: impl Iterator<Item = &'a Chunk>,
         used: &mut Vec<usize>,
     ) {
-        used.clear();
         used.extend(
             chunks
                 .flat_map(|chunk| chunk.draws.iter())
@@ -1647,7 +1704,15 @@ impl RenderScene {
             {
                 continue;
             }
-            if let Some(bytes) = self.make_resident(done) {
+            let bytes = done.bytes(self.device.limits().max_texture_dimension_2d);
+            if defer_upload(stats.uploaded_bytes, bytes) {
+                self.workers
+                    .as_mut()
+                    .expect("decoded by these workers")
+                    .defer(done);
+                break;
+            }
+            if let Some(bytes) = self.make_resident(done, bytes) {
                 stats.uploaded_bytes += bytes;
                 stats.uploaded += 1;
                 changed = true;
@@ -1683,9 +1748,8 @@ impl RenderScene {
     }
 
     /// Puts a finished decode on the GPU. Returns the bytes actually uploaded.
-    fn make_resident(&mut self, done: Decoded) -> Option<u64> {
+    fn make_resident(&mut self, done: Decoded, bytes: u64) -> Option<u64> {
         let m = done.index;
-        let bytes = done.bytes(self.device.limits().max_texture_dimension_2d);
         let Some(albedo) = done.albedo else {
             self.textures[m] = Residency::Failed;
             return None;
@@ -1798,7 +1862,8 @@ impl RenderScene {
                 }
             }
             while let Some(done) = self.workers.as_mut().and_then(Workers::wait_next) {
-                self.make_resident(done);
+                let bytes = done.bytes(self.device.limits().max_texture_dimension_2d);
+                self.make_resident(done, bytes);
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -1813,7 +1878,8 @@ impl RenderScene {
             for m in used {
                 if matches!(self.textures.get(m), Some(Residency::Pending)) {
                     let done = textures::decode(epoch, m, &self.materials[m]);
-                    self.make_resident(done);
+                    let bytes = done.bytes(self.device.limits().max_texture_dimension_2d);
+                    self.make_resident(done, bytes);
                 }
             }
         }
@@ -1829,6 +1895,47 @@ impl RenderScene {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shadow_cache_pins_offscreen_masks_and_redraws_when_residency_changes() {
+        let mut deps = ShadowTextures(vec![(7, false), (1, true), (7, false)]);
+        let mut used = vec![5];
+        deps.finish(&mut used);
+        assert_eq!(used, [5, 1, 7]);
+        used.clear();
+        assert!(deps.same_residency(|i| i == 1));
+        deps.pin(&mut used);
+        assert_eq!(used, [1, 7]);
+        assert!(!deps.same_residency(|_| true));
+        assert!(!deps.same_residency(|_| false));
+        deps.reset();
+        used.clear();
+        deps.finish(&mut used);
+        assert!(used.is_empty());
+    }
+
+    #[test]
+    fn upload_budget_keeps_whole_materials_and_progresses_on_oversize_items() {
+        let mut frames = vec![0];
+        for size in [40, 40, 85, 32, 16] {
+            let bytes = size << 20;
+            if defer_upload(*frames.last().unwrap(), bytes) {
+                frames.push(0);
+            }
+            *frames.last_mut().unwrap() += bytes;
+        }
+        assert_eq!(frames, [40 << 20, 40 << 20, 85 << 20, 48 << 20]);
+    }
+
+    #[test]
+    fn headroom_does_not_push_valid_buffers_past_device_limits() {
+        let limit = 256 << 20;
+        assert_eq!(reserve_size(192 << 20, 96 << 20, limit), limit);
+        assert_eq!(reserve_size(limit, limit, limit), limit);
+        assert_eq!(reserve_size(limit + 4, limit, limit), limit + 4);
+        assert_eq!(reserve_size(64, 32, limit), 96);
+        assert_eq!(reserve_size(80, 40, 103), 100);
+    }
+
     #[test]
     fn an_image_wider_than_the_gpu_limit_is_handled_without_validation_failure() {
         let mips = crate::textures::mip_chain(8193, 1, &vec![255; 8193 * 4], true);

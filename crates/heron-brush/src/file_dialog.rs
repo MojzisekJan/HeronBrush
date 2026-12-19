@@ -127,7 +127,7 @@ impl FileDialog {
         // which answer frames later (`deliver`). A folder comes in as a copy.
         #[cfg(target_arch = "wasm32")]
         {
-            if open {
+            if open && begin_request(&key) {
                 if kind == Kind::Folder {
                     crate::web::choose_folder(key.clone());
                 } else {
@@ -151,9 +151,14 @@ impl FileDialog {
             if !in_app() {
                 return if open { self.system(kind) } else { None };
             }
-            if open {
+            if open && begin_request(&key) {
                 let browser = Browser::new(key.clone(), kind, self);
-                STATE.with(|state| state.borrow_mut().browser = Some(browser));
+                STATE.with(|state| {
+                    let mut state = state.borrow_mut();
+                    if let Some(old) = state.browser.replace(browser) {
+                        state.answers.insert(old.key, FileReply::Ready(None));
+                    }
+                });
             }
             take_answer(&key)
         }
@@ -190,22 +195,71 @@ impl FileDialog {
 
 /// The answer to the request `key`, once there is one; another request's answer stays.
 fn take_answer(key: &str) -> Option<PathBuf> {
+    file_reply(key).flatten()
+}
+
+enum FileReply {
+    Waiting,
+    Ready(Option<PathBuf>),
+}
+
+/// Allow independent dialogs, but only one unanswered request per caller.
+fn begin_request(key: &str) -> bool {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
-        match state.answer.take() {
-            Some((asked, path)) if asked == key => path,
-            other => {
-                state.answer = other;
-                None
-            }
+        if state.answers.contains_key(key) {
+            return false;
+        }
+        state.answers.insert(key.to_owned(), FileReply::Waiting);
+        true
+    })
+}
+
+/// Keep cancellation distinct from a request that has not finished yet.
+pub(crate) fn file_reply(key: &str) -> Option<Option<PathBuf>> {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        if !matches!(state.answers.get(key), Some(FileReply::Ready(_))) {
+            return None;
+        }
+        match state.answers.remove(key)? {
+            FileReply::Ready(path) => Some(path),
+            FileReply::Waiting => None,
         }
     })
 }
 
-/// Hands in the answer to the request `key` from the browser's chooser.
-#[cfg(target_arch = "wasm32")]
+/// A late or duplicate response must not overwrite an unread answer.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn deliver(key: String, path: Option<PathBuf>) {
-    STATE.with(|state| state.borrow_mut().answer = Some((key, path)));
+    STATE.with(|state| {
+        if let Some(reply @ FileReply::Waiting) = state.borrow_mut().answers.get_mut(&key) {
+            *reply = FileReply::Ready(path);
+        }
+    });
+}
+
+/// Poll the exact question, treating dismissal or replacement as cancellation.
+pub(crate) fn question_reply(key: &str) -> Option<Option<usize>> {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        if state
+            .answered
+            .as_ref()
+            .is_some_and(|(asked, _)| asked == key)
+        {
+            return state.answered.take().map(|(_, choice)| choice);
+        }
+        if state
+            .question
+            .as_ref()
+            .is_some_and(|question| question.key == key)
+        {
+            None
+        } else {
+            Some(None)
+        }
+    })
 }
 
 /// Asks a question with a row of buttons; returns the index of the button chosen, or
@@ -284,18 +338,10 @@ pub fn set_places(places: Vec<Place>) {
     STATE.with(|state| state.borrow_mut().places = places);
 }
 
-/// Whether an in-app chooser or question is showing.
-pub fn showing() -> bool {
-    STATE.with(|state| {
-        let state = state.borrow();
-        state.browser.is_some() || state.question.is_some()
-    })
-}
-
 #[derive(Default)]
 struct State {
     browser: Option<Browser>,
-    answer: Option<(String, Option<PathBuf>)>,
+    answers: std::collections::HashMap<String, FileReply>,
     question: Option<Question>,
     answered: Option<(String, Option<usize>)>,
     places: Vec<Place>,
@@ -330,7 +376,9 @@ struct Browser {
     folder: PathBuf,
     entries: Vec<Entry>,
     error: Option<String>,
-    /// The file picked in the list (to open) or typed (to save).
+    /// Only a display label may have gone through to_string_lossy.
+    selected: Option<usize>,
+    /// Displayed file name, editable when saving.
     name: String,
 }
 
@@ -375,6 +423,7 @@ impl Browser {
             folder: folder.clone(),
             entries: Vec::new(),
             error: None,
+            selected: None,
             name: request.file_name.unwrap_or_default(),
         };
         browser.go(folder);
@@ -401,6 +450,7 @@ impl Browser {
                 // Compute each Unicode key once, preserving read order for equal keys.
                 entries.sort_by_cached_key(|entry| (!entry.folder, entry.name.to_lowercase()));
                 self.entries = entries;
+                self.selected = None;
                 self.error = None;
                 if self.kind == Kind::Open {
                     self.name.clear();
@@ -424,8 +474,13 @@ impl Browser {
         match self.kind {
             Kind::Folder => Some(self.folder.clone()),
             Kind::Open | Kind::Save => {
-                let name = self.name.trim();
-                (!name.is_empty() && !name.contains('/')).then(|| self.folder.join(name))
+                if let Some(index) = self.selected {
+                    return self.entries.get(index).map(|entry| entry.path.clone());
+                }
+                (self.kind == Kind::Save
+                    && !self.name.trim().is_empty()
+                    && !self.name.contains('/'))
+                .then(|| self.folder.join(&self.name))
             }
         }
     }
@@ -519,8 +574,8 @@ impl Browser {
                         .max_height(list_height)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            for entry in &self.entries {
-                                let picked = !entry.folder && entry.name == self.name;
+                            for (index, entry) in self.entries.iter().enumerate() {
+                                let picked = self.selected == Some(index);
                                 let (rect, response) = crate::widgets::list_row(
                                     ui,
                                     row_height,
@@ -567,20 +622,26 @@ impl Browser {
                                         if picked || response.double_clicked() {
                                             answer = Some(Some(entry.path.clone()));
                                         }
-                                        self.name = entry.name.clone();
+                                        self.selected = Some(index);
+                                        self.name.clone_from(&entry.name);
                                     }
                                 }
                             }
                         });
                     if self.kind == Kind::Save {
                         ui.add_space(6.0);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.name)
-                                .hint_text("name.map")
-                                .desired_width(f32::INFINITY)
-                                .margin(crate::widgets::body_entry_margin(ui, 6, 6))
-                                .min_size(egui::vec2(0.0, crate::widgets::ROW_HEIGHT)),
-                        );
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.name)
+                                    .hint_text("name.map")
+                                    .desired_width(f32::INFINITY)
+                                    .margin(crate::widgets::body_entry_margin(ui, 6, 6))
+                                    .min_size(egui::vec2(0.0, crate::widgets::ROW_HEIGHT)),
+                            )
+                            .changed()
+                        {
+                            self.selected = None;
+                        }
                     }
                 }
                 dialog::Part::Actions => {
@@ -636,23 +697,24 @@ pub fn show(ctx: &egui::Context) {
     if !in_app() {
         return;
     }
-    let (browser, places) = STATE.with(|state| {
+    let chooser = STATE.with(|state| {
         let mut state = state.borrow_mut();
+        let browser = state.browser.take()?;
         let places = if state.places.is_empty() {
             default_places()
         } else {
             state.places.clone()
         };
-        (state.browser.take(), places)
+        Some((browser, places))
     });
-    if let Some(mut browser) = browser {
+    if let Some((mut browser, places)) = chooser {
         let answer = browser.show(ctx, &places);
         STATE.with(|state| {
             let mut state = state.borrow_mut();
             state.last = Some(browser.folder.clone());
             match answer {
                 Some(path) => {
-                    state.answer = Some((browser.key.clone(), path));
+                    state.answers.insert(browser.key, FileReply::Ready(path));
                     ctx.request_repaint();
                 }
                 None => state.browser = Some(browser),
@@ -744,6 +806,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn exact_path_survives_selection_until_the_folder_or_name_changes() {
+        let dir = std::env::temp_dir().join(format!("heron-exact-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut browser = Browser::new(
+            "pick".into(),
+            Kind::Open,
+            FileDialog::new().set_directory(&dir),
+        );
+        let paths = [dir.join(" x.map"), dir.join("x.map")];
+        browser.entries = paths
+            .iter()
+            .map(|path| Entry {
+                name: path.file_name().unwrap().to_string_lossy().into_owned(),
+                path: path.clone(),
+                folder: false,
+            })
+            .collect();
+        browser.selected = Some(0);
+        browser.name = " x.map".into();
+        assert_eq!(browser.chosen(), Some(paths[0].clone()));
+        browser.kind = Kind::Save;
+        assert_eq!(browser.chosen(), Some(paths[0].clone()));
+        browser.selected = None;
+        assert_eq!(browser.chosen(), Some(paths[0].clone()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let exact = dir.join(std::ffi::OsStr::from_bytes(b"bad-\xff.map"));
+            browser.entries[0].path = exact.clone();
+            browser.name = "bad-�.map".into();
+            browser.selected = Some(0);
+            assert_eq!(browser.chosen(), Some(exact.clone()));
+            browser.kind = Kind::Open;
+            assert_eq!(browser.chosen(), Some(exact));
+        }
+        browser.kind = Kind::Open;
+        browser.selected = Some(0);
+        browser.go(dir.clone());
+        assert_eq!(browser.chosen(), None);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn a_cancelled_save_is_not_a_pending_save() {
+        assert!(begin_request("leaving"));
+        deliver("leaving".into(), None);
+        assert_eq!(file_reply("other"), None);
+        assert_eq!(file_reply("leaving"), Some(None));
+        assert_eq!(file_reply("leaving"), None);
+    }
+
     /// The browser draws inside the window (as on Android, where viewports are embedded)
     /// and waits for an answer; a tap on a file picks it, a second tap takes it.
     #[test]
@@ -752,7 +866,7 @@ mod tests {
             std::env::temp_dir().join(format!("heron-file-browser-ui-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.map"), "").unwrap();
+        std::fs::write(dir.join(" a.map"), "").unwrap();
         let ctx = egui::Context::default();
         ctx.set_embed_viewports(true);
         crate::theme::install(&ctx);
@@ -783,7 +897,7 @@ mod tests {
         let mut row = None;
         for clipped in &shapes {
             if let egui::Shape::Text(text) = &clipped.shape {
-                if text.galley.text().contains("a.map") {
+                if text.galley.text().contains(" a.map") {
                     row = Some(text.pos + egui::vec2(4.0, text.galley.size().y / 2.0));
                 }
             }
@@ -808,18 +922,18 @@ mod tests {
         };
         let (_, answer) = frame(&mut browser, click(at));
         assert_eq!(answer, None, "the first tap picks");
-        assert_eq!(browser.name, "a.map");
+        assert_eq!(browser.name, " a.map");
+        assert_eq!(browser.chosen(), Some(dir.join(" a.map")));
         frame(&mut browser, vec![]);
         let (_, answer) = frame(&mut browser, click(at));
-        assert_eq!(answer, Some(Some(dir.join("a.map"))), "the second opens");
+        assert_eq!(answer, Some(Some(dir.join(" a.map"))), "the second opens");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_answer_goes_only_to_the_call_site_that_asked() {
-        STATE.with(|state| {
-            state.borrow_mut().answer = Some(("open-map".into(), Some(PathBuf::from("/x.map"))))
-        });
+        assert!(begin_request("open-map"));
+        deliver("open-map".into(), Some(PathBuf::from("/x.map")));
         if in_app() {
             assert_eq!(FileDialog::new().id("other").pick_file(false), None);
             assert_eq!(
@@ -831,6 +945,24 @@ mod tests {
             // The system dialogs answer at once, so nothing is ever waiting.
             assert_eq!(FileDialog::new().id("open-map").pick_file(false), None);
         }
-        STATE.with(|state| state.borrow_mut().answer = None);
+        let _ = file_reply("open-map");
+    }
+
+    #[test]
+    fn concurrent_answers_survive_reverse_delivery_and_cancellation() {
+        assert!(begin_request("save"));
+        assert!(begin_request("assets"));
+        assert!(!begin_request("save"));
+        assert_eq!(file_reply("save"), None);
+        deliver("assets".into(), None);
+        deliver("save".into(), Some("new.map".into()));
+        deliver("save".into(), None);
+        assert!(!begin_request("assets"));
+        assert_eq!(file_reply("assets"), Some(None));
+        assert_eq!(file_reply("save"), Some(Some("new.map".into())));
+        assert_eq!(file_reply("assets"), None);
+        assert!(begin_request("save"));
+        deliver("save".into(), None);
+        assert_eq!(file_reply("save"), Some(None));
     }
 }

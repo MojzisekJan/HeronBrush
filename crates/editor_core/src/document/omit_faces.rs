@@ -66,6 +66,39 @@ impl Document {
     }
 }
 
+pub(super) fn export_brushes<'a>(
+    brushes: impl IntoIterator<Item = &'a Brush>,
+) -> Vec<scene_export::map::Brush> {
+    use scene_export::{
+        map,
+        math::{Plane, Vec2, Vec3},
+    };
+    let convert = |p: Vec3d| Vec3::new(p.x(), p.y(), p.z());
+    brushes
+        .into_iter()
+        .map(|b| map::Brush {
+            faces: b
+                .faces()
+                .iter()
+                .map(|f| map::Face {
+                    plane: Plane {
+                        normal: convert(f.normal()),
+                        d: f.plane.distance,
+                    },
+                    points: f.points.map(convert),
+                    texture: f.material_name.to_string(),
+                    format: map::UvFormat::Standard,
+                    uv_axes: [Vec3::X, Vec3::Y],
+                    offset: Vec2::ZERO,
+                    rotation: 0.0,
+                    scale: Vec2::ONE,
+                    surface: None,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,37 +168,4 @@ mod tests {
         d.clear_selection();
         assert_eq!(d.omit_covered_faces(), 0);
     }
-}
-
-pub(super) fn export_brushes<'a>(
-    brushes: impl IntoIterator<Item = &'a Brush>,
-) -> Vec<scene_export::map::Brush> {
-    use scene_export::{
-        map,
-        math::{Plane, Vec2, Vec3},
-    };
-    let convert = |p: Vec3d| Vec3::new(p.x(), p.y(), p.z());
-    brushes
-        .into_iter()
-        .map(|b| map::Brush {
-            faces: b
-                .faces()
-                .iter()
-                .map(|f| map::Face {
-                    plane: Plane {
-                        normal: convert(f.normal()),
-                        d: f.plane.distance,
-                    },
-                    points: f.points.map(convert),
-                    texture: f.material_name.to_string(),
-                    format: map::UvFormat::Standard,
-                    uv_axes: [Vec3::X, Vec3::Y],
-                    offset: Vec2::ZERO,
-                    rotation: 0.0,
-                    scale: Vec2::ONE,
-                    surface: None,
-                })
-                .collect(),
-        })
-        .collect()
 }

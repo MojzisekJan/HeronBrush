@@ -668,3 +668,49 @@ fn polygon_overlap_ignores_duplicate_vertices_but_requires_shared_area() {
     assert!(!polygons_overlap(&segment, &a, n));
     assert!(!polygons_overlap(&[a[0]; 4], &a, n));
 }
+
+#[test]
+fn short_perpendicular_edges_are_not_parallel_to_the_pick_ray() {
+    let ray = Ray3d::new(Vec3d::zero(), Vec3d::axis(0));
+    for length in [64., 1., 1. / 32., 1. / 64.] {
+        let edge = Segment3d::new(
+            Vec3d::new(1., -length / 2., 0.),
+            Vec3d::new(1., length / 2., 0.),
+        );
+        let hit = distance_ray_segment(&ray, &edge);
+        assert!(!hit.parallel);
+        assert_eq!(
+            (hit.position1, hit.position2, hit.distance),
+            (1., length / 2., 0.)
+        );
+        let parallel = Segment3d::new(Vec3d::zero(), Vec3d::axis(0) * length);
+        assert!(distance_ray_segment(&ray, &parallel).parallel);
+    }
+}
+
+#[test]
+fn picking_small_triangles_keeps_the_parallel_and_degenerate_cases() {
+    for side in [64., 1., 1. / 32.] {
+        let a = Vec3d::zero();
+        let b = Vec3d::axis(0) * side;
+        let c = Vec3d::axis(1) * side;
+        let origin = Vec3d::new(0.25 * side, 0.25 * side, 1.);
+        let ray = Ray3d::new(origin, -Vec3d::axis(2));
+        let parallel = Ray3d::new(origin, Vec3d::axis(0));
+        assert_eq!(intersect_ray_triangle(&parallel, a, b, c), None);
+        assert_eq!(intersect_ray_triangle(&ray, a, b, b), None);
+        assert_eq!(intersect_ray_triangle(&ray, a, b, c), Some(1.));
+        assert_eq!(intersect_ray_triangle(&ray, a, c, b), Some(1.));
+    }
+}
+
+#[test]
+fn a_strip_can_cross_a_box_without_touching_a_box_edge() {
+    let bounds = geometry_math::bbox::Bbox3d::from_scalars(-1., 1.);
+    let strip = square().map(|p| Vec3d::new(2. * p.x(), 0.5 * p.y(), 0.));
+    let shifted = |dy, dz| strip.map(|p| p + Vec3d::new(0., dy, dz));
+    assert!(!intersect_bbox_polygon(&bounds, &shifted(1.6, 0.)));
+    assert!(!intersect_bbox_polygon(&bounds, &shifted(0., 1.1)));
+    assert!(intersect_bbox_polygon(&bounds, &strip));
+    assert!(intersect_bbox_polygon(&bounds, &shifted(0., 1.)));
+}

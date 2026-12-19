@@ -50,12 +50,13 @@ export async function loadLevel(url, {blocks = isBlocking, factories = {}} = {})
       try { action(); } catch (error) { errors.push(error); }
     }
     for (const action of cleanup.reverse()) release(action);
-    root.removeFromParent();
+    release(() => root.removeFromParent());
     // Only the importer owns these objects. A factory can attach other game assets.
     for (const assets of [lights, ownedGeometry, ownedMaterials, ownedTextures]) {
       for (const asset of assets) release(() => asset.dispose());
     }
-    root.clear();
+    // A throwing removed listener must not strand the remaining children.
+    for (const child of [...root.children]) release(() => root.remove(child));
     if (errors.length) throw new AggregateError(errors, "Level cleanup failed");
   }
 

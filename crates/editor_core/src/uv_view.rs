@@ -292,7 +292,8 @@ pub struct UvCanvas {
     drag_origin: Option<Vec2f>,
     drag_scale: Vec2f,
     grid_hit: Option<Vec2f>,
-    drag_face: Option<map_model::brush_face::BrushFace>,
+    // Shear snapping must use the original axes throughout the drag.
+    shear_axes: Option<(Vec3d, Vec3d)>,
 }
 
 impl UvCanvas {
@@ -391,7 +392,7 @@ impl UvCanvas {
         self.applied = Vec2f::zero();
         self.view.grid = Some(self.stripe(document));
         self.drag_view = self.view;
-        self.drag_face = document.face_to_edit().map(|(_, face)| face.clone());
+        self.shear_axes = None;
         self.drag_origin = self.pivot(document);
         self.drag_scale = document
             .face_to_edit()
@@ -402,25 +403,29 @@ impl UvCanvas {
         let hit = self.view.unproject(document, height, x, y);
         let grip = match self.drag_origin {
             Some(at) if shear => {
-                let parallel = document.face_to_edit().is_some_and(|(_, f)| {
-                    matches!(
-                        f.uv_coord_system,
-                        map_model::uv::UvCoordSystem::Parallel { .. }
-                    )
-                });
+                let axes =
+                    document
+                        .face_to_edit()
+                        .and_then(|(_, face)| match face.uv_coord_system {
+                            map_model::uv::UvCoordSystem::Parallel { u_axis, v_axis } => {
+                                Some((u_axis, v_axis))
+                            }
+                            map_model::uv::UvCoordSystem::Paraxial => None,
+                        });
                 let held = self.grid_grip(document, height, x, y);
                 let hit = Vec2f::new(
                     (hit.x() - at.x()) * self.drag_scale.x(),
                     (hit.y() - at.y()) * self.drag_scale.y(),
                 );
-                match held {
-                    Some(Grip::Scale {
-                        horizontally,
-                        vertically,
-                    }) if parallel
-                        && hit.x().abs() >= SHEAR_MIN_OFFSET
-                        && hit.y().abs() >= SHEAR_MIN_OFFSET =>
-                    {
+                match (held, axes) {
+                    (
+                        Some(Grip::Scale {
+                            horizontally,
+                            vertically,
+                        }),
+                        Some(axes),
+                    ) if hit.x().abs() >= SHEAR_MIN_OFFSET && hit.y().abs() >= SHEAR_MIN_OFFSET => {
+                        self.shear_axes = Some(axes);
                         self.initial_hit = hit;
                         Grip::Shear {
                             horizontally,
@@ -605,9 +610,9 @@ impl UvCanvas {
                 let factors = if control {
                     factors
                 } else {
-                    match (&self.drag_face, document.face_to_edit_polygon()) {
-                        (Some(face), Some(polygon)) => {
-                            snap_shear_for_face(face, &polygon, factors, current, zoom)
+                    match (self.shear_axes, document.face_to_edit_polygon()) {
+                        (Some(axes), Some(polygon)) => {
+                            snap_shear_for_axes(axes, &polygon, factors, current, zoom)
                         }
                         _ => factors,
                     }
@@ -1007,6 +1012,7 @@ impl UvCanvas {
     /// The drag ended: what it did becomes one step of the history.
     pub fn drag_end(&mut self, document: &mut Document) {
         self.grip = None;
+        self.shear_axes = None;
         self.view.grid = None;
         self.view.highlight = None;
         if std::mem::take(&mut self.transaction) {
@@ -1018,6 +1024,7 @@ impl UvCanvas {
     /// changed.
     pub fn drag_cancel(&mut self, document: &mut Document) -> bool {
         self.grip = None;
+        self.shear_axes = None;
         self.view.grid = None;
         self.view.highlight = None;
         let open = std::mem::take(&mut self.transaction);
@@ -1167,14 +1174,32 @@ pub const ALIGNMENT_BUTTONS: [(&str, Action, &str); 7] = [
     ),
 ];
 
-/// The size of the edited face's material, in texels, or the default when it is not
-/// loaded.
-fn material_size_vec(document: &Document) -> Vec2f {
-    document
-        .face_to_edit()
-        .and_then(|(_, face)| document.materials().get(&face.material_name))
-        .map(|material| Vec2f::new(material.width as f32, material.height as f32))
-        .unwrap_or(crate::commands::DEFAULT_MATERIAL_SIZE)
+/// Keep only dimensions for materials on edit targets across the mutable document edit.
+/// Resolve aliases through the collection, including case and the textures/ prefix.
+fn edit_material_sizes(document: &Document) -> HashMap<map_model::brush_face::MaterialName, Vec2f> {
+    let mut sizes = HashMap::new();
+    let mut remember = |face: &map_model::brush_face::BrushFace| {
+        if !sizes.contains_key(&face.material_name) {
+            let size = document
+                .materials()
+                .get(&face.material_name)
+                .map(|m| Vec2f::new(m.width as f32, m.height as f32))
+                .unwrap_or(crate::commands::DEFAULT_MATERIAL_SIZE);
+            sizes.insert(face.material_name.clone(), size);
+        }
+    };
+    let targets = document.selected_edit_faces();
+    if targets.is_empty() {
+        for brush in document.selected_brushes() {
+            brush.faces().iter().for_each(&mut remember);
+        }
+    } else {
+        targets
+            .into_iter()
+            .filter_map(|id| document.face_at(id))
+            .for_each(remember);
+    }
+    sizes
 }
 
 /// Does what a button asks to the selected faces.
@@ -1202,42 +1227,49 @@ pub fn run(document: &mut Document, action: Action, modifiers: Modifiers) {
         // Fitting and aligning need the face's own outline and the size of what is being
         // fitted to it, neither of which the face knows on its own.
         Action::Fit | Action::Align | Action::Justify(..) | Action::FitAxis(_) => {
-            let Some(polygon) = document.face_to_edit_polygon() else {
-                return;
+            let sizes = if action == Action::Align {
+                HashMap::new()
+            } else {
+                edit_material_sizes(document)
             };
-            let size = material_size_vec(document);
-            document.edit_faces(|face| match action {
-                Action::Fit => face.fit_uv_to_face(&polygon, size),
-                Action::Align => {
-                    if let Some(angle) = map_model::uv_alignment::align(face, &polygon, policy) {
-                        // A parallel system keeps its rotation in its axes, so the turn has
-                        // to go through `rotate_uv` rather than the attribute alone.
-                        face.rotate_uv(angle - face.uv_attributes.rotation);
+            document.edit_faces_with_polygon(|face, polygon| {
+                let size = sizes
+                    .get(&face.material_name)
+                    .copied()
+                    .unwrap_or(crate::commands::DEFAULT_MATERIAL_SIZE);
+                match action {
+                    Action::Fit => face.fit_uv_to_face(polygon, size),
+                    Action::Align => {
+                        if let Some(angle) = map_model::uv_alignment::align(face, polygon, policy) {
+                            // A parallel system keeps its rotation in its axes, so the turn has
+                            // to go through `rotate_uv` rather than the attribute alone.
+                            face.rotate_uv(angle - face.uv_attributes.rotation);
+                        }
                     }
-                }
-                Action::Justify(axis, sign) => {
-                    if let Some(offset) =
-                        map_model::uv_alignment::justify(face, &polygon, size, axis, sign, policy)
-                    {
-                        let was = face.uv_attributes.offset;
-                        face.uv_attributes.offset = match axis {
-                            UvAxis::U => Vec2f::new(offset, was.y()),
-                            UvAxis::V => Vec2f::new(was.x(), offset),
-                        };
+                    Action::Justify(axis, sign) => {
+                        if let Some(offset) = map_model::uv_alignment::justify(
+                            face, polygon, size, axis, sign, policy,
+                        ) {
+                            let was = face.uv_attributes.offset;
+                            face.uv_attributes.offset = match axis {
+                                UvAxis::U => Vec2f::new(offset, was.y()),
+                                UvAxis::V => Vec2f::new(was.x(), offset),
+                            };
+                        }
                     }
-                }
-                Action::FitAxis(axis) => {
-                    if let Some(scale) =
-                        map_model::uv_alignment::fit(face, &polygon, size, axis, policy, mode)
-                    {
-                        let was = face.uv_attributes.scale;
-                        face.uv_attributes.scale = match axis {
-                            UvAxis::U => Vec2f::new(scale, was.y()),
-                            UvAxis::V => Vec2f::new(was.x(), scale),
-                        };
+                    Action::FitAxis(axis) => {
+                        if let Some(scale) =
+                            map_model::uv_alignment::fit(face, polygon, size, axis, policy, mode)
+                        {
+                            let was = face.uv_attributes.scale;
+                            face.uv_attributes.scale = match axis {
+                                UvAxis::U => Vec2f::new(scale, was.y()),
+                                UvAxis::V => Vec2f::new(was.x(), scale),
+                            };
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
             });
         }
     }
@@ -1273,16 +1305,16 @@ impl Field {
     /// own shows the ones its texture gives it, which is what the compiler will use.
     pub fn value(self, document: &Document, face: &map_model::brush_face::BrushFace) -> f64 {
         let attributes = face.uv_attributes;
-        let surface = surface_of(document, face);
+        let surface = || surface_of(document, face);
         match self {
             Field::OffsetX => f64::from(attributes.offset.x()),
             Field::OffsetY => f64::from(attributes.offset.y()),
             Field::ScaleX => f64::from(attributes.scale.x()),
             Field::ScaleY => f64::from(attributes.scale.y()),
             Field::Rotation => f64::from(attributes.rotation),
-            Field::ContentFlags => f64::from(surface.content_flags),
-            Field::SurfaceFlags => f64::from(surface.surface_flags),
-            Field::SurfaceValue => f64::from(surface.value),
+            Field::ContentFlags => f64::from(surface().content_flags),
+            Field::SurfaceFlags => f64::from(surface().surface_flags),
+            Field::SurfaceValue => f64::from(surface().value),
         }
     }
 
@@ -1291,8 +1323,32 @@ impl Field {
     /// once a face line carries flags, `qbsp` no longer reads the `.wal`'s, so a sky face
     /// given a light value from zeroes would stop being sky.
     pub fn set(self, document: &mut Document, value: f64) {
-        let defaults = surface_defaults(document);
+        let defaults = surface_defaults(document, std::iter::once(self));
         document.edit_faces(|face| self.apply(face, value, &defaults));
+    }
+
+    /// Applies just the ticks that changed. Other bits can differ across faces.
+    pub fn edit_flag_bits(self, document: &mut Document, changed: i32, selected: i32) {
+        if changed == 0 || !matches!(self, Self::ContentFlags | Self::SurfaceFlags) {
+            return;
+        }
+        let defaults = surface_defaults(document, std::iter::once(self));
+        document.edit_faces(|face| {
+            let mut surface = face
+                .surface_attributes
+                .or_else(|| defaults.get(face.material_name.as_ref()).copied())
+                .unwrap_or_default();
+            let flags = if self == Self::ContentFlags {
+                &mut surface.content_flags
+            } else {
+                &mut surface.surface_flags
+            };
+            let next = (*flags & !changed) | (selected & changed);
+            if *flags != next {
+                *flags = next;
+                face.surface_attributes = Some(surface);
+            }
+        });
     }
 
     /// Sets the field on one face. `defaults` are the surface attributes each material's
@@ -1313,17 +1369,30 @@ impl Field {
         }
         let offset = face.uv_attributes.offset;
         let scale = face.uv_attributes.scale;
-        let mut surface = face
-            .surface_attributes
-            .or_else(|| defaults.get(face.material_name.as_ref()).copied())
-            .unwrap_or_default();
         match self {
             Field::OffsetX => face.uv_attributes.offset = Vec2f::new(value as f32, offset.y()),
             Field::OffsetY => face.uv_attributes.offset = Vec2f::new(offset.x(), value as f32),
             Field::ScaleX => face.uv_attributes.scale = Vec2f::new(value as f32, scale.y()),
             Field::ScaleY => face.uv_attributes.scale = Vec2f::new(scale.x(), value as f32),
-            Field::Rotation => face.uv_attributes.rotation = value as f32,
+            Field::Rotation => {
+                let target = value as f32;
+                // Parallel mappings store their orientation in the axes themselves.
+                // Keep the entered signed angle, including negative values.
+                let previous = face.uv_attributes.rotation;
+                if target != previous {
+                    let delta = (f64::from(target) - f64::from(previous)) % 360.;
+                    if delta != 0. {
+                        face.uv_coord_system =
+                            face.uv_coord_system.rotated(face.normal(), delta as f32);
+                    }
+                    face.uv_attributes.rotation = target;
+                }
+            }
             Field::ContentFlags | Field::SurfaceFlags | Field::SurfaceValue => {
+                let mut surface = face
+                    .surface_attributes
+                    .or_else(|| defaults.get(face.material_name.as_ref()).copied())
+                    .unwrap_or_default();
                 match self {
                     Field::ContentFlags => surface.content_flags = value as i32,
                     Field::SurfaceFlags => surface.surface_flags = value as i32,
@@ -1343,7 +1412,7 @@ pub fn set_on(
     faces: &[crate::document::FaceRef],
     values: &[(Field, f64)],
 ) -> usize {
-    let defaults = surface_defaults(document);
+    let defaults = surface_defaults(document, values.iter().map(|(field, _)| *field));
     document.edit_faces_on(faces, |face| {
         let before = (face.uv_attributes, face.surface_attributes);
         for (field, value) in values {
@@ -1354,12 +1423,23 @@ pub fn set_on(
 }
 
 /// The surface attributes each loaded material's texture gives a face, by name.
-fn surface_defaults(document: &Document) -> HashMap<String, map_model::uv::SurfaceAttributes> {
+fn surface_defaults(
+    document: &Document,
+    mut fields: impl Iterator<Item = Field>,
+) -> HashMap<String, map_model::uv::SurfaceAttributes> {
+    if !fields.any(|field| {
+        matches!(
+            field,
+            Field::ContentFlags | Field::SurfaceFlags | Field::SurfaceValue
+        )
+    }) {
+        return HashMap::new();
+    }
     document
         .materials()
         .materials()
         .iter()
-        .filter_map(|m| Some((m.name.clone(), m.surface_defaults?)))
+        .filter_map(|m| m.surface_defaults.map(|attrs| (m.name.clone(), attrs)))
         .collect()
 }
 
@@ -1395,12 +1475,16 @@ pub fn surface_of(
 /// `names[i]` names bit `1 << i`; an empty name is a bit the configuration does not use
 /// and gets no tick.
 pub fn flag_ticks(names: &[String]) -> Vec<(i32, &str)> {
+    named_flags(names).collect()
+}
+
+/// Borrow the same named bits without allocating a list for each frame.
+pub fn named_flags(names: &[String]) -> impl Iterator<Item = (i32, &str)> {
     names
         .iter()
         .enumerate()
         .filter(|(bit, name)| !name.is_empty() && *bit < 31)
         .map(|(bit, name)| (1i32 << bit, name.as_str()))
-        .collect()
 }
 
 /// The line under the canvas: the material's name and size.
@@ -1674,20 +1758,20 @@ pub fn snap_shear_factors(document: &Document, factors: Vec2f, offset: Vec2f, zo
     let Some(polygon) = document.face_to_edit_polygon() else {
         return factors;
     };
-    snap_shear_for_face(face, &polygon, factors, offset, zoom)
+    let axes = face
+        .uv_coord_system
+        .axes(face.normal(), &face.uv_attributes);
+    snap_shear_for_axes(axes, &polygon, factors, offset, zoom)
 }
 
-fn snap_shear_for_face(
-    face: &map_model::brush_face::BrushFace,
+fn snap_shear_for_axes(
+    (u_axis, v_axis): (Vec3d, Vec3d),
     polygon: &[Vec3d],
     factors: Vec2f,
     offset: Vec2f,
     zoom: f32,
 ) -> Vec2f {
     // `getEdgeVectorsUv`: each edge of the face in unscaled UV coordinates.
-    let (u_axis, v_axis) = face
-        .uv_coord_system
-        .axes(face.normal(), &face.uv_attributes);
     let edges: Vec<Vec2f> = polygon
         .iter()
         .zip(polygon.iter().cycle().skip(1))
@@ -2007,6 +2091,77 @@ mod tests {
     }
 
     #[test]
+    fn typed_rotation_turns_valve_axes_once_in_panel_and_script() {
+        let mut d = one_face();
+        d.edit_faces(|f| {
+            let (u_axis, v_axis) = map_model::uv::parallel_axes(f.normal());
+            f.uv_coord_system = map_model::uv::UvCoordSystem::Parallel { u_axis, v_axis };
+        });
+        let (reference, face) = d.face_to_edit().unwrap();
+        let mut expected = face.clone();
+        expected.rotate_uv(90.);
+        Field::Rotation.set(&mut d, 90.);
+        assert_eq!(
+            d.face_at(reference).unwrap().uv_coord_system,
+            expected.uv_coord_system
+        );
+        assert_eq!(set_on(&mut d, &[reference], &[(Field::Rotation, 90.)]), 0);
+        expected.rotate_uv(-120.);
+        assert_eq!(set_on(&mut d, &[reference], &[(Field::Rotation, -30.)]), 1);
+        let actual = d.face_at(reference).unwrap();
+        assert_eq!(actual.uv_coord_system, expected.uv_coord_system);
+        assert_eq!(actual.uv_attributes.rotation, -30.);
+        d.undo();
+        assert_eq!(d.face_at(reference).unwrap().uv_attributes.rotation, 90.);
+    }
+
+    #[test]
+    fn fit_uses_each_selected_faces_polygon_and_texture_in_one_undo() {
+        let mut d = Document::new(WorldBounds::default());
+        let directory =
+            std::env::temp_dir().join(format!("heron-uv-multi-fit-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("wide.png"),
+            crate::assets::encode_png(128, 32, &vec![255; 128 * 32 * 4]).unwrap(),
+        )
+        .unwrap();
+        d.load_materials(&directory).unwrap();
+        let _ = std::fs::remove_dir_all(&directory);
+        let brush = map_model::shapes::create_cuboid(
+            &d.world_bounds(),
+            &Bbox3d::new(Vec3d::zero(), Vec3d::new(64., 128., 32.)),
+            "missing",
+        )
+        .unwrap();
+        d.add_brushes(vec![brush]);
+        d.select_all();
+        d.edit_faces(|f| {
+            if f.normal().z() > 0.9 {
+                f.material_name = "wide".into();
+            }
+        });
+        let reference = d.face_to_edit().unwrap().0;
+        let before = d.brush(reference.node).unwrap().clone();
+        run(&mut d, Action::Fit, Modifiers::default());
+        for (face, polygon) in d.brush(reference.node).unwrap().geometry_faces() {
+            let size = if face.normal().z() > 0.9 {
+                Vec2f::new(128., 32.)
+            } else {
+                crate::commands::DEFAULT_MATERIAL_SIZE
+            };
+            for axis in 0..2 {
+                let mut values = polygon.iter().map(|p| face.uv_coords(*p)[axis]);
+                let first = values.next().unwrap();
+                let (lo, hi) = values.fold((first, first), |(lo, hi), x| (lo.min(x), hi.max(x)));
+                assert!(lo.abs() < 1e-4 && (hi - size[axis]).abs() < 1e-4);
+            }
+        }
+        d.undo();
+        assert_eq!(d.brush(reference.node).unwrap().faces(), before.faces());
+    }
+
+    #[test]
     fn large_texture_has_visible_highlighted_scale_lines_that_really_scale() {
         let mut d = one_face();
         let directory =
@@ -2315,6 +2470,40 @@ mod tests {
     }
 
     #[test]
+    fn only_a_shear_drag_needs_the_original_axes() {
+        let mut d = one_face();
+        d.edit_faces(|f| {
+            let (u_axis, v_axis) = map_model::uv::parallel_axes(f.normal());
+            f.uv_coord_system = map_model::uv::UvCoordSystem::Parallel { u_axis, v_axis };
+        });
+        let mut canvas = UvCanvas::default();
+        canvas.prepare(&d, 500., 260.);
+        canvas.origin = Some(Vec2f::zero());
+        let stripe = canvas.stripe(&d);
+        let point = canvas
+            .view
+            .project(&d, 260., Vec2f::new(stripe.x(), stripe.y() * 0.4));
+        for cancel in [false, true] {
+            let face = d.face_to_edit().unwrap().1;
+            let axes = face
+                .uv_coord_system
+                .axes(face.normal(), &face.uv_attributes);
+            canvas.drag_begin(&mut d, 260., point.0, point.1, true);
+            assert!(matches!(canvas.grip, Some(Grip::Shear { .. })));
+            assert_eq!(canvas.shear_axes, Some(axes));
+            if cancel {
+                canvas.drag_cancel(&mut d);
+            } else {
+                canvas.drag_end(&mut d);
+            }
+            assert!(canvas.shear_axes.is_none());
+        }
+        canvas.drag_begin(&mut d, 260., point.0, point.1, false);
+        assert!(canvas.shear_axes.is_none());
+        canvas.drag_cancel(&mut d);
+    }
+
+    #[test]
     fn shear_is_disabled_for_standard_projection() {
         let mut d = one_face();
         let before = d.to_map_text();
@@ -2406,6 +2595,20 @@ mod tests {
 
         let face = document.face_to_edit().expect("a face").1.clone();
         assert_eq!(Field::SurfaceFlags.value(&document, &face), 4.0);
+        let uv_only = [Field::OffsetX, Field::ScaleY, Field::Rotation];
+        assert!(surface_defaults(&document, uv_only.into_iter()).is_empty());
+        let mixed = [Field::ScaleX, Field::SurfaceValue];
+        assert_eq!(
+            surface_defaults(&document, mixed.into_iter())["e1/sky"].surface_flags,
+            4
+        );
+        Field::OffsetX.set(&mut document, 16.);
+        assert!(document
+            .face_to_edit()
+            .unwrap()
+            .1
+            .surface_attributes
+            .is_none());
         Field::SurfaceValue.set(&mut document, 300.0);
         let face = document.face_to_edit().expect("a face").1;
         assert_eq!(
@@ -2626,6 +2829,30 @@ mod tests {
         assert_ne!(document.face_to_edit().unwrap().1.uv_attributes, before);
         document.undo();
         assert_eq!(document.face_to_edit().unwrap().1.uv_attributes, before);
+    }
+
+    #[test]
+    fn changing_flag_ticks_preserves_other_bits_on_each_face_in_one_edit() {
+        for field in [Field::SurfaceFlags, Field::ContentFlags] {
+            let mut d = cube_with_a_selected_face();
+            let a = d.face_to_edit().unwrap().0;
+            let b = crate::document::FaceRef {
+                node: a.node,
+                face: (a.face + 1) % 6,
+            };
+            d.select_face_only(a);
+            field.set(&mut d, 9.0);
+            d.select_face_only(b);
+            field.set(&mut d, 17.0);
+            d.toggle_face_selected(a);
+            field.edit_flag_bits(&mut d, 7, 6);
+            let flags = |doc: &Document, face| field.value(doc, doc.face_at(face).unwrap());
+            assert_eq!(flags(&d, a), 14.0);
+            assert_eq!(flags(&d, b), 22.0);
+            d.undo().unwrap();
+            assert_eq!(flags(&d, a), 9.0);
+            assert_eq!(flags(&d, b), 17.0);
+        }
     }
 
     #[test]

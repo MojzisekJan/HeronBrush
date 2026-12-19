@@ -51,6 +51,7 @@ enum Gesture {
 #[derive(Default)]
 pub struct UvPanel {
     canvas: UvCanvas,
+    tiles: crate::egui_canvas::UvTextureCache,
     selected_edge: Option<(editor_core::document::FaceRef, usize)>,
     previous_view: Option<editor_core::uv_view::UvView>,
     window_open: bool,
@@ -673,7 +674,8 @@ impl UvPanel {
                     } else {
                         document.surface_flag_names()
                     };
-                    !uv_view::flag_ticks(names).is_empty()
+                    let mut bits = uv_view::named_flags(names);
+                    bits.next().is_some()
                 };
                 if !named {
                     continue;
@@ -895,13 +897,17 @@ impl UvPanel {
             .hover(&document.borrow(), height, response.hover_pos().map(local));
         self.pick_edge(ui, document, &response, rect);
         let painter = ui.painter_at(rect);
-        let mut canvas = EguiCanvas::new(&painter, rect);
-        self.canvas.draw(
-            &document.borrow(),
-            &mut canvas,
-            f64::from(rect.width()),
-            height,
-        );
+        {
+            let doc = document.borrow();
+            let mut canvas = EguiCanvas::for_uv(
+                &painter,
+                rect,
+                &mut self.tiles,
+                [doc.generation(), doc.materials_revision()],
+            );
+            self.canvas
+                .draw(&doc, &mut canvas, f64::from(rect.width()), height);
+        }
         self.paint_edge(document, &painter, rect);
         if let Some(session) = &self.keyboard {
             let text = session.label();
@@ -1037,23 +1043,24 @@ fn classify(
 
 /// A tick per bit the game configuration names, under the flag word it sets.
 fn flag_ticks(ui: &mut egui::Ui, document: &Rc<RefCell<Document>>, field: Field) {
-    let (names, value) = {
-        let document = document.borrow();
-        let names = match field {
-            Field::ContentFlags => document.content_flag_names().to_vec(),
-            _ => document.surface_flag_names().to_vec(),
-        };
-        let value = document
-            .face_to_edit()
-            .map_or(0, |(_, face)| field.value(&document, face) as i32);
-        (names, value)
+    let doc = document.borrow();
+    let names = match field {
+        Field::ContentFlags => doc.content_flag_names(),
+        _ => doc.surface_flag_names(),
     };
-    for (mask, name) in uv_view::flag_ticks(&names) {
+    let before = doc
+        .face_to_edit()
+        .map_or(0, |(_, face)| field.value(&doc, face) as i32);
+    let mut value = before;
+    for (mask, name) in uv_view::named_flags(names) {
         let mut set = value & mask != 0;
         if crate::widgets::checkbox(ui, &mut set, name).changed() {
-            let updated = if set { value | mask } else { value & !mask };
-            field.set(&mut document.borrow_mut(), f64::from(updated));
+            value = if set { value | mask } else { value & !mask };
         }
+    }
+    drop(doc);
+    if value != before {
+        field.edit_flag_bits(&mut document.borrow_mut(), before ^ value, value);
     }
 }
 
@@ -1824,6 +1831,66 @@ mod tests {
             ) > 0.0,
             "wheel outside UV must still scroll the inspector"
         );
+    }
+
+    #[test]
+    fn invalid_numeric_uv_input_cannot_commit_an_earlier_preview() {
+        use egui::{Event, Key};
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let d = document();
+        let before = d.borrow().to_map_text();
+        let mut panel = UvPanel::default();
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frame = |panel: &mut UvPanel, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 500.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| panel.canvas_area(ui, &d, 500., 260.),
+            );
+            output.textures_delta.clear();
+        };
+        frame(&mut panel, vec![]);
+        frame(
+            &mut panel,
+            vec![Event::PointerMoved(egui::pos2(130., 110.))],
+        );
+        frame(&mut panel, vec![key(Key::G), Event::Text("12".into())]);
+        let moved = d.borrow().to_map_text();
+        assert_ne!(before, moved);
+        frame(&mut panel, vec![Event::Text("-".into()), key(Key::Enter)]);
+        assert!(panel.keyboard.is_some() && d.borrow().in_transaction());
+        frame(&mut panel, vec![key(Key::Backspace), key(Key::Enter)]);
+        assert!(panel.keyboard.is_none() && !d.borrow().in_transaction());
+        assert_eq!(d.borrow().to_map_text(), moved);
+        d.borrow_mut().undo().unwrap();
+        assert_eq!(d.borrow().to_map_text(), before);
+        for bad in ["0/", "0", "2//"] {
+            frame(
+                &mut panel,
+                vec![key(Key::S), Event::Text(bad.into()), key(Key::Enter)],
+            );
+            assert!(
+                panel.keyboard.is_some() && d.borrow().in_transaction(),
+                "{bad}"
+            );
+            frame(&mut panel, vec![key(Key::Escape)]);
+            assert!(!d.borrow().in_transaction());
+            assert_eq!(d.borrow().to_map_text(), before);
+        }
     }
 
     #[test]

@@ -72,7 +72,7 @@ impl Section {
         if self.enabled && self.position.is_finite() {
             let axis = self.axis.min(2);
             let sign = if self.flipped { -1.0 } else { 1.0 };
-            let origin = sign * (ray.origin[axis] - self.position.clamp(-1e7, 1e7)) - 0.0001;
+            let origin = sign * ray.origin[axis] + f64::from(self.plane()[3]) - 0.0001;
             let direction = sign * ray.direction[axis];
             if direction.abs() < 1e-12 {
                 if origin > 0.0 {
@@ -119,5 +119,27 @@ mod tests {
         let full = s.clip_ray(&entering).unwrap();
         assert_eq!(full.offset, 0.);
         assert!(full.length.is_infinite());
+    }
+}
+
+#[test]
+fn parallel_pick_matches_visible_annotation_at_rounded_plane() {
+    for flipped in [false, true] {
+        let s = Section {
+            axis: 0,
+            position: if flipped { 8192.0002 } else { 8191.9998 },
+            flipped,
+            enabled: true,
+            initialized: true,
+        };
+        let ray = Ray3d::new(Vec3d::new(8192., 0., 0.), Vec3d::new(0., 1., 0.));
+        assert!(s.visible_point(ray.origin));
+        assert!(s.clip_ray(&ray).is_some(), "flipped={flipped}");
+        let hidden = Ray3d::new(
+            Vec3d::new(if flipped { 8191. } else { 8193. }, 0., 0.),
+            ray.direction,
+        );
+        assert!(!s.visible_point(hidden.origin));
+        assert!(s.clip_ray(&hidden).is_none());
     }
 }

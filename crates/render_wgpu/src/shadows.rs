@@ -202,6 +202,7 @@ pub(crate) struct Shadows {
     pub uniform_group: wgpu::BindGroup,
     /// What each cascade last drew.
     cache: [Option<u64>; CASCADES],
+    pub textures: [crate::scene::ShadowTextures; CASCADES],
     pub colored: Option<ColoredShadows>,
 }
 
@@ -261,6 +262,7 @@ impl Shadows {
             uniform,
             uniform_group,
             cache: [None; CASCADES],
+            textures: Default::default(),
             colored: None,
         }
     }

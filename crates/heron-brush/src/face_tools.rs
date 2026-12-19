@@ -756,11 +756,11 @@ impl ColourPage {
         use editor_core::workflow_library::{Library, SurfacePreset};
         ui.menu_button(tr("Surface presets"), |ui| {
             ui.set_min_width(240.0);
-            let presets = Library::with(|l| l.surfaces.clone());
+            let library = Library::snapshot();
             egui::ScrollArea::vertical()
                 .max_height(240.0)
                 .show(ui, |ui| {
-                    for (name, preset) in &presets {
+                    for (name, preset) in &library.surfaces {
                         ui.horizontal(|ui| {
                             let (rect, _) =
                                 ui.allocate_exact_size(egui::vec2(44.0, 22.0), Sense::hover());
@@ -816,7 +816,7 @@ impl ColourPage {
                     .char_limit(80),
             );
             let name = self.preset_name.trim().to_owned();
-            let label = if presets.contains_key(&name) {
+            let label = if library.surfaces.contains_key(&name) {
                 translation_key("Replace preset")
             } else {
                 translation_key("Save selected surface")
@@ -1104,11 +1104,19 @@ impl ColourPage {
                 clearcoat: clearcoat.round() as u8,
                 coat_roughness: coat_roughness.round() as u8,
                 anisotropy: anisotropy.round() as u8,
-                anisotropy_rotation: anisotropy_rotation.round() as u8 % 180,
+                anisotropy_rotation: if anisotropy_rotation
+                    == f64::from(surface.anisotropy_rotation)
+                {
+                    surface.anisotropy_rotation
+                } else {
+                    anisotropy_rotation.round() as u8 % 180
+                },
                 sheen_color,
                 sheen_roughness: sheen_roughness.round() as u8,
             };
-            document.set_surface_material_live(Some(value), picked, &mut self.surface_session);
+            document.edit_surface_material_live(picked, &mut self.surface_session, |previous| {
+                apply_surface_changes(previous, surface, value)
+            });
         } else if reset {
             if picked.is_empty() {
                 document.set_surface_material(None);
@@ -1116,6 +1124,48 @@ impl ColourPage {
                 document.set_surface_material_on(picked, None);
             }
         }
+    }
+}
+
+/// The displayed values belong to the first face. Copy only fields the
+/// inspector changed, preserving the other values on each destination.
+fn apply_surface_changes(
+    previous: Option<SurfaceMaterial>,
+    shown: SurfaceMaterial,
+    edited: SurfaceMaterial,
+) -> Option<SurfaceMaterial> {
+    let mut surface = previous.unwrap_or_default();
+    if shown.roughness != edited.roughness {
+        surface.roughness = edited.roughness;
+    }
+    if shown.metallic != edited.metallic {
+        surface.metallic = edited.metallic;
+    }
+    if shown.emission != edited.emission {
+        surface.emission = edited.emission;
+    }
+    if shown.clearcoat != edited.clearcoat {
+        surface.clearcoat = edited.clearcoat;
+    }
+    if shown.coat_roughness != edited.coat_roughness {
+        surface.coat_roughness = edited.coat_roughness;
+    }
+    if shown.anisotropy != edited.anisotropy {
+        surface.anisotropy = edited.anisotropy;
+    }
+    if shown.anisotropy_rotation != edited.anisotropy_rotation {
+        surface.anisotropy_rotation = edited.anisotropy_rotation;
+    }
+    if shown.sheen_color != edited.sheen_color {
+        surface.sheen_color = edited.sheen_color;
+    }
+    if shown.sheen_roughness != edited.sheen_roughness {
+        surface.sheen_roughness = edited.sheen_roughness;
+    }
+    if surface == previous.unwrap_or_default() {
+        previous
+    } else {
+        Some(surface)
     }
 }
 
@@ -1128,10 +1178,13 @@ fn stop_picker_id(index: usize) -> Id {
 pub struct SweepPage {
     /// The turn's axis, which the rotation cannot say while the angle is zero.
     axis: usize,
-    /// The preview line and what it was worked out for.
+    /// The document revision includes face selection changes.
+    source_version: Option<(u64, u64)>,
+    source: Option<editor_core::sweep_tool::SweepSource>,
     preview: Option<(
-        editor_core::sweep_tool::SweepSource,
         editor_core::sweep_tool::SweepInputs,
+        String,
+        editor_core::i18n::Language,
         String,
     )>,
 }
@@ -1140,6 +1193,8 @@ impl Default for SweepPage {
     fn default() -> Self {
         Self {
             axis: 2,
+            source_version: None,
+            source: None,
             preview: None,
         }
     }
@@ -1181,12 +1236,15 @@ pub fn sweep_preview(
     if inputs.transform.is_no_op() {
         return tr("The sweep goes nowhere").to_string();
     }
-    let brushes =
-        match sweep_tool::generate_checked(source, &inputs.transform, &inputs.parameters, material)
-        {
-            Ok(brushes) => brushes,
-            Err(error) => return error,
-        };
+    let brushes = match sweep_tool::preview_checked(
+        source,
+        &inputs.transform,
+        &inputs.parameters,
+        material,
+    ) {
+        Ok(brushes) => brushes,
+        Err(error) => return error,
+    };
     match sweep_tool::bounds_of(&brushes) {
         Some(bounds) => {
             let size = bounds.size();
@@ -1224,9 +1282,20 @@ fn vector_row(
 }
 
 impl SweepPage {
+    fn refresh_source(&mut self, doc: &editor_core::document::Document) -> bool {
+        let version = (doc.generation(), doc.revision());
+        if self.source_version == Some(version) {
+            return false;
+        }
+        self.source = doc.sweep_source();
+        self.source_version = Some(version);
+        self.preview = None;
+        true
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, editor: &Editor) {
-        let source = editor.document.borrow().sweep_source();
-        match &source {
+        self.refresh_source(&editor.document.borrow());
+        match &self.source {
             None => status(ui, tr("Select faces to sweep (Shift-click)")),
             Some(source) => {
                 let n = source.faces.len();
@@ -1310,23 +1379,25 @@ impl SweepPage {
         });
 
         // What it would make, worked out again only when the source or settings change.
-        if let Some(source) = &source {
-            let stale = self
+        if let Some(source) = &self.source {
+            let language = editor_core::preferences::pref(|p| p.language).resolved();
+            let document = editor.document.borrow();
+            let material = document.current_material();
+            if self
                 .preview
                 .as_ref()
-                .is_none_or(|(s, i, _)| s != source || *i != *inputs);
-            if stale {
-                let text =
-                    sweep_preview(source, &inputs, editor.document.borrow().current_material());
-                self.preview = Some((source.clone(), *inputs, text));
+                .is_none_or(|(i, m, lang, _)| *i != *inputs || m != material || *lang != language)
+            {
+                let text = sweep_preview(source, &inputs, material);
+                self.preview = Some((*inputs, material.to_owned(), language, text));
             }
-            if let Some((_, _, text)) = &self.preview {
+            if let Some((_, _, _, text)) = &self.preview {
                 status(ui, text);
             }
         }
 
         let width = ui.available_width();
-        if theme::button(ui, tr("Sweep"), width, source.is_some()).clicked() {
+        if theme::button(ui, tr("Sweep"), width, self.source.is_some()).clicked() {
             if inputs.transform.is_no_op() {
                 editor_core::say!(
                     "{}",
@@ -1514,6 +1585,95 @@ impl FilletPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sweep_reuses_the_selected_polygon_until_the_document_changes() {
+        use editor_core::document::{Document, FaceRef};
+        let make = || {
+            let mut d = Document::new(Default::default());
+            let brush = map_model::shapes::create_cuboid(
+                &d.world_bounds(),
+                &geometry_math::bbox::Bbox3d::from_scalars(-32., 32.),
+                "stone",
+            )
+            .unwrap();
+            d.add_brushes(vec![brush]);
+            let node = *d.selection_ids().iter().next().unwrap();
+            d.select_face_only(FaceRef { node, face: 0 });
+            d
+        };
+        let mut page = SweepPage::default();
+        let d = make();
+        assert!(page.refresh_source(&d));
+        assert_eq!(page.source.as_ref().unwrap().faces.len(), 1);
+        for _ in 0..120 {
+            assert!(!page.refresh_source(&d));
+        }
+        let mut other = make();
+        assert_eq!(other.revision(), d.revision());
+        assert!(page.refresh_source(&other));
+        other.clear_selection();
+        assert!(page.refresh_source(&other));
+        assert!(page.source.is_none());
+        assert!(!page.refresh_source(&other));
+    }
+
+    #[test]
+    fn changing_roughness_preserves_different_emission_and_sheen_per_face() {
+        use editor_core::document::{Document, FaceRef, LivePaint};
+        for explicit in [false, true] {
+            let mut d = Document::new(Default::default());
+            let brush = map_model::shapes::create_cuboid(
+                &d.world_bounds(),
+                &geometry_math::bbox::Bbox3d::from_scalars(-32., 32.),
+                "stone",
+            )
+            .unwrap();
+            d.add_brushes(vec![brush]);
+            d.select_all();
+            let node = *d.selection_ids().iter().next().unwrap();
+            let faces = [0, 1, 2].map(|face| FaceRef { node, face });
+            let special = SurfaceMaterial {
+                emission: 250,
+                sheen_color: [3, 5, 7],
+                ..Default::default()
+            };
+            d.set_surface_material_on(&faces[1..2], Some(special));
+            let picked = if explicit {
+                d.clear_selection();
+                &faces[..2]
+            } else {
+                &[][..]
+            };
+            let before = d.to_map_text();
+            let mut session = LivePaint::default();
+            let mut shown = SurfaceMaterial::default();
+            for roughness in [35, 40] {
+                let edited = SurfaceMaterial { roughness, ..shown };
+                d.edit_surface_material_live(picked, &mut session, |old| {
+                    apply_surface_changes(old, shown, edited)
+                });
+                shown = edited;
+            }
+            assert_eq!(d.face_at(faces[0]).unwrap().surface_material, Some(shown));
+            assert_eq!(
+                d.face_at(faces[1]).unwrap().surface_material,
+                Some(SurfaceMaterial {
+                    roughness: 40,
+                    ..special
+                })
+            );
+            assert_eq!(
+                d.face_at(faces[2]).unwrap().surface_material,
+                (!explicit).then_some(shown)
+            );
+            let after = d.to_map_text();
+            d.undo().unwrap();
+            assert_eq!(d.to_map_text(), before);
+            d.redo().unwrap();
+            assert_eq!(d.to_map_text(), after);
+        }
+    }
 
     #[test]
     fn used_palette_changes_with_the_map_even_at_the_same_revision() {

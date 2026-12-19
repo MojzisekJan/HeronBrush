@@ -199,13 +199,23 @@ pub fn project_material_directory(map: &std::path::Path) -> Option<PathBuf> {
     crate::files::is_dir(&textures).then_some(textures)
 }
 
+fn sibling_directory(map: &std::path::Path) -> Option<&std::path::Path> {
+    let directory = map.parent()?;
+    // A bare filename has an empty parent. Native read_dir needs "." here.
+    // The browser's in-memory file store uses the unmodified path prefix.
+    #[cfg(not(target_arch = "wasm32"))]
+    if directory.as_os_str().is_empty() {
+        return Some(std::path::Path::new("."));
+    }
+    Some(directory)
+}
+
 /// Returns the FGD file beside the given map, if there is exactly one.
 ///
 /// Guessing is only helpful when it cannot be wrong, so a directory with several is left
 /// for the user to choose from.
 fn sibling_fgd(map: &std::path::Path) -> Option<std::path::PathBuf> {
-    let directory = map.parent()?;
-    let mut found: Vec<std::path::PathBuf> = crate::files::read_dir(directory)
+    let mut found = crate::files::read_dir(sibling_directory(map)?)
         .ok()?
         .into_iter()
         .filter(|path| {
@@ -213,12 +223,10 @@ fn sibling_fgd(map: &std::path::Path) -> Option<std::path::PathBuf> {
                 extension.eq_ignore_ascii_case("fgd")
                     || extension.eq_ignore_ascii_case("def")
                     || extension.eq_ignore_ascii_case("ent")
-            })
-        })
-        .collect();
-    found.sort();
-
-    (found.len() == 1).then(|| found.remove(0))
+            }) && crate::files::is_file(path)
+        });
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
 }
 
 /// Prints whatever the reader had to work around, so a map that needed it is not silently
@@ -238,6 +246,26 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn bare_map_names_use_the_current_directory_and_only_regular_definitions_count() {
+        use std::path::Path;
+        // Don't change the process directory in a parallel test.
+        for map in ["room.map", "./room.map"] {
+            assert_eq!(sibling_directory(Path::new(map)), Some(Path::new(".")));
+        }
+        let root =
+            Fixture(std::env::temp_dir().join(format!("heron-sibling-def-{}", std::process::id())));
+        let map = root.0.join("room.map");
+        std::fs::create_dir_all(root.0.join("folder.fgd")).unwrap();
+        assert_eq!(sibling_fgd(&map), None);
+        let definition = root.0.join("room.FGD");
+        std::fs::write(&definition, "").unwrap();
+        assert_eq!(sibling_fgd(&map), Some(definition));
+        std::fs::write(root.0.join("other.ent"), "").unwrap();
+        assert_eq!(sibling_fgd(&map), None);
     }
 
     #[test]

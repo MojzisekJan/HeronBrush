@@ -293,18 +293,20 @@ fn snap_rounding(
     if !grid.is_finite() || grid <= 0.0 {
         return Err(fail());
     }
-    let original = source.vertex_positions();
+    let original = source.geometry().vertices();
+    let faces = source.geometry().faces();
     let place = |point| {
         if original
             .iter()
-            .any(|old| vec::squared_distance(*old, point) < 1e-12)
+            .any(|old| vec::squared_distance(old.position, point) < 1e-12)
         {
             return point;
         }
         let mut result = vec::round(point / grid) * grid;
         // A straight end cap must not jump to another grid slice, even if the source
         // is off grid. Only the coordinates free to move along that face are snapped.
-        for plane in source.face_planes() {
+        for face in faces {
+            let plane = &face.plane;
             if (vec::dot(plane.normal, point) - plane.distance).abs() < 1e-6 {
                 for axis in 0..3 {
                     if plane.normal[axis].abs() > 1.0 - 1e-8 {
@@ -315,20 +317,19 @@ fn snap_rounding(
         }
         result
     };
-    if rounded.vertex_positions().iter().any(|point| {
-        let moved = place(*point);
-        moved.v.iter().any(|v| !v.is_finite()) || vec::length(moved - *point) > radius
+    if rounded.geometry().vertices().iter().any(|vertex| {
+        let moved = place(vertex.position);
+        moved.v.iter().any(|v| !v.is_finite()) || vec::length(moved - vertex.position) > radius
     }) {
         return Err(fail());
     }
     let snapped = rounded.map_vertices(place).map_err(|_| fail())?;
     // Snapping must neither extend outside neighbouring source surfaces nor restore
     // the entire sharp source brush. Every preview and Apply shares this validation.
-    if snapped.vertex_positions().iter().any(|point| {
-        source
-            .face_planes()
+    if snapped.geometry().vertices().iter().any(|vertex| {
+        faces
             .iter()
-            .any(|plane| vec::dot(plane.normal, *point) - plane.distance > 1e-6)
+            .any(|face| vec::dot(face.plane.normal, vertex.position) - face.plane.distance > 1e-6)
     }) || snapped.volume() <= 1e-9
         || source.volume() - snapped.volume() <= source.volume().abs().max(1.0) * 1e-9
     {

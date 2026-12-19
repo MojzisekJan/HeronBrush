@@ -40,6 +40,9 @@ impl Document {
     }
 
     fn merge_selected(&mut self, faces: Faces) -> Result<usize, &'static str> {
+        if self.in_transaction() {
+            return Err(translation_key("Finish the current drag first."));
+        }
         let mut selected = Vec::new();
         let open = self.open_group_contents();
         node::visit_brushes(&self.tree.world, |id, brush, layer| {
@@ -55,7 +58,9 @@ impl Document {
         if replacements.is_empty() {
             return Ok(0);
         }
-        self.run_as_one_edit(|document| document.replace_geometry_in_place(replacements));
+        if !self.replace_geometry_in_place(replacements) {
+            return Err(translation_key("The merge could not be applied."));
+        }
         // Everything the merge leaves stays selected: the merged brushes, and those that
         // had nothing to merge with, which the replacement alone would drop.
         node::visit_brushes(&self.tree.world, |id, _, _| {
@@ -79,60 +84,63 @@ impl Document {
         // so one from a door merged with one from the world would make the world part of
         // the door.
         let parents = self.brush_parents();
-        let mut families: HashMap<Option<NodeId>, Vec<(NodeId, Brush)>> = HashMap::new();
+        let mut families: HashMap<_, Vec<(NodeId, Brush)>> = HashMap::new();
         for (id, brush) in selected {
-            let parent = parents.get(&id).copied().flatten();
+            let parent = parents[&id];
             families.entry(parent).or_default().push((id, brush));
         }
         let mut replacements: HashMap<NodeId, Vec<Brush>> = HashMap::new();
         let mut removed = 0;
         for family in families.into_values() {
+            let original_count = family.len();
+            if original_count < 2 {
+                continue;
+            }
             let mut best = merge_family(&family, faces);
             // Join brushes also tries cutting off the base the brushes stand on: columns
             // reaching down to one floor merge there into one block, and what stands on
             // it merges on its own. Whichever leaves fewer brushes wins.
             if faces == Faces::Any {
-                let brushes: Vec<Brush> = family.iter().map(|(_, brush)| brush.clone()).collect();
+                let (ids, brushes): (Vec<_>, Vec<_>) = family.into_iter().unzip();
                 if let Some(cut) = cut_off_base(&brushes) {
-                    let parts: Vec<(NodeId, Brush)> = cut
-                        .into_iter()
-                        .map(|(i, brush)| (family[i].0, brush))
-                        .collect();
+                    let parts: Vec<(NodeId, Brush)> =
+                        cut.into_iter().map(|(i, brush)| (ids[i], brush)).collect();
                     let other = merge_family(&parts, faces);
                     if other.left < best.left {
                         best = other;
                     }
                 }
             }
-            removed += family.len() - best.left;
+            removed += original_count - best.left;
             replacements.extend(best.replacements);
         }
         (replacements, removed)
     }
 
-    /// Each brush's parent: the group or entity it is directly in, or `None` for one
-    /// lying in a layer.
-    pub(super) fn brush_parents(&self) -> HashMap<NodeId, Option<NodeId>> {
+    /// Top-level brushes belong to their own layer, even without a group or entity.
+    pub(super) fn brush_parents(&self) -> HashMap<NodeId, (usize, Option<NodeId>)> {
         fn walk(
             children: &[Node],
-            parent: Option<NodeId>,
-            out: &mut HashMap<NodeId, Option<NodeId>>,
+            parent: (usize, Option<NodeId>),
+            out: &mut HashMap<NodeId, (usize, Option<NodeId>)>,
         ) {
             for node in children {
                 match &node.kind {
                     NodeKind::Brush(_) => {
                         out.insert(node.id, parent);
                     }
-                    NodeKind::Group(group) => walk(&group.children, Some(node.id), out),
-                    NodeKind::Entity(entity) => walk(&entity.children, Some(node.id), out),
-                    NodeKind::Layer(layer) => walk(&layer.children, Some(node.id), out),
+                    NodeKind::Group(group) => walk(&group.children, (parent.0, Some(node.id)), out),
+                    NodeKind::Entity(entity) => {
+                        walk(&entity.children, (parent.0, Some(node.id)), out)
+                    }
+                    NodeKind::Layer(layer) => walk(&layer.children, (parent.0, Some(node.id)), out),
                     _ => {}
                 }
             }
         }
         let mut out = HashMap::new();
-        for layer in &self.tree.world.layers {
-            walk(&layer.children, None, &mut out);
+        for (i, layer) in self.tree.world.layers.iter().enumerate() {
+            walk(&layer.children, (i, None), &mut out);
         }
         out
     }
@@ -166,15 +174,13 @@ fn merge_family(parts: &[(NodeId, Brush)], faces: Faces) -> Outcome {
             replacements.entry(parts[*m].0).or_default();
         }
     }
-    for (i, brush) in brushes.iter().enumerate() {
+    let left = brushes.iter().flatten().count();
+    for (i, brush) in brushes.into_iter().enumerate() {
         if let (Some(brush), Some(list)) = (brush, replacements.get_mut(&parts[i].0)) {
-            list.push(brush.clone());
+            list.push(brush);
         }
     }
-    Outcome {
-        replacements,
-        left: brushes.iter().flatten().count(),
-    }
+    Outcome { replacements, left }
 }
 
 /// `brushes` with the base they stand on cut off, each part named by the brush it came
@@ -188,9 +194,10 @@ fn merge_family(parts: &[(NodeId, Brush)], faces: Faces) -> Outcome {
 /// faces the cut makes lie against each other and are left out of exports.
 fn cut_off_base(brushes: &[Brush]) -> Option<Vec<(usize, Brush)>> {
     let along = |b: &Brush, n: Vec3d| -> (f64, f64) {
-        b.vertex_positions()
+        b.geometry()
+            .vertices()
             .iter()
-            .map(|p| vec::dot(n, *p))
+            .map(|p| vec::dot(n, p.position))
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| {
                 (lo.min(h), hi.max(h))
             })
@@ -343,56 +350,33 @@ struct Piece {
     members: Vec<usize>,
 }
 
-/// For each of `parts`, the others it meets across a face, found once through cells as
-/// big as a middling brush: sized by the smallest, a sliver would make every big brush
-/// cover thousands of them.
+/// Keep one index per brush even when a large slab touches much smaller columns.
 fn touching_pairs(parts: &[Brush]) -> Vec<Vec<usize>> {
-    let mut sizes: Vec<f64> = parts
-        .iter()
-        .map(|brush| {
-            let size = brush.bounds().size();
-            size.x().max(size.y()).max(size.z())
-        })
-        .collect();
-    sizes.sort_by(f64::total_cmp);
-    let cell = sizes[sizes.len() / 2].max(1.0);
-    let cells_of = |bounds: &Bbox3d| {
-        let lo = [0, 1, 2].map(|i| ((bounds.min[i] - SAME) / cell).floor() as i64);
-        let hi = [0, 1, 2].map(|i| ((bounds.max[i] + SAME) / cell).floor() as i64);
-        let mut cells = Vec::new();
-        for x in lo[0]..=hi[0] {
-            for y in lo[1]..=hi[1] {
-                for z in lo[2]..=hi[2] {
-                    cells.push([x, y, z]);
-                }
-            }
-        }
-        cells
-    };
-    let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
-    for (i, brush) in parts.iter().enumerate() {
-        for c in cells_of(&brush.bounds()) {
-            grid.entry(c).or_default().push(i);
-        }
+    if parts.is_empty() {
+        return Vec::new();
     }
+    let index =
+        bounds_index::BoundsIndex::build((0..parts.len()).collect(), &|i| parts[i].bounds());
+    let mut near = Vec::new();
     parts
         .iter()
         .enumerate()
         .map(|(i, brush)| {
-            let bounds = brush.bounds().expand(SAME * 10.0);
-            let mut near: Vec<usize> = cells_of(&bounds)
+            let bounds = brush.bounds().expand(SAME * 10.);
+            near.clear();
+            index.query(&bounds, &mut near);
+            let mut touching: Vec<_> = near
                 .iter()
-                .filter_map(|c| grid.get(c))
-                .flatten()
                 .copied()
-                .filter(|&j| j != i)
+                .filter(|&j| {
+                    j != i
+                        && parts[j].bounds().intersects(&bounds)
+                        && share_a_face(brush, &parts[j])
+                })
                 .collect();
-            near.sort_unstable();
-            near.dedup();
-            near.retain(|&j| {
-                parts[j].bounds().intersects(&bounds) && share_a_face(brush, &parts[j])
-            });
-            near
+            // Greedy passes depend on the input order, not the partition order.
+            touching.sort_unstable();
+            touching
         })
         .collect()
 }
@@ -498,14 +482,17 @@ fn best_of_orders(
     faces: Faces,
 ) -> Vec<Piece> {
     let centre = |m: usize| {
-        let corners = parts[m].vertex_positions();
-        corners.iter().fold(Vec3d::zero(), |sum, p| sum + *p) / corners.len().max(1) as f64
+        let corners = parts[m].geometry().vertices();
+        corners
+            .iter()
+            .fold(Vec3d::zero(), |sum, p| sum + p.position)
+            / corners.len().max(1) as f64
     };
     let mut given = members.to_vec();
     given.sort_unstable();
+    let centres: Vec<_> = members.iter().map(|&m| (m, centre(m))).collect();
     let sorted = ORDERS.iter().map(|key| {
-        let mut order: Vec<(usize, [f64; 3])> =
-            members.iter().map(|m| (*m, key(centre(*m)))).collect();
+        let mut order: Vec<(usize, [f64; 3])> = centres.iter().map(|&(m, c)| (m, key(c))).collect();
         order.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
         order.into_iter().map(|(m, _)| m).collect::<Vec<usize>>()
     });
@@ -517,8 +504,8 @@ fn best_of_orders(
     let run =
         |(order, growth): &(Vec<usize>, Growth)| greedy(parts, touching, order, faces, *growth);
     #[cfg(not(target_arch = "wasm32"))]
-    let results: Vec<Vec<Piece>> = if members.len() >= PARALLEL_FROM {
-        std::thread::scope(|scope| {
+    if members.len() >= PARALLEL_FROM {
+        return std::thread::scope(|scope| {
             let handles: Vec<_> = passes
                 .iter()
                 .map(|pass| scope.spawn(move || run(pass)))
@@ -526,23 +513,16 @@ fn best_of_orders(
             handles
                 .into_iter()
                 .map(|handle| handle.join().expect("a merge pass"))
-                .collect()
-        })
-    } else {
-        passes.iter().map(run).collect()
-    };
-    #[cfg(target_arch = "wasm32")]
-    let results: Vec<Vec<Piece>> = passes.iter().map(run).collect();
-    // The first of the fewest, so the result does not depend on which thread ends first.
-    let fewest = results
+                .min_by_key(Vec::len)
+                .expect("there are passes")
+        });
+    }
+    // Both branches resolve a tie by the order of the passes.
+    passes
         .iter()
-        .map(Vec::len)
-        .min()
-        .expect("there are passes");
-    results
-        .into_iter()
-        .find(|pieces| pieces.len() == fewest)
-        .expect("one has the fewest")
+        .map(run)
+        .min_by_key(Vec::len)
+        .expect("there are passes")
 }
 
 /// `a` and `b` as one brush, when they share a face, together are convex, and, when
@@ -953,5 +933,189 @@ mod tests {
         d.merge_columns().unwrap();
         assert!(d.undo().is_some());
         assert_eq!(brushes(&d).len(), split);
+    }
+}
+
+#[cfg(test)]
+mod audited_joins {
+    use super::*;
+    use crate::sculpt::ColumnShape;
+
+    fn neighbours(two_layers: bool) -> Document {
+        let mut d = Document::new(Default::default());
+        for x in [0., 32.] {
+            if two_layers && x > 0. {
+                d.add_layer("detail");
+            }
+            let start = Vec3d::new(x, 0., 0.);
+            let b = map_model::shapes::create_cuboid(
+                &d.world_bounds(),
+                &Bbox3d::new(start, start + Vec3d::new(32., 32., 32.)),
+                "stone",
+            )
+            .unwrap();
+            d.add_brushes(vec![b]);
+        }
+        d.select_all();
+        assert_eq!(d.selection_count(), 2);
+        d
+    }
+
+    #[test]
+    fn separate_layers_are_separate_parents() {
+        let mut d = neighbours(true);
+        assert!(d.tree.world.layers.iter().all(|l| l.children.len() == 1));
+        let before = d.to_map_text();
+        let mark = d.history_mark();
+        assert_eq!(d.join_brushes(), Ok(0));
+        assert_eq!(d.merge_columns(), Ok(0));
+        assert_eq!(before, d.to_map_text());
+        assert_eq!(mark, d.history_mark());
+    }
+
+    #[test]
+    fn drag_must_finish_before_structural_edits() {
+        let mut d = neighbours(false);
+        let before = d.to_map_text();
+        d.begin_transaction();
+        assert!(d.join_brushes().is_err());
+        assert!(d.split_into_columns(16., ColumnShape::Squares).is_err());
+        d.cancel_transaction();
+        assert_eq!(before, d.to_map_text());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn rejected(run: impl FnOnce(&mut Document) -> bool) {
+        use crate::collab::net::TEST_EDIT_LIMIT;
+        struct Restore(usize);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                TEST_EDIT_LIMIT.with(|v| v.set(self.0));
+            }
+        }
+        let mut d = neighbours(false);
+        let before = d.to_map_text();
+        let selected = d.selection.clone();
+        let mark = d.history_mark();
+        d.set_on_edit(std::rc::Rc::new(|_, _| panic!("unexpected send")));
+        let _restore = Restore(TEST_EDIT_LIMIT.with(|v| v.replace(256)));
+        let refused = run(&mut d);
+        assert_eq!(before, d.to_map_text());
+        assert_eq!(selected, d.selection);
+        assert_eq!(mark, d.history_mark());
+        assert!(refused, "reported success for a refused edit");
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn refused_merge() {
+        rejected(|d| d.join_brushes().is_err());
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn refused_columns() {
+        rejected(|d| d.split_into_columns(16., ColumnShape::Squares).is_err());
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn refused_shell() {
+        rejected(|d| {
+            d.hollow_selection_options(2., map_model::hollow::Direction::Inward, &[], false)
+                .is_err()
+        });
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn refused_panel() {
+        rejected(|d| {
+            let node = node::brushes_with_ids(d.tree_world())[0].0;
+            assert_eq!(d.panel_on_faces(&[FaceRef { node, face: 0 }], 2., 4.), 0);
+            true
+        });
+    }
+    #[test]
+    fn sweep_follows_picked_geometry_even_with_an_unused_plane() {
+        let mut d = Document::new(Default::default());
+        let b = map_model::shapes::create_cuboid(
+            &d.world_bounds(),
+            &Bbox3d::new(Vec3d::zero(), Vec3d::fill(32.)),
+            "brick",
+        )
+        .unwrap();
+        let mut faces = b.faces().to_vec();
+        let mut extra = faces[0].clone();
+        extra.plane.distance += 128.;
+        for p in &mut extra.points {
+            *p += extra.plane.normal * 128.;
+        }
+        faces.insert(0, extra);
+        let b = Brush::from_faces(&d.world_bounds(), faces).unwrap();
+        let expected = b.geometry_faces().next().unwrap();
+        let normal = expected.0.normal();
+        let polygon = expected.1;
+        d.add_brushes(vec![b]);
+        let node = node::brushes_with_ids(d.tree_world())[0].0;
+        d.select_face_only(FaceRef { node, face: 0 });
+        assert_eq!(
+            d.face_at(FaceRef { node, face: 0 }).unwrap().normal(),
+            normal
+        );
+        let source = d.sweep_source().expect("a picked polygon");
+        assert_eq!(source.faces, vec![polygon]);
+        assert_eq!(source.attributes[0].normal(), normal);
+        let transform = crate::sweep_tool::SweepTransform {
+            translation: normal * 32.,
+            ..Default::default()
+        };
+        let settings = crate::sweep_tool::SweepParameters {
+            segments: 2,
+            iterations: 1,
+            ..Default::default()
+        };
+        let before = d.to_map_text();
+        assert_eq!(d.sweep_selection_checked(&transform, &settings), Ok(2));
+        assert_eq!(d.selection_count(), 2);
+        d.undo().unwrap();
+        assert_eq!(d.to_map_text(), before);
+    }
+
+    #[test]
+    fn mixed_size_neighbours_match_direct_search_in_input_order() {
+        let d = Document::new(Default::default());
+        let make = |start: Vec3d, size: f64| {
+            map_model::shapes::create_cuboid(
+                &d.world_bounds(),
+                &Bbox3d::new(start, start + Vec3d::fill(size)),
+                "stone",
+            )
+            .unwrap()
+        };
+        let mut parts = vec![make(Vec3d::fill(-4096.), 4096.)];
+        for i in 0..64 {
+            parts.push(make(
+                Vec3d::new(0., -((i % 8) + 1) as f64, -((i / 8) + 1) as f64),
+                1.,
+            ));
+        }
+        let expected: Vec<Vec<usize>> = parts
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                parts
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(j, b)| {
+                        (i != j
+                            && b.bounds().intersects(&a.bounds().expand(SAME * 10.))
+                            && share_a_face(a, b))
+                        .then_some(j)
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(touching_pairs(&parts), expected);
     }
 }

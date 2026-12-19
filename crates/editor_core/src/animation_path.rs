@@ -186,6 +186,8 @@ mod tests {
         d.select_all();
         let id = d.create_brush_entity("func_animate").unwrap();
         d.set_entity_property(id, "animation_keys", "0 0 0 0 0 0 0; 2 128 64 32 0 0 90");
+        // These picking tests use an explicit origin in screen coordinates.
+        d.set_entity_property(id, "animation_pivot", "0 0 0");
         Pose::selected(&d, 1.0).unwrap()
     }
     #[test]

@@ -534,7 +534,7 @@ pub fn draw_handles(
     }) {
         set_colour(cr, pref(|p| p.selected_handle_color));
         cr.set_line_width(2.0);
-        for (from, to) in crate::handle_tool::outline_of(handle) {
+        for (from, to) in handles.outline(handle) {
             let from = state.camera.world_to_screen(from, viewport);
             let to = state.camera.world_to_screen(to, viewport);
             cr.move_to(from.x(), from.y());
@@ -606,27 +606,29 @@ pub fn draw_fillet_preview(
     viewport: (f64, f64),
 ) {
     let edges = crate::fillet_tool::edges_to_round(document, handles, hovered);
-    if edges.is_empty() {
-        return;
-    }
-
     let project = |point: Vec3d| state.camera.world_to_screen(point, viewport);
 
-    // The edge itself, in the colour a picked handle wears.
-    set_colour(cr, pref(|p| p.selected_handle_color));
-    cr.set_line_width(2.5);
-    for (from, to) in &edges {
-        let (from, to) = (project(*from), project(*to));
-        cr.move_to(from.x(), from.y());
-        cr.line_to(to.x(), to.y());
+    if !edges.is_empty() {
+        // The edge itself, in the colour a picked handle wears.
+        set_colour(cr, pref(|p| p.selected_handle_color));
+        cr.set_line_width(2.5);
+        for (from, to) in &edges {
+            let (from, to) = (project(*from), project(*to));
+            cr.move_to(from.x(), from.y());
+            cr.line_to(to.x(), to.y());
+        }
+        cr.stroke();
     }
-    cr.stroke();
 
-    // What the rounding would leave.
-    let outline = crate::fillet_tool::preview_edges(document, &edges, parameters);
-    if outline.is_empty() {
+    // Selected face loops and inner joins need no picked or hovered edge.
+    let Some(preview) = document.fillet_preview(edges, parameters) else {
         return;
-    }
+    };
+    let outline = preview
+        .brushes
+        .iter()
+        .flat_map(|(_, brushes)| brushes)
+        .flat_map(|brush| brush.edge_positions());
     set_colour(cr, pref(|p| p.handle_color));
     cr.set_line_width(1.0);
     cr.set_dash(&[4.0, 3.0], 0.0);
@@ -673,7 +675,7 @@ pub fn draw_scale_handles(
     // from it is what stays put, and showing it says which way the box will grow.
     let anchor = dragged.map(|handle| handle.opposite());
 
-    for handle in scale_tool::all_handles() {
+    for handle in scale_tool::handles() {
         let on_screen = state
             .camera
             .plane_to_screen(state.camera.plane.project(handle.position(box_)), viewport);
@@ -705,7 +707,7 @@ pub fn draw_shear_handles(
     cr: &mut dyn Canvas,
     viewport: (f64, f64),
 ) {
-    for (_, center) in shear_tool::handles(box_) {
+    for (_, center) in shear_tool::handle_array(box_) {
         let on_screen = state
             .camera
             .plane_to_screen(state.camera.plane.project(center), viewport);
@@ -791,8 +793,7 @@ pub fn pick_scale_handle(
     cursor: Vec2d,
 ) -> Option<BBoxHandle> {
     let camera = state.camera;
-    scale_tool::all_handles()
-        .into_iter()
+    scale_tool::handles()
         .map(|handle| {
             let on_screen =
                 camera.plane_to_screen(camera.plane.project(handle.position(box_)), viewport);
@@ -1068,7 +1069,10 @@ pub fn sweep_cap_translation(
     let depth = destination[state.camera.plane.depth_axis()];
     let on_plane = state.camera.screen_to_plane(cursor, viewport);
     let moved = grid.snap_point(state.camera.plane.unproject(on_plane, depth));
-    Some(moved - source.center)
+    let mut translation = moved - source.center;
+    let axis = state.camera.plane.depth_axis();
+    translation[axis] = current[axis];
+    Some(translation)
 }
 
 /// Draws the sweep tool's source and destination caps, the line between them, and an
@@ -1086,14 +1090,15 @@ pub fn draw_sweep(
     let destination = sweep.transform.destination_center(&source);
 
     if !sweep.transform.is_no_op() {
-        let preview: Vec<(Vec3d, Vec3d)> = crate::sweep_tool::generate_brushes(
+        let preview: Vec<(Vec3d, Vec3d)> = crate::sweep_tool::preview_checked(
             &source,
             &sweep.transform,
             &sweep.parameters,
             document.current_material(),
         )
+        .unwrap_or_default()
         .iter()
-        .flat_map(|brush| brush.edge_positions())
+        .flat_map(|brush| brush.iter_edge_positions())
         .collect();
         stroke_edges(
             state,
@@ -2474,7 +2479,7 @@ impl SelectAndMove {
             let camera = state.borrow().camera;
             let caught = document.borrow().selection_bounds().and_then(|bounds| {
                 let cursor = Vec2d::new(x, y);
-                shear_tool::handles(&bounds)
+                shear_tool::handle_array(&bounds)
                     .into_iter()
                     .map(|(normal, center)| {
                         let on_screen =
@@ -2556,7 +2561,11 @@ impl SelectAndMove {
             // Ctrl adds to what is picked, as it does for objects.
             let add_to_selection = modifiers.control;
             let mut handles = handles.borrow_mut();
-            handles.collect(kind, document.borrow().selected_brushes().into_iter());
+            if kind == HandleKind::ControlPoint {
+                handles.collect_control_points(document.borrow().selected_patches().into_iter());
+            } else {
+                handles.collect(kind, document.borrow().selected_brushes().into_iter());
+            }
 
             // Fillet pins a preview edge without dragging or editing the source.
             if *tool.borrow() == Tool::Fillet {
@@ -2888,9 +2897,10 @@ impl SelectAndMove {
                 let camera = state_ref.camera;
                 let on_plane = camera.screen_to_plane(drag.current, viewport);
                 let depth = center[camera.plane.depth_axis()];
-                let moved = grid
+                let mut moved = grid
                     .borrow()
                     .snap_point(camera.plane.unproject(on_plane, depth));
+                moved[camera.plane.depth_axis()] = depth;
                 drop(state_ref);
                 rotate.borrow_mut().set_center(moved);
                 drop(drag);
@@ -3117,7 +3127,9 @@ impl SelectAndMove {
                 .map(|at| at - drag.applied)
                 .or_else(|| handles.selected_anchor());
             let total = if let (true, Some(anchor)) = (absolute, grabbed) {
-                grid.snap_point(anchor + asked) - anchor
+                let mut delta = grid.snap_point(anchor + asked) - anchor;
+                delta[camera.plane.depth_axis()] = 0.;
+                delta
             } else {
                 grid.snap_point(asked)
             };
@@ -3181,9 +3193,12 @@ impl SelectAndMove {
                 state.borrow_mut().dragging_handle = Some(at + total);
                 // The new corner is what is picked, so it can be moved again, or
                 // rounded, without hunting for it.
-                let mut handles = handles.borrow_mut();
-                handles.clear_selection();
-                handles.select(at + total, false);
+                handles.borrow_mut().select(at + total, false);
+            } else {
+                // rollback_transaction removed the previous split too.
+                drag.applied = Vec3d::zero();
+                state.borrow_mut().dragging_handle = Some(at);
+                handles.borrow_mut().clear_selection();
             }
             drop(document);
             drop(drag);
@@ -3420,8 +3435,10 @@ impl SelectAndMove {
         // A press that never became a drag is a click, and selects what it was on.
         if let Some(click) = drag.click {
             if vec::length(Vec2d::new(dx, dy)) < DRAG_THRESHOLD {
-                drag.mode = DragMode::Idle;
+                *drag = DragState::default();
                 drop(drag);
+                state.borrow_mut().dragging_handle = None;
+                state.borrow_mut().lasso = None;
                 let mut document = document.borrow_mut();
                 // A Shift-press opened the extrude's transaction.
                 document.cancel_transaction();
@@ -3665,7 +3682,13 @@ impl SelectAndMove {
             drag.mode,
             DragMode::PaintingSelection | DragMode::PaintingFaces
         );
-        if drag.mode == DragMode::Lassoing || (painting && !keep) {
+        if drag.mode == DragMode::ClippingPoint {
+            if keep {
+                clip.borrow_mut().end_drag_point();
+            } else {
+                clip.borrow_mut().cancel_drag_point();
+            }
+        } else if drag.mode == DragMode::Lassoing || (painting && !keep) {
             // Esc while painting the selection undoes it, as `cancelTransaction` does.
             if let Some(initial) = marquee.borrow_mut().take() {
                 document.borrow_mut().restore_selection(&initial);
@@ -4756,6 +4779,209 @@ mod tests {
         (drag, camera)
     }
 
+    #[test]
+    fn split_can_return_to_the_same_grid_point_after_snapping_back() {
+        let (mut doc, _, cube) = floor_and_cube();
+        doc.select_only(cube);
+        let before = doc.to_map_text();
+        let (drag, camera) = top_view(doc);
+        *drag.tool.borrow_mut() = Tool::Vertex;
+        let size = (800., 600.);
+        let at = camera.world_to_screen(Vec3d::new(64., 32., 32.), size);
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        drag.begin(at.x(), at.y(), shift, size);
+        assert_eq!(drag.drag.borrow().mode, DragMode::SplittingHandle);
+        let source = drag.drag.borrow().splitting.unwrap();
+        drag.update(16., 0., shift, size);
+        let changed = drag.document.borrow().to_map_text();
+        assert_ne!(changed, before);
+        drag.update(0., 0., shift, size);
+        assert_eq!(drag.document.borrow().to_map_text(), before);
+        assert_eq!(drag.drag.borrow().applied, Vec3d::zero());
+        assert_eq!(drag.state.borrow().dragging_handle, Some(source));
+        assert_eq!(drag.handles.borrow().selected_count(), 0);
+        drag.update(16., 0., shift, size);
+        drag.end(16., 0., shift, size);
+        assert_eq!(drag.document.borrow().to_map_text(), changed);
+        drag.document.borrow_mut().undo().unwrap();
+        assert_eq!(drag.document.borrow().to_map_text(), before);
+    }
+
+    #[test]
+    fn drag_patch_point_keeps_a_close_but_distinct_point_and_undoes() {
+        use map_model::io::map_reader::{Patch, PatchControlPoint};
+        use map_model::node::{Node, NodeKind};
+        let mut world = Document::new(Default::default()).tree_world().clone();
+        let patch = Patch {
+            subdivisions: None,
+            parameters: [0.; 3],
+            material_name: "stone".into(),
+            rows: 3,
+            columns: 3,
+            control_points: (0..9)
+                .map(|i| PatchControlPoint {
+                    position: Vec3d::new(
+                        if i == 1 { 0.01 } else { (i % 3) as f64 * 32. },
+                        (i / 3) as f64 * 32.,
+                        0.,
+                    ),
+                    uv: geometry_math::vec::Vec2f::zero(),
+                })
+                .collect(),
+            id: None,
+            line: 0,
+        };
+        world.layers[0].children = vec![Node::new(NodeKind::Patch(patch))];
+        let mut document = Document::from_world(
+            world,
+            Default::default(),
+            map_model::map_format::MapFormat::Valve,
+            None,
+        );
+        document.select_all();
+        let (drag, camera) = top_view(document);
+        *drag.tool.borrow_mut() = Tool::ControlPoint;
+        let size = (800., 600.);
+        let at = camera.world_to_screen(Vec3d::zero(), size);
+        drag.begin(at.x(), at.y(), Modifiers::default(), size);
+        assert_eq!(drag.drag.borrow().mode, DragMode::MovingHandle);
+        drag.update(-16., 0., Modifiers::default(), size);
+        drag.end(-16., 0., Modifiers::default(), size);
+        let mut document = drag.document.borrow_mut();
+        let points = &document.selected_patches()[0].control_points;
+        assert_eq!(points[0].position.x(), -16.);
+        assert_eq!(points[1].position.x(), 0.01);
+        document.undo().unwrap();
+        assert_eq!(
+            document.selected_patches()[0].control_points[0].position,
+            Vec3d::zero()
+        );
+    }
+
+    #[test]
+    fn fillet_without_hover_draws_selected_face_loops_and_inner_joins() {
+        for inner in [false, true] {
+            let mut doc = Document::new(Default::default());
+            for (min, max) in [
+                ([-128., -16., 0.], [-112., 0., 144.]),
+                ([80., -16., 0.], [96., 0., 144.]),
+                ([-128., -16., 128.], [96., 0., 144.]),
+            ] {
+                let brush = map_model::shapes::create_cuboid(
+                    &doc.world_bounds(),
+                    &Bbox3d::new(Vec3d { v: min }, Vec3d { v: max }),
+                    "stone",
+                )
+                .unwrap();
+                doc.add_brushes(vec![brush]);
+            }
+            if inner {
+                doc.select_all();
+            } else {
+                let cube = map_model::shapes::create_cuboid(
+                    &doc.world_bounds(),
+                    &Bbox3d::from_scalars(-32., 32.),
+                    "stone",
+                )
+                .unwrap();
+                doc.add_brushes(vec![cube]);
+                let node = *doc.selection_ids().iter().next().unwrap();
+                doc.select_face_only(FaceRef { node, face: 0 });
+            }
+            let parameters = crate::fillet_tool::FilletParameters {
+                inner,
+                ..Default::default()
+            };
+            let (drag, _) = top_view(doc);
+            let doc = drag.document.borrow();
+            let original = doc.to_map_text();
+            let mut raster = crate::canvas::Raster::new(800, 600).unwrap();
+            draw_fillet_preview(
+                &drag.state.borrow(),
+                &doc,
+                &drag.handles.borrow(),
+                None,
+                parameters,
+                &mut raster,
+                (800., 600.),
+            );
+            assert!(raster
+                .into_rgba()
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[3] != 0));
+            let shown = doc.fillet_preview(Vec::new(), parameters).unwrap();
+            let same = doc.fillet_preview(Vec::new(), parameters).unwrap();
+            assert!(Rc::ptr_eq(&shown, &same));
+            assert_eq!(doc.to_map_text(), original);
+            drop(doc);
+            drag.document.borrow_mut().clear_selection();
+            assert!(drag
+                .document
+                .borrow()
+                .fillet_preview(Vec::new(), parameters)
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn flat_drag_preserves_unsnapped_rotation_and_sweep_depth() {
+        let (mut d, _, cube) = floor_and_cube();
+        d.select_face_only(FaceRef {
+            node: cube,
+            face: 0,
+        });
+        let (drag, camera) = top_view(d);
+        let size = (800., 600.);
+        let start = Vec3d::new(0., 0., 3.5);
+        let at = camera.world_to_screen(start, size);
+        let translation = sweep_cap_translation(
+            &drag.state.borrow(),
+            &drag.document.borrow(),
+            &drag.grid.borrow(),
+            size,
+            at,
+            start,
+        )
+        .unwrap();
+        assert_eq!(translation.z(), start.z());
+        *drag.tool.borrow_mut() = Tool::Rotate;
+        drag.rotate.borrow_mut().set_center(start);
+        drag_from(&drag, at, Vec2d::new(17., 0.), Modifiers::default(), size);
+        assert_eq!(
+            drag.rotate.borrow().center().unwrap(),
+            Vec3d::new(16., 0., 3.5)
+        );
+    }
+
+    #[test]
+    fn interrupted_clip_drag_releases_the_point() {
+        for keep in [true, false] {
+            let (mut document, _, cube) = floor_and_cube();
+            document.select_only(cube);
+            let (drag, camera) = top_view(document);
+            *drag.tool.borrow_mut() = Tool::Clip;
+            let size = (800., 600.);
+            let at = camera.world_to_screen(Vec3d::zero(), size);
+            drag.begin(at.x(), at.y(), Modifiers::default(), size);
+            let original = drag.clip.borrow().points();
+            drag.update(32., 0., Modifiers::default(), size);
+            assert!(drag.clip.borrow().is_dragging());
+            if keep {
+                drag.lose();
+            } else {
+                assert!(drag.escape());
+            }
+            assert!(!drag.clip.borrow().is_dragging());
+            assert_eq!(drag.clip.borrow().points() == original, !keep);
+        }
+    }
+
     /// A floor under everything and a cube standing on it.
     fn floor_and_cube() -> (Document, map_model::node::NodeId, map_model::node::NodeId) {
         let mut document = Document::new(WorldBounds::default());
@@ -5336,6 +5562,7 @@ mod tests {
         };
         drag_from(&drag, corner, Vec2d::new(0.0, 0.0), ctrl, viewport);
         assert_eq!(drag.handles.borrow().selected_count(), 0);
+        assert!(drag.state.borrow().dragging_handle.is_none());
         assert!(drag.document.borrow().is_selected(cube));
     }
 

@@ -110,9 +110,11 @@ int main(int argc,char **argv) {
             int i=hb_animations[a].entity;
             if(models[i].meshCount>0)models[i].transform=At(i,a,&players[a]);
         }
-        int underwater=-1;
+#if defined(HB_SKY) && !defined(HB_WATER)
+        const int underwater=-1;
+#endif
 #ifdef HB_WATER
-        underwater=HbWaterView(&water,camera.position,(float)GetTime());
+        int underwater=HbWaterView(&water,camera.position,(float)GetTime());
         BeginDrawing();ClearBackground(underwater>=0?water.fog:(Color){28,30,36,255});BeginMode3D(camera);
 #else
         BeginDrawing();ClearBackground((Color){28,30,36,255});BeginMode3D(camera);

@@ -244,6 +244,7 @@ impl Pane2d {
                 i.time,
             )
         });
+        let cancelled = crate::touch::cancelled(ui.ctx(), plane_view(plane));
         let picking = self.target_pick.borrow().source.is_some();
         if picking && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.target_pick.borrow_mut().source = None;
@@ -259,9 +260,12 @@ impl Pane2d {
                 !i.focused || (!i.pointer.primary_down() && !i.pointer.primary_released())
             })
         {
-            // `lose` closes the move's transaction, keeping what the drag did; left
-            // open, it swallowed every later edit from the history.
-            self.drag.lose();
+            if cancelled {
+                self.drag.cancel();
+            } else {
+                // An ordinary focus loss commits the movement so far.
+                self.drag.lose();
+            }
             self.pressed_at = None;
             self.paint_stroke = None;
         }
@@ -275,6 +279,7 @@ impl Pane2d {
                 && self.flat.filters.borrow().animation_frame.is_none(),
         );
         if pressed
+            && !cancelled
             && !measuring
             && !over_guides
             && !picking

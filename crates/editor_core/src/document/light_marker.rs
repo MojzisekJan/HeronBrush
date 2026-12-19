@@ -6,23 +6,6 @@ use geometry_math::{
 use map_model::{brush_face::SurfaceMaterial, node::EntityNode};
 use render::Triangle;
 
-fn light_color(entity: &EntityNode) -> [f32; 3] {
-    for (key, scale) in [("light_color", 255.0), ("_color", 1.0)] {
-        if let Some(text) = entity.property(key) {
-            let mut parts = text.split_whitespace().map(str::parse::<f32>);
-            if let (Some(Ok(r)), Some(Ok(g)), Some(Ok(b)), None) =
-                (parts.next(), parts.next(), parts.next(), parts.next())
-            {
-                if [r, g, b].iter().all(|v| v.is_finite()) {
-                    // A dark light still needs a readable editor symbol.
-                    return [r, g, b].map(|v| 0.18 + 0.82 * (v / scale).clamp(0.0, 1.0));
-                }
-            }
-        }
-    }
-    [1.0, 0.88, 0.48]
-}
-
 pub(super) fn triangles(
     entity: &EntityNode,
     bounds: &Bbox3d,
@@ -35,8 +18,8 @@ pub(super) fn triangles(
     let size = bounds.size();
     let scale = (size.x().min(size.y()).min(size.z()) / 16.0).clamp(0.001, 1.0);
     let center = bounds.center();
-    let color = light_color(entity);
-    let mut output = Vec::with_capacity(256);
+    let color = super::scene_lights::marker_color(entity);
+    let mut output = Vec::with_capacity(344);
     let mut face = |a: Vec3d, b: Vec3d, c: Vec3d, color, emission| {
         let normal = vec::cross(b - a, c - a);
         if vec::length(normal) < 1e-9 {

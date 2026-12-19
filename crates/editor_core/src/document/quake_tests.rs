@@ -177,6 +177,17 @@ fn a_wad_removed_from_the_map_is_no_longer_named() {
     assert!(document.remove_material_source_from_map(last));
     assert_eq!(world_value(&document, "wad"), None, "nothing left to name");
     assert!(!document.remove_material_source_from_map(0));
+    // Undo restores the map key. Reconcile package sources as on map open.
+    document.undo().unwrap();
+    assert_eq!(
+        world_value(&document, "wad").as_deref(),
+        Some("wads/metal.wad")
+    );
+    let loaded = document.load_named_wads();
+    assert!(loaded.iter().all(|(_, result)| result.is_ok()));
+    assert!(document.materials().get("metal1").is_some());
+    assert!(document.materials().get("brick1").is_none());
+    assert!(document.load_named_wads().is_empty());
 }
 
 #[test]
@@ -245,4 +256,64 @@ fn a_wad_named_relative_to_the_map_loads_once_when_it_opens() {
         .filter(|source| matches!(source, MaterialSource::Package(_)))
         .count();
     assert_eq!(packages, 1);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn refused_wad_change(remove: bool) {
+    use crate::collab::net::TEST_EDIT_LIMIT;
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_EDIT_LIMIT.with(|v| v.set(self.0));
+        }
+    }
+    let folder = scratch(if remove {
+        "reject-wad-remove"
+    } else {
+        "reject-wad-add"
+    });
+    let wad = folder.join("room.wad");
+    write_wad(&wad, "room");
+    let mut doc = Document::new(Default::default());
+    if remove {
+        doc.add_wad_to_map(&wad).unwrap();
+    }
+    let before = doc.to_map_text();
+    let count = doc.material_sources().len();
+    let revision = doc.materials_revision();
+    doc.set_on_edit(std::rc::Rc::new(|_, _| panic!("unexpected send")));
+    let _reset = Restore(TEST_EDIT_LIMIT.with(|v| v.replace(1)));
+    let refused = if remove {
+        !doc.remove_material_source_from_map(count - 1)
+    } else {
+        doc.add_wad_to_map(&wad).is_err()
+    };
+    assert_eq!(doc.to_map_text(), before);
+    assert_eq!(doc.material_sources().len(), count);
+    assert_eq!(doc.materials_revision(), revision);
+    assert_eq!(doc.materials().get("room").is_some(), remove);
+    assert!(refused);
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn rejected_wad_removal_preserves_materials() {
+    refused_wad_change(true);
+}
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn rejected_wad_add_preserves_materials() {
+    refused_wad_change(false);
+}
+
+#[test]
+fn ambiguous_wad_name_is_rejected_before_registration() {
+    let folder = scratch("bad-wad-separator");
+    let wad = folder.join("not;one.wad");
+    write_wad(&wad, "room");
+    let mut doc = Document::new(Default::default());
+    doc.save_as(folder.join("test.map")).unwrap();
+    assert!(doc.add_wad_to_map(&wad).is_err());
+    assert!(doc.materials().get("room").is_none());
+    assert_eq!(world_value(&doc, "wad"), None);
 }

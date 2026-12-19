@@ -1,8 +1,8 @@
 //! Document operations for history.
 
 use super::{
-    brush_vertices, node, remove_nodes, touched_ids, Document, Edit, EditListener, HashMap,
-    HashSet, History, Node, NodeId, Rc, Repeatable,
+    node, remove_nodes, touched_ids, Document, Edit, EditListener, HashMap, HashSet, History, Node,
+    NodeId, Rc, Repeatable,
 };
 
 impl Document {
@@ -61,11 +61,24 @@ impl Document {
         self.grouped_since(mark, |doc| doc.set_face_color_on(picked, color))
     }
 
+    /// Replaces the complete surface, as when applying a preset.
     pub fn set_surface_material_live(
         &mut self,
         color: Option<map_model::brush_face::SurfaceMaterial>,
         picked: &[super::FaceRef],
         session: &mut super::LivePaint,
+    ) -> usize {
+        self.edit_surface_material_live(picked, session, |_| color)
+    }
+
+    /// Edit each face's own surface, grouping a continuous gesture in history.
+    pub fn edit_surface_material_live(
+        &mut self,
+        picked: &[super::FaceRef],
+        session: &mut super::LivePaint,
+        edit: impl Fn(
+            Option<map_model::brush_face::SurfaceMaterial>,
+        ) -> Option<map_model::brush_face::SurfaceMaterial>,
     ) -> usize {
         let selection = self.selection_snapshot();
         let mark = session
@@ -80,10 +93,17 @@ impl Document {
             .map(|(_, mark, ..)| *mark)
             .unwrap_or_else(|| self.history.mark());
         let changed = self.grouped_since(mark, |doc| {
+            let apply = |face: &mut map_model::brush_face::BrushFace| {
+                let previous = face.surface_material;
+                face.surface_material = edit(previous);
+                face.surface_material != previous
+            };
             if picked.is_empty() {
-                doc.set_surface_material(color)
+                let mut count = 0;
+                doc.edit_faces(|face| count += usize::from(apply(face)));
+                count
             } else {
-                doc.set_surface_material_on(picked, color)
+                doc.edit_faces_on(picked, apply)
             }
         });
         if changed > 0 {
@@ -188,18 +208,22 @@ impl Document {
 
         // What a repeat does is not itself recorded, or repeating would grow the run each
         // time it was asked for.
-        let again = self.repeat_stack.clone();
-        self.repeating = true;
-        let mut did = false;
-        for what in again {
-            did |= match what {
-                Repeatable::Transform(transform) => self.transform_selection(&transform),
-                Repeatable::Duplicate { delta, keep_links } => {
-                    self.duplicate_selection_by_mode(delta, keep_links) > 0
-                }
-            };
-        }
-        self.repeating = false;
+        let outer = std::mem::replace(&mut self.repeating, true);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut did = false;
+            for i in 0..self.repeat_stack.len() {
+                let what = self.repeat_stack[i];
+                did |= match what {
+                    Repeatable::Transform(transform) => self.transform_selection(&transform),
+                    Repeatable::Duplicate { delta, keep_links } => {
+                        self.duplicate_selection_by_mode(delta, keep_links) > 0
+                    }
+                };
+            }
+            did
+        }));
+        self.repeating = outer;
+        let did = result.unwrap_or_else(|payload| std::panic::resume_unwind(payload));
         // The repeat left its own selection -- a duplicate selects the copies -- so the
         // run stays with it and another repeat carries on from there.
         self.repeat_selection = self.selection.clone();
@@ -306,10 +330,9 @@ impl Document {
     /// is now and not on the path it took.
     pub fn rollback_transaction(&mut self) {
         self.gesture_repeat.clear();
-        if let Some((ids, selection)) = self.pending_slabs.take() {
-            self.remove_nodes_by_id(&ids);
+        if let Some((edit, selection)) = self.pending_slabs.take() {
+            self.apply_owned(edit.reversed());
             self.restore_selection(&selection);
-            self.mark_nodes_changed(ids, false);
         }
         let Some(before) = &self.transaction else {
             return;
@@ -334,51 +357,33 @@ impl Document {
             return false;
         };
 
-        let slabs = self.pending_slabs.take();
-        // A stamp selects only the new slabs, a split adds them to the selection.
-        // Match the original roots by id in both cases. Additions need their own
-        // edit because replacing an existing id can neither insert nor remove it.
-        let after = if slabs.is_some() {
-            let roots = before.iter().map(|n| n.id).collect();
-            self.snapshot_roots(&roots, &HashSet::new())
+        let (mut edit, slab_selection) = if let Some((edit, selection)) = self.pending_slabs.take()
+        {
+            (edit, Some(selection))
         } else {
-            self.transaction_nodes()
-        };
-        // Nothing to record if everything came back to where it started.
-        let unchanged = before.len() == after.len()
-            && before.iter().zip(&after).all(|(was, now)| {
-                same_unless_brush(was, now)
-                    && brush_vertices(was) == brush_vertices(now)
-                    && match (was.as_brush(), now.as_brush()) {
-                        (Some(a), Some(b)) => a.faces() == b.faces(),
-                        _ => true,
-                    }
-            });
-        if unchanged && slabs.is_none() {
-            self.gesture_repeat.clear();
-            self.cancel_copy_preview();
-            self.modified = self.transaction_was_modified;
-            return false;
-        }
-
-        let mut edit = Edit::Changed { before, after };
-        let slab_selection = if let Some((ids, selection)) = slabs {
-            let ids: HashSet<_> = ids.into_iter().collect();
-            let nodes = self.tree.world.layers[0]
-                .children
-                .iter()
-                .filter(|node| ids.contains(&node.id))
-                .cloned()
-                .collect();
-            let addition = Edit::Added { layer: 0, nodes };
-            edit = if unchanged {
-                addition
-            } else {
-                Edit::Batch(vec![edit, addition])
-            };
-            Some(selection)
-        } else {
-            None
+            let after = self.transaction_nodes();
+            let unchanged = before.len() == after.len()
+                && before.iter().zip(&after).all(|(was, now)| {
+                    was.id == now.id
+                        && match (was.as_brush(), now.as_brush()) {
+                            (Some(a), Some(b)) => {
+                                a.faces() == b.faces()
+                                    && a.geometry().vertices().iter().map(|v| v.position).eq(b
+                                        .geometry()
+                                        .vertices()
+                                        .iter()
+                                        .map(|v| v.position))
+                            }
+                            _ => same_unless_brush(was, now),
+                        }
+                });
+            if unchanged {
+                self.gesture_repeat.clear();
+                self.cancel_copy_preview();
+                self.modified = self.transaction_was_modified;
+                return false;
+            }
+            (Edit::Changed { before, after }, None)
         };
         let original = if let Some((copy, selection)) = self.pending_duplicate.take() {
             edit = Edit::Batch(vec![copy, edit]);
@@ -554,14 +559,7 @@ impl Document {
             }
             Edit::Reordered { layer, after, .. } => {
                 self.flush_removals(removing);
-                if let Some(layer) = self.tree.world.layers.get_mut(*layer) {
-                    let positions: HashMap<_, _> =
-                        after.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-                    // Stable sorting keeps concurrent additions in their existing order.
-                    layer
-                        .children
-                        .sort_by_key(|n| positions.get(&n.id).copied().unwrap_or(usize::MAX));
-                }
+                self.reorder_layer(*layer, after);
             }
             Edit::Removed { nodes, .. } => removing.extend(nodes.iter().map(|node| node.id)),
             Edit::LayerInserted { index, layer } => {
@@ -594,6 +592,17 @@ impl Document {
                     self.apply_flattened(part, removing);
                 }
             }
+        }
+    }
+
+    fn reorder_layer(&mut self, index: usize, order: &[NodeId]) {
+        if let Some(layer) = self.tree.world.layers.get_mut(index) {
+            let positions: HashMap<_, _> =
+                order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+            // Stable sorting keeps concurrent additions in their existing order.
+            layer
+                .children
+                .sort_by_key(|n| positions.get(&n.id).copied().unwrap_or(usize::MAX));
         }
     }
 
@@ -866,8 +875,8 @@ impl Document {
     ) {
         match edit {
             Edit::Added { layer, nodes } => {
-                let target = targets.next().cloned().flatten();
-                let at = self.remote_layer(*layer, target.as_deref());
+                let target = targets.next().and_then(|id| id.as_deref());
+                let at = self.remote_layer(*layer, target);
                 if at.is_none() {
                     *moved += nodes.len();
                 }
@@ -879,19 +888,10 @@ impl Document {
                 }
                 self.insert_nodes(at.unwrap_or(0), nodes);
             }
-            Edit::Reordered {
-                layer,
-                before,
-                after,
-            } => {
-                let target = targets.next().cloned().flatten();
-                // A layer gone here has nothing left to order: its contents moved with it.
-                if let Some(at) = self.remote_layer(*layer, target.as_deref()) {
-                    self.apply_parts(&Edit::Reordered {
-                        layer: at,
-                        before: before.clone(),
-                        after: after.clone(),
-                    });
+            Edit::Reordered { layer, after, .. } => {
+                let target = targets.next().and_then(|id| id.as_deref());
+                if let Some(at) = self.remote_layer(*layer, target) {
+                    self.reorder_layer(at, after);
                 }
             }
             Edit::LayerInserted { index, layer } => {

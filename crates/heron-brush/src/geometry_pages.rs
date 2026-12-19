@@ -6,10 +6,21 @@ use editor_core::handle_tool::HandleManager;
 use editor_core::i18n::{counted, fill, tr, translation_key};
 use eframe::egui;
 
+/// The document applies the operation to every eligible patch, skipping the rest.
+fn patch_actions(patches: &[&map_model::io::map_reader::Patch]) -> [bool; 4] {
+    use map_model::patch_edit as edit;
+    [
+        patches.iter().any(|p| edit::can_remove_columns(p)),
+        patches.iter().any(|p| edit::can_add_columns(p)),
+        patches.iter().any(|p| edit::can_remove_rows(p)),
+        patches.iter().any(|p| edit::can_add_rows(p)),
+    ]
+}
+
 /// Draws the selected patches' grid controls.
 pub fn patch(ui: &mut egui::Ui, document: &mut Document) {
     let patches = document.selected_patches();
-    let mut enabled = [false; 4];
+    let enabled = patch_actions(&patches);
     if let Some(first) = patches.first() {
         let mut status = fill(
             "{} × {} control points",
@@ -22,12 +33,6 @@ pub fn patch(ui: &mut egui::Ui, document: &mut Document) {
             ));
         }
         widgets::status(ui, &status);
-        enabled = [
-            map_model::patch_edit::can_remove_columns(first),
-            map_model::patch_edit::can_add_columns(first),
-            map_model::patch_edit::can_remove_rows(first),
-            map_model::patch_edit::can_add_rows(first),
-        ];
     } else {
         widgets::status(ui, tr("Select a patch to reshape its grid"));
     }
@@ -63,7 +68,8 @@ pub fn patch(ui: &mut egui::Ui, document: &mut Document) {
                     )
                     .clicked()
                     {
-                        document.resize_selected_patches(operations[index]);
+                        let changed = document.resize_selected_patches(operations[index]);
+                        editor_core::say!("{}", fill("{} done", &[&counted(changed, "patch")]));
                     }
                 }
             });
@@ -234,5 +240,46 @@ impl BevelPage {
         } else {
             fill("{} done", &[&counted(done, "face")])
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use map_model::patch_edit::{add_columns, add_rows};
+
+    #[test]
+    fn mixed_patch_controls_do_not_depend_on_selection_order() {
+        let mut d = Document::new(Default::default());
+        let brush = map_model::shapes::create_cuboid(
+            &d.world_bounds(),
+            &geometry_math::bbox::Bbox3d::from_scalars(-32.0, 32.0),
+            "stone",
+        )
+        .unwrap();
+        d.add_brushes(vec![brush]);
+        d.select_all();
+        let node = *d.selection_ids().iter().next().unwrap();
+        d.select_face_only(FaceRef { node, face: 0 });
+        assert_eq!(d.convert_selection_to_patches(3), 1);
+        d.select_all();
+        let small = d.selected_patches()[0];
+        let wide = add_columns(small).unwrap();
+        let tall = add_rows(small).unwrap();
+        assert_eq!(patch_actions(&[]), [false; 4]);
+        assert_eq!(patch_actions(&[small]), [false, true, false, true]);
+        assert_eq!(patch_actions(&[small, &wide]), [true, true, false, true]);
+        assert_eq!(
+            patch_actions(&[&wide, small]),
+            patch_actions(&[small, &wide])
+        );
+        assert_eq!(patch_actions(&[&tall, small]), [false, true, true, true]);
+        assert_eq!(
+            patch_actions(&[small, &tall]),
+            patch_actions(&[&tall, small])
+        );
+        let max = add_columns(&add_columns(&wide).unwrap()).unwrap();
+        assert!(!patch_actions(&[&max])[1]);
+        assert!(patch_actions(&[&max, small])[1]);
     }
 }

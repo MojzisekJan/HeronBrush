@@ -131,6 +131,14 @@ pub fn paint_ramp(
     painter.add(mesh);
 }
 
+/// The HSV square contains a product of saturation and value. Two triangles
+/// alone would interpolate from white straight to black along one diagonal.
+fn paint_sv(painter: &egui::Painter, square: Rect, hue: f32) {
+    paint_ramp(painter, square, 16, 16, |s, y| {
+        colour(rgb_from_hsv(hue, s, 1.0 - y), 1.0)
+    });
+}
+
 fn colour(rgb: [f32; 3], alpha: f32) -> Color32 {
     let [r, g, b] = to_u8(rgb);
     Color32::from_rgba_unmultiplied(r, g, b, (alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
@@ -249,15 +257,7 @@ pub(crate) fn contents(
             hsv_changed = true;
         }
         let painter = ui.painter_at(square);
-        let hue = colour(rgb_from_hsv(h, 1.0, 1.0), 1.0);
-        let mut mesh = Mesh::default();
-        mesh.colored_vertex(square.left_top(), Color32::WHITE);
-        mesh.colored_vertex(square.right_top(), hue);
-        mesh.colored_vertex(square.right_bottom(), Color32::BLACK);
-        mesh.colored_vertex(square.left_bottom(), Color32::BLACK);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        painter.add(mesh);
+        paint_sv(&painter, square, h);
         let at = Pos2::new(
             square.left() + s * square.width(),
             square.top() + (1.0 - v) * square.height(),
@@ -530,6 +530,36 @@ fn copy_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saturation_square_matches_the_picked_colour_on_both_sides_of_the_diagonal() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(160.0, 160.0));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_sv(ui.painter(), rect, 0.0)
+        });
+        output.textures_delta.clear();
+        let vertices = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Mesh(mesh) if mesh.vertices.len() == 17 * 17 => Some(&mesh.vertices),
+                _ => None,
+            })
+            .expect("saturation square");
+        for (x, y, colour) in [
+            (0., 0., Color32::WHITE),
+            (160., 0., Color32::RED),
+            (0., 160., Color32::BLACK),
+            (160., 160., Color32::BLACK),
+            (80., 80., Color32::from_rgb(128, 64, 64)),
+            (40., 120., Color32::from_rgb(64, 48, 48)),
+            (120., 40., Color32::from_rgb(191, 48, 48)),
+        ] {
+            let at = vertices.iter().find(|v| v.pos == Pos2::new(x, y)).unwrap();
+            assert_eq!(at.color, colour);
+        }
+    }
 
     #[test]
     fn hex_and_hsv_round_trip() {

@@ -353,6 +353,22 @@ pub fn write(
         }
         candidate
     };
+    // Visual GLBs are written separately, including those of later entities.
+    // Allocate collision paths in that same namespace after name normalization.
+    let mut model_files: std::collections::HashSet<_> = meshes
+        .iter()
+        .map(|mesh| mesh.file_name.to_ascii_lowercase())
+        .collect();
+    let mut collision_path = |entity_name: &str| {
+        let stem = format!("{}_collision", identifier(entity_name));
+        let mut candidate = format!("{stem}.glb");
+        let mut n = 1;
+        while !model_files.insert(candidate.to_ascii_lowercase()) {
+            n += 1;
+            candidate = format!("{stem}_{n}.glb");
+        }
+        format!("{prefix}{candidate}")
+    };
     let point = unique("HeronPoint".into());
     let mut points = false;
 
@@ -425,7 +441,7 @@ pub fn write(
             .filter(|t| !t.is_empty() && !sensor && !mover)
         {
             let name = unique(format!("{}_collision", identifier(&entity.name)));
-            let file = format!("{prefix}{}_collision.glb", identifier(&entity.name));
+            let file = collision_path(&entity.name);
             // The model's fit mirrors GDevelop's Y; Jolt's triangles are one-sided, so
             // they are wound the other way round to keep facing out of the solid.
             let wound: Vec<[f32; 3]> = triangles
@@ -462,7 +478,7 @@ pub fn write(
         if entity_objects.is_empty() && mover && !sensor {
             if let Some(boxes) = shape.filter(|c| !c.boxes.is_empty()).map(|c| &c.boxes) {
                 let name = unique(format!("{}_collision", identifier(&entity.name)));
-                let file = format!("{prefix}{}_collision.glb", identifier(&entity.name));
+                let file = collision_path(&entity.name);
                 let glb = collision_glb(&box_triangles(boxes));
                 let (lo, hi) = bounds_with_origin(&glb)
                     .ok_or_else(|| format!("{}: unreadable collision", entity.name))?;
@@ -669,6 +685,56 @@ mod tests {
     }
 
     #[test]
+    fn collision_files_avoid_visual_names_and_normalized_duplicates() {
+        let mut level = level();
+        for name in ["door-1", "door_1"] {
+            level.entities.push(Entity {
+                name: name.into(),
+                ..Default::default()
+            });
+        }
+        level.entities.push(Entity {
+            name: "door_1_collision".into(),
+            mesh: Some("arena/door_1_collision.glb".into()),
+            surfaces: vec![crate::level::Surface {
+                primitive: 0,
+                texture: "stone".into(),
+            }],
+            ..Default::default()
+        });
+        let collision = [1., 2.].map(|x| CollisionMesh {
+            triangles: vec![[0., 0., 0.], [x, 0., 0.], [0., 1., 0.]],
+            ..Default::default()
+        });
+        let bytes = glb([-1.; 3], [1.; 3]);
+        let meshes = [GDevelopMesh {
+            file_name: "door_1_collision.glb",
+            glb: &bytes,
+        }];
+        let files = write(
+            &level,
+            &collision,
+            &GDevelopOptions::default(),
+            &meshes,
+            None,
+        )
+        .unwrap();
+        let data = project(&files);
+        let objects = data["layouts"][0]["objects"].as_array().unwrap();
+        let paths: Vec<_> = objects
+            .iter()
+            .map(|o| o["content"]["modelResourceName"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths[2], "arena/door_1_collision.glb");
+        assert_ne!(paths[0], paths[1]);
+        for path in &paths[..2] {
+            assert_ne!(*path, paths[2]);
+            assert_eq!(files.iter().filter(|file| file.path == *path).count(), 1);
+        }
+        assert_eq!(data["resources"]["resources"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
     fn a_mesh_is_sized_to_its_bounds_with_the_origin_so_it_stays_in_place() {
         let mut level = level();
         level.entities.push(Entity {
@@ -871,14 +937,8 @@ mod tests {
             boxes: vec![[[-1., -1.5, -1.], [1., 1.5, 1.]]],
             hulls: vec![],
         }];
-        let files = write(
-            &level,
-            &collision,
-            &GDevelopOptions::default(),
-            &[],
-            None,
-        )
-        .expect("the level writes");
+        let files = write(&level, &collision, &GDevelopOptions::default(), &[], None)
+            .expect("the level writes");
         let p = project(&files);
         let objects = p["layouts"][0]["objects"]
             .as_array()
@@ -940,7 +1000,10 @@ mod tests {
         let files = write(
             &level,
             &[],
-            &GDevelopOptions { sky: Some(sky), ..Default::default() },
+            &GDevelopOptions {
+                sky: Some(sky),
+                ..Default::default()
+            },
             &[],
             Some(&existing.to_string()),
         )

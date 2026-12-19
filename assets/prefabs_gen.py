@@ -25,7 +25,11 @@ class Editor:
             [BIN, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1
         )
         self.next_id = 1
-        self._rpc("initialize", {})
+        try:
+            self._rpc("initialize", {})
+        except BaseException:
+            self.close()
+            raise
 
     def _rpc(self, method, params):
         rid = self.next_id
@@ -40,8 +44,15 @@ class Editor:
                 raise RuntimeError("the editor closed the connection")
             msg = json.loads(line)
             if msg.get("id") == rid:
-                if (method == "tools/call" and params.get("name") == "save"
-                        and not msg.get("error") and not msg.get("result", {}).get("isError")):
+                if "error" in msg:
+                    raise RuntimeError(f"{method}: {msg['error']}")
+                result = msg.get("result")
+                if not isinstance(result, dict):
+                    raise RuntimeError(f"{method}: missing result")
+                if result.get("isError"):
+                    content = result.get("content") or [{}]
+                    raise RuntimeError(f"{params.get('name', method)}: {content[0].get('text', result)}")
+                if method == "tools/call" and params.get("name") == "save":
                     path = params.get("arguments", {}).get("path")
                     if path:
                         from asset_materials import apply_file
@@ -54,10 +65,8 @@ class Editor:
             from asset_scale import normalize_editor
             normalize_editor(self, arguments['path'])
         msg = self._rpc("tools/call", {"name": tool_name, "arguments": arguments})
-        result = msg.get("result", {})
-        text = result.get("content", [{}])[0].get("text", "")
-        if result.get("isError"):
-            raise RuntimeError(f"{tool_name}: {text}")
+        content = msg["result"].get("content") or [{}]
+        text = content[0].get("text", "")
         if tool_name == 'save' and arguments.get('path'):
             from asset_grid import snap_file
             snap_file(self, arguments['path'])

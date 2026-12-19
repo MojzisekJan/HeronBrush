@@ -177,8 +177,11 @@ enum Candidate {
 fn key_entities(map: &MapFile) -> Vec<(EntityKey, usize)> {
     let mut result = Vec::with_capacity(map.entities.len());
     let mut counts: HashMap<Candidate, usize> = HashMap::new();
+    // Match the tree builder: only the first worldspawn owns the world key.
+    let mut saw_worldspawn = false;
     for (index, entity) in map.entities.iter().enumerate() {
-        let key = if entity.classname() == Some("worldspawn") {
+        let key = if !saw_worldspawn && entity.classname() == Some("worldspawn") {
+            saw_worldspawn = true;
             EntityKey::Worldspawn
         } else if let Some(id) = entity.id {
             EntityKey::NodeId(id)
@@ -570,33 +573,32 @@ fn merge_properties(
         };
     }
 
-    let get = |e: &Entity, k: &str| e.property(k).map(str::to_string);
-
-    // key order: base order, then keys new in ours, then new in theirs.
-    let mut prop_order: Vec<String> = base.properties.iter().map(|(k, _)| k.clone()).collect();
-    for (k, _) in ours.properties.iter().chain(theirs.properties.iter()) {
-        if !prop_order.contains(k) {
-            prop_order.push(k.clone());
+    // Preserve key order while borrowing every key and value until the
+    // selected pair needs to move into the output map.
+    let mut prop_order: Vec<&str> = base.properties.iter().map(|(k, _)| k.as_str()).collect();
+    for (k, _) in ours.properties.iter().chain(&theirs.properties) {
+        if !prop_order.contains(&k.as_str()) {
+            prop_order.push(k);
         }
     }
 
     let mut result = Vec::new();
-    for k in &prop_order {
-        let b = get(base, k);
-        let o = get(ours, k);
-        let t = get(theirs, k);
-        match three_way(&b, &o, &t) {
-            Ok(Some(value)) => result.push((k.clone(), value)),
-            Ok(None) => {}
+    for k in prop_order {
+        let b = base.property(k);
+        let o = ours.property(k);
+        let t = theirs.property(k);
+        let value = match three_way(&b, &o, &t) {
+            Ok(value) => value,
             Err(()) => {
                 conflicts.push(Conflict {
                     scope: key.to_string(),
                     detail: format!("property \"{k}\" changed on both sides; kept ours"),
                 });
-                if let Some(value) = o {
-                    result.push((k.clone(), value));
-                }
+                o
             }
+        };
+        if let Some(value) = value {
+            result.push((k.to_owned(), value.to_owned()));
         }
     }
     result
@@ -636,7 +638,7 @@ fn merge_patches(
     };
     for b in base {
         let Some(id) = b.id else {
-            base_rest.push(b.clone());
+            base_rest.push(b);
             continue;
         };
         let ours_at = find(ours, &ours_by_id, &ours_taken, id);
@@ -682,18 +684,20 @@ fn merge_patches(
             (None, None) => {}
         }
     }
-    let untaken = |pool: &[Patch], taken: &[bool]| -> Vec<Patch> {
+    // A control grid can be large. Multiset matching only needs references
+    // to the unmatched patches, including when it copies its temporary pools.
+    fn untaken<'a>(pool: &'a [Patch], taken: &[bool]) -> Vec<&'a Patch> {
         pool.iter()
             .zip(taken)
-            .filter(|(_, taken)| !**taken)
-            .map(|(patch, _)| patch.clone())
+            .filter_map(|(patch, taken)| (!taken).then_some(patch))
             .collect()
-    };
-    result.extend(merge_set(
+    }
+    let rest = merge_set(
         &base_rest,
         &untaken(ours, &ours_taken),
         &untaken(theirs, &theirs_taken),
-    ));
+    );
+    result.extend(rest.into_iter().cloned());
     result
 }
 
@@ -721,22 +725,29 @@ fn difference<T: PartialEq + Clone>(a: &[T], b: &[T]) -> Vec<T> {
 
 /// A set (really multiset) three-way merge: keep what all three still have, then add what
 /// each side added, without adding the same new item twice.
-fn merge_set<T: PartialEq + Clone>(base: &[T], ours: &[T], theirs: &[T]) -> Vec<T> {
+fn merge_set<'a>(base: &[&'a Patch], ours: &[&'a Patch], theirs: &[&'a Patch]) -> Vec<&'a Patch> {
     let mut result = Vec::new();
-    let mut ours_pool: Vec<T> = ours.to_vec();
-    let mut theirs_pool: Vec<T> = theirs.to_vec();
+    let mut ours_pool = ours.to_vec();
+    let mut theirs_pool = theirs.to_vec();
     for item in base {
         // kept only if it survives in both sides
         if take_one(&mut ours_pool, item) && take_one(&mut theirs_pool, item) {
-            result.push(item.clone());
+            result.push(*item);
         }
     }
 
     let added_ours = difference(ours, base);
     let mut added_theirs = difference(theirs, base);
-    for item in &added_ours {
-        result.push(item.clone());
-        take_one(&mut added_theirs, item);
+    for item in added_ours {
+        result.push(item);
+        // As with brushes, coincident additions with different persistent
+        // IDs remain independently editable.
+        if let Some(at) = added_theirs
+            .iter()
+            .position(|other| other.id.zip(item.id).is_none_or(|(a, b)| a == b) && *other == item)
+        {
+            added_theirs.remove(at);
+        }
     }
     result.extend(added_theirs);
     result
@@ -1156,10 +1167,12 @@ fn merge_brushes<'a>(
         if *taken {
             continue;
         }
-        let seen = result_index
-            .candidates(b)
-            .into_iter()
-            .any(|(at, _)| result[at] == *b);
+        let seen = result_index.candidates(b).into_iter().any(|(at, _)| {
+            // Different persistent IDs are distinct objects even if every face matches.
+            // Keep the content fallback when either file lacks IDs.
+            let other = result[at];
+            other.id.zip(b.id).is_none_or(|(a, b)| a == b) && other == *b
+        });
         if !seen {
             result_index.add(result.len(), b);
             result.push(b);

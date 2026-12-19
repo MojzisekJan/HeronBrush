@@ -82,8 +82,6 @@ async function put(store, key, value) {
 
 // The file handles of picked files, by the editor's path for them.
 const handles = new Map();
-// The handle of the file just picked, until the editor names its path.
-let picked = null;
 
 // Every stored file as [path, bytes], after the handles are back in `handles`.
 export async function load_files() {
@@ -486,7 +484,7 @@ function downloadName(suggested) {
       if (!name || name === "." || name === ".." || /[\/\\\0\r\n]/.test(name)) {
         error.textContent = "Enter a file name without folder separators."; input.focus(); return;
       }
-      finish(name);
+      finish([name]);
     };
     // No network form submission: this also works in sandboxed frames that
     // permit scripts/downloads but do not permit HTML form submissions.
@@ -497,16 +495,14 @@ function downloadName(suggested) {
   });
 }
 
-// [name, bytes] of a file the user picks, or null when they cancel.
+// [name, bytes, optional handle]. Keep the handle with this read across awaits.
 export async function pick_open(extensions) {
   cancelFallbackPicker?.();
-  picked = null;
   if (typeof window.showOpenFilePicker === "function") {
     try {
       const [handle] = await window.showOpenFilePicker({ types: accept(extensions) });
       const file = await handle.getFile();
-      picked = handle;
-      return [file.name, new Uint8Array(await file.arrayBuffer())];
+      return [file.name, new Uint8Array(await file.arrayBuffer()), handle];
     } catch (error) {
       if (!unavailablePicker(error)) {
         if (!["AbortError", "NotAllowedError"].includes(error?.name)) {
@@ -523,7 +519,6 @@ export async function pick_open(extensions) {
 // cancel. The browser hands over copies of the files; nothing is written back.
 export async function pick_folder() {
   cancelFallbackPicker?.();
-  picked = null;
   const previousFolderError = folderReadError;
   return new Promise((resolve) => {
     const input = document.createElement("input");
@@ -589,16 +584,14 @@ export async function pick_folder() {
   });
 }
 
-// The name of the file the user chooses to save as, or null when they cancel. Without a
+// [name, optional handle] for the save, or null when the user cancels. Without a
 // usable save picker an in-page dialog asks for a name; each save is downloaded.
 export async function pick_save(suggested, extensions) {
   cancelFallbackPicker?.();
-  picked = null;
   if (typeof window.showSaveFilePicker === "function") {
     try {
       const handle = await window.showSaveFilePicker({ suggestedName: suggested, types: accept(extensions) });
-      picked = handle;
-      return handle.name;
+      return [handle.name, handle];
     } catch (error) {
       if (!unavailablePicker(error)) {
         if (!["AbortError", "NotAllowedError"].includes(error?.name)) {
@@ -613,7 +606,7 @@ export async function pick_save(suggested, extensions) {
 
 // Keep the original basename while isolating independently picked files. Chromium
 // handles identify a physical file across visits; fallback pickers provide no identity.
-export async function picked_file_path(root, name) {
+export async function picked_file_path(root, name, picked) {
   if (picked) {
     for (const [path, handle] of handles) {
       try {
@@ -625,14 +618,13 @@ export async function picked_file_path(root, name) {
 }
 
 // Ties the file just picked to the editor's path for it.
-export function adopt_handle(path) {
+export function adopt_handle(path, picked) {
   if (picked) {
     handles.set(path, picked);
     put("handles", path, picked).catch(() => {});
   } else {
     handles.delete(path);
   }
-  picked = null;
 }
 
 // Hands the browser a file to save in its downloads.

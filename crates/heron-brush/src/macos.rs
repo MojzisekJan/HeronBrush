@@ -2,10 +2,10 @@
 use eframe::egui;
 use objc2_app_kit::NSApplication;
 use objc2_foundation::{MainThreadMarker, NSArray, NSURL};
-use std::{cell::RefCell, path::PathBuf};
+use std::{cell::RefCell, collections::VecDeque, path::PathBuf};
 
 thread_local! {
-    static OPEN: RefCell<(Option<PathBuf>, Option<egui::Context>)> = const { RefCell::new((None, None)) };
+    static OPEN: RefCell<(VecDeque<PathBuf>, Option<egui::Context>)> = const { RefCell::new((VecDeque::new(), None)) };
 }
 
 // winit 0.30.13 requires its own delegate instance for lifecycle handling.
@@ -46,7 +46,7 @@ extern "C" fn open_urls(
         }
         OPEN.with(|state| {
             let mut state = state.borrow_mut();
-            state.0 = Some(path);
+            state.0.push_back(path);
             if let Some(ctx) = &state.1 {
                 ctx.request_repaint();
             }
@@ -58,7 +58,7 @@ pub fn take_open(ctx: &egui::Context) -> Option<PathBuf> {
     OPEN.with(|state| {
         let mut state = state.borrow_mut();
         state.1 = Some(ctx.clone());
-        state.0.take()
+        state.0.pop_front()
     })
 }
 

@@ -115,4 +115,6 @@ func _initialize() -> void:
 		print("ALL CHECKS PASSED")
 	else:
 		print(failures, " CHECKS FAILED")
+	# This instance was inspected off-tree, so SceneTree does not own it.
+	root.free()
 	quit(failures)

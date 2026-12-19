@@ -61,8 +61,15 @@ impl Document {
             format!("({:.0} {:.0} {:.0})", c.x(), c.y(), c.z())
         };
         let bounds: Vec<Bbox3d> = pieces.iter().map(|(brush, _)| brush.bounds()).collect();
+        let reach = bounds.iter().copied().reduce(|all, b| all.merged(&b))?;
+        let index =
+            super::bounds_index::BoundsIndex::build((0..pieces.len()).collect(), &|i| bounds[i]);
+        let mut near = Vec::new();
         for i in 0..pieces.len() {
-            for j in i + 1..pieces.len() {
+            near.clear();
+            index.query(&bounds[i], &mut near);
+            near.sort_unstable();
+            for j in near.iter().copied().filter(|j| *j > i) {
                 if !bounds[i].intersects(&bounds[j])
                     || crate::corner_join::shared_volume(pieces[i].0, pieces[j].0) <= LIMIT
                 {
@@ -121,9 +128,9 @@ impl Document {
                 ));
             }
         }
-        let reach = bounds.iter().copied().reduce(|all, b| all.merged(&b))?;
         for (id, other) in node::brushes_with_ids(self.tree_world()) {
-            if selected.contains(&id) || !other.bounds().intersects(&reach) {
+            // Both the two-brush and multi-brush callers sort the IDs.
+            if !other.bounds().intersects(&reach) || selected.binary_search(&id).is_ok() {
                 continue;
             }
             if originals
@@ -132,7 +139,11 @@ impl Document {
             {
                 continue;
             }
-            for (index, (piece, _)) in pieces.iter().enumerate() {
+            near.clear();
+            index.query(&other.bounds(), &mut near);
+            near.sort_unstable();
+            for &index in &near {
+                let piece = pieces[index].0;
                 if bounds[index].intersects(&other.bounds())
                     && crate::corner_join::shared_volume(piece, other) > LIMIT
                 {
@@ -244,6 +255,7 @@ fn texture_note(seams: crate::corner_join::TextureSeams) -> Option<String> {
 /// up to the other's face. Brushes that only touch are not joined: which member should
 /// grow is the mapper's choice.
 fn missed_corners(
+    index: &super::bounds_index::BoundsIndex,
     brushes: &[map_model::brush::Brush],
     at: &dyn Fn(&Bbox3d) -> String,
 ) -> Vec<String> {
@@ -269,12 +281,25 @@ fn missed_corners(
             (0..3).filter(|axis| n[*axis].abs() > 1e-9).count() == 1
         })
     };
-    for i in 0..brushes.len() {
-        for j in i + 1..brushes.len() {
-            if !square(&brushes[i]) || !square(&brushes[j]) {
+    let boxes: Vec<_> = brushes
+        .iter()
+        .map(|brush| square(brush).then(|| brush.bounds()))
+        .collect();
+    // For any reported pair the largest gap is at most twice the thicker
+    // wall. Preserve the pair order used by the preview.
+    let reach = boxes.iter().flatten().map(thickness).fold(0.0, f64::max) * 2.0 + 1.0e-6;
+    let mut near = Vec::new();
+    for (i, &item) in boxes.iter().enumerate() {
+        let Some(a) = item else {
+            continue;
+        };
+        near.clear();
+        index.query(&a.expand(reach), &mut near);
+        near.sort_unstable();
+        for j in near.iter().copied().filter(|j| *j > i) {
+            let Some(b) = boxes[j] else {
                 continue;
-            }
-            let (a, b) = (brushes[i].bounds(), brushes[j].bounds());
+            };
             let (la, lb) = (long(&a), long(&b));
             if la == lb {
                 continue;
@@ -360,23 +385,17 @@ impl Document {
                 .into_iter()
                 .cloned()
                 .collect::<Vec<_>>();
-            let finals: HashMap<NodeId, &map_model::brush::Brush> = joins
-                .finals
-                .iter()
-                .map(|(id, brush)| (*id, brush))
-                .collect();
-            let mut ids: Vec<NodeId> = self.selection.iter().copied().collect();
-            ids.sort();
-            let mut after_all: Vec<map_model::brush::Brush> = ids
-                .iter()
-                .filter_map(|id| {
-                    finals
-                        .get(id)
-                        .map(|brush| (*brush).clone())
-                        .or_else(|| self.brush(*id).cloned())
-                })
-                .collect();
-            after_all.extend(joins.additions.iter().map(|(_, brush)| brush.clone()));
+            let mut finals: HashMap<_, _> = joins.finals.into_iter().collect();
+            let mut by_id = Vec::with_capacity(before_all.len());
+            node::visit_brushes(&self.tree.world, |id, brush, _| {
+                if self.selection.contains(&id) {
+                    by_id.push((id, finals.remove(&id).unwrap_or_else(|| brush.clone())));
+                }
+            });
+            by_id.sort_unstable_by_key(|pair| pair.0);
+            let mut after_all = Vec::with_capacity(by_id.len() + joins.additions.len());
+            after_all.extend(by_id.into_iter().map(|(_, b)| b));
+            after_all.extend(joins.additions.into_iter().map(|(_, b)| b));
             let axes = crate::corner_join::view_axes(&before_all);
             let left = joins.left;
             let (ids, join) = joins.pairs.into_iter().next().expect("at least one pair");
@@ -649,7 +668,7 @@ impl Document {
         if overlaps.is_empty() {
             return Err("None of the selected brushes overlap another.".into());
         }
-        let mut left = missed_corners(&brushes, &at);
+        let mut left = missed_corners(&index, &brushes, &at);
         for (n, (_, _, first)) in overlaps.iter().enumerate() {
             for (_, _, second) in &overlaps[n + 1..] {
                 let shared = (0..3).all(|axis| {
@@ -693,10 +712,20 @@ impl Document {
             })
             .collect();
         let mut pairs = Vec::with_capacity(overlaps.len());
+        let parents = rounding.inner.map(|_| self.brush_parents());
         for (n, (i, j, block)) in overlaps.iter().enumerate() {
             // The pieces of each brush that hold this overlap: a brush cut by an earlier
             // crossing meets the next one with one of its pieces only; a brush split by
             // height meets it with a piece in each layer, joined one after the other.
+            if let Some(parents) = &parents {
+                if parents.get(&ids[*i]) != parents.get(&ids[*j]) {
+                    *place = Some(*block);
+                    return Err(
+                        "For an inner fillet, both brushes must have the same immediate parent."
+                            .into(),
+                    );
+                }
+            }
             let mut first = true;
             loop {
                 let holding: Vec<(usize, usize)> = (0..pieces.len())
@@ -714,10 +743,17 @@ impl Document {
                 let layered = holding
                     .iter()
                     .any(|(p, q)| pieces[*p].layer || pieces[*q].layer);
+                if !holding.is_empty() && pairs.len() >= 64usize.saturating_mul(overlaps.len()) {
+                    *place = Some(*block);
+                    return Err(format!(
+                        "At {}: the brushes overlap in more than one place.",
+                        at(block)
+                    ));
+                }
                 let (p, q) = match holding[..] {
                     [] if !first => break,
                     [one] => one,
-                    [one, ..] if layered && pairs.len() < 64 * overlaps.len() => one,
+                    [one, ..] if layered => one,
                     _ => {
                         *place = Some(*block);
                         return Err(format!(

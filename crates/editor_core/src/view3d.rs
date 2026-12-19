@@ -653,20 +653,14 @@ pub fn begin_drag(
 
         Tool::Scale => {
             let bounds = document.selection_bounds()?;
-            let candidates: Vec<(BBoxHandle, Vec3d)> = scale_tool::all_handles()
-                .into_iter()
-                .map(|handle| (handle, handle.position(&bounds)))
-                .collect();
             let caught = handle_drag::nearest_handle(
                 camera,
                 viewport_height,
                 ray,
-                candidates.iter().map(|(_, position)| *position),
+                scale_tool::handles().map(|handle| handle.position(&bounds)),
                 handle_radius(),
             )?;
-            let (handle, _) = candidates
-                .into_iter()
-                .find(|(_, position)| *position == caught)?;
+            let handle = scale_tool::handles().find(|h| h.position(&bounds) == caught)?;
 
             let offset = offset_of(ray, camera, viewport_height, caught);
             Some(Drag {
@@ -732,7 +726,7 @@ pub fn begin_drag(
 
         Tool::Shear => {
             let bounds = document.selection_bounds()?;
-            let sides = shear_tool::handles(&bounds);
+            let sides = shear_tool::handle_array(&bounds);
             let caught = handle_drag::nearest_handle(
                 camera,
                 viewport_height,
@@ -842,6 +836,19 @@ fn sculpt_brush(inverted: bool) -> crate::sculpt::SculptParameters {
         parameters.mode = parameters.mode.inverted();
     }
     parameters
+}
+
+/// Limit the work for one pointer event while still reaching its final position.
+fn sculpt_samples(from: Vec3d, to: Vec3d, spacing: f64) -> impl Iterator<Item = Vec3d> {
+    let displacement = to - from;
+    let count = ((vec::length(displacement) / spacing).floor() as usize).min(64);
+    (1..=count).map(move |i| {
+        if i == count {
+            to
+        } else {
+            from + displacement * (i as f64 / count as f64)
+        }
+    })
 }
 
 /// The brush face the pointer is over, if any.
@@ -1065,11 +1072,14 @@ pub fn update_drag(
 
             // Measured from the brush as it was, so the corner follows the pointer.
             document.rollback_transaction();
-            if document.split_handle(at, total) == 0 {
-                return false;
-            }
-            drag.applied = total;
-            true
+            let previous = drag.applied;
+            drag.applied = if document.split_handle(at, total) > 0 {
+                total
+            } else {
+                Vec3d::zero()
+            };
+            handles.select(at + drag.applied, false);
+            drag.applied != previous
         }
 
         DragKind::Handles { vertices, .. } => {
@@ -1101,12 +1111,12 @@ pub fn update_drag(
             } else {
                 document.move_handles(vertices, total)
             };
-            if !moved {
-                return false;
-            }
-            handles.move_selection(step);
-            drag.applied = total;
-            true
+            // The rollback also removed the previous successful step. Keep
+            // the next comparison and the handle selection in map coordinates.
+            let previous = drag.applied;
+            drag.applied = if moved { total } else { Vec3d::zero() };
+            handles.move_selection(drag.applied - previous);
+            drag.applied != previous
         }
 
         DragKind::Scale {
@@ -1627,9 +1637,15 @@ impl Scene3d {
             })
             .flatten();
         let edges = crate::fillet_tool::edges_to_round(document, &handles, hovered);
-        self.fillet_surfaces
-            .borrow_mut()
-            .get(document, edges, *self.fillet.borrow())
+        let parameters = *self.fillet.borrow();
+        if parameters.inner || handles.selected_count() > 0 || hovered.is_none() {
+            document.fillet_preview(edges, parameters)
+        } else {
+            // A moving pointer in 3D must not evict another view's preview.
+            self.fillet_surfaces
+                .borrow_mut()
+                .get(document, edges, parameters)
+        }
     }
 
     /// A new GL context is up: every cached upload is stale, and the axes, which span
@@ -1719,12 +1735,13 @@ impl Scene3d {
             redraw();
             return true;
         }
-        let selecting = lasso.borrow().is_some() && *tool.borrow() == Tool::Select;
-        if selecting {
-            if let Some(initial) = marquee.borrow_mut().take() {
-                document.borrow_mut().restore_selection(&initial);
+        if lasso.borrow_mut().take().is_some() {
+            let initial = marquee.borrow_mut().take();
+            if *tool.borrow() == Tool::Select {
+                if let Some(initial) = initial {
+                    document.borrow_mut().restore_selection(&initial);
+                }
             }
-            *lasso.borrow_mut() = None;
             redraw();
             return true;
         }
@@ -2104,7 +2121,13 @@ impl Scene3d {
             points,
             guides,
             hud_changed,
-        } = self.build_overlay(&document, width, height, playing);
+        } = self.build_overlay_with_preview(
+            &document,
+            width,
+            height,
+            playing,
+            fillet_preview.as_deref(),
+        );
         // Editing guides refer to the saved geometry, so hide them during playback.
         if playing {
             renderer.upload_overlay(&[], &[]);
@@ -2185,6 +2208,19 @@ impl Scene3d {
         height: f64,
         playing: bool,
     ) -> FrameOverlay {
+        let preview = self.fillet_surface_preview(doc, width, height);
+        self.build_overlay_with_preview(doc, width, height, playing, preview.as_deref())
+    }
+
+    /// The frame already gathered fillet handles and surfaces for the solid pass.
+    pub(crate) fn build_overlay_with_preview(
+        &self,
+        doc: &Document,
+        width: f64,
+        height: f64,
+        playing: bool,
+        fillet_preview: Option<&crate::fillet_tool::SurfacePreview>,
+    ) -> FrameOverlay {
         #[allow(unused_variables)]
         let Self {
             document,
@@ -2238,12 +2274,10 @@ impl Scene3d {
         // The overlay follows the tool and what it has hold of, both of which change
         // between frames without the document changing, so it is rebuilt every frame.
         let active = *tool.borrow();
-        let fillet_preview = self.fillet_surface_preview(document, width, height);
-        // Kept alongside the borrow below, since that shadows the name and the fillet
-        // preview further down needs the handles again once it has been dropped.
-        let handle_state = Rc::clone(handles);
-        let mut handles = handles.borrow_mut();
-        if let Some(kind) = HandleKind::of(active) {
+        // A missing surface may mean that nothing is pinned. Fillet still
+        // collected the available handles before that decision.
+        if let Some(kind) = HandleKind::of(active).filter(|_| active != Tool::Fillet) {
+            let mut handles = handles.borrow_mut();
             if kind == HandleKind::ControlPoint {
                 handles.collect_control_points(document.selected_patches().into_iter());
             } else {
@@ -2270,14 +2304,13 @@ impl Scene3d {
         let (mut points, mut guides) = overlay::build(
             document,
             active,
-            &handles,
+            &handles.borrow(),
             &rotate.borrow(),
             &clip.borrow(),
             &assemble.borrow(),
             &sweep.borrow(),
             rotate_ring_radius,
         );
-        drop(handles);
         if active == Tool::Clip && pointer_inside.get() {
             let (x, y) = *pointer.borrow();
             let ray = camera.borrow().ray_through(x, y, width, height);
@@ -2323,7 +2356,7 @@ impl Scene3d {
                 height,
                 &ray,
                 points.iter().map(|(at, _)| *at),
-                pick_radius(),
+                handle_radius(),
             ) {
                 for (at, color) in &mut points {
                     if *at == position {
@@ -2339,7 +2372,7 @@ impl Scene3d {
         // Both are worked out from the brushes as they
         // are, so nothing is changed by looking.
         if HandleKind::of(active).is_some() {
-            let handles = handle_state.borrow();
+            let handles = handles.borrow();
             let hovered = if pointer_inside.get() {
                 let (px, py) = *pointer.borrow();
                 let ray = camera.borrow().ray_through(px, py, width, height);
@@ -2371,7 +2404,7 @@ impl Scene3d {
                     .iter()
                     .find(|handle| geometry_math::vec::is_zero(handle.position - position, 0.001))
             }) {
-                for (from, to) in crate::handle_tool::outline_of(handle) {
+                for (from, to) in handles.outline(handle) {
                     guides.push((from, hover_colour));
                     guides.push((to, hover_colour));
                 }
@@ -2385,7 +2418,7 @@ impl Scene3d {
                 }
 
                 let preview_colour = pref(|p| p.selected_edge_color).rgba_f32();
-                if let Some(preview) = fillet_preview.as_ref() {
+                if let Some(preview) = fillet_preview {
                     for (_, brushes) in &preview.brushes {
                         for brush in brushes {
                             for (from, to) in brush.edge_positions() {
@@ -2518,7 +2551,7 @@ impl Scene3d {
             .rgba_f32();
             for brush in document.selected_brushes() {
                 // Do not draw the old sharp silhouette over its rounded replacement.
-                if fillet_preview.as_ref().is_some_and(|preview| {
+                if fillet_preview.is_some_and(|preview| {
                     preview.brushes.iter().any(|(id, _)| {
                         document
                             .brush(*id)
@@ -2527,7 +2560,7 @@ impl Scene3d {
                 }) {
                     continue;
                 }
-                for (from, to) in current_filters.brush_edges(brush) {
+                for (from, to) in current_filters.visible_edges(brush) {
                     guides.push((from, colour));
                     guides.push((to, colour));
                 }
@@ -2539,7 +2572,7 @@ impl Scene3d {
         {
             let colour = pref(|p| p.selected_edge_color).rgba_f32();
             for selected in document.selected_faces() {
-                if fillet_preview.as_ref().is_some_and(|preview| {
+                if fillet_preview.is_some_and(|preview| {
                     preview.brushes.iter().any(|(id, _)| *id == selected.node)
                 }) {
                     continue;
@@ -3985,9 +4018,9 @@ impl Scene3d {
             return;
         }
 
-        // A handle tool has already had this press, in the drag controller above: it
-        // is about the handles, not about which brush is selected.
-        if HandleKind::of(*tool.borrow()).is_some() {
+        // Handle tools own the press. On release a click that missed every
+        // handle falls through to object selection, as in the flat views.
+        if !released && HandleKind::of(*tool.borrow()).is_some() {
             return;
         }
 
@@ -4376,19 +4409,10 @@ impl Scene3d {
                     return;
                 };
                 let brush = sculpt_brush(*inverted);
-                // Dabs a spacing apart along the way, so a quick drag leaves no gaps.
-                let distance = geometry_math::vec::length(at - *last);
-                let steps = (distance / state.dab_spacing(&brush)).floor() as usize;
                 let mut changed = false;
-                for i in 1..=steps.min(64) {
-                    let t = i as f64 / steps as f64;
-                    changed |=
-                        document
-                            .borrow_mut()
-                            .sculpt_dab(*last + (at - *last) * t, &brush, state);
-                }
-                if steps > 0 {
-                    *last = at;
+                for sample in sculpt_samples(*last, at, state.dab_spacing(&brush)) {
+                    changed |= document.borrow_mut().sculpt_dab(sample, &brush, state);
+                    *last = sample;
                     *rested = 0.0;
                 }
                 if changed {
@@ -4970,6 +4994,84 @@ mod pick_tests {
     }
 
     #[test]
+    fn a_rejected_handle_step_can_return_to_the_last_valid_grid_point() {
+        for split in [true, false] {
+            let mut document = Document::new(Default::default());
+            let brush = map_model::shapes::create_cuboid(
+                &document.world_bounds(),
+                &Bbox3d::new(Vec3d::zero(), Vec3d::fill(64.)),
+                "stone",
+            )
+            .unwrap();
+            document.add_brushes(vec![brush]);
+            document.select_all();
+            let start = document.to_map_text();
+            let mut handles = HandleManager::new();
+            let kind = if split {
+                HandleKind::Vertex
+            } else {
+                HandleKind::Face
+            };
+            handles.collect(kind, document.selected_brushes().into_iter());
+            let at = Vec3d::new(64., 32., 32.);
+            handles.select(at, false);
+            let mut drag = Drag {
+                what: if split {
+                    DragKind::SplitHandle { at }
+                } else {
+                    DragKind::Handles {
+                        caught: at,
+                        vertices: handles.selected_vertices(),
+                        was_picked: true,
+                        narrow: false,
+                    }
+                },
+                picker: handle_drag::picker_for_move(
+                    handle_drag::MoveMode::Default,
+                    at,
+                    at,
+                    Vec3d::zero(),
+                ),
+                initial: at,
+                offset: Vec3d::zero(),
+                applied: Vec3d::zero(),
+            };
+            document.begin_transaction();
+            let step =
+                |x, drag: &mut Drag, document: &mut Document, handles: &mut HandleManager| {
+                    let ray = Ray3d::new(Vec3d::new(x, 32., 200.), Vec3d::new(0., 0., -1.));
+                    update_drag(
+                        drag,
+                        &ray,
+                        ray.direction,
+                        &Grid::new(4),
+                        document,
+                        handles,
+                        &mut RotateTool::new(),
+                        &mut crate::sweep_tool::SweepInputs::default(),
+                        Modifiers::default(),
+                    )
+                };
+            assert!(step(80., &mut drag, &mut document, &mut handles));
+            let changed = document.to_map_text();
+            assert_ne!(changed, start);
+            assert!(handles.is_selected(Vec3d::new(80., 32., 32.)));
+            // A split back on the face adds nothing. Moving the entire right
+            // face onto the left collapses the box and is refused.
+            let rejected_x = if split { 64. } else { 0. };
+            assert!(step(rejected_x, &mut drag, &mut document, &mut handles));
+            assert_eq!(document.to_map_text(), start);
+            assert_eq!(drag.applied, Vec3d::zero());
+            assert!(handles.is_selected(at));
+            assert!(step(80., &mut drag, &mut document, &mut handles));
+            assert_eq!(document.to_map_text(), changed);
+            assert!(document.commit_transaction());
+            document.undo().unwrap();
+            assert_eq!(document.to_map_text(), start);
+        }
+    }
+
+    #[test]
     fn returning_an_extrusion_to_the_start_discards_the_preview() {
         for mode in [
             ExtrudeMode::Extrude,
@@ -5302,6 +5404,69 @@ mod pick_tests {
     }
 
     #[test]
+    fn scale_and_shear_highlight_only_what_the_press_can_take() {
+        let (scene, doc, tool, _, cube) = floor_and_cube_scene();
+        doc.borrow_mut().select_only(cube);
+        let document = doc.borrow();
+        let camera = *scene.camera.borrow();
+        let selected = pref(|p| p.selected_handle_color).rgba_f32();
+        for active in [Tool::Scale, Tool::Shear] {
+            *tool.borrow_mut() = active;
+            scene.pointer_inside.set(false);
+            let points = scene.build_overlay(&document, 800., 600., false).points;
+            let at = points
+                .iter()
+                .filter_map(|(p, _)| camera.project(*p, 800., 600.))
+                .max_by(|a, b| a.x().total_cmp(&b.x()))
+                .unwrap();
+            let ray_at = |offset: f64| camera.ray_through(at.x() + offset, at.y(), 800., 600.);
+            // Just outside the actual sphere, inside the old, wider hover sphere.
+            let outside = (1..=200)
+                .map(|i| f64::from(i) / 2.)
+                .find(|&offset| {
+                    let ray = ray_at(offset);
+                    let pick = |radius| {
+                        handle_drag::nearest_handle(
+                            &camera,
+                            600.,
+                            &ray,
+                            points.iter().map(|(p, _)| *p),
+                            radius,
+                        )
+                    };
+                    pick(handle_radius()).is_none() && pick(pick_radius()).is_some()
+                })
+                .unwrap();
+            for offset in [0., outside] {
+                scene.pointer_inside.set(true);
+                *scene.pointer.borrow_mut() = (at.x() + offset, at.y());
+                let overlay = scene.build_overlay(&document, 800., 600., false);
+                let hover = overlay
+                    .points
+                    .iter()
+                    .find(|(_, color)| *color == selected)
+                    .map(|(p, _)| *p);
+                let press = begin_drag(
+                    &camera,
+                    600.,
+                    &ray_at(offset),
+                    active,
+                    &document,
+                    &mut HandleManager::new(),
+                    &RotateTool::new(),
+                    &crate::sweep_tool::SweepInputs::default(),
+                    false,
+                    false,
+                    false,
+                )
+                .map(|drag| drag.initial);
+                assert_eq!(press.is_some(), offset == 0.);
+                assert_eq!(hover, press, "{active:?} at offset {offset}");
+            }
+        }
+    }
+
+    #[test]
     fn foreground_brush_does_not_intercept_transform_handles() {
         let mut document = Document::new(crate::world::WorldBounds::default());
         let bounds = Bbox3d::new(Vec3d::zero(), Vec3d::new(32.0, 64.0, 16.0));
@@ -5420,7 +5585,21 @@ mod pick_tests {
         let shown = scene
             .fillet_surface_preview(&document.borrow(), 800.0, 600.0)
             .unwrap();
-        let overlay = scene.build_overlay(&document.borrow(), 800.0, 600.0, false);
+        let shared = document
+            .borrow()
+            .fillet_preview(
+                scene.handles.borrow().selected_edges(),
+                *scene.fillet.borrow(),
+            )
+            .unwrap();
+        assert!(Rc::ptr_eq(&shown, &shared));
+        // The overlay can run under a read borrow: the solid pass already
+        // gathered handles and no second collection or cache query is needed.
+        let read = scene.handles.borrow();
+        let overlay =
+            scene.build_overlay_with_preview(&document.borrow(), 800.0, 600.0, false, Some(&shown));
+        assert_eq!(overlay.points.len(), read.handles().len());
+        drop(read);
         assert!(!overlay.guides.is_empty());
         let id = document.borrow().selectable_brushes()[0].0;
         let rounded_edges = shown.brushes[0].1[0].edge_positions();
@@ -6123,6 +6302,51 @@ mod pick_tests {
             }
             assert_eq!(document.borrow().to_map_text(), before);
         }
+    }
+
+    #[test]
+    fn bounded_sculpt_samples_span_the_entire_drag() {
+        let start = Vec3d::new(1., -2., 3.);
+        let at = |distance| start + Vec3d::new(distance, 0., 0.);
+        assert_eq!(sculpt_samples(start, at(1.), 2.).count(), 0);
+        for steps in [1, 3, 64, 65, 128, 4096] {
+            let to = at(steps as f64 * 2.);
+            let samples: Vec<_> = sculpt_samples(start, to, 2.).collect();
+            assert_eq!(samples.len(), steps.min(64));
+            assert_eq!(samples.last(), Some(&to));
+            if steps >= 64 {
+                assert_eq!(samples[31], at(steps as f64));
+            }
+        }
+    }
+
+    #[test]
+    fn a_missed_3d_handle_selects_on_release_and_escape_stops_the_lasso() {
+        let (scene, document, tool, floor, cube) = floor_and_cube_scene();
+        *tool.borrow_mut() = Tool::Vertex;
+        document.borrow_mut().select_only(cube);
+        scene.handles.borrow_mut().collect(
+            HandleKind::Vertex,
+            document.borrow().selected_brushes().into_iter(),
+        );
+        let target = Vec3d::new(-150., -60., 0.);
+        let size = (800., 600.);
+        let at = scene
+            .camera
+            .borrow()
+            .project(target, size.0, size.1)
+            .unwrap();
+        scene.drag_begin(at.x(), at.y(), Modifiers::default(), size);
+        scene.click(1, at.x(), at.y(), Modifiers::default(), size);
+        assert!(document.borrow().is_selected(cube));
+        assert!(scene.lasso.borrow().is_some());
+        scene.drag_update(40., 30., Modifiers::default(), size);
+        assert!(scene.escape());
+        assert!(scene.lasso.borrow().is_none());
+        assert!(document.borrow().is_selected(cube));
+        press_drag(&scene, target, (0., 0.));
+        assert!(document.borrow().is_selected(floor));
+        assert!(!document.borrow().is_selected(cube));
     }
 
     #[test]

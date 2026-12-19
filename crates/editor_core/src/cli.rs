@@ -192,6 +192,21 @@ pub fn run_script(args: &[String], program: &str) -> i32 {
             return 2;
         }
     };
+    let warnings = document.warnings();
+    if !warnings.is_empty() {
+        for warning in warnings {
+            eprintln!("heron-brush script: {input}: {warning}");
+        }
+        // Opening can recover from invalid geometry by omitting brushes.
+        // Never replace the original or an existing backup with that result.
+        if !matches!(
+            std::fs::symlink_metadata(&output),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        ) {
+            eprintln!("heron-brush script: the map needed repairs, specify a new output file");
+            return 2;
+        }
+    }
     document.select_all();
     let mut settings = manifest.defaults();
     for over in overrides {
@@ -466,6 +481,48 @@ mod tests {
             String::from_utf8_lossy(&child.stderr)
         );
         assert_eq!(after, original);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn script_preserves_the_original_when_open_drops_a_brush() {
+        let root = std::env::temp_dir().join(format!("heron-script-repair-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let script = root.join("noop.rhai");
+        let input = root.join("original.map");
+        let output = root.join("repaired.map");
+        std::fs::write(&script, "let x = 1;").unwrap();
+        let original = r#"{
+"classname" "worldspawn"
+{
+( 0 0 0 ) ( 0 0 32 ) ( 0 32 32 ) stone 0 0 0 1 1
+}
+}
+"#;
+        std::fs::write(&input, original).unwrap();
+        let document = Document::open(&input, Default::default()).unwrap();
+        assert!(document
+            .warnings()
+            .iter()
+            .any(|w| w.contains("dropped a brush")));
+        let mut args = vec![script.display().to_string(), input.display().to_string()];
+        assert_eq!(run_script(&args, "heron"), 2);
+        args.push(root.join(".").join("original.map").display().to_string());
+        assert_eq!(run_script(&args, "heron"), 2);
+        args[2] = output.display().to_string();
+        std::fs::write(&output, "existing backup").unwrap();
+        assert_eq!(run_script(&args, "heron"), 2);
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), "existing backup");
+        std::fs::remove_file(&output).unwrap();
+        assert_eq!(run_script(&args, "heron"), 0);
+        assert!(Document::open(&output, Default::default())
+            .unwrap()
+            .warnings()
+            .is_empty());
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), original);
+        args.remove(1);
+        assert_eq!(run_script(&args, "heron"), 0);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

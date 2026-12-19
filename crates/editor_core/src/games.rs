@@ -440,7 +440,7 @@ pub fn read(config: &Path) -> Result<Game, scene_export::gameconfig::GameConfigE
         search_path: read.search_path.clone(),
         search_path_alternatives: read.search_path_alternatives.clone(),
         icon: read.icon.as_ref().map(|name| directory.join(name)),
-        formats: read_formats(config),
+        formats: read_formats(&directory, &read.file_formats),
         definitions: read
             .definitions
             .iter()
@@ -472,25 +472,11 @@ pub fn read(config: &Path) -> Result<Game, scene_export::gameconfig::GameConfigE
 
 /// The map formats a config lists, in order, with whatever each starts a new map from.
 ///
-/// `scene_export::gameconfig` has no use for these and does not keep them, so they are read here.
-/// The shape is fixed -- `{ "format": "Valve", "initialmap": "initial_valve.map" }` -- so
-/// they are found by name rather than by parsing the JSON a second time; the file is JSON
-/// with comments, which is why the parser it goes through in the first place is not
-/// `serde_json` on its own.
-///
-/// A config that names none, or only ones this editor does not write, is taken to mean the
-/// Valve dialect, which is what everything modern uses.
-fn read_formats(config: &Path) -> Vec<Format> {
-    let Ok(text) = crate::files::read_to_string(config) else {
-        return vec![valve_format()];
-    };
-    let directory = config.parent().unwrap_or(Path::new("."));
-
+/// Keep the Valve default when no supported format is listed.
+fn read_formats(directory: &Path, entries: &[(String, Option<String>)]) -> Vec<Format> {
     let mut formats: Vec<Format> = Vec::new();
-    for piece in text.split("\"format\"").skip(1) {
-        let Some(name) = piece.split('"').nth(1) else {
-            continue;
-        };
+    for (name, initial) in entries {
+        let name = name.as_str();
         let format = match name {
             spelling if spelling.eq_ignore_ascii_case("Standard") => {
                 map_model::map_format::MapFormat::Standard
@@ -526,14 +512,7 @@ fn read_formats(config: &Path) -> Vec<Format> {
             _ => continue,
         };
 
-        // The map to start from, if this entry names one before the next entry begins.
-        let entry = piece.split('{').next().unwrap_or(piece);
-        let initial_map = entry
-            .split("\"initialmap\"")
-            .nth(1)
-            .and_then(|rest| rest.split('"').nth(1))
-            .map(|name| directory.join(name));
-
+        let initial_map = initial.as_ref().map(|name| directory.join(name));
         if !formats.iter().any(|already| already.name == name) {
             formats.push(Format {
                 format,
@@ -883,6 +862,34 @@ mod tests {
         assert_eq!(game.definition_file(), Some(game.definitions[0].clone()));
 
         let _ = std::fs::remove_dir_all(config.parent().expect("it has a directory"));
+    }
+
+    #[test]
+    fn wrath_omits_commented_formats_and_templates_ignore_key_order() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gamedata");
+        let wrath = read(&root.join("Wrath/GameConfig.cfg")).unwrap();
+        let names = wrath
+            .formats
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["Quake3 (Valve)", "Quake3 (legacy)"]);
+
+        let input = r#"{
+            "fileformats": [
+                {"initialmap":"maps/room.map","format":"Valve"},
+                {"format":"Standard",},
+            ],
+            "filesystem": {"packageformat": {"format":"Hexen2"}}
+        }"#;
+        let parsed = scene_export::gameconfig::parse(input, "test").unwrap();
+        let formats = read_formats(Path::new("profile"), &parsed.file_formats);
+        assert_eq!(formats.len(), 2);
+        assert_eq!(
+            formats[0].initial_map.as_deref(),
+            Some(Path::new("profile/maps/room.map"))
+        );
+        assert!(formats[1].initial_map.is_none());
     }
 
     #[test]

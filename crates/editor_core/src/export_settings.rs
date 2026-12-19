@@ -249,8 +249,7 @@ impl Settings {
                         return settings;
                     }
                 };
-                if !options.scale.is_finite()
-                    || options.scale <= 0.
+                if !options.valid_scale()
                     || options.trigger_layer > 32
                     || !options.lightmap_texel_size.is_finite()
                     || options.lightmap_texel_size <= 0.
@@ -289,6 +288,10 @@ impl Settings {
                 read_named(target, values)
             };
             if let Some(options) = options {
+                if !options.valid_scale() {
+                    settings.error = Some(format!("invalid scale in {name} export settings"));
+                    return settings;
+                }
                 settings.per_engine.insert(key(target), options);
             }
         }
@@ -645,6 +648,38 @@ mod tests {
             .validate()
             .is_err());
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn fractional_scale_survives_profiles_and_invalid_scales_are_rejected() {
+        let dir = std::env::temp_dir().join(format!("heron-export-scale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let json = dir.join("exports.json");
+        let text = dir.join("old.txt");
+        for (file, contents, valid) in [
+            (
+                &json,
+                r#"{"version":1,"targets":{"godot":{"scale":0.5}}}"#,
+                true,
+            ),
+            (
+                &json,
+                r#"{"version":1,"targets":{"godot":{"scale":0}}}"#,
+                false,
+            ),
+            (&text, "godot=scale=0.5", true),
+            (&text, "godot=NaN 1 1 1 1", false),
+        ] {
+            std::fs::write(file, contents).unwrap();
+            let settings = Settings::load_from(file);
+            assert_eq!(settings.validate().is_ok(), valid);
+            if valid {
+                let opts = settings.for_target(Target::Godot);
+                assert_eq!(opts.scale, 0.5);
+                assert_eq!(opts.settings(&dir).scale_factor, 2.);
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

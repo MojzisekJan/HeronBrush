@@ -745,6 +745,7 @@ func change_weapon():
 	
 	for n in container.get_children():
 		container.remove_child(n)
+		n.queue_free()
 	
 	# Step 2. Place new weapon model in container
 	
@@ -768,7 +769,7 @@ func damage(amount):
 	health -= amount
 	health_updated.emit(health) # Update health on HUD
 	
-	if health < 0:
+	if health <= 0:
 		back_to_the_start()
 
 # Create a random knockback vector

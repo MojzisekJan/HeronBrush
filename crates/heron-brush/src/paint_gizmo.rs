@@ -130,6 +130,41 @@ fn as_gradient(paint: FaceColor) -> Option<Gradient> {
     }
 }
 
+/// The drawing budget limits geometry and hit testing only. Match all
+/// selected faces once on press, without cloning their polygons.
+fn matching_faces(document: &Document, paint: FaceColor) -> Vec<FaceRef> {
+    let targets = document.selected_edit_faces();
+    if targets.len() <= 8 {
+        return targets
+            .into_iter()
+            .filter(|&f| document.face_at(f).and_then(BrushFace::paint) == Some(paint))
+            .collect();
+    }
+    let mut by_brush = std::collections::HashMap::new();
+    for target in targets {
+        by_brush
+            .entry(target.node)
+            .or_insert_with(Vec::new)
+            .push(target);
+    }
+    let mut matching = Vec::new();
+    map_model::node::visit_brushes(document.tree_world(), |id, brush, _| {
+        if let Some(targets) = by_brush.get(&id) {
+            for target in targets {
+                if brush
+                    .source_face_index(target.face)
+                    .and_then(|i| brush.faces().get(i))
+                    .and_then(BrushFace::paint)
+                    == Some(paint)
+                {
+                    matching.push(*target);
+                }
+            }
+        }
+    });
+    matching
+}
+
 impl Face {
     fn collect(document: &Document) -> Vec<Face> {
         document
@@ -390,37 +425,25 @@ impl PaintGizmo {
             return false;
         }
         let document_ref = document.borrow();
-        let faces = Face::collect(&document_ref);
+        let mut faces = Face::collect(&document_ref);
         let grabbed = faces
-            .into_iter()
-            .filter(|face| face.facing(camera))
-            .flat_map(|face| {
-                handles(&face, camera, rect)
+            .iter()
+            .enumerate()
+            .filter(|(_, face)| face.facing(camera))
+            .flat_map(|(index, face)| {
+                handles(face, camera, rect)
                     .into_iter()
-                    .map(|h| (h.grip, h.screen.distance(at)))
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .map(move |h| (face.face, h))
+                    .map(move |h| (index, h.grip, h.screen.distance(at)))
             })
-            .filter(|(_, (_, distance))| *distance <= GRAB)
-            .min_by(|a, b| a.1 .1.total_cmp(&b.1 .1));
+            .filter(|(_, _, distance)| *distance <= GRAB)
+            .min_by(|a, b| a.2.total_cmp(&b.2));
         let alt = ui.input(|i| i.modifiers.alt);
-        let Some((picked, (grip, _))) = grabbed else {
+        let Some((index, grip, _)) = grabbed else {
             drop(document_ref);
-            return alt && self.add_stop(document, camera, rect, at);
+            return alt && self.add_stop(document, camera, rect, at, &faces);
         };
-        // Collected again for the one face, to own it.
-        let Some(face) = Face::collect(&document_ref)
-            .into_iter()
-            .find(|f| f.face == picked)
-        else {
-            return false;
-        };
-        let alike: Vec<FaceRef> = Face::collect(&document_ref)
-            .into_iter()
-            .filter(|f| f.paint == face.paint)
-            .map(|f| f.face)
-            .collect();
+        let face = faces.swap_remove(index);
+        let alike = matching_faces(&document_ref, face.paint);
         let mark = document_ref.history_mark();
         drop(document_ref);
         self.picker = None;
@@ -460,8 +483,8 @@ impl PaintGizmo {
         camera: &Camera3d,
         rect: egui::Rect,
         at: egui::Pos2,
+        faces: &[Face],
     ) -> bool {
-        let faces = Face::collect(&document.borrow());
         for face in faces.iter().filter(|f| f.facing(camera)) {
             let Some((mut stops, radial, angle, alpha, _)) = as_gradient(face.paint) else {
                 continue;
@@ -495,12 +518,8 @@ impl PaintGizmo {
             let Some(stops) = GradientStops::new(&stops) else {
                 continue;
             };
-            let alike: Vec<FaceRef> = faces
-                .iter()
-                .filter(|f| f.paint == face.paint)
-                .map(|f| f.face)
-                .collect();
             let mut document = document.borrow_mut();
+            let alike = matching_faces(&document, face.paint);
             let mark = document.history_mark();
             document.set_face_color_since(
                 Some(FaceColor::MultiGradient {
@@ -812,6 +831,47 @@ fn picker_id() -> egui::Id {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paint_targets_are_independent_of_the_handle_budget() {
+        for count in [63, 64, 65] {
+            let mut d = Document::new(Default::default());
+            let brush = map_model::shapes::create_cuboid(
+                &d.world_bounds(),
+                &geometry_math::bbox::Bbox3d::from_scalars(-32., 32.),
+                "stone",
+            )
+            .unwrap();
+            d.add_brushes(vec![brush; 11]);
+            d.select_all();
+            let paint = FaceColor::solid(Rgb::new(1, 2, 3));
+            let other = FaceColor::solid(Rgb::new(4, 5, 6));
+            let replacement = FaceColor::solid(Rgb::new(7, 8, 9));
+            assert_eq!(d.set_face_color(Some(paint)), 66);
+            let targets: Vec<_> = map_model::node::brushes_with_ids(d.tree_world())
+                .into_iter()
+                .flat_map(|(node, _)| (0..6).map(move |face| FaceRef { node, face }))
+                .take(count + 1)
+                .collect();
+            d.set_face_color_on(&targets[..1], Some(other));
+            d.set_face_edit_targets(targets.clone());
+            assert_eq!(Face::collect(&d).len(), (count + 1).min(MOST_FACES));
+            let alike = matching_faces(&d, paint);
+            assert_eq!(alike.len(), count);
+            let before = d.to_map_text();
+            let mark = d.history_mark();
+            assert_eq!(
+                d.set_face_color_since(Some(replacement), &alike, mark),
+                count
+            );
+            assert_eq!(d.face_at(targets[0]).unwrap().paint(), Some(other));
+            for face in &targets[1..] {
+                assert_eq!(d.face_at(*face).unwrap().paint(), Some(replacement));
+            }
+            d.undo().unwrap();
+            assert_eq!(d.to_map_text(), before);
+        }
+    }
 
     #[test]
     fn the_nearest_point_on_a_segment_stays_on_it() {

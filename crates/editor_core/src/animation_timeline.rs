@@ -1147,14 +1147,26 @@ impl State {
                 next >= end
             }
             "pingpong" => {
-                if next >= end {
-                    self.frame = end;
-                    *direction = -1.0;
-                } else if next <= 0.0 {
+                // Unfold the return leg so a long tick can cross any number of
+                // endpoints. Like Track::pose_time, reflect once after wrapping.
+                if end <= 0.0 {
                     self.frame = 0.0;
                     *direction = 1.0;
+                    return false;
+                }
+                let period = 2.0 * end;
+                let start = if *direction < 0.0 {
+                    period - self.frame
                 } else {
-                    self.frame = next;
+                    self.frame
+                };
+                let phase = (start + step).rem_euclid(period);
+                if phase >= end {
+                    self.frame = period - phase;
+                    *direction = -1.0;
+                } else {
+                    self.frame = phase;
+                    *direction = 1.0;
                 }
                 false
             }
@@ -1661,11 +1673,36 @@ mod tests {
         let mut pong = two_second_clip("pingpong");
         pong.frame = 55.0;
         assert!(!pong.advance_playback(0.5, &mut direction));
-        assert_eq!((pong.frame, direction), (60.0, -1.0));
+        assert_eq!((pong.frame, direction), (50.0, -1.0));
         pong.advance_playback(0.5, &mut direction);
-        assert_eq!(pong.frame, 45.0);
+        assert_eq!(pong.frame, 35.0);
         pong.advance_playback(5.0, &mut direction);
-        assert_eq!((pong.frame, direction), (0.0, 1.0));
+        assert_eq!((pong.frame, direction), (5.0, -1.0));
+        pong.advance_playback(0.5, &mut direction);
+        assert_eq!((pong.frame, direction), (10.0, 1.0));
+    }
+
+    #[test]
+    fn pingpong_matches_track_across_endpoints_and_long_ticks() {
+        let track =
+            crate::keyframe_animation::Track::parse("0 0 0 0 0 0 0; 2 128 0 0 0 0 0", "pingpong")
+                .unwrap();
+        let mut state = two_second_clip("pingpong");
+        let mut direction = 1.0;
+        let mut elapsed = 0.0;
+        for (dt, expected) in [
+            (2.0, -1.0),
+            (2.0, 1.0),
+            (22.5, -1.0),
+            (9.75, 1.0),
+            (1.0, 1.0),
+        ] {
+            elapsed += dt;
+            assert!(!state.advance_playback(dt, &mut direction));
+            assert_eq!(direction, expected);
+            let x = state.clip.sample(0, state.playhead_time());
+            assert!((x - track.pose(elapsed).0.x()).abs() < 1e-8);
+        }
     }
     #[test]
     fn fps_keeps_the_playhead_time_and_duration_keeps_the_last_key() {

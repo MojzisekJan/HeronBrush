@@ -19,6 +19,7 @@ use geometry_math::scalar::Float;
 use geometry_math::vec::{self, Vec3d};
 use map_model::brush::Brush;
 use map_model::polyhedron::Polyhedron;
+use std::rc::Rc;
 
 /// Whether the stations land on whole coordinates.
 ///
@@ -361,13 +362,14 @@ fn generate_unchecked(
         Vec::with_capacity(source.faces.len() * parameters.iterations * parameters.segments);
     for (face_index, face) in source.faces.iter().enumerate() {
         let mut previous: Option<usize> = None;
+        let mut points = Vec::with_capacity(face.len() * 2);
         for r in 0..parameters.iterations {
             for i in 0..parameters.segments {
-                let points: Vec<Vec3d> = face
-                    .iter()
-                    .flat_map(|v| [station(*v, r, i), station(*v, r, i + 1)])
-                    .collect();
-
+                points.clear();
+                points.extend(
+                    face.iter()
+                        .flat_map(|v| [station(*v, r, i), station(*v, r, i + 1)]),
+                );
                 if points.iter().any(|p| p.v.iter().any(|v| !v.is_finite())) {
                     return Vec::new();
                 }
@@ -452,7 +454,9 @@ fn generate_unchecked(
                             attr
                         })
                         .collect();
-                    let brush = raw.with_exact_face_attributes(&attrs).unwrap();
+                    let Some(brush) = raw.with_owned_face_attributes(attrs) else {
+                        return Vec::new();
+                    };
                     previous = Some(result.len());
                     result.push(brush);
                 }
@@ -578,7 +582,7 @@ fn generate_checked_uncached(
             faces[fi].material_name = "skip".into();
         }
         *brush = brush
-            .with_exact_face_attributes(&faces)
+            .with_owned_face_attributes(faces)
             .ok_or("Could not update sweep materials.")?;
     }
     Ok(result)
@@ -589,18 +593,18 @@ type CachedSweep = (
     SweepTransform,
     SweepParameters,
     String,
-    Result<Vec<Brush>, String>,
+    Result<Rc<[Brush]>, String>,
 );
 thread_local! {static SWEEP_CACHE:std::cell::RefCell<Option<CachedSweep>>=const{std::cell::RefCell::new(None)};}
 
-/// Shares validated geometry between the inspector and multiple viewports. Returned
-/// brushes are independent copies; all source attributes participate in invalidation.
-pub fn generate_checked(
+/// Shares validated geometry between the inspector and multiple viewports. All source
+/// attributes participate in invalidation. Readers may retain an earlier snapshot.
+pub fn preview_checked(
     source: &SweepSource,
     transform: &SweepTransform,
     parameters: &SweepParameters,
     material: &str,
-) -> Result<Vec<Brush>, String> {
+) -> Result<Rc<[Brush]>, String> {
     SWEEP_CACHE.with(|cache| {
         if let Some((old_source, old_transform, old_parameters, old_material, result)) =
             cache.borrow().as_ref()
@@ -613,7 +617,8 @@ pub fn generate_checked(
                 return result.clone();
             }
         }
-        let result = generate_checked_uncached(source, transform, parameters, material);
+        let result = generate_checked_uncached(source, transform, parameters, material)
+            .map(Rc::<[Brush]>::from);
         *cache.borrow_mut() = Some((
             source.clone(),
             *transform,
@@ -623,6 +628,16 @@ pub fn generate_checked(
         ));
         result
     })
+}
+
+/// The document takes ownership of a separate list when committing the sweep.
+pub fn generate_checked(
+    source: &SweepSource,
+    transform: &SweepTransform,
+    parameters: &SweepParameters,
+    material: &str,
+) -> Result<Vec<Brush>, String> {
+    preview_checked(source, transform, parameters, material).map(|brushes| brushes.to_vec())
 }
 
 /// Preview compatibility: a refused sweep displays no partial geometry.
@@ -901,13 +916,27 @@ mod tests {
             path_mode: SweepPathMode::Straight,
             alignment: SweepAlignment::Integer,
         };
-        let table = transform_table(&square(), &transform, &parameters);
-
-        for s in 0..parameters.segments {
-            let point = Vec3d::new(-32.0, -32.0, 0.0);
-            let end_of_this = vec::round(table[0][s + 1] * point);
-            let start_of_next = vec::round(table[0][s + 1] * point);
-            assert_eq!(end_of_this, start_of_next);
+        let parameters = SweepParameters {
+            iterations: 2,
+            ..parameters
+        };
+        let brushes = generate_checked(&square(), &transform, &parameters, "stone").unwrap();
+        assert_eq!(brushes.len(), 8);
+        for pair in brushes.windows(2) {
+            let at = pair[0].bounds().max.z();
+            assert_eq!(at, pair[1].bounds().min.z());
+            let corners = |brush: &Brush| {
+                let mut vertices: Vec<_> = brush
+                    .vertex_positions()
+                    .into_iter()
+                    .filter(|v| v.z() == at)
+                    .collect();
+                vertices.sort_by(|a, b| a.x().total_cmp(&b.x()).then(a.y().total_cmp(&b.y())));
+                vertices
+            };
+            let left = corners(&pair[0]);
+            assert_eq!(left.len(), 4);
+            assert_eq!(left, corners(&pair[1]));
         }
     }
 
@@ -1108,6 +1137,11 @@ mod cache_upgrade_tests {
             path_mode: SweepPathMode::Straight,
             alignment: SweepAlignment::Free,
         };
+        let preview = preview_checked(&source, &transform, &parameters, "fallback").unwrap();
+        assert!(Rc::ptr_eq(
+            &preview,
+            &preview_checked(&source, &transform, &parameters, "fallback").unwrap()
+        ));
         let mut first = generate_checked(&source, &transform, &parameters, "fallback").unwrap();
         let mut changed = first[0].faces().to_vec();
         changed[0].material_name = "modified".into();
@@ -1118,6 +1152,13 @@ mod cache_upgrade_tests {
             .flat_map(|b| b.faces())
             .all(|f| f.material_name.as_str() != "modified"));
         source.attributes[0].material_name = "updated".into();
+        let changed_preview =
+            preview_checked(&source, &transform, &parameters, "fallback").unwrap();
+        assert!(!Rc::ptr_eq(&preview, &changed_preview));
+        assert!(preview[0]
+            .faces()
+            .iter()
+            .any(|f| f.material_name.as_str() == "old"));
         let updated = generate_checked(&source, &transform, &parameters, "fallback").unwrap();
         assert!(updated
             .iter()

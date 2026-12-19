@@ -1,14 +1,11 @@
 //! Merge convex neighbours without snapping or deleting detail. Input and output map paths.
+mod common;
+
 use geometry_math::{
     bbox::Bbox3d,
     vec::{self},
 };
-use map_model::{
-    brush::Brush,
-    csg,
-    io::{map_reader::read_map, map_writer::write_map},
-    polyhedron::Polyhedron,
-};
+use map_model::{brush::Brush, csg, io::map_reader::read_map, polyhedron::Polyhedron};
 fn signature(b: &Brush) -> Option<String> {
     if b.faces().iter().any(|f| {
         f.paint().is_some_and(|c| {
@@ -92,13 +89,7 @@ fn main() {
         .any(|b| csg::subtract(b, &h).iter().map(Brush::volume).sum::<f64>() > 0.000001));
     e.brushes[ix[0]].faces = h.faces().to_vec();
     e.brushes.remove(ix[1]);
-    let mut text = String::new();
-    for l in source.lines().take_while(|l| !l.starts_with("// Format:")) {
-        text.push_str(l);
-        text.push('\n');
-    }
-    text.push_str(&write_map(&map));
-    let check = read_map(&text, None).unwrap();
+    let (text, check) = common::write_and_check(&source, &map);
     for b in check.entities.iter().flat_map(|e| &e.brushes) {
         assert!(Brush::from_faces(&world, b.faces.clone()).unwrap().volume() > 0.);
     }

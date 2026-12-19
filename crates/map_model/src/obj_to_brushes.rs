@@ -182,7 +182,8 @@ pub fn brushes_from_obj(
         }
     }
 
-    brushes_from_triangles(&triangles, world_bounds, options)
+    drop(positions);
+    convert_triangles(triangles, world_bounds, options)
 }
 
 /// Builds the brushes for a mesh of triangles, each three positions in order.
@@ -193,22 +194,24 @@ pub fn brushes_from_triangles(
     world_bounds: &Bbox3d,
     options: &Options,
 ) -> (Vec<Brush>, Report) {
+    convert_triangles(triangles.to_vec(), world_bounds, options)
+}
+
+fn convert_triangles(
+    mut scaled: Vec<[Vec3d; 3]>,
+    world_bounds: &Bbox3d,
+    options: &Options,
+) -> (Vec<Brush>, Report) {
     let mut report = Report {
-        triangles: triangles.len(),
+        triangles: scaled.len(),
         ..Report::default()
     };
-
-    let stood_up = if options.y_up {
-        // The same fold the `.obj` export undoes on the way out: what the file calls up
-        // becomes the map's up, and what it calls forward becomes the map's -y.
-        triangles
-            .iter()
-            .map(|t| t.map(|p| Vec3d::new(p.x(), -p.z(), p.y())))
-            .collect()
-    } else {
-        triangles.to_vec()
-    };
-    let mut scaled = stood_up;
+    if options.y_up {
+        // The inverse of the OBJ exporter: Y becomes up and Z becomes -Y.
+        for point in scaled.iter_mut().flatten() {
+            *point = Vec3d::new(point.x(), -point.z(), point.y());
+        }
+    }
     scale_to_fit(&mut scaled, options.size);
 
     if options.layered {
@@ -244,8 +247,9 @@ pub fn brushes_from_triangles(
         return (brushes, report);
     }
 
-    let snapped = snap_to_grid(&scaled, options.snap);
-    report.collapsed = scaled.len() - snapped.len();
+    let mut snapped = scaled;
+    snap_to_grid(&mut snapped, options.snap);
+    report.collapsed = report.triangles - snapped.len();
 
     // Which way each corner faces, before any merging: two triangles that meet at a
     // corner have to agree about where its back is, or the wedges built from them cross.
@@ -336,12 +340,8 @@ fn dress(
 
 /// Joins brushes into one wherever the join changes nothing.
 ///
-/// Two brushes may be replaced by the convex hull of the two only when that hull is the
-/// two and nothing else -- when their union was already convex. The test is the volume:
-/// the hull has the volume of both exactly then, and more whenever it has swallowed space
-/// between them. And a join is only kept when the brush it makes runs into no other
-/// brush, since a hull that reaches past its neighbours would trade one problem for
-/// another.
+/// Compare the hull with the volume of the union, counting any overlap
+/// only once. The result also has to stay clear of all the other brushes.
 ///
 /// Greedy and repeated: every accepted join makes new neighbours worth trying, so the
 /// sweep runs until a pass changes nothing.
@@ -401,7 +401,18 @@ fn join_two(a: &Brush, b: &Brush, world_bounds: &Bbox3d) -> Option<Brush> {
     // The join is free exactly when it swallowed no space between the two.
     let together = a.volume() + b.volume();
     let slack = together.max(1.0) * 1e-6;
-    (one.volume() - together < slack).then_some(one)
+    let excess = one.volume() - together;
+    if excess >= slack {
+        return None;
+    }
+    // A separating face rules out overlap for the common case of neighbours.
+    // Only clip plausible joins where the two wedges might overlap.
+    let overlap = if solids_meet(a, b) {
+        crate::csg::intersect(a, b).map_or(0.0, |intersection| intersection.volume())
+    } else {
+        0.0
+    };
+    (excess + overlap < slack).then_some(one)
 }
 
 /// Whether two convex solids have volume in common, rather than merely touching.
@@ -527,7 +538,9 @@ fn chain(
             }
             ring.push(end);
         }
-        if ring.len() >= 3 {
+        // The polygon builder implicitly closes a ring. Do not invent a
+        // diagonal across an open cross-section when the segments run out.
+        if ring.len() >= 3 && close(end, start) {
             rings.push(ring);
         }
     }
@@ -730,9 +743,9 @@ fn greedy_boxes(
 /// no area and goes. It is a blunt instrument -- it does not choose what to keep -- but
 /// it cannot fail on any mesh, and the coarseness it leaves is the coarseness a
 /// brush-built level is made of anyway.
-fn snap_to_grid(triangles: &[[Vec3d; 3]], grid: Option<f64>) -> Vec<[Vec3d; 3]> {
+fn snap_to_grid(triangles: &mut Vec<[Vec3d; 3]>, grid: Option<f64>) {
     let Some(grid) = grid.filter(|g| *g > 0.0) else {
-        return triangles.to_vec();
+        return;
     };
     let round = |v: Vec3d| {
         Vec3d::new(
@@ -741,11 +754,10 @@ fn snap_to_grid(triangles: &[[Vec3d; 3]], grid: Option<f64>) -> Vec<[Vec3d; 3]> 
             (v.z() / grid).round() * grid,
         )
     };
-    triangles
-        .iter()
-        .map(|t| t.map(round))
-        .filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0])
-        .collect()
+    triangles.retain_mut(|t| {
+        *t = t.map(round);
+        t[0] != t[1] && t[1] != t[2] && t[2] != t[0]
+    });
 }
 
 /// The way each corner of the mesh faces: the average of the normals of the triangles
@@ -1015,6 +1027,89 @@ mod tests {
                 Vec3d::new(0.0, 1.0, 0.0),
             ],
         ]
+    }
+
+    #[test]
+    fn owned_and_borrowed_meshes_match_with_and_without_collapsed_triangles() {
+        let source = "v 0 0 0\nv 2 0 0\nv 0 2 0\nv 0.25 0 0\nf 1 2 3\nf 1 4 3\n";
+        let a = Vec3d::zero();
+        let b = Vec3d::new(2., 0., 0.);
+        let c = Vec3d::new(0., 2., 0.);
+        let d = Vec3d::new(0.25, 0., 0.);
+        let original = [[a, b, c], [a, d, c]];
+        let triangles = original;
+        for snap in [None, Some(1.)] {
+            for y_up in [false, true] {
+                let options = Options {
+                    size: None,
+                    join: false,
+                    snap,
+                    y_up,
+                    ..Options::default()
+                };
+                let (owned, report) = brushes_from_obj(source, &world(), &options);
+                let (borrowed, other) = brushes_from_triangles(&triangles, &world(), &options);
+                assert_eq!(triangles, original);
+                assert_eq!(report.triangles, 2);
+                assert_eq!(report.collapsed, usize::from(snap.is_some()));
+                assert_eq!(report.collapsed, other.collapsed);
+                assert_eq!(report.dropped, 0);
+                assert_eq!(owned.len(), 2 - report.collapsed);
+                assert_eq!(owned.len(), borrowed.len());
+                for (left, right) in owned.iter().zip(&borrowed) {
+                    assert_eq!(left.faces(), right.faces());
+                    assert_eq!(left.vertex_positions(), right.vertex_positions());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn joining_overlapping_wedges_cannot_fill_the_gap_between_their_tips() {
+        let options = Options {
+            size: None,
+            thickness: 1.,
+            y_up: false,
+            ..Options::default()
+        };
+        // Each triangle has area 2. Their convex hull has area 4 but they
+        // overlap by 0.5, so the gap above the overlap must remain empty.
+        let source = "v 0 0 0\nv 2 0 0\nv 0 2 0\nv 1 0 0\nv 3 0 0\nv 1 2 0\nf 1 2 3\nf 4 5 6\n";
+        let (brushes, report) = brushes_from_obj(source, &world(), &options);
+        assert_eq!(report.dropped, 0);
+        let gap = Vec3d::new(0.75, 1.75, -0.5);
+        assert!(!brushes.iter().any(|b| b.contains_point(gap)), "{report:?}");
+        assert_eq!(brushes.len(), 2);
+    }
+
+    #[test]
+    fn overlapping_boxes_may_still_join_if_their_union_is_convex() {
+        let cuboid = |x| {
+            let bounds = Bbox3d::new(Vec3d::new(x, 0., 0.), Vec3d::new(x + 2., 2., 1.));
+            crate::shapes::create_cuboid(&world(), &bounds, "test").unwrap()
+        };
+        for x in [0., 1., 2.] {
+            let result = join_two(&cuboid(0.), &cuboid(x), &world()).unwrap();
+            assert!((result.volume() - 2. * (x + 2.)).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn an_open_slab_outline_does_not_make_a_solid() {
+        let options = Options {
+            layered: true,
+            snap: Some(1.),
+            size: None,
+            y_up: false,
+            ..Options::default()
+        };
+        // An L-shaped pair of walls has no third wall across the diagonal.
+        let source = "v 0 0 0\nv 2 0 0\nv 2 2 0\nv 0 0 1\nv 2 0 1\nv 2 2 1\nf 1 2 5 4\nf 2 3 6 5\n";
+        let (open, report) = brushes_from_obj(source, &world(), &options);
+        assert!(open.is_empty(), "{report:?}");
+        let closed = format!("{source}f 3 1 4 6\n");
+        let (closed, _) = brushes_from_obj(&closed, &world(), &options);
+        assert!((closed.iter().map(Brush::volume).sum::<f64>() - 2.).abs() < 1e-6);
     }
 
     #[test]

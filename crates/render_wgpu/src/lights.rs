@@ -79,6 +79,7 @@ pub(crate) struct CubeShadows {
     pub uniform_group: wgpu::BindGroup,
     /// What each (slot, face) last drew.
     cache: Vec<Option<u64>>,
+    pub textures: Vec<crate::scene::ShadowTextures>,
 }
 
 impl CubeShadows {
@@ -138,6 +139,7 @@ impl CubeShadows {
             uniform,
             uniform_group,
             cache: vec![None; 6 * slots],
+            textures: vec![Default::default(); 6 * slots],
         }
     }
 
@@ -191,6 +193,7 @@ pub(crate) struct Lights {
     clusters: Vec<[u32; 2]>,
     indices: Vec<u32>,
     ranked: Vec<(f32, usize)>,
+    visible: Vec<usize>,
     /// Which light (by id) holds each shadow slot.
     slot_owner: [Option<u64>; MAX_SHADOWED],
     /// The light index per shadow slot this frame.
@@ -254,6 +257,7 @@ impl Lights {
             clusters: vec![[0; 2]; cells],
             indices: Vec::new(),
             ranked: Vec::new(),
+            visible: Vec::new(),
             slot_owner: [None; MAX_SHADOWED],
             shadowed: Vec::new(),
             shadows: None,
@@ -298,15 +302,18 @@ impl Lights {
         // Which lights cast shadows this frame: the most important in view, keeping the
         // slots of those that stay so their cubes stay cached.
         self.ranked.clear();
+        self.visible.clear();
+        let lengths = planes.map(normal_length);
         for (index, light) in lights.iter().enumerate() {
             let p = [
                 light.position.x() as f32,
                 light.position.y() as f32,
                 light.position.z() as f32,
             ];
-            if !sphere_visible(planes, p, light.range) {
+            if !sphere_visible(planes, &lengths, p, light.range) {
                 continue;
             }
+            self.visible.push(index);
             if light.shadows {
                 let distance =
                     ((p[0] - eye[0]).powi(2) + (p[1] - eye[1]).powi(2) + (p[2] - eye[2]).powi(2))
@@ -323,8 +330,7 @@ impl Lights {
                 ));
             }
         }
-        self.ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
-        self.ranked.truncate(MAX_SHADOWED);
+        pick_shadows(&mut self.ranked);
         // A light that leaves the set keeps its cube until another light needs the slot,
         // so turning the camera away and back does not redraw it.
         let wanted =
@@ -426,16 +432,14 @@ impl Lights {
         self.counts.iter_mut().for_each(|c| *c = 0);
         self.boxes.clear();
         let camera_near = near_plane(proj);
-        for (index, light) in lights.iter().enumerate() {
+        for &index in &self.visible {
+            let light = &lights[index];
             let p = [
                 light.position.x() as f32,
                 light.position.y() as f32,
                 light.position.z() as f32,
             ];
             let r = light.range;
-            if !sphere_visible(planes, p, r) {
-                continue;
-            }
             let c = transform(view, p);
             // View space looks down -z.
             let (z_near, z_far) = (-c[2] - r, -c[2] + r);
@@ -564,12 +568,27 @@ fn transform4(m: &[[f32; 4]; 4], p: [f32; 3]) -> [f32; 4] {
     out
 }
 
+fn pick_shadows(ranked: &mut Vec<(f32, usize)>) {
+    // Match the stable sort's order on ties without sorting the discarded tail.
+    let order =
+        |a: &(f32, usize), b: &(f32, usize)| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1));
+    if ranked.len() > MAX_SHADOWED {
+        ranked.select_nth_unstable_by(MAX_SHADOWED, order);
+        ranked.truncate(MAX_SHADOWED);
+    }
+    ranked.sort_unstable_by(order);
+}
+
+fn normal_length(p: [f32; 4]) -> f32 {
+    (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt().max(1e-12)
+}
+
 /// Whether a sphere reaches inside the frustum (planes positive inside, unnormalised).
-pub(crate) fn sphere_visible(planes: &[[f32; 4]; 6], c: [f32; 3], r: f32) -> bool {
-    planes.iter().all(|p| {
-        let length = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt().max(1e-12);
-        (p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3]) / length >= -r
-    })
+fn sphere_visible(planes: &[[f32; 4]; 6], lengths: &[f32; 6], c: [f32; 3], r: f32) -> bool {
+    planes
+        .iter()
+        .zip(lengths)
+        .all(|(p, &length)| (p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3]) / length >= -r)
 }
 
 /// For each cube face, the axis it looks along and the world axes its texture's s and t
@@ -700,6 +719,20 @@ mod tests {
         assert_eq!(reached(30.0), vec![5]);
         assert_eq!(reached(60.0), vec![0, 1, 2, 3, 5]);
         assert!((0..6).all(|f| face_reached(f, None)));
+    }
+
+    #[test]
+    fn shadow_selection_matches_stable_sort_with_equal_scores() {
+        for n in [0, 1, MAX_SHADOWED, MAX_SHADOWED + 1, 4096] {
+            for modulo in [1, 17, 8191] {
+                let mut values: Vec<_> = (0..n).map(|i| (((i * 43) % modulo) as f32, i)).collect();
+                let mut reference = values.clone();
+                reference.sort_by(|a, b| b.0.total_cmp(&a.0));
+                reference.truncate(MAX_SHADOWED);
+                pick_shadows(&mut values);
+                assert_eq!(values, reference);
+            }
+        }
     }
 
     #[test]

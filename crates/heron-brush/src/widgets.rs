@@ -395,14 +395,19 @@ fn spin_body(
         entry.visuals_mut().selection.stroke = Stroke::new(0.0, theme::fg());
         entry.visuals_mut().extreme_bg_color = Color32::TRANSPARENT;
     }
-    let mut response = entry.add_sized(
-        inner.size(),
-        egui::DragValue::new(value)
-            .range(range.clone())
-            .speed(step.max(f64::EPSILON) * 0.25)
-            .fixed_decimals(decimals)
-            .update_while_editing(false),
-    );
+    let mut response = entry.add_sized(inner.size(), |ui: &mut egui::Ui| {
+        // DragValue also uses speed for keyboard and accessibility steps.
+        // Keep fine movement only during an actual pointer drag.
+        let dragging = ui.ctx().is_being_dragged(ui.next_auto_id());
+        let speed = step.max(f64::EPSILON) * if dragging { 0.25 } else { 1.0 };
+        ui.add(
+            egui::DragValue::new(value)
+                .range(range.clone())
+                .speed(speed)
+                .fixed_decimals(decimals)
+                .update_while_editing(false),
+        )
+    });
     let focused = response.has_focus();
     if theme::win() {
         ui.painter().rect_stroke(
@@ -448,20 +453,6 @@ fn spin_body(
             Stroke::new(1.0, stroke),
             egui::StrokeKind::Inside,
         );
-    }
-    if focused {
-        let (up, down) = ui.input(|i| {
-            (
-                i.key_pressed(egui::Key::ArrowUp),
-                i.key_pressed(egui::Key::ArrowDown),
-            )
-        });
-        if up {
-            *value += step;
-        }
-        if down {
-            *value -= step;
-        }
     }
     let left = Rect::from_min_max(rect.min, egui::pos2(rect.min.x + stepper, rect.max.y));
     let right = Rect::from_min_max(egui::pos2(rect.max.x - stepper, rect.min.y), rect.max);
@@ -1666,6 +1657,38 @@ mod tests {
         let mut output = ctx.run_ui(input, |ui| result = Some(add(ui)));
         output.textures_delta.clear();
         result.unwrap()
+    }
+
+    #[test]
+    fn focused_spin_steps_by_the_declared_amount_and_stops_at_the_limit() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for (step, decimals) in [(1.0, 0), (0.1, 1)] {
+            let mut value = 32.;
+            let draw = |events, value: &mut f64| {
+                frame(&ctx, events, |ui| {
+                    spin_width(ui, value, 0.0..=32.0 + step, step, decimals, 160.0)
+                })
+            };
+            draw(vec![], &mut value).request_focus();
+            assert!(draw(vec![], &mut value).has_focus());
+            for (key, want) in [
+                (egui::Key::ArrowUp, 32. + step),
+                (egui::Key::ArrowUp, 32. + step),
+                (egui::Key::ArrowDown, 32.),
+            ] {
+                let event = |pressed| egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                };
+                draw(vec![event(true), event(false)], &mut value);
+                assert!((value - want).abs() < 1e-8, "{key:?} with {step}: {value}");
+            }
+            draw(vec![], &mut value).surrender_focus();
+        }
     }
 
     fn click(at: egui::Pos2) -> Vec<Vec<egui::Event>> {

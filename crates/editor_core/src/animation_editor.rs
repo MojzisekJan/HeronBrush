@@ -47,6 +47,23 @@ pub(crate) fn selection_owner(
     Ok(None)
 }
 
+/// Match motion preview: rotate around the bounds of the whole brush entity,
+/// even if only one member is selected.
+pub(crate) fn implicit_pivot(entity: &node::EntityNode) -> Option<geometry_math::vec::Vec3d> {
+    use geometry_math::bbox::Bbox3d;
+    fn bounds(nodes: &[node::Node]) -> Option<Bbox3d> {
+        nodes
+            .iter()
+            .filter_map(|child| match &child.kind {
+                node::NodeKind::Brush(brush) => Some(brush.bounds()),
+                node::NodeKind::Group(group) => bounds(&group.children),
+                _ => None,
+            })
+            .reduce(|a, b| a.merged(&b))
+    }
+    bounds(&entity.children).map(|b| b.center())
+}
+
 pub struct Draft {
     pub entity: Option<NodeId>,
     pub clip: Clip,
@@ -59,12 +76,13 @@ pub struct Draft {
 impl Draft {
     pub fn read(document: &Document) -> Result<Self, String> {
         let selected = document.selection_ids();
-        let bounds = document
-            .selection_bounds()
-            .ok_or(crate::i18n::translation_key("Select brushes to animate"))?;
         let entity = selection_owner(document)?;
         let mut mode = "loop".to_owned();
-        let mut pivot = bounds.center().v;
+        let mut pivot = entity
+            .and_then(|(_, e)| implicit_pivot(e))
+            .or_else(|| document.selection_bounds().map(|b| b.center()))
+            .ok_or(crate::i18n::translation_key("Select brushes to animate"))?
+            .v;
         let clip = if let Some((_, e)) = entity {
             mode = e.property("animation_mode").unwrap_or("loop").to_owned();
             if let Some(text) = e.property("animation_pivot") {
@@ -120,6 +138,7 @@ impl Draft {
         } else {
             Library::parse("")?
         };
+        library.check_preset_names(door)?;
         let name = if door {
             library.clips.extend(Library::door(clip).clips);
             "open"
@@ -295,6 +314,11 @@ mod tests {
         let (library, current) =
             crate::animation_library::Library::read(&d, draft.entity.unwrap()).unwrap();
         assert_eq!(current, "open");
+        let saved = d.to_map_text();
+        let mark = d.history_mark();
+        assert!(draft.install_preset(&mut d, true).is_err());
+        assert_eq!(d.history_mark(), mark);
+        assert_eq!(d.to_map_text(), saved);
         assert_eq!(library.clips["open"].clip.sample(5, 1.0), 90.0);
         assert_eq!(library.clips["close"].clip.sample(5, 0.0), 90.0);
         assert_eq!(library.clips["close"].clip.sample(5, 1.0), 0.0);

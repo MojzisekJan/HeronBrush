@@ -19,10 +19,11 @@ use crate::scale_tool;
 
 /// The six faces of a box, as their outward normals and the middle of each.
 pub fn handles(bounds: &Bbox3d) -> Vec<(Vec3d, Vec3d)> {
-    scale_tool::all_sides()
-        .into_iter()
-        .map(|normal| (normal, scale_tool::center_for_bbox_side(bounds, normal)))
-        .collect()
+    handle_array(bounds).to_vec()
+}
+
+pub(crate) fn handle_array(bounds: &Bbox3d) -> [(Vec3d, Vec3d); 6] {
+    scale_tool::sides().map(|normal| (normal, scale_tool::center_for_bbox_side(bounds, normal)))
 }
 
 /// Which way the face with the given normal may slide.

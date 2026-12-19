@@ -386,22 +386,25 @@ fn world_to_uv_matrix(
     ])
 }
 
-/// How far the UV axes turn about the face's normal under the given transformation.
-///
-/// `ParallelUvCoordSystem::computeRotationAngle`.
+/// Measure the twist of the stored U direction about the new face normal.
+/// Carrying the face to another plane without twisting adds no UV rotation.
+/// On a sheared or mirrored mapping U alone defines the displayed angle.
 fn parallel_rotation_angle(
     u_axis: Vec3d,
-    v_axis: Vec3d,
+    new_u: Vec3d,
     old_normal: Vec3d,
-    transformation: &geometry_math::mat::Mat4x4d,
+    new_normal: Vec3d,
 ) -> f32 {
-    let rotation_scale = geometry_math::mat_ext::strip_translation(transformation);
-    let new_normal = vec::normalize(rotation_scale * old_normal);
-
-    let non_uv_rotation = geometry_math::quat::Quatd::from_to(old_normal, new_normal);
-    let new_u_axis = vec::normalize(rotation_scale * u_axis);
-    let non_u_axis = vec::normalize(non_uv_rotation * v_axis);
-    scalar::to_degrees(vec::measure_angle_3d(non_u_axis, new_u_axis, new_normal)) as f32
+    let carry = geometry_math::quat::Quatd::from_to(old_normal, new_normal);
+    let tangent = |axis| axis - new_normal * vec::dot(axis, new_normal);
+    let before = tangent(carry * u_axis);
+    let after = tangent(new_u);
+    let sin = vec::dot(vec::cross(before, after), new_normal);
+    let cos = vec::dot(before, after);
+    if sin == 0. && cos == 0. {
+        return 0.;
+    }
+    scalar::to_degrees(sin.atan2(cos)) as f32
 }
 
 impl UvCoordSystem {
@@ -490,6 +493,7 @@ impl UvCoordSystem {
                     *v_axis,
                     attributes,
                     old_boundary,
+                    new_boundary,
                     transformation,
                     material_size,
                     old_invariant,
@@ -625,18 +629,11 @@ impl UvCoordSystem {
         v_axis: Vec3d,
         attributes: &UvAttributes,
         old_boundary: &geometry_math::plane::Plane3d,
+        new_boundary: &geometry_math::plane::Plane3d,
         transformation: &geometry_math::mat::Mat4x4d,
         material_size: Vec2f,
         old_invariant: Vec3d,
     ) -> (Self, UvAttributes) {
-        let angle_delta =
-            parallel_rotation_angle(u_axis, v_axis, old_boundary.normal, transformation);
-        let new_rotation = scalar::correct(
-            scalar::normalize_degrees(f64::from(attributes.rotation + angle_delta)),
-            4,
-            0.0,
-        ) as f32;
-
         let old_invariant_uv = self.uv_coords(old_invariant, old_boundary.normal, attributes);
 
         // The mapping is `uv = world_to_uv * point`. After the transformation the same
@@ -665,6 +662,14 @@ impl UvCoordSystem {
             new_world_to_uv[1][1],
             new_world_to_uv[2][1],
         );
+
+        let angle_delta =
+            parallel_rotation_angle(u_axis, new_u, old_boundary.normal, new_boundary.normal);
+        let new_rotation = scalar::correct(
+            scalar::normalize_degrees(f64::from(attributes.rotation + angle_delta)),
+            4,
+            0.0,
+        ) as f32;
 
         let turned = UvCoordSystem::Parallel {
             u_axis: new_u,
@@ -956,6 +961,82 @@ mod inverse_tests {
             }
         }
         cases
+    }
+
+    #[test]
+    fn locked_parallel_rotation_tracks_the_u_axis_about_the_face_normal() {
+        use geometry_math::mat_ext;
+
+        for normal in [
+            Vec3d::new(0., 0., 1.),
+            Vec3d::new(0., 0., -1.),
+            vec::normalize(Vec3d::new(1., 2., 3.)),
+        ] {
+            let plane = Plane3d::from_anchor_and_normal(Vec3d::zero(), normal);
+            let (u_axis, v_axis) = parallel_axes(normal);
+            let base = UvCoordSystem::Parallel { u_axis, v_axis };
+            let system = base.rotated(normal, 27.);
+            let attr = attributes(Vec2f::zero(), Vec2f::new(1., 1.), 27.);
+            let size = Vec2f::new(64., 64.);
+            let scale = mat_ext::scaling_matrix(Vec3d::fill(2.));
+            for turn in [0., 90., -90., 180.] {
+                let rotation =
+                    mat_ext::rotation_matrix_about_axis(normal, scalar::to_radians(turn));
+                let transform = rotation * scale;
+                let (mapped, after) = system.transformed(
+                    &attr,
+                    &plane,
+                    &plane,
+                    &transform,
+                    size,
+                    true,
+                    Vec3d::zero(),
+                );
+                let expected = scalar::normalize_degrees(27. + turn) as f32;
+                geometry_math::assert_approx_eq!(after.rotation, expected, 1e-4);
+                let (new_u, new_v) = mapped.axes(normal, &after);
+                let (expected_u, expected_v) =
+                    system.rotated(normal, turn as f32).axes(normal, &attr);
+                geometry_math::assert_approx_eq!(new_u * 2., expected_u, 1e-5);
+                geometry_math::assert_approx_eq!(new_v * 2., expected_v, 1e-5);
+            }
+            // Carrying the plane to a new normal without twisting it adds no angle.
+            let new_normal = vec::normalize(Vec3d::new(0., 1., 1.));
+            let carried = Plane3d::from_anchor_and_normal(Vec3d::zero(), new_normal);
+            let turn = mat_ext::rotation_matrix_from_to(normal, new_normal);
+            let (_, after) =
+                system.transformed(&attr, &plane, &carried, &turn, size, true, Vec3d::zero());
+            geometry_math::assert_approx_eq!(after.rotation, attr.rotation, 1e-4);
+        }
+    }
+
+    #[test]
+    fn locked_parallel_rotation_uses_the_stored_u_after_stretch_and_mirror() {
+        use geometry_math::mat_ext;
+
+        let normal = Vec3d::new(0., 0., 1.);
+        let plane = Plane3d::from_anchor_and_normal(Vec3d::zero(), normal);
+        let (u_axis, v_axis) = parallel_axes(normal);
+        let base = UvCoordSystem::Parallel { u_axis, v_axis };
+        let system = base.rotated(normal, 45.);
+        let attr = attributes(Vec2f::zero(), Vec2f::new(1., 1.), 45.);
+        let size = Vec2f::new(64., 64.);
+        for (transform, expected) in [
+            (
+                mat_ext::scaling_matrix(Vec3d::new(2., 1., 1.)),
+                2.0_f64.atan().to_degrees() as f32,
+            ),
+            (mat_ext::scaling_matrix(Vec3d::new(-1., 1., 1.)), 135.),
+            (mat_ext::scaling_matrix(Vec3d::new(1., -1., 1.)), 315.),
+            (mat_ext::shear_matrix(0., 0., 1., 0., 0., 0.), 0.),
+        ] {
+            let (mapped, after) =
+                system.transformed(&attr, &plane, &plane, &transform, size, true, Vec3d::zero());
+            let (stored_u, _) = mapped.axes(normal, &after);
+            let (reported_u, _) = base.rotated(normal, after.rotation).axes(normal, &after);
+            geometry_math::assert_approx_eq!(after.rotation, expected, 1e-4);
+            geometry_math::assert_approx_eq!(vec::normalize(stored_u), reported_u, 1e-5);
+        }
     }
 
     #[test]

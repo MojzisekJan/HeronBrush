@@ -157,10 +157,12 @@ Logs: `/tmp/heron-water-bevy-final.log`, `/tmp/heron-water-bevy-regression.log`,
 `/tmp/heron-water-unity-final.log`, `/tmp/heron-water-flax-final.log`,
 `/tmp/heron-water-defold-build-final.log`, `/tmp/heron-water-defold-final.log`.
 
-Reproduce the fixture without installed engines:
+A normal test run uses a private temporary directory and cleans it up.
+To keep the fixture for the engine checks, choose a fresh directory.
+Move any previous /tmp/heron-water-check aside before running these commands.
 
 ```sh
-cargo test -p editor_core --lib water_volume_contract --offline -- --nocapture
+HERON_WATER_TEST_DIR=/tmp/heron-water-check cargo test -p editor_core --lib water_volume_contract --offline -- --nocapture
 python3 examples/engine-checks/prepare_water.py
 python3 examples/engine-checks/threejs/serve_water_check.py
 ```

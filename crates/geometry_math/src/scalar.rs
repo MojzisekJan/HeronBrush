@@ -587,23 +587,29 @@ pub fn to_degrees<T: Float>(r: T) -> T {
     r * T::from_i32(180) / T::PI
 }
 
+// At large magnitudes adding a full turn may leave the angle unchanged.
+// Reduce first, then correct the sign and any rounding up to a full turn.
+#[inline]
+fn normalize_angle<T: Float>(angle: T, full: T) -> T {
+    let r = angle % full;
+    let r = if r < T::ZERO { r + full } else { r };
+    if r == full || r == T::ZERO {
+        T::ZERO
+    } else {
+        r
+    }
+}
+
 /// Normalizes the given angle in radians to the interval `[0, 2*PI)`.
 #[inline]
-pub fn normalize_radians<T: Float>(mut angle: T) -> T {
-    while angle < T::ZERO {
-        angle += T::TWO_PI;
-    }
-    mod_(angle, T::TWO_PI)
+pub fn normalize_radians<T: Float>(angle: T) -> T {
+    normalize_angle(angle, T::TWO_PI)
 }
 
 /// Normalizes the given angle in degrees to the interval `[0, 360)`.
 #[inline]
-pub fn normalize_degrees<T: Float>(mut angle: T) -> T {
-    let full = T::from_i32(360);
-    while angle < T::ZERO {
-        angle += full;
-    }
-    mod_(angle, full)
+pub fn normalize_degrees<T: Float>(angle: T) -> T {
+    normalize_angle(angle, T::from_i32(360))
 }
 
 /* ========== index arithmetic ========== */

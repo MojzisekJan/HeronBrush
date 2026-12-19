@@ -70,6 +70,46 @@ impl Document {
                 .collect();
             return self.replace_face_selection(faces);
         }
+        if mode == FaceSelection::Coplanar {
+            // Only the original seeds define planes. Use the same first vertex and
+            // oriented normal as the edge-based path, without retaining every polygon.
+            let mut planes = Vec::new();
+            let mut faces = HashSet::new();
+            for collect_seeds in [true, false] {
+                node::visit_brushes(&self.tree.world, |id, brush, layer| {
+                    if !self.is_editable_on(id, layer, &open) {
+                        return;
+                    }
+                    let geometry = brush.geometry();
+                    for face in 0..geometry.face_count() {
+                        let reference = FaceRef { node: id, face };
+                        if collect_seeds && !seeds.contains(&reference) {
+                            continue;
+                        }
+                        let Some(source) = brush.source_face_index(face) else {
+                            continue;
+                        };
+                        let Some(point) = geometry.iter_face_positions(FaceId(face as u32)).next()
+                        else {
+                            continue;
+                        };
+                        let normal = brush.faces()[source].normal();
+                        if collect_seeds {
+                            planes.push((normal, point));
+                            faces.insert(reference);
+                        } else if planes.iter().any(|&(n, p)| {
+                            vec::length(normal - n) < 0.001 && vec::dot(n, point - p).abs() < 0.01
+                        }) {
+                            faces.insert(reference);
+                        }
+                    }
+                });
+                if planes.is_empty() {
+                    return 0;
+                }
+            }
+            return self.replace_face_selection(faces);
+        }
         let mut surfaces = Vec::new();
         for (id, brush, layer) in node::brushes_by_layer(&self.tree.world) {
             if !self.is_editable_on(id, layer, &open) {
@@ -103,54 +143,35 @@ impl Document {
             .filter(|(_, s)| seeds.contains(&s.reference))
             .map(|(i, _)| i)
             .collect();
-        let starts: Vec<_> = chosen.iter().copied().collect();
-        match mode {
-            FaceSelection::Material => unreachable!(),
-            FaceSelection::Coplanar => {
-                for (i, candidate) in surfaces.iter().enumerate() {
-                    if starts.iter().any(|&j| {
-                        let seed = &surfaces[j];
-                        vec::length(candidate.normal - seed.normal) < 0.001
-                            && vec::dot(seed.normal, candidate.polygon[0] - seed.polygon[0]).abs()
-                                < 0.01
-                    }) {
-                        chosen.insert(i);
-                    }
+        let mut queue: Vec<_> = chosen.iter().copied().collect();
+        if surfaces.is_empty() {
+            return 0;
+        }
+        let index = super::bounds_index::BoundsIndex::build((0..surfaces.len()).collect(), &|i| {
+            surfaces[i].bounds
+        });
+        let mut neighbors = Vec::new();
+        while let Some(at) = queue.pop() {
+            let source = &surfaces[at];
+            neighbors.clear();
+            index.query(&source.bounds.expand(EDGE_TOLERANCE), &mut neighbors);
+            for &i in &neighbors {
+                if chosen.contains(&i) {
+                    continue;
                 }
-            }
-            FaceSelection::LinkedMaterial | FaceSelection::LinkedAngle => {
-                if surfaces.is_empty() {
-                    return 0;
-                }
-                let index =
-                    super::bounds_index::BoundsIndex::build((0..surfaces.len()).collect(), &|i| {
-                        surfaces[i].bounds
-                    });
-                let mut queue = starts;
-                let mut neighbors = Vec::new();
-                while let Some(at) = queue.pop() {
-                    let source = &surfaces[at];
-                    neighbors.clear();
-                    index.query(&source.bounds.expand(EDGE_TOLERANCE), &mut neighbors);
-                    for &i in &neighbors {
-                        if chosen.contains(&i) {
-                            continue;
-                        }
-                        let candidate = &surfaces[i];
-                        let compatible = match mode {
-                            FaceSelection::LinkedMaterial => {
-                                candidate.material.eq_ignore_ascii_case(source.material)
-                            }
-                            _ => {
-                                vec::dot(candidate.normal, source.normal)
-                                    >= (LINKED_ANGLE_DEGREES.to_radians()).cos() - 1e-6
-                            }
-                        };
-                        if compatible && shares_edge(&source.polygon, &candidate.polygon) {
-                            chosen.insert(i);
-                            queue.push(i);
-                        }
+                let candidate = &surfaces[i];
+                let compatible = match mode {
+                    FaceSelection::LinkedMaterial => {
+                        candidate.material.eq_ignore_ascii_case(source.material)
                     }
+                    _ => {
+                        vec::dot(candidate.normal, source.normal)
+                            >= (LINKED_ANGLE_DEGREES.to_radians()).cos() - 1e-6
+                    }
+                };
+                if compatible && shares_edge(&source.polygon, &candidate.polygon) {
+                    chosen.insert(i);
+                    queue.push(i);
                 }
             }
         }

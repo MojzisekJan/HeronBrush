@@ -76,6 +76,22 @@ pub struct Trace {
     pub points: Vec<Vec3d>,
 }
 
+/// Solid and visited cells are both excluded from the flood. For a visited
+/// cell, the direction back to its parent suffices to reconstruct the path.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Cell {
+    Open,
+    Solid,
+    Start,
+    BackXMinus,
+    BackXPlus,
+    BackYMinus,
+    BackYPlus,
+    BackZMinus,
+    BackZPlus,
+}
+
 /// A grid of cells covering the level and a margin around it.
 struct Grid {
     origin: Vec3d,
@@ -188,7 +204,17 @@ fn brush_reaches(brush: &Brush, cell: &Bbox3d) -> bool {
 /// cell size should be no larger than the thinnest wall, or the flood can step through
 /// one.
 pub fn find_leak(solids: &[Brush], starts: &[Vec3d], cell_size: f64, cell_budget: usize) -> Leak {
-    if solids.is_empty() {
+    find_leak_in(solids.iter(), starts, cell_size, cell_budget)
+}
+
+/// Accept non-contiguous solids from a document without cloning their geometry.
+pub fn find_leak_in<'a>(
+    solids: impl Iterator<Item = &'a Brush> + Clone,
+    starts: &[Vec3d],
+    cell_size: f64,
+    cell_budget: usize,
+) -> Leak {
+    if solids.clone().next().is_none() {
         return Leak::NothingToSeal;
     }
     if starts.is_empty() {
@@ -200,7 +226,7 @@ pub fn find_leak(solids: &[Brush], starts: &[Vec3d], cell_size: f64, cell_budget
     // The level, with two cells of margin all round: one so the outside exists at all,
     // and one so the outermost cells are certainly empty and can stand for the void.
     let mut bounds = solids
-        .iter()
+        .clone()
         .map(Brush::bounds)
         .reduce(|acc, next| acc.merged(&next))
         .expect("there is at least one brush");
@@ -234,7 +260,7 @@ pub fn find_leak(solids: &[Brush], starts: &[Vec3d], cell_size: f64, cell_budget
 
     // Which cells a brush reaches into. Each brush is only tested against the cells its
     // own bounds cover, so a level's cost is its geometry rather than its extent.
-    let mut solid = vec![false; cells];
+    let mut state = vec![Cell::Open; cells];
     for brush in solids {
         let brush_bounds = brush.bounds();
         let (Some(low), Some(high)) = (
@@ -248,11 +274,11 @@ pub fn find_leak(solids: &[Brush], starts: &[Vec3d], cell_size: f64, cell_budget
                 for x in low[0]..=high[0] {
                     let at = [x, y, z];
                     let index = grid.index(at);
-                    if solid[index] {
+                    if state[index] == Cell::Solid {
                         continue;
                     }
                     if brush_reaches(brush, &grid.cell_bounds(at)) {
-                        solid[index] = true;
+                        state[index] = Cell::Solid;
                     }
                 }
             }
@@ -261,45 +287,44 @@ pub fn find_leak(solids: &[Brush], starts: &[Vec3d], cell_size: f64, cell_budget
 
     // Flood from every starting point at once: any of them reaching the void is a leak,
     // and starting from all of them at once finds the shortest way out.
-    let mut came_from = vec![usize::MAX; cells];
     let mut queue = VecDeque::new();
-    let mut started = false;
     for start in starts {
         let Some(at) = grid.cell_at(*start) else {
             continue;
         };
         let index = grid.index(at);
-        if solid[index] || came_from[index] != usize::MAX {
+        if state[index] != Cell::Open {
             continue;
         }
-        started = true;
-        // A starting cell is its own parent, which is what ends the walk back.
-        came_from[index] = index;
+        state[index] = Cell::Start;
         queue.push_back(index);
     }
-    if !started {
+    if queue.is_empty() {
         return Leak::StartsInsideSolid;
     }
 
+    let row = grid.counts[0];
+    let layer = row * grid.counts[1];
     while let Some(index) = queue.pop_front() {
         let at = grid.coordinates(index);
         if grid.is_on_the_edge(at) {
-            return Leak::Leaked(trace_back(&grid, &came_from, index));
+            return Leak::Leaked(trace_back(&grid, &state, index));
         }
 
-        for (axis, step) in [(0, -1i64), (0, 1), (1, -1), (1, 1), (2, -1), (2, 1)] {
-            let mut next = at;
-            let moved = next[axis] as i64 + step;
-            if moved < 0 || moved as usize >= grid.counts[axis] {
+        // Boundary cells returned above, so all six neighbours exist.
+        // Preserve the order that breaks ties between shortest paths.
+        for (next_index, back) in [
+            (index - 1, Cell::BackXPlus),
+            (index + 1, Cell::BackXMinus),
+            (index - row, Cell::BackYPlus),
+            (index + row, Cell::BackYMinus),
+            (index - layer, Cell::BackZPlus),
+            (index + layer, Cell::BackZMinus),
+        ] {
+            if state[next_index] != Cell::Open {
                 continue;
             }
-            next[axis] = moved as usize;
-
-            let next_index = grid.index(next);
-            if solid[next_index] || came_from[next_index] != usize::MAX {
-                continue;
-            }
-            came_from[next_index] = index;
+            state[next_index] = back;
             queue.push_back(next_index);
         }
     }
@@ -308,11 +333,22 @@ pub fn find_leak(solids: &[Brush], starts: &[Vec3d], cell_size: f64, cell_budget
 }
 
 /// Walks the flood back from where it escaped to where it started.
-fn trace_back(grid: &Grid, came_from: &[usize], escaped: usize) -> Trace {
+fn trace_back(grid: &Grid, state: &[Cell], escaped: usize) -> Trace {
+    let row = grid.counts[0];
+    let layer = row * grid.counts[1];
     let mut cells = vec![escaped];
     let mut index = escaped;
-    while came_from[index] != index {
-        index = came_from[index];
+    loop {
+        index = match state[index] {
+            Cell::Start => break,
+            Cell::BackXMinus => index - 1,
+            Cell::BackXPlus => index + 1,
+            Cell::BackYMinus => index - row,
+            Cell::BackYPlus => index + row,
+            Cell::BackZMinus => index - layer,
+            Cell::BackZPlus => index + layer,
+            Cell::Open | Cell::Solid => unreachable!("only visited cells enter the flood queue"),
+        };
         cells.push(index);
     }
     // Back to front: the trace reads from the entity outwards, which is the direction
@@ -425,6 +461,30 @@ mod tests {
             assert!(
                 matches!(outcome, Leak::Leaked(_)),
                 "wall {missing} missing gave {outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_straight_escape_traces_the_nearest_start_in_all_six_directions() {
+        for missing in 0..6 {
+            let axis = missing / 2;
+            let sign = if missing % 2 == 0 { -1. } else { 1. };
+            let mut start = Vec3d::fill(4.);
+            let mut exit = start;
+            start[axis] += sign * 24.;
+            exit[axis] = sign * 92.;
+            let result = find_leak(
+                &room(Some(missing)),
+                &[Vec3d::zero(), start, start],
+                8.,
+                DEFAULT_CELL_BUDGET,
+            );
+            assert_eq!(
+                result,
+                Leak::Leaked(Trace {
+                    points: vec![start, exit]
+                })
             );
         }
     }

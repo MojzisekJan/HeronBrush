@@ -140,3 +140,23 @@ test('focus loss cancels a pending jump and a disposed player ignores keys', t =
   jump();
   assert.equal(player.wantJump, false);
 });
+
+test('throwing removal listeners do not prevent asset or sibling cleanup', async t => {
+  const light = {kind: 'Point', color: [1,1,1], range: 6, energy: 2};
+  fixture(t, [record('first', {light}), record('second')]);
+  const level = await loadLevel('/demo.json');
+  new THREE.Group().add(level.root);
+  const first = level.entities[0].object;
+  let released = 0;
+  first.children[0].dispose = () => released++;
+  level.root.addEventListener('removed', () => { throw Error('root listener'); });
+  first.addEventListener('removed', () => { throw Error('child listener'); });
+  let caught;
+  try { level.dispose(); } catch (error) { caught = error; }
+  level.dispose();
+  assert.equal(released, 1);
+  assert.equal(level.root.parent, null);
+  assert.equal(level.root.children.length, 0);
+  assert.ok(caught instanceof AggregateError);
+  assert.deepEqual(caught.errors.map(e => e.message), ['root listener', 'child listener']);
+});

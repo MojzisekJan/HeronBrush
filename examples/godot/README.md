@@ -43,7 +43,7 @@ winding of every triangle, and the texture coordinate of one known corner.
 a body into the trigger with real physics running, which is the one that catches
 a collision mask that does not line up.
 
-The first two pass. `verify_gameplay.gd` has one failure on Godot 4.7.1 — the
-door does not close again inside the frames the script waits — and the same
-check fails the same way on a scene built by `heron_brush` itself, so it is the script's
-timing against this version of the engine rather than anything the exporter did.
+The gameplay test waits in physics time. The door travels 128 map units at
+200 units per second in each direction and waits two seconds at the top.
+It therefore needs about 3.28 seconds of simulation to close. Counting
+rendered frames instead can sample the door too early in headless mode.

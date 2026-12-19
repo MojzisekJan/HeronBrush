@@ -26,6 +26,7 @@ const ROW: f32 = 70.0;
 
 /// Each entity's column and row in the graph, as [`EntityGraph::layout`] gives them.
 type Layout = HashMap<NodeId, (usize, usize)>;
+type GraphCache = ((u64, u64), Rc<(EntityGraph, Layout)>);
 
 /// The window's state.
 pub struct EntityGraphPage {
@@ -36,7 +37,7 @@ pub struct EntityGraphPage {
     /// Boxes the person moved, by entity, in graph units.
     moved: HashMap<NodeId, Pos2>,
     /// The graph and the map state it was made from.
-    cache: Option<((u64, u64), Rc<(EntityGraph, Layout)>)>,
+    cache: Option<GraphCache>,
     /// The box a link is being dragged from.
     linking: Option<NodeId>,
     dragging: Option<NodeId>,

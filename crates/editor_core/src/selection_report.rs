@@ -35,22 +35,24 @@ pub fn describe_limited(document: &Document, per_kind: usize) -> Value {
         per_kind,
         ..Default::default()
     };
-    for layer in &document.tree_world().layers {
-        walk(&layer.children, None, &layer.name, selection, &mut report);
+    if !selection.is_empty() && per_kind != 0 {
+        for layer in &document.tree_world().layers {
+            walk(&layer.children, None, &layer.name, selection, &mut report);
+        }
     }
-    json!({
-        "map": document.level_name(),
-        "count": selection.len(),
-        "brushes": report.brushes,
-        "entities": report.entities,
-        "groups": report.groups,
-        "patches": report.patches,
-    })
+    let mut result = json!({"map":document.level_name(),"count":selection.len()});
+    // These are already JSON values. Move the arrays without serializing them again.
+    result["brushes"] = Value::Array(report.brushes);
+    result["entities"] = Value::Array(report.entities);
+    result["groups"] = Value::Array(report.groups);
+    result["patches"] = Value::Array(report.patches);
+    result
 }
 
 /// The selection as a few lines of plain text, to paste into a conversation with an
 /// agent driving the editor over MCP.
 pub fn text(document: &Document) -> String {
+    use std::fmt::Write;
     let report = describe(document);
     let list = |key: &str| {
         report[key]
@@ -90,8 +92,9 @@ pub fn text(document: &Document) -> String {
             .as_array()
             .map(|m| m.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
-        out.push_str(&format!(
-            "- brush {} in {}, {} units, from {} to {}, materials {}\n",
+        writeln!(
+            out,
+            "- brush {} in {}, {} units, from {} to {}, materials {}",
             brush["id"].as_str().unwrap_or(""),
             brush["entity"]["classname"]
                 .as_str()
@@ -102,7 +105,8 @@ pub fn text(document: &Document) -> String {
             triple(&brush["min"]),
             triple(&brush["max"]),
             materials.join(", ")
-        ));
+        )
+        .expect("writing to a String cannot fail");
     }
     for entity in entities {
         let name = entity["name"]
@@ -114,27 +118,33 @@ pub fn text(document: &Document) -> String {
         } else {
             format!(" at {}", triple(&entity["origin"]))
         };
-        out.push_str(&format!(
-            "- entity {} {}{name}{at}, {} brushes\n",
+        writeln!(
+            out,
+            "- entity {} {}{name}{at}, {} brushes",
             entity["id"].as_str().unwrap_or(""),
             entity["classname"].as_str().unwrap_or(""),
             entity["brushes"]
-        ));
+        )
+        .expect("writing to a String cannot fail");
     }
     for group in groups {
-        out.push_str(&format!(
-            "- group {} \"{}\"\n",
+        writeln!(
+            out,
+            "- group {} \"{}\"",
             group["id"].as_str().unwrap_or(""),
             group["name"].as_str().unwrap_or("")
-        ));
+        )
+        .expect("writing to a String cannot fail");
     }
     for patch in patches {
-        out.push_str(&format!(
-            "- patch {} from {} to {}\n",
+        writeln!(
+            out,
+            "- patch {} from {} to {}",
             patch["id"].as_str().unwrap_or(""),
             triple(&patch["min"]),
             triple(&patch["max"])
-        ));
+        )
+        .expect("writing to a String cannot fail");
     }
     out.push_str("The ids are what the Heron Brush MCP tools take (describe_brush, select, translate_selection and the rest).");
     out

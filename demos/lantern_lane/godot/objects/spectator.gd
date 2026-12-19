@@ -132,7 +132,7 @@ func _process(delta: float) -> void:
 ## In map axes and map units, which is what the level editor shows. heron_brush swizzles
 ## Quake's z-up into Godot's y-up on the way in; this is that undone.
 func to_map(point: Vector3) -> Vector3:
-	return Vector3(point.x, point.z, point.y) * map_units
+	return Vector3(point.z, point.x, point.y) * map_units
 
 
 func show_readout() -> void:

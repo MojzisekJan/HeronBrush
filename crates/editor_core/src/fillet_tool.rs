@@ -237,10 +237,11 @@ pub fn edges_to_round(
         .handles()
         .iter()
         .find(|handle| geometry_math::vec::is_zero(handle.position - hovered, 0.001))
-        .and_then(|handle| match handle.vertices.as_slice() {
-            [from, to] => Some(vec![(*from, *to)]),
-            _ => None,
+        .filter(|handle| {
+            handles.kind() == Some(crate::handle_tool::HandleKind::Edge)
+                || handle.vertices.len() == 2
         })
+        .map(|handle| handles.outline(handle))
         .unwrap_or_default()
 }
 
@@ -515,6 +516,56 @@ mod tests {
         let mut handles = HandleManager::new();
         handles.collect(HandleKind::Edge, document.selected_brushes().into_iter());
         (Rc::new(RefCell::new(document)), handles)
+    }
+
+    #[test]
+    fn edges_with_one_midpoint_keep_both_pairs_for_hover_press_and_fillet() {
+        let mut doc = Document::new(WorldBounds::default());
+        let make = |min, max| {
+            map_model::shapes::create_cuboid(
+                &doc.world_bounds(),
+                &geometry_math::bbox::Bbox3d::new(min, max),
+                "stone",
+            )
+            .unwrap()
+        };
+        let short = make(Vec3d::new(-16., 0., 0.), Vec3d::new(16., 32., 32.));
+        let long = make(Vec3d::new(-32., -32., -32.), Vec3d::new(32., 0., 0.));
+        doc.add_brushes(vec![short, long]);
+        doc.select_all();
+        let mut handles = HandleManager::new();
+        // Repeated visits must not duplicate a shared edge.
+        let brushes = doc.selected_brushes();
+        handles.collect(HandleKind::Edge, brushes.iter().chain(&brushes).copied());
+        let mid = Vec3d::zero();
+        let hovered = edges_to_round(&doc, &handles, Some(mid));
+        assert_eq!(hovered.len(), 2);
+        for half in [16., 32.] {
+            assert!(hovered.iter().any(|&pair| same_edge(
+                pair,
+                (Vec3d::new(-half, 0., 0.), Vec3d::new(half, 0., 0.))
+            )));
+        }
+        let doc = Rc::new(RefCell::new(doc));
+        let settings = FilletParameters {
+            radius: 2.,
+            ..Default::default()
+        };
+        assert_eq!(
+            press(&doc, &mut handles, settings, mid, false),
+            Outcome::Picked
+        );
+        assert_eq!(handles.selected_count(), 1);
+        assert_eq!(handles.selected_edges(), hovered);
+        assert_eq!(handles.selected_vertices().len(), 4);
+        assert_eq!(
+            surface_preview(&doc.borrow(), &hovered, settings)
+                .unwrap()
+                .brushes
+                .len(),
+            2
+        );
+        assert_eq!(apply(&doc, &mut handles, settings), Outcome::Rounded(2));
     }
 
     #[test]

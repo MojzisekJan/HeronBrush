@@ -539,7 +539,13 @@ impl Scene3d {
             sink,
         );
 
-        let mut overlay = self.build_overlay(&document, width, height, playing);
+        let mut overlay = self.build_overlay_with_preview(
+            &document,
+            width,
+            height,
+            playing,
+            fillet_preview.as_deref(),
+        );
         if playing {
             overlay.points.clear();
             overlay.guides.clear();

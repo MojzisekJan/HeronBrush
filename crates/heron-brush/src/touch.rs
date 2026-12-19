@@ -130,6 +130,13 @@ pub struct Motion {
     pub started: bool,
 }
 
+/// A touch cancellation rolls a move back. An ordinary focus loss keeps it.
+pub(crate) fn cancelled(ctx: &egui::Context, view: usize) -> bool {
+    ctx.data(|d| d.get_temp::<Option<usize>>(egui::Id::unique("cancelled-touch-view")))
+        .flatten()
+        == Some(view)
+}
+
 /// The motion for view `view` this frame, if a gesture moved it. Taking it clears it.
 pub fn take_motion(ctx: &egui::Context, view: usize) -> Option<Motion> {
     ctx.data_mut(|d| {
@@ -191,8 +198,8 @@ pub struct Gestures {
     /// Events for the next frame: the pointer leaving after a tap or a drag, which in the
     /// same frame would leave the release without a position.
     next: Vec<Event>,
-    /// A frame that must look unfocused to the views, so a drag cancels.
-    unfocus: bool,
+    /// The pane whose touch drag was cancelled, unlike a real focus loss.
+    cancelled_view: Option<usize>,
     /// The strip's keys as egui last heard of them.
     sent: egui::Modifiers,
 }
@@ -204,7 +211,7 @@ impl Default for Gestures {
             fingers: BTreeMap::new(),
             passed: Default::default(),
             next: Vec::new(),
-            unfocus: false,
+            cancelled_view: None,
             sent: egui::Modifiers::NONE,
         }
     }
@@ -228,7 +235,7 @@ impl Gestures {
         }
         let strip = ctx.data(|d| d.get_temp::<Rect>(strip_id()));
         let mut out = std::mem::take(&mut self.next);
-        self.unfocus = false;
+        self.cancelled_view = None;
         let mut motions = Vec::new();
         // egui-winit follows each touch event with the mouse events it makes of it, so
         // those after the touch that ended a gesture are still that gesture's.
@@ -270,13 +277,19 @@ impl Gestures {
         }
         self.long_press(ctx, now, modifiers, &mut out);
         raw.events = out;
-        if self.unfocus {
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("cancelled-touch-view"),
+                self.cancelled_view,
+            )
+        });
+        if self.cancelled_view.is_some() {
             raw.focused = false;
         }
         for (view, motion) in motions {
             add_motion(ctx, view, motion);
         }
-        if !self.next.is_empty() || self.unfocus {
+        if !self.next.is_empty() || self.cancelled_view.is_some() {
             ctx.request_repaint();
         }
     }
@@ -297,7 +310,16 @@ impl Gestures {
         // position beyond the last move. Consume it before releasing the finger.
         // Cancellation must never add motion or turn a pending touch into a drag.
         if phase == TouchPhase::End && self.fingers.get(&finger).is_some_and(|at| *at != pos) {
-            self.touch(finger, TouchPhase::Move, pos, now, views, modifiers, out, motions);
+            self.touch(
+                finger,
+                TouchPhase::Move,
+                pos,
+                now,
+                views,
+                modifiers,
+                out,
+                motions,
+            );
         }
         match phase {
             TouchPhase::Start => {
@@ -330,7 +352,7 @@ impl Gestures {
                         if view != 0 || modifiers.any() {
                             // The drag so far is undone: the views cancel a drag when the
                             // window loses focus, and the release then does nothing.
-                            self.unfocus = true;
+                            self.cancelled_view = Some(view);
                             out.push(Event::PointerButton {
                                 pos: at,
                                 button: PointerButton::Primary,
@@ -482,7 +504,7 @@ impl Gestures {
                     } if first == finger => {
                         if view != 0 || modifiers.any() {
                             if cancelled {
-                                self.unfocus = true;
+                                self.cancelled_view = Some(view);
                             }
                             out.push(Event::PointerButton {
                                 pos: at,
@@ -795,9 +817,21 @@ mod tests {
     #[test]
     fn release_consumes_coalesced_motion_without_selecting() {
         let (ctx, mut gestures) = setup();
-        frame(&ctx, &mut gestures, 0., vec![touch(1, TouchPhase::Start, 100., 100.)]);
-        let up = frame(&ctx, &mut gestures, 0.1, vec![
-            touch(1, TouchPhase::End, 150., 130.), primary(false, 150., 130.)]);
+        frame(
+            &ctx,
+            &mut gestures,
+            0.,
+            vec![touch(1, TouchPhase::Start, 100., 100.)],
+        );
+        let up = frame(
+            &ctx,
+            &mut gestures,
+            0.1,
+            vec![
+                touch(1, TouchPhase::End, 150., 130.),
+                primary(false, 150., 130.),
+            ],
+        );
         assert!(up.is_empty());
         let motion = take_motion(&ctx, 0).unwrap();
         assert_eq!(motion.orbit, egui::vec2(50., 30.));
@@ -809,10 +843,25 @@ mod tests {
     #[test]
     fn release_adds_only_the_motion_since_the_last_move() {
         let (ctx, mut gestures) = setup();
-        frame(&ctx, &mut gestures, 0., vec![touch(1, TouchPhase::Start, 100., 100.)]);
-        frame(&ctx, &mut gestures, 0.05, vec![touch(1, TouchPhase::Move, 130., 100.)]);
+        frame(
+            &ctx,
+            &mut gestures,
+            0.,
+            vec![touch(1, TouchPhase::Start, 100., 100.)],
+        );
+        frame(
+            &ctx,
+            &mut gestures,
+            0.05,
+            vec![touch(1, TouchPhase::Move, 130., 100.)],
+        );
         take_motion(&ctx, 0).unwrap();
-        frame(&ctx, &mut gestures, 0.1, vec![touch(1, TouchPhase::End, 140., 110.)]);
+        frame(
+            &ctx,
+            &mut gestures,
+            0.1,
+            vec![touch(1, TouchPhase::End, 140., 110.)],
+        );
         let motion = take_motion(&ctx, 0).unwrap();
         assert_eq!(motion.orbit, egui::vec2(10., 10.));
         assert!(!motion.started);
@@ -821,8 +870,18 @@ mod tests {
     #[test]
     fn cancelled_touch_does_not_apply_its_final_position() {
         let (ctx, mut gestures) = setup();
-        frame(&ctx, &mut gestures, 0., vec![touch(1, TouchPhase::Start, 100., 100.)]);
-        let up = frame(&ctx, &mut gestures, 0.1, vec![touch(1, TouchPhase::Cancel, 150., 130.)]);
+        frame(
+            &ctx,
+            &mut gestures,
+            0.,
+            vec![touch(1, TouchPhase::Start, 100., 100.)],
+        );
+        let up = frame(
+            &ctx,
+            &mut gestures,
+            0.1,
+            vec![touch(1, TouchPhase::Cancel, 150., 130.)],
+        );
         assert!(up.is_empty());
         assert!(take_motion(&ctx, 0).is_none());
         assert_eq!(gestures.state, State::Idle);
@@ -944,6 +1003,86 @@ mod tests {
         let motion = take_motion(&ctx, 1).expect("a pinch");
         assert_eq!(motion.zoom, 2.0);
         assert_eq!(motion.pan, egui::vec2(50.0, 0.0));
+    }
+
+    #[test]
+    fn pinching_after_an_actual_move_rolls_back_the_drag() {
+        editor_core::preferences::set_current(Default::default());
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(true);
+        crate::theme::install(&ctx);
+        let editor = crate::editor::Editor::open(&ctx, None);
+        *editor.document.borrow_mut() = editor_core::document::Document::open(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/crate.map"),
+            Default::default(),
+        )
+        .unwrap();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut pane = crate::view2d::Pane2d::new(&editor, editor_core::camera2d::ViewPlane::Top);
+        let mut gestures = Gestures::default();
+        let mut time = 0.0;
+        let mut run = |pane: &mut crate::view2d::Pane2d, events: Vec<Event>, seconds: f64| {
+            time += seconds;
+            set_views(&ctx, &[(1, rect)]);
+            let mut raw = egui::RawInput {
+                screen_rect: Some(rect),
+                time: Some(time),
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            gestures.filter(&ctx, &mut raw);
+            let mut output = ctx.run_ui(raw, |ui| pane.show(ui, rect));
+            output.textures_delta.clear();
+        };
+        run(&mut pane, vec![], 0.0);
+        run(&mut pane, vec![], 0.016);
+        let centre = editor.document.borrow().bounds().unwrap().center();
+        let on_crate = pane
+            .flat
+            .state
+            .borrow()
+            .camera
+            .world_to_screen(centre, (800.0, 600.0));
+        let (x, y) = (on_crate.x() as f32, on_crate.y() as f32);
+        let text = || editor.document.borrow().to_map_text();
+        let original = text();
+
+        run(&mut pane, vec![touch(1, TouchPhase::Start, x, y)], 0.016);
+        run(&mut pane, vec![touch(1, TouchPhase::End, x, y)], 0.08);
+        run(&mut pane, vec![], 0.016);
+        assert!(
+            editor.document.borrow().has_selection(),
+            "a tap on the crate selects"
+        );
+        assert_eq!(text(), original, "a tap moves nothing");
+
+        run(&mut pane, vec![touch(1, TouchPhase::Start, x, y)], 0.016);
+        for step in 1..=6 {
+            run(
+                &mut pane,
+                vec![touch(1, TouchPhase::Move, x + 40.0 * step as f32, y)],
+                0.016,
+            );
+        }
+        assert_ne!(
+            text(),
+            original,
+            "the drag must have moved the crate before the pinch"
+        );
+        assert!(editor.document.borrow().in_transaction());
+        run(
+            &mut pane,
+            vec![touch(2, TouchPhase::Start, x + 340.0, y)],
+            0.016,
+        );
+        run(&mut pane, vec![], 0.016);
+        assert!(!editor.document.borrow().in_transaction());
+        assert_eq!(
+            text(),
+            original,
+            "a pinch cancels an already effective move"
+        );
     }
 
     /// The whole way from fingers to a flat view of the sample crate: a tap selects, a

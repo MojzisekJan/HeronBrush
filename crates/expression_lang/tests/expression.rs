@@ -2995,3 +2995,88 @@ fn oversized_ranges_fail_before_materializing_their_contents() {
         );
     }
 }
+
+#[test]
+fn folded_switch_skips_undefined_but_keeps_null_and_dynamic_cases() {
+    for (input, expected) in [
+        ("{{ false -> 1, 2 }}", Value::integer(2)),
+        ("{{ false -> 1, false -> 2 }}", Value::undefined()),
+        ("{{ false -> 1, null, 2 }}", Value::null()),
+        ("{{ false -> 1, 2, [1][5] }}", Value::integer(2)),
+    ] {
+        let node = parse_expression(ParseMode::Strict, input).unwrap();
+        let folded = node.optimize(&mut EvaluationContext::new()).unwrap();
+        assert_eq!(
+            node.evaluate(&mut EvaluationContext::new()),
+            Ok(expected.clone())
+        );
+        assert_eq!(folded.evaluate(&mut EvaluationContext::new()), Ok(expected));
+    }
+    let input = "{{ false -> 1, x -> 2, 3 }}";
+    let node = parse_expression(ParseMode::Strict, input).unwrap();
+    let folded = node.optimize(&mut EvaluationContext::new()).unwrap();
+    for x in [false, true] {
+        let vars = [("x", Value::boolean(x))];
+        let mut ctx = EvaluationContext::from_table(table(&vars));
+        assert_eq!(
+            folded.evaluate(&mut ctx).unwrap(),
+            evaluate_with(input, &vars).unwrap()
+        );
+    }
+}
+
+#[test]
+fn folded_arrays_preserve_range_expansion_and_limits() {
+    for input in [
+        "[3..5]",
+        "[5..3, 7]",
+        "[3..5][0]",
+        "[[1..3], 8]",
+        "[1..1099511627776]",
+    ] {
+        let node = parse_expression(ParseMode::Strict, input).unwrap();
+        let expected = node.evaluate(&mut EvaluationContext::new());
+        let folded = node.optimize(&mut EvaluationContext::new()).unwrap();
+        assert_eq!(
+            folded.evaluate(&mut EvaluationContext::new()),
+            expected,
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn groups_end_at_their_closing_parenthesis() {
+    assert_eq!(evaluate("1 - (2) - 3"), ok(-4));
+    assert_eq!(evaluate("-(2) + 3"), ok(1));
+    assert_eq!(evaluate("([1, 2])[0]"), ok(1));
+}
+
+#[test]
+fn precedence_is_preserved_across_three_levels() {
+    assert_eq!(evaluate("1 << 1 + 2 * 3"), ok(128));
+    assert_eq!(evaluate("1 << (1 + 2) * 3"), ok(512));
+}
+
+#[test]
+fn undefined_sorts_before_null_in_both_directions() {
+    assert_eq!(evaluate("undefined < null"), ok(true));
+    assert_eq!(evaluate("null < undefined"), ok(false));
+    assert_eq!(evaluate("null > undefined"), ok(true));
+    assert_eq!(evaluate("[null] > [undefined]"), ok(true));
+    assert_eq!(evaluate("{x:null} > {x:undefined}"), ok(true));
+}
+
+#[test]
+fn unordered_numeric_comparisons_are_diagnostics_even_in_containers() {
+    for s in [
+        "(0/0) == 42",
+        "42 > (0/0)",
+        "[0/0] == [42]",
+        "{a:0/0} == {a:1}",
+    ] {
+        assert!(evaluate(s).unwrap_err().contains("NaN"), "{s}");
+    }
+    assert_eq!(evaluate("(1/0) == (1/0)"), ok(true));
+    assert_eq!(evaluate("(-1/0) < (1/0)"), ok(true));
+}

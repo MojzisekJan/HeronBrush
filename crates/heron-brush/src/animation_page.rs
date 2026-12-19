@@ -25,6 +25,43 @@ const INTERPOLATIONS: [Interpolation; 3] = [
     Interpolation::Bezier,
 ];
 
+/// Only names and the playback flag live across frames. Writes always
+/// reopen the current library and validate its clips.
+#[derive(Default)]
+struct LibrarySummary {
+    key: Option<(u64, u64, Option<map_model::node::NodeId>)>,
+    names: Vec<String>,
+    current: String,
+    autoplay: bool,
+}
+
+impl LibrarySummary {
+    fn refresh(
+        &mut self,
+        d: &editor_core::document::Document,
+        entity: Option<map_model::node::NodeId>,
+    ) -> bool {
+        let key = (d.generation(), d.content_revision(), entity);
+        if self.key == Some(key) {
+            return false;
+        }
+        *self = Self {
+            key: Some(key),
+            ..Self::default()
+        };
+        if let Some(id) = entity {
+            if let Ok((library, current)) = Library::read(d, id) {
+                self.autoplay = map_model::node::entities_with_ids(d.tree_world())
+                    .iter()
+                    .any(|(n, e)| *n == id && e.property("start_on") != Some("0"));
+                self.names = library.clips.into_keys().collect();
+                self.current = current;
+            }
+        }
+        true
+    }
+}
+
 pub struct AnimationPage {
     tutorial: Option<tutorial::Tutorial>,
     pub open: bool,
@@ -40,6 +77,7 @@ pub struct AnimationPage {
     last: Option<web_time::Instant>,
     status: String,
     library_name: String,
+    library_summary: LibrarySummary,
     library_status: String,
     retime_scale: f64,
     retime_offset: f64,
@@ -71,6 +109,7 @@ impl Default for AnimationPage {
             last: None,
             status: String::new(),
             library_name: String::new(),
+            library_summary: Default::default(),
             library_status: String::new(),
             retime_scale: 1.0,
             retime_offset: 0.0,
@@ -212,32 +251,43 @@ impl AnimationPage {
     }
     /// Writes the state as one undoable edit, when it differs from the document (or
     /// `force`, which creates the animation entity for a blank clip).
-    fn commit(&mut self, editor: &Editor, force: bool) {
+    fn commit(&mut self, editor: &Editor, force: bool) -> bool {
         if !force && !self.pending() {
             if self.state.is_some() && self.draft.is_some() {
                 self.seek(editor);
+                return true;
             }
-            return;
+            return false;
         }
-        let (Some(draft), Some(state)) = (&mut self.draft, &self.state) else {
-            return;
+        let (Some(draft), Some(state)) = (&mut self.draft, &mut self.state) else {
+            return false;
         };
-        draft.clip = state.clip.clone();
-        draft.mode = state.mode.clone();
-        draft.pivot = state.pivot;
+        // Keep the accepted values until the document has accepted the edit.
+        let old_clip = std::mem::replace(&mut draft.clip, state.clip.clone());
+        let old_mode = std::mem::replace(&mut draft.mode, state.mode.clone());
+        let old_pivot = std::mem::replace(&mut draft.pivot, state.pivot);
         let result = draft.commit(&mut editor.document.borrow_mut());
         match result {
             Ok(()) => {
                 self.status.clear();
                 self.name = draft.name(&editor.document.borrow());
                 self.seek(editor);
+                true
             }
             Err(error) => {
                 self.status = tr_text(&error);
-                // Forget the draft so the next frame reloads what the document holds.
-                if !draft.is_current(&editor.document.borrow()) {
+                self.playing = false;
+                if draft.is_current(&editor.document.borrow()) {
+                    // Restore the inspector as well. A rejected input must not
+                    // keep resubmitting the same invalid edit every idle frame.
+                    draft.clip = old_clip;
+                    draft.mode = old_mode;
+                    draft.pivot = old_pivot;
+                    state.reload(draft.clip.clone(), draft.mode.clone(), draft.pivot, false);
+                } else {
                     self.draft = None;
                 }
+                false
             }
         }
     }
@@ -271,7 +321,9 @@ impl AnimationPage {
             }
             self.direction = 1.0;
             self.last = Some(web_time::Instant::now());
-            self.commit(editor, false);
+            if !self.commit(editor, false) {
+                return;
+            }
         }
         if on {
             if let Some(tutorial) = &mut self.tutorial {
@@ -323,7 +375,9 @@ impl AnimationPage {
                         let _ = state.clip.insert(channel, 0.0, 0.0);
                     }
                 }
-                self.commit(editor, true);
+                if !self.commit(editor, true) {
+                    return;
+                }
             }
             self.seek(editor);
             let mut f = editor.filters.borrow_mut();
@@ -344,7 +398,9 @@ impl AnimationPage {
             self.status = tr_text(&error);
             return;
         }
-        self.commit(editor, false);
+        if !self.commit(editor, false) {
+            return;
+        }
         // A new key must be editable in the views at once; after the commit, so blank
         // clip initialisation cannot erase it.
         self.set_auto_key(true, editor);
@@ -442,7 +498,9 @@ impl AnimationPage {
                             state.cancel();
                         }
                         // Pose edits in progress are written first, so Undo takes them back.
-                        self.commit(editor, false);
+                        if !self.commit(editor, false) {
+                            return true;
+                        }
                         if modifiers.shift {
                             editor.document.borrow_mut().redo();
                         } else {
@@ -692,26 +750,15 @@ impl AnimationPage {
     /// delete, make the two presets and set Play on start.
     fn library_row(&mut self, ui: &mut egui::Ui, editor: &Editor) {
         let entity = self.draft.as_ref().and_then(|d| d.entity);
-        let (names, current, autoplay) = {
-            let d = editor.document.borrow();
-            match entity.map(|id| (id, Library::read(&d, id))) {
-                Some((id, Ok((library, current)))) => {
-                    let autoplay = map_model::node::entities_with_ids(d.tree_world())
-                        .iter()
-                        .any(|(n, e)| *n == id && e.property("start_on") != Some("0"));
-                    (
-                        library.clips.keys().cloned().collect::<Vec<_>>(),
-                        current,
-                        autoplay,
-                    )
-                }
-                _ => (Vec::new(), String::new(), false),
-            }
-        };
+        self.library_summary
+            .refresh(&editor.document.borrow(), entity);
+        let names = &self.library_summary.names;
+        let current = &self.library_summary.current;
+        let autoplay = self.library_summary.autoplay;
         let mut action: Option<(&str, String)> = None;
         let mut index = names
             .iter()
-            .position(|n| *n == current)
+            .position(|n| n == current)
             .unwrap_or(usize::MAX);
         let choices: Vec<&str> = names.iter().map(String::as_str).collect();
         if widgets::dropdown(ui, "animation-library", &mut index, &choices, 160.0) {
@@ -783,9 +830,11 @@ impl AnimationPage {
             dim(ui, &self.library_status);
         }
         if let Some((action, name)) = action {
-            if self.pending() {
-                self.commit(editor, false);
+            if self.pending() && !self.commit(editor, false) {
+                return;
             }
+            // Saving a pending edit can create the owner of the first clip.
+            let entity = self.draft.as_ref().and_then(|d| d.entity);
             let result = library_action(&mut editor.document.borrow_mut(), entity, action, &name);
             self.library_status = result.err().map(|e| tr_text(&e)).unwrap_or_default();
             (editor.redraw)();
@@ -995,7 +1044,9 @@ impl AnimationPage {
                     .clip
                     .retime(&ids, self.retime_scale, pivot, offset, self.retime_extend)
                 {
-                    Ok(()) => self.commit(editor, false),
+                    Ok(()) => {
+                        self.commit(editor, false);
+                    }
                     Err(error) => self.status = tr_text(&error),
                 }
             }
@@ -1463,6 +1514,7 @@ fn library_action(
             Some(id) => Library::read(d, id)?.0,
             None => Library::parse("")?,
         };
+        library.check_preset_names(door)?;
         let selected = if door {
             library.clips.extend(Library::door(clip).clips);
             "open"
@@ -1574,6 +1626,80 @@ mod tests {
         }
     }
     #[test]
+    fn library_summary_reuses_idle_frames_and_follows_undo_and_switches() {
+        let (_ctx, editor, mut page) = setup();
+        let id = page.draft.as_ref().unwrap().entity;
+        let mut doc = editor.document.borrow_mut();
+        let view = &mut page.library_summary;
+        assert!(view.refresh(&doc, id));
+        let before = view.names.clone();
+        let initial = view.current.clone();
+        for _ in 0..120 {
+            assert!(!view.refresh(&doc, id));
+        }
+        library_action(&mut doc, id, "save_as", "added").unwrap();
+        assert!(view.refresh(&doc, id));
+        assert_eq!(view.current, "added");
+        assert!(view.names.iter().any(|n| n == "added"));
+        doc.undo().unwrap();
+        assert!(view.refresh(&doc, id));
+        assert_eq!(view.names, before);
+        assert_eq!(view.current, initial);
+        assert!(view.refresh(&doc, None));
+        assert!(view.names.is_empty());
+        assert!(view.refresh(&doc, id));
+        assert!(view.refresh(
+            &editor_core::document::Document::new(Default::default()),
+            id
+        ));
+        assert!(view.names.is_empty());
+    }
+
+    #[test]
+    fn presets_preserve_existing_clips_and_autoplay_on_name_collision() {
+        for (action, name) in [
+            ("door", "close"),
+            ("door", "open"),
+            ("translate", "translate"),
+        ] {
+            let (_ctx, editor, page) = setup();
+            let id = page.draft.as_ref().unwrap().entity.unwrap();
+            let mut d = editor.document.borrow_mut();
+            library_action(&mut d, Some(id), "save_as", name).unwrap();
+            library_action(&mut d, Some(id), "autoplay", "1").unwrap();
+            let before = d.to_map_text();
+            let mark = d.history_mark();
+            assert!(library_action(&mut d, Some(id), action, "").is_err());
+            assert_eq!(d.to_map_text(), before);
+            assert_eq!(d.history_mark(), mark);
+        }
+    }
+
+    #[test]
+    fn rejected_animation_edits_restore_the_last_accepted_draft() {
+        let (_ctx, editor, mut page) = setup();
+        let before = editor.document.borrow().to_map_text();
+        let expected = page.draft.as_ref().unwrap().clip.clone();
+        editor.document.borrow_mut().begin_transaction();
+        page.state.as_mut().unwrap().set_fps(60);
+        assert!(!page.commit(&editor, false));
+        assert!(!page.status.is_empty());
+        assert_eq!(page.state.as_ref().unwrap().clip, expected);
+        assert_eq!(page.draft.as_ref().unwrap().clip, expected);
+        assert!(!page.pending());
+        editor.document.borrow_mut().cancel_transaction();
+        page.sync(&editor);
+        page.state.as_mut().unwrap().mode = "invalid".into();
+        assert!(!page.commit(&editor, false));
+        assert!(!page.pending());
+        assert_ne!(page.state.as_ref().unwrap().mode, "invalid");
+        assert_eq!(editor.document.borrow().to_map_text(), before);
+        page.state.as_mut().unwrap().set_fps(60);
+        assert!(page.commit(&editor, false));
+        assert_eq!(Draft::read(&editor.document.borrow()).unwrap().clip.fps, 60);
+    }
+
+    #[test]
     fn delete_is_undoable_and_does_not_delete_brushes() {
         let (_ctx, editor, mut page) = setup();
         let before = editor.document.borrow().to_map_text();
@@ -1609,14 +1735,18 @@ mod tests {
         );
         page.state.as_mut().unwrap().mode = "pingpong".into();
         page.advance(2.5, &editor);
-        assert_eq!(page.state.as_ref().unwrap().frame, 60.0);
+        // 75 frames at 30 Hz: 60 forward and the remaining 15 back.
+        assert_eq!(page.state.as_ref().unwrap().frame, 45.0);
+        assert_eq!(editor.filters.borrow().animation_frame, Some(45));
+        assert_eq!(page.direction, -1.0);
         page.advance(0.5, &editor);
         assert!(page.playing);
         assert_eq!(
             page.state.as_ref().unwrap().frame,
-            45.0,
+            30.0,
             "ping-pong comes back"
         );
+        assert_eq!(editor.filters.borrow().animation_frame, Some(30));
         page.state.as_mut().unwrap().mode = "loop".into();
         page.state.as_mut().unwrap().frame = 55.0;
         page.direction = 1.0;

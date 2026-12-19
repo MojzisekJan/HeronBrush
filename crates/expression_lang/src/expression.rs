@@ -258,7 +258,11 @@ impl ExpressionNode {
                     .iter()
                     .map(|e| e.optimize(ctx))
                     .collect::<Result<_, _>>()?;
-                if optimized.iter().all(ExpressionNode::is_literal) {
+                // Keep ranges compact. The array evaluator expands bounded ranges
+                // and checks the combined size before reserving space.
+                if optimized.iter().all(|e| {
+                    matches!(e.kind(), ExpressionKind::Literal(v) if v.value_type() != ValueType::Range)
+                }) {
                     let values: Vec<Value> = optimized
                         .iter()
                         .map(|e| e.evaluate(ctx))
@@ -317,19 +321,24 @@ impl ExpressionNode {
                 }
             }
             ExpressionKind::Switch(cases) => {
-                if cases.is_empty() {
-                    ExpressionKind::Literal(Value::undefined())
-                } else {
-                    let first = cases[0].optimize(ctx)?;
-                    if first.is_literal() {
-                        ExpressionKind::Literal(first.evaluate(ctx)?)
-                    } else {
-                        let mut optimized = vec![first];
-                        for case in &cases[1..] {
-                            optimized.push(case.optimize(ctx)?);
+                let mut optimized = Vec::new();
+                for case in cases {
+                    let case = case.optimize(ctx)?;
+                    if let ExpressionKind::Literal(v) = case.kind() {
+                        if v.value_type() == ValueType::Undefined {
+                            continue;
                         }
-                        ExpressionKind::Switch(optimized)
+                        // A defined literal is an unconditional fallback. Earlier
+                        // dynamic cases still have to be evaluated first.
+                        optimized.push(case);
+                        break;
                     }
+                    optimized.push(case);
+                }
+                match optimized.as_slice() {
+                    [] => ExpressionKind::Literal(Value::undefined()),
+                    [only] if only.is_literal() => ExpressionKind::Literal(only.evaluate(ctx)?),
+                    _ => ExpressionKind::Switch(optimized),
                 }
             }
         };
@@ -492,12 +501,6 @@ fn into_inner(node: ExpressionNode) -> (ExpressionKind, Option<FileLocation>) {
     }
 }
 
-fn rebalance_node(node: ExpressionNode) -> ExpressionNode {
-    let (kind, location) = into_inner(node);
-    let (kind, location) = rebalance(kind, location);
-    ExpressionNode::from_parts(kind, location)
-}
-
 /// Keeps each node precedence less than or equal to its children so depth-first evaluation respects
 /// operator precedence.
 fn rebalance(
@@ -528,11 +531,12 @@ fn rebalance(
             else {
                 unreachable!("a child with precedence < 13 is a binary expression");
             };
-            let old_this = ExpressionNode::from_parts(
+            // The transferred child can bind more loosely than this operator.
+            let old_this = ExpressionNode::new(
                 ExpressionKind::Binary {
                     operation,
                     left: lr,
-                    right: rebalance_node(right),
+                    right,
                 },
                 location,
             );
@@ -555,10 +559,11 @@ fn rebalance(
             else {
                 unreachable!("a child with precedence < 13 is a binary expression");
             };
-            let old_this = ExpressionNode::from_parts(
+            // The transferred child can bind more loosely than this operator.
+            let old_this = ExpressionNode::new(
                 ExpressionKind::Binary {
                     operation,
-                    left: rebalance_node(left),
+                    left,
                     right: rl,
                 },
                 location,
@@ -987,15 +992,11 @@ fn compare_as_numbers(
     lhs: &Value,
     rhs: &Value,
 ) -> Result<i32, ElError> {
-    let diff = lhs.convert_to(ctx, ValueType::Number)?.number_value(ctx)?
-        - rhs.convert_to(ctx, ValueType::Number)?.number_value(ctx)?;
-    Ok(if diff < 0.0 {
-        -1
-    } else if diff > 0.0 {
-        1
-    } else {
-        0
-    })
+    let a = lhs.convert_to(ctx, ValueType::Number)?.number_value(ctx)?;
+    let b = rhs.convert_to(ctx, ValueType::Number)?.number_value(ctx)?;
+    a.partial_cmp(&b)
+        .map(cmp_i32)
+        .ok_or_else(|| ElError::Conversion("NaN has no numeric ordering".into()))
 }
 
 fn evaluate_compare(
@@ -1048,7 +1049,11 @@ fn evaluate_compare_inner(
             Null | Undefined => Ok(1),
             _ => Err(invalid_operand_types(node, lhs, rhs)),
         },
-        Null => Ok(if rhs.value_type() == Null { 0 } else { -1 }),
+        Null => Ok(match rhs.value_type() {
+            Undefined => 1,
+            Null => 0,
+            _ => -1,
+        }),
         Undefined => Ok(if rhs.value_type() == Undefined { 0 } else { -1 }),
         Array => match rhs.value_type() {
             Array => range_lex_compare_values(ctx, node, lhs.array_ref(ctx)?, rhs.array_ref(ctx)?),

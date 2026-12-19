@@ -159,7 +159,13 @@ pub(super) fn files(level: &Level, options: &DefoldOptions) -> Vec<DefoldFile> {
                 [
                     rough,
                     metal,
-                    if pbr.is_some() { 0. } else { surface[2] },
+                    // Paint gets a PBR descriptor for roughness and alpha even
+                    // when its only emission is the surface's albedo glow.
+                    if pbr.is_some() && emission != [0.; 3] {
+                        0.
+                    } else {
+                        surface[2]
+                    },
                     pbr.map_or(1., |p| p.normal_scale as f64),
                 ],
             );
@@ -332,6 +338,26 @@ mod tests {
         );
         assert!(files[0].contents.contains("heron_light"));
     }
+    #[test]
+    fn paint_with_a_pbr_descriptor_keeps_albedo_glow() {
+        let level = level();
+        let mut options = DefoldOptions::default();
+        options.material_pbr.insert(
+            "paint".into(),
+            crate::materials::GeneratedPbr {
+                roughness: 0.25,
+                metallic: 0.5,
+                ..Default::default()
+            },
+        );
+        let files = super::files(&level, &options);
+        let material = files
+            .iter()
+            .find(|f| f.path.ends_with("material_0.material"))
+            .unwrap();
+        assert!(material.contents.contains("x:0.25 y:0.5 z:2.0 w:1.0"));
+    }
+
     #[test]
     fn imported_alpha_and_surface_parameters_reach_generated_materials() {
         let level = level();

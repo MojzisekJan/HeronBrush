@@ -47,7 +47,7 @@
 
     private static void ApplyPbr(GameObject root, string here, string name, string directory,
         float roughness, float metallic, Color emission, float normalScale, float occlusionStrength,
-        bool hasMr, bool hasNormal, bool hasAo, bool hasEmission, int alphaMode, float alphaCutoff, bool doubleSided)
+        bool hasMr, bool hasNormal, bool hasAo, bool hasEmission, bool useAlbedoEmission, int alphaMode, float alphaCutoff, bool doubleSided)
     {
         bool alpha = alphaMode == 2, masked = alphaMode == 1;
         var pipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
@@ -97,7 +97,7 @@
                     replacement.SetTexture("_OcclusionMap", aoMap);
                     replacement.SetFloat("_OcclusionStrength", 1f);
                     if (urp && aoMap != null) replacement.EnableKeyword("_OCCLUSIONMAP"); else replacement.DisableKeyword("_OCCLUSIONMAP");
-                    replacement.SetTexture("_EmissionMap", emissive);
+                    replacement.SetTexture("_EmissionMap", useAlbedoEmission ? replacement.mainTexture : emissive);
                     replacement.SetColor("_EmissionColor", emission);
                     replacement.globalIlluminationFlags = emission.maxColorComponent > 0f
                         ? MaterialGlobalIlluminationFlags.BakedEmissive : MaterialGlobalIlluminationFlags.EmissiveIsBlack;

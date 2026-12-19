@@ -87,11 +87,11 @@ impl Document {
                     .iter()
                     .find(|(_, ids)| ids.contains(&id))
                     .map(|(p, _)| *p);
-                let edges = filters.brush_edges(brush);
                 let target = frame.edges(selected, locked, peer);
                 let start = target.len();
-                target.extend_from_slice(&edges);
+                target.extend(filters.visible_edges(brush));
                 if let Some(motion) = motions.remove(&id) {
+                    let edges = target[start..].to_vec();
                     sources.push(Source {
                         edges,
                         start,

@@ -342,7 +342,21 @@ pub fn suppressed(
     text_field: bool,
 ) -> bool {
     let (key, modifiers) = crate::keymap::translate(preset, chord.key, chord.modifiers);
-    let canonical = Chord { key, modifiers };
+    // Ctrl+Y is a second spelling of the built-in Ctrl+Shift+Z. Blender's
+    // translator also returns it for Ctrl+Shift+Z. Explicit bindings have
+    // already had the first chance to handle the original keystroke.
+    let canonical =
+        if key == Key::Letter('y') && modifiers.control && !modifiers.alt && !modifiers.shift {
+            Chord {
+                key: Key::Letter('z'),
+                modifiers: Modifiers {
+                    shift: true,
+                    ..modifiers
+                },
+            }
+        } else {
+            Chord { key, modifiers }
+        };
     COMMANDS.iter().any(|command| {
         (!text_field || command.global)
             && !(command.id == "tool_select" && chord.key == Key::Escape)
@@ -355,6 +369,28 @@ pub fn suppressed(
 mod tests {
     use super::*;
     use crate::preferences::Keymap;
+    #[test]
+    fn unbinding_or_replacing_redo_suppresses_both_defaults_only() {
+        for preset in [Keymap::HeronBrush, Keymap::Blender] {
+            for text in ["F8", ""] {
+                let bindings = Bindings::from([("redo".into(), text.into())]);
+                validate(&bindings, preset).unwrap();
+                for key in ["Ctrl+Shift+Z", "Ctrl+Y"] {
+                    let chord = parse(key).unwrap();
+                    assert!(suppressed(&bindings, preset, chord, false));
+                    assert!(!suppressed(&bindings, preset, chord, true));
+                }
+                for key in ["Ctrl+Z", "Ctrl+Shift+Y", "Ctrl+Alt+Shift+Z"] {
+                    assert!(!suppressed(&bindings, preset, parse(key).unwrap(), false));
+                }
+                assert_eq!(
+                    resolve(&bindings, preset, parse("F8").unwrap(), false).map(|c| c.id),
+                    (!text.is_empty()).then_some("redo")
+                );
+            }
+        }
+    }
+
     #[test]
     fn conflicts_and_invalid_global_keys_cannot_be_committed() {
         assert!(validate(&Bindings::new(), Keymap::HeronBrush).is_ok());

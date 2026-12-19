@@ -39,7 +39,7 @@ uniform float opacity : hint_range(0.0, 1.0) = 0.0;
 /// wrong along a wall: the wall is close under the surface, so it counts as
 /// shallows and shows through bright and busy in a band all the way round.
 uniform float opacity_floor : hint_range(0.0, 1.0) = 0.0;
-/// Number of steps to break the depth into. Zero is a smooth gradient. Three or
+/// Number of steps to break the depth into. Zero or one is a smooth gradient. Three or
 /// four gives the flat bands of painted water, which is most of what separates
 /// a cartoon sea from a photograph of one.
 uniform int colour_bands : hint_range(0, 12) = 0;
@@ -280,7 +280,7 @@ void fragment() {
 	// Stepped rather than smooth, if asked for. The steps are taken before the
 	// colour is worked out, so the bands land on the water itself and not on
 	// whatever happens to be lying on the bottom.
-	if (colour_bands > 0) {
+	if (colour_bands > 1) {
 		depth_ratio = floor(depth_ratio * float(colour_bands)) / float(colour_bands - 1);
 		depth_ratio = clamp(depth_ratio, 0.0, 1.0);
 	}

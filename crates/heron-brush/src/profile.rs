@@ -275,10 +275,28 @@ struct ViewSamples {
     frames: Vec<f64>,
     drawn: Vec<f64>,
     changes: Vec<f64>,
+    /// Starts of the current 120-frame reporting window.
+    drawn_start: usize,
+    changes_start: usize,
     /// Frames that kept the last picture.
     idle: Vec<f64>,
     /// GPU time per wgpu pass group, from timestamp queries.
     passes: Vec<(&'static str, Vec<f64>)>,
+}
+
+impl ViewSamples {
+    fn window_summary(&mut self) -> String {
+        // Sorting is in-place only within this interval. The final report
+        // still computes exact percentiles over the complete run.
+        let drawn = view_summary("drawn view3d frames", &mut self.drawn[self.drawn_start..]);
+        let changes = view_summary(
+            "frames with a document change",
+            &mut self.changes[self.changes_start..],
+        );
+        self.drawn_start = self.drawn.len();
+        self.changes_start = self.changes.len();
+        format!("{drawn} | {changes}")
+    }
 }
 
 thread_local! {
@@ -317,13 +335,7 @@ pub fn view3d_frame(elapsed: Duration, changed: bool, drew: bool) {
             samples.changes.push(ms);
         }
         if samples.frames.len() % 120 == 0 {
-            let mut drawn = samples.drawn.clone();
-            let mut changes = samples.changes.clone();
-            eprintln!(
-                "[profile] {} | {}",
-                view_summary("drawn view3d frames", &mut drawn),
-                view_summary("frames with a document change", &mut changes)
-            );
+            eprintln!("[profile] last 120 frames: {}", samples.window_summary());
         }
     });
 }
@@ -355,6 +367,7 @@ pub fn report() {
             changes,
             idle,
             passes,
+            ..
         } = &mut *samples;
         eprintln!(
             "[profile] final {} | {} | {} | {}",
@@ -367,4 +380,25 @@ pub fn report() {
             eprintln!("[profile] wgpu gpu {}", view_summary(label, values));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn interval_reports_leave_every_sample_for_the_final_summary() {
+        let mut v = ViewSamples::default();
+        v.drawn.extend([100., 90.]);
+        v.changes.push(50.);
+        let first = v.window_summary();
+        assert!(first.contains("drawn view3d frames: n=2"));
+        assert!(first.contains("frames with a document change: n=1"));
+        v.drawn.push(2.);
+        let next = v.window_summary();
+        assert!(next.contains("drawn view3d frames: n=1 mean=2.00ms"));
+        assert!(next.contains("frames with a document change: none"));
+        let all = view_summary("all", &mut v.drawn);
+        assert!(all.contains("n=3 mean=64.00ms"));
+        assert_eq!(v.changes, [50.]);
+    }
 }

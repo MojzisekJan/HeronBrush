@@ -443,6 +443,52 @@ fn revision(id: &str) -> Result<()> {
     }
     Ok(())
 }
+fn revision_object(id: &str, path: &Path) -> Result<String> {
+    revision(id)?;
+    relative(path)?;
+    let path = path.to_str().ok_or("The map path is not UTF-8")?;
+    // Backslashes are filename characters on Unix.
+    #[cfg(windows)]
+    let path = path.replace('\\', "/");
+    Ok(format!("{id}:{path}"))
+}
+
+fn tracking_counts(output: Result<String>) -> Result<(usize, usize)> {
+    let output = output?;
+    let mut values = output.split_whitespace();
+    let invalid = "Invalid revision counts from Git";
+    let mut count = || {
+        values
+            .next()
+            .and_then(|v| v.parse::<usize>().ok())
+            .ok_or(invalid)
+    };
+    let result = (count()?, count()?);
+    if values.next().is_some() {
+        return Err(invalid.into());
+    }
+    Ok(result)
+}
+
+// A completed worktree add must be recorded even when a cancellation arrived
+// during that write. Only this bookkeeping runs with a fresh cancel flag.
+fn finish_revision_copy(
+    client: &Client,
+    destination: &Path,
+    id: &str,
+    locate: impl FnOnce(&Client) -> Result<PathBuf>,
+) -> Result<()> {
+    let completed = Client::new(client.options.clone());
+    locate(&completed)
+        .and_then(|dir| fs::write(dir.join("heron-revision-copy"), id).map_err(|e| e.to_string()))
+        .map_err(|error| {
+            format!(
+                "Revision copy created at {} but its marker could not be saved: {error}",
+                destination.display()
+            )
+        })
+}
+
 fn validate_remote(url: &str) -> Result<()> {
     if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {
         return Err("Invalid repository address".into());
@@ -533,24 +579,19 @@ impl Project {
         let incoming_revision = upstream
             .as_ref()
             .and_then(|upstream| client.optional(root, &["rev-parse", "--verify", upstream]));
-        let (ahead, behind) = upstream
-            .as_ref()
-            .and_then(|upstream| {
-                client.optional(
-                    root,
-                    &[
-                        "rev-list",
-                        "--left-right",
-                        "--count",
-                        &format!("HEAD...{upstream}"),
-                    ],
-                )
-            })
-            .and_then(|s| {
-                let mut numbers = s.split_whitespace();
-                Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
-            })
-            .unwrap_or((0, 0));
+        let (ahead, behind) = if let Some(upstream) = &upstream {
+            tracking_counts(client.text(
+                root,
+                &[
+                    "rev-list",
+                    "--left-right",
+                    "--count",
+                    &format!("HEAD...{upstream}"),
+                ],
+            ))?
+        } else {
+            (0, 0)
+        };
         let changes = parse_status(&client.run(
             root,
             &strings(&["status", "--porcelain=v1", "-z", "--untracked-files=all"]),
@@ -806,7 +847,10 @@ impl Project {
     }
     pub fn fetch(&self, client: &Client) -> Result<()> {
         let state = self.snapshot(client, None)?;
-        let remote = self.remote(client, &state)?;
+        self.fetch_from(client, &state)
+    }
+    fn fetch_from(&self, client: &Client, state: &Snapshot) -> Result<()> {
+        let remote = self.remote(client, state)?;
         client.run(
             &self.root,
             &strings(&["fetch", "--prune", "--quiet", &remote]),
@@ -820,7 +864,7 @@ impl Project {
     /// Check that the open map can still be loaded before changing the working tree.
     pub fn update_map(&self, client: &Client, map: Option<&Path>) -> Result<bool> {
         let before = self.clean(client)?;
-        self.fetch(client)?;
+        self.fetch_from(client, &before)?;
         let state = self.clean(client)?;
         if state.head != before.head || state.branch != before.branch {
             return Err(
@@ -935,14 +979,7 @@ impl Project {
         Ok(())
     }
     pub fn file_at(&self, client: &Client, id: &str, path: &Path) -> Result<String> {
-        revision(id)?;
-        relative(path)?;
-        let object = format!(
-            "{id}:{}",
-            path.to_str()
-                .ok_or("The map path is not UTF-8")?
-                .replace('\\', "/")
-        );
+        let object = revision_object(id, path)?;
         let bytes = client.run(&self.root, &strings(&["show", &object]), false)?;
         String::from_utf8(bytes).map_err(|_| "The selected revision is not a text map".into())
     }
@@ -986,10 +1023,12 @@ impl Project {
             ],
             false,
         )?;
-        let copy = client.discover(&destination)?;
-        let git_dir = client.text(&copy.root, &["rev-parse", "--absolute-git-dir"])?;
-        fs::write(Path::new(&git_dir).join("heron-revision-copy"), id)
-            .map_err(|e| e.to_string())?;
+        finish_revision_copy(client, &destination, id, |completed| {
+            let copy = completed.discover(&destination)?;
+            completed
+                .text(&copy.root, &["rev-parse", "--absolute-git-dir"])
+                .map(PathBuf::from)
+        })?;
         Ok(destination.join(path))
     }
     pub fn revision_size(&self, client: &Client, id: &str) -> Result<u64> {
@@ -1324,7 +1363,11 @@ fn available_space(path: &Path) -> Result<u64> {
     }
     // SAFETY: successful statvfs initialized info.
     let info = unsafe { info.assume_init() };
-    Ok((info.f_bavail as u64).saturating_mul(info.f_frsize as u64))
+    // statvfs field widths vary across Unix targets.
+    fn bytes(blocks: impl Into<u64>, block_size: impl Into<u64>) -> u64 {
+        blocks.into().saturating_mul(block_size.into())
+    }
+    Ok(bytes(info.f_bavail, info.f_frsize))
 }
 #[cfg(windows)]
 fn available_space(path: &Path) -> Result<u64> {

@@ -81,19 +81,14 @@ fn read(document: &Document, source: NodeId) -> Option<View> {
             (*n, format!("{name} · {:06x}", n.0 & 0xff_ffff))
         })
         .collect();
-    let found = config.targets(document);
-    let mut clips = vec![String::new()];
-    if let Some(first) = found.as_ref().ok().and_then(|ids| ids.first()) {
-        if let Ok((library, _)) = animation_trigger::library(document, *first) {
-            clips.extend(library.clips.keys().cloned());
-        }
-    }
+    let (mut clips, problem) = config.clip_choices(document);
+    clips.insert(0, String::new());
     Some(View {
         config,
         targets,
         target,
         clips,
-        problem: found.err(),
+        problem,
     })
 }
 
@@ -281,7 +276,8 @@ impl TriggerPanel {
             .clips
             .iter()
             .position(|c| *c == view.config.clip)
-            .unwrap_or(0);
+            // A missing name is distinct from the first, selectable default.
+            .unwrap_or(usize::MAX);
         let labels: Vec<&str> = view
             .clips
             .iter()
@@ -357,15 +353,20 @@ impl TriggerPanel {
         }
 
         // The connection's own problem, unless a change or pick just failed.
-        let revision = editor.document.borrow().revision();
+        let doc = editor.document.borrow();
+        let fresh;
         let status = match &self.failed {
-            Some((text, at)) if *at == revision => Some(text.clone()),
-            _ => read(&editor.document.borrow(), source).and_then(|v| v.problem),
+            Some((text, at)) if *at == doc.revision() => Some(text.as_str()),
+            _ if self.key == Some((doc.generation(), doc.revision())) => view.problem.as_deref(),
+            _ => {
+                fresh = read(&doc, source);
+                fresh.as_ref().and_then(|v| v.problem.as_deref())
+            }
         };
         if let Some(text) = status.filter(|t| !t.is_empty()) {
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new(animation_trigger::error_text(&text)).color(theme::error()),
+                    egui::RichText::new(animation_trigger::error_text(text)).color(theme::error()),
                 )
                 .wrap()
                 .selectable(true),
@@ -405,6 +406,38 @@ impl TriggerPanel {
 mod tests {
     use super::*;
     use editor_core::animation_trigger::tests::fixture;
+
+    #[test]
+    fn a_missing_clip_can_be_replaced_by_a_clip_shared_across_targets() {
+        let (mut d, target, source, brush) = fixture();
+        let config = Config::read(&d, source).unwrap();
+        apply(&mut d, source, config, Some(target)).unwrap();
+        let name = Config::read(&d, source).unwrap().target;
+        let (mut lib, _) = animation_trigger::library(&d, target).unwrap();
+        let second_brush = d.brush(brush).unwrap().clone();
+        d.clear_selection();
+        d.add_brushes(vec![second_brush]);
+        let second = d.create_brush_entity("func_animate").unwrap();
+        lib.write(&mut d, second, "route");
+        d.set_entity_property(second, "targetname", &name);
+        lib.edit("route", "save_as", "only_first").unwrap();
+        lib.write(&mut d, target, "route");
+        d.set_entity_property(source, "animation_action", "play");
+        for bad in ["missing", "only_first"] {
+            d.set_entity_property(source, "animation_clip", bad);
+            let view = read(&d, source).unwrap();
+            assert_eq!(view.problem, view.config.targets(&d).err());
+            assert!(view.problem.is_some());
+            assert_eq!(view.clips, ["", "route"]);
+            let mut fixed = view.config;
+            fixed.clip = "route".into();
+            apply(&mut d, source, fixed, Some(target)).unwrap();
+            let ready = read(&d, source).unwrap();
+            assert_eq!(ready.config.clip, "route");
+            assert!(ready.problem.is_none());
+            assert_eq!(ready.config.targets(&d).unwrap().len(), 2);
+        }
+    }
 
     #[test]
     fn a_change_applies_at_once_and_survives_a_revision_bump() {
@@ -510,6 +543,11 @@ mod tests {
             output.textures_delta.clear();
         };
         frame(&mut panel);
+        let cached = Rc::clone(panel.view.as_ref().unwrap());
+        for _ in 0..10 {
+            frame(&mut panel);
+            assert!(Rc::ptr_eq(&cached, panel.view.as_ref().unwrap()));
+        }
         *editor.target_pick.borrow_mut() = crate::editor::TargetPick {
             source: Some(source),
             picked: Some(None),

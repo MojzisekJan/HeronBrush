@@ -209,7 +209,11 @@ pub(super) fn call(
             return Err("Expected func_button, trigger_multiple or trigger_once".into());
         }
         let (_, target) = entities.iter().find(|(n, _)| *n == id).unwrap();
-        if target.property("animation_keys").is_none() {
+        if target.property("animation_keys").is_none()
+            && target
+                .property("animation_curves")
+                .is_none_or(str::is_empty)
+        {
             return Err("Add the target animation first".into());
         }
         let targetname = target
@@ -409,6 +413,26 @@ pub(super) fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn curves_without_legacy_keys_can_be_connected_and_previewed() {
+        let (mut d, target, source, brush) = crate::animation_trigger::tests::fixture();
+        assert!(d.remove_entity_property_on(&[target], "animation_keys"));
+        let mut c = Collab::default();
+        super::super::call_tool(
+            &mut d,
+            &mut c,
+            "connect_animation_button",
+            &json!({"entity":target.0.to_string(), "button":source.0.to_string()}),
+        )
+        .unwrap();
+        d.preview_trigger(source).unwrap();
+        let motions = d.preview_motions();
+        let sample = motions[&brush]
+            .prepare(1.0, true)
+            .apply(Vec3d::zero(), false);
+        assert_eq!(sample, Vec3d::new(64., 0., 0.));
+    }
+
     #[test]
     fn agent_trigger_configuration_and_preview_share_validation() {
         let (mut d, target, source, _) = crate::animation_trigger::tests::fixture();

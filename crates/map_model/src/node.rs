@@ -217,13 +217,29 @@ impl EntityNode {
     /// another member -- its own `targetname`, say. `Entity::protectedProperties`, read
     /// from the `;`-separated `_tb_protected_properties` list the way `MapReader` reads it.
     pub fn protected_properties(&self) -> Vec<String> {
-        match self.property(keys::TB_PROTECTED_PROPERTIES) {
-            Some(value) => text_utils::string_utils::str_split(value, ";")
-                .iter()
-                .map(|key| text_utils::string_format::str_unescape(key, ";", '\\'))
-                .collect(),
-            None => Vec::new(),
+        let mut keys = Vec::new();
+        let Some(value) = self.property(keys::TB_PROTECTED_PROPERTIES) else {
+            return keys;
+        };
+        // Decode while splitting. Only an unescaped semicolon ends a key.
+        // Preserve unknown escapes and a final backslash, as str_unescape does.
+        let mut key = String::new();
+        let mut chars = value.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                ';' => {
+                    if !key.is_empty() {
+                        keys.push(std::mem::take(&mut key));
+                    }
+                }
+                '\\' => key.push(chars.next_if(|&c| matches!(c, ';' | '\\')).unwrap_or('\\')),
+                _ => key.push(c),
+            }
         }
+        if !key.is_empty() {
+            keys.push(key);
+        }
+        keys
     }
 
     /// Sets the protected-property list, writing it back to `_tb_protected_properties` (or
@@ -274,6 +290,15 @@ pub fn visit_point_entities<'a>(
     world: &'a World,
     mut visit: impl FnMut(NodeId, &'a EntityNode, usize),
 ) {
+    visit_entities(world, |id, entity, layer| {
+        if !entity.is_brush_entity() && entity.origin().is_some() {
+            visit(id, entity, layer);
+        }
+    });
+}
+
+/// Visits every entity in tree order together with its top-level layer.
+pub fn visit_entities<'a>(world: &'a World, mut visit: impl FnMut(NodeId, &'a EntityNode, usize)) {
     fn walk<'a>(
         nodes: &'a [Node],
         layer: usize,
@@ -282,9 +307,7 @@ pub fn visit_point_entities<'a>(
         for node in nodes {
             match &node.kind {
                 NodeKind::Entity(entity) => {
-                    if !entity.is_brush_entity() && entity.origin().is_some() {
-                        visit(node.id, entity, layer);
-                    }
+                    visit(node.id, entity, layer);
                     walk(&entity.children, layer, visit);
                 }
                 NodeKind::Group(group) => walk(&group.children, layer, visit),
@@ -332,6 +355,13 @@ pub enum TreeWarning {
         /// The line the brush starts on.
         line: usize,
     },
+    /// Only the first worldspawn controls the world. The others remain editable entities.
+    DuplicateWorldspawn {
+        /// The line of the worldspawn that controls the world.
+        first_line: usize,
+        /// The line of the extra worldspawn.
+        line: usize,
+    },
     /// The file has no worldspawn, so an empty one was assumed.
     NoWorldspawn,
 }
@@ -351,6 +381,10 @@ impl std::fmt::Display for TreeWarning {
             TreeWarning::InvalidBrush { cause, line } => {
                 write!(f, "line {line}: dropped a brush: {cause}")
             }
+            TreeWarning::DuplicateWorldspawn { first_line, line } => write!(
+                f,
+                "line {line}: extra worldspawn kept as a separate entity (the world starts on line {first_line})"
+            ),
             TreeWarning::NoWorldspawn => {
                 f.write_str("the file has no worldspawn entity, so an empty world was assumed")
             }
@@ -463,7 +497,17 @@ fn build_tree_with(
     let mut contents: Vec<(usize, &RawEntity, Option<String>)> = Vec::new();
 
     for (index, entity) in map.entities.iter().enumerate() {
-        if entity.classname() == Some(values::WORLDSPAWN) {
+        if let (Some((first_index, first)), Some(values::WORLDSPAWN)) =
+            (worldspawn, entity.classname())
+        {
+            if index != first_index {
+                warnings.push(TreeWarning::DuplicateWorldspawn {
+                    first_line: first.line,
+                    line: entity.line,
+                });
+                // Keep the entire extra block in the default layer for recovery.
+                contents.push((index, entity, None));
+            }
             continue;
         }
 
@@ -552,7 +596,12 @@ fn build_tree_with(
         // The file's own id where it has one, so an entity is the same entity across a
         // save; a fresh one otherwise.
         let kind = NodeKind::Entity(EntityNode {
-            properties: game_properties(&entity.properties),
+            properties: if entity.classname() == Some(values::WORLDSPAWN) {
+                // No structural fields from an extra worldspawn were applied to the tree.
+                entity.properties.clone()
+            } else {
+                game_properties(&entity.properties)
+            },
             children: geometry(index, entity, world_bounds, &mut warnings),
         });
         let node = match entity.id {
@@ -1368,24 +1417,8 @@ pub fn point_entities_by_layer(world: &World) -> Vec<(NodeId, &EntityNode, usize
 /// class is meant to be is one of the things being checked.
 pub fn entities_with_ids(world: &World) -> Vec<(NodeId, &EntityNode)> {
     let mut result = Vec::new();
-    for layer in &world.layers {
-        collect_entities_with_ids(&layer.children, &mut result);
-    }
+    visit_entities(world, |id, entity, _| result.push((id, entity)));
     result
-}
-
-fn collect_entities_with_ids<'a>(nodes: &'a [Node], out: &mut Vec<(NodeId, &'a EntityNode)>) {
-    for node in nodes {
-        match &node.kind {
-            NodeKind::Entity(entity) => {
-                out.push((node.id, entity));
-                collect_entities_with_ids(&entity.children, out);
-            }
-            NodeKind::Group(group) => collect_entities_with_ids(&group.children, out),
-            NodeKind::Layer(layer) => collect_entities_with_ids(&layer.children, out),
-            NodeKind::Brush(_) | NodeKind::Patch(_) => {}
-        }
-    }
 }
 
 /// Which layer the node with the given id is on.

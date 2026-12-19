@@ -261,7 +261,10 @@ impl View3d {
 
     /// Lays the view out in `rect`: input, then a frame, then the HUD.
     pub fn show(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
-        self.construction_keys(ui);
+        let blocked = crate::dialog::blocks_editor(ui.ctx());
+        if !blocked {
+            self.construction_keys(ui);
+        }
         crate::camera_memory::initialize(
             &mut self.scene.camera.borrow_mut(),
             &self.scene.document.borrow(),
@@ -289,15 +292,17 @@ impl View3d {
             rect,
             &self.scene,
             response.hovered(),
-            !animating && self.target_pick.borrow().source.is_none(),
+            !blocked && !animating && self.target_pick.borrow().source.is_none(),
         );
-        let painting = !constructing
+        let painting = !blocked
+            && !constructing
             && !animating
             && response.hovered()
             && self
                 .paint
                 .press(ui, rect, &self.scene.document, tool, &camera);
-        let texturing = !constructing
+        let texturing = !blocked
+            && !constructing
             && !animating
             && !painting
             && !self.paint.busy()
@@ -309,15 +314,24 @@ impl View3d {
                 &camera,
                 response.hovered(),
             );
-        self.handle_input(
-            ui,
-            &response,
-            rect,
-            size,
-            constructing || painting || self.paint.busy() || texturing,
-        );
-        if let Some(motion) = crate::touch::take_motion(ui.ctx(), 0) {
-            self.touch_motion(motion, size);
+        let motion = crate::touch::take_motion(ui.ctx(), 0);
+        if blocked {
+            if self.presses.primary.is_some() {
+                self.scene.drag_cancel();
+                self.scene.stroke_cancel();
+            }
+            self.presses = Presses::default();
+        } else {
+            self.handle_input(
+                ui,
+                &response,
+                rect,
+                size,
+                constructing || painting || self.paint.busy() || texturing,
+            );
+            if let Some(motion) = motion {
+                self.touch_motion(motion, size);
+            }
         }
 
         let ppp = ui.ctx().pixels_per_point();
@@ -687,7 +701,9 @@ impl View3d {
     }
 
     /// Frees everything on the GPU. With GL, the GL context must be current.
-    pub fn destroy(self) {
+    pub fn destroy(mut self) {
+        // Both normal exit and map replacement have released the document here.
+        self.construction.cancel();
         match self.backend {
             Backend::Gl(mut view) => {
                 if let Some(target) = view.target.take() {

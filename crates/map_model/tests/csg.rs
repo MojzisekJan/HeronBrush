@@ -275,3 +275,62 @@ fn multiple_cuts_keep_piece_order_across_disjoint_tools() {
         assert_eq!(a.faces(), b.faces());
     }
 }
+
+#[test]
+fn clipping_before_material_load_preserves_pending_uv_on_retained_planes() {
+    use geometry_math::vec::Vec2f;
+
+    let cube = boxed(Vec3d::new(-32., -32., -32.), Vec3d::new(32., 32., 32.));
+    let mut faces = cube.faces().to_vec();
+    for (i, face) in faces.iter_mut().enumerate() {
+        face.primitive_uv = Some(Box::new([
+            [0.01, 0.002, 0.25 + i as f64],
+            [-0.003, 0.02, -0.5],
+        ]));
+    }
+    let brush = Brush::from_faces(&world_bounds(), faces).unwrap();
+    let plane = Plane3d::from_anchor_and_normal(Vec3d::zero(), Vec3d::new(1., 0., 0.));
+    let clipped = brush.clip(&plane).clipped().unwrap();
+    let resolve = |b: &Brush| {
+        b.resolved_primitive_uv(|_| Some(Vec2f::new(128., 64.)))
+            .unwrap()
+    };
+    let early = resolve(&brush).clip(&plane).clipped().unwrap();
+    let mut retained = 0;
+    for face in clipped.faces() {
+        if geometry_math::plane::is_equal(&face.plane, &plane, 1e-8) {
+            assert!(face.primitive_uv.is_none());
+        } else {
+            let source = brush
+                .faces()
+                .iter()
+                .find(|f| geometry_math::plane::is_equal(&f.plane, &face.plane, 1e-8))
+                .unwrap();
+            assert!(source.primitive_uv.is_some());
+            assert_eq!(face.primitive_uv, source.primitive_uv);
+            retained += 1;
+        }
+    }
+    assert_eq!(retained, 5);
+    let late = resolve(&clipped);
+    assert!(!late.has_pending_primitive_uv());
+    for (i, face) in late
+        .faces()
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| !geometry_math::plane::is_equal(&f.plane, &plane, 1e-8))
+    {
+        let expected = early
+            .faces()
+            .iter()
+            .find(|f| geometry_math::plane::is_equal(&f.plane, &face.plane, 1e-8))
+            .unwrap();
+        for corner in late.face_polygon(i).unwrap() {
+            geometry_math::assert_approx_eq!(
+                face.uv_coords(corner),
+                expected.uv_coords(corner),
+                1e-5
+            );
+        }
+    }
+}

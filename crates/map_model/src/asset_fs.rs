@@ -120,24 +120,7 @@ impl AssetFileSystem {
                     continue;
                 }
             };
-            let mut packages: Vec<_> = entries
-                .into_iter()
-                .filter(|p| {
-                    p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                        ["pak", "pk3", "zip"]
-                            .iter()
-                            .any(|known| e.eq_ignore_ascii_case(known))
-                    })
-                })
-                .collect();
-            packages.sort_by(|a, b| {
-                natural_cmp(
-                    &a.file_name().unwrap_or_default().to_string_lossy(),
-                    &b.file_name().unwrap_or_default().to_string_lossy(),
-                )
-                .then(a.cmp(b))
-            });
-            for path in packages {
+            for path in package_paths(entries) {
                 result.mount_archive(&path);
             }
             let mut files = Vec::new();
@@ -312,8 +295,31 @@ pub fn normalize(name: &str) -> Option<String> {
     (!components.is_empty()).then(|| components.join("/"))
 }
 
+fn package_paths(entries: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> {
+    let mut packages: Vec<_> = entries
+        .into_iter()
+        .filter(|p| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                ["pak", "pk3", "zip"]
+                    .iter()
+                    .any(|known| e.eq_ignore_ascii_case(known))
+            })
+        })
+        .map(|path| {
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase();
+            (name, path)
+        })
+        .collect();
+    // Normalize once per package. Use the original path to break ties.
+    packages.sort_by(|(a, pa), (b, pb)| natural_cmp(a, b).then_with(|| pa.cmp(pb)));
+    packages.into_iter().map(|(_, path)| path)
+}
+
 fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    let (a, b) = (a.to_lowercase(), b.to_lowercase());
     let (a, b) = (a.as_bytes(), b.as_bytes());
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
@@ -462,6 +468,23 @@ mod tests {
         assert!(fs.warnings().is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn package_precedence_preserves_unicode_numerical_and_path_ties() {
+        let entries = [
+            "base/Žlutý10.pak",
+            "base/Žlutý02.pak",
+            "base/žlutý2.pak",
+            "base/pak3.zip",
+            "base/PAK3.zip",
+            "base/pak012.pk3",
+            "base/pak00000000000000000000000000000000000000009.pk3",
+            "base/other.txt",
+        ];
+        let ordered: Vec<_> = package_paths(entries.map(PathBuf::from).to_vec()).collect();
+        let expected = [4, 3, 6, 5, 2, 1, 0].map(|i| PathBuf::from(entries[i]));
+        assert_eq!(ordered, expected);
+    }
+
     #[test]
     fn numbered_packages_use_natural_order_and_zip_can_store_or_deflate() {
         let root = fixture("numbering");

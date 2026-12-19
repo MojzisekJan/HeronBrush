@@ -102,6 +102,10 @@ func run() -> void:
 	new_game()
 	await settle()
 	if not check(game.won and game.hud.text.contains(game.VICTORY), "Restore victory"): return
+	Input.action_press("use")
+	await settle(2)
+	Input.action_release("use")
+	if not check(game.hud.text.contains(game.VICTORY), "Use after victory keeps restart instructions"): return
 	Input.action_press("restart")
 	await settle(2)
 	Input.action_release("restart")

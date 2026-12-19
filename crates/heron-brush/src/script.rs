@@ -44,7 +44,7 @@ use web_time::{Duration, Instant};
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2};
 
 enum Step {
-    Wait(f32),
+    Wait(Duration),
     Move(Pos2),
     Click(Pos2, PointerButton, bool, Modifiers),
     Drag(Pos2, Pos2, PointerButton, Modifiers),
@@ -163,7 +163,8 @@ fn parse(text: &str) -> Result<VecDeque<Step>, String> {
         let rest: Vec<&str> = words.collect();
         let num = |i: usize| -> Result<f32, String> {
             rest.get(i)
-                .and_then(|w| w.parse().ok())
+                .and_then(|w| w.parse::<f32>().ok())
+                .filter(|value| value.is_finite())
                 .ok_or_else(|| format!("line {}: expected a number", n + 1))
         };
         let button = |w: Option<&&str>| match w.copied() {
@@ -172,16 +173,23 @@ fn parse(text: &str) -> Result<VecDeque<Step>, String> {
             _ => PointerButton::Primary,
         };
         steps.push_back(match command {
-            "wait" => Step::Wait(num(0)?),
+            "wait" => {
+                let duration = Duration::try_from_secs_f32(num(0)?)
+                    .ok()
+                    .filter(|duration| Instant::now().checked_add(*duration).is_some())
+                    .ok_or_else(|| format!("line {}: invalid wait duration", n + 1))?;
+                Step::Wait(duration)
+            }
             "move" => Step::Move(Pos2::new(num(0)?, num(1)?)),
             "click" => {
+                let at = Pos2::new(num(0)?, num(1)?);
                 let held = rest[2..]
                     .iter()
                     .filter(|w| !matches!(**w, "left" | "right" | "middle" | "double"))
                     .map(|w| modifiers(w))
                     .fold(Modifiers::NONE, |a, b| a | b);
                 Step::Click(
-                    Pos2::new(num(0)?, num(1)?),
+                    at,
                     button(rest.get(2)),
                     rest.get(2) == Some(&"double"),
                     held,
@@ -230,7 +238,7 @@ fn parse(text: &str) -> Result<VecDeque<Step>, String> {
                 let at = Pos2::new(num(0)?, num(1)?);
                 steps.extend([
                     Step::Touch(1, egui::TouchPhase::Start, at),
-                    Step::Wait(0.7),
+                    Step::Wait(Duration::from_millis(700)),
                     Step::Touch(1, egui::TouchPhase::End, at),
                 ]);
                 continue;
@@ -322,6 +330,9 @@ impl Script {
             }
             eprintln!("script: no window screenshot for {name} (is the screen locked?)");
             self.pending_shot = None;
+            // A late callback still owns its old slot. The next request must
+            // never read a screenshot made for the expired name.
+            self.taken = Default::default();
         }
         if Instant::now() < self.not_before {
             return;
@@ -349,7 +360,14 @@ impl Script {
                 *SNAPSHOT.lock().expect("snapshot lock") =
                     Some(self.shots.join(format!("{name}.json")));
             }
-            Step::Wait(s) => self.not_before = Instant::now() + Duration::from_secs_f32(s),
+            Step::Wait(duration) => {
+                let Some(deadline) = Instant::now().checked_add(duration) else {
+                    eprintln!("script: wait deadline out of range");
+                    self.steps.clear();
+                    return;
+                };
+                self.not_before = deadline;
+            }
             Step::Move(p) => self.queue.push_back(Event::PointerMoved(p)),
             Step::Click(p, b, double, _) => {
                 self.queue.extend([
@@ -457,6 +475,46 @@ impl Script {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn malformed_pointer_and_wait_commands_report_the_line() {
+        for command in [
+            "click",
+            "click 4",
+            "click inf 5",
+            "wait -1",
+            "wait NaN",
+            "wait 1e30",
+        ] {
+            let error = super::parse(&format!("move 1 2\n{command}"))
+                .err()
+                .expect("invalid step");
+            assert!(error.starts_with("line 2:"), "{command}: {error}");
+        }
+        assert!(super::parse("wait 0\nwait 0.125\nclick 1 2 shift").is_ok());
+    }
+
+    #[test]
+    fn an_expired_screenshot_cannot_fill_the_next_slot() {
+        use super::*;
+        let mut script = Script {
+            steps: VecDeque::new(),
+            queue: VecDeque::new(),
+            not_before: Instant::now(),
+            shots: PathBuf::new(),
+            pending_shot: Some(("expired".into(), Instant::now())),
+            taken: Default::default(),
+        };
+        let late = script.taken.clone();
+        script.feed(&egui::Context::default(), &mut egui::RawInput::default());
+        assert!(script.pending_shot.is_none());
+        script.pending_shot = Some(("next".into(), Instant::now() + Duration::from_secs(4)));
+        *late.lock().unwrap() = Some(std::sync::Arc::new(egui::ColorImage::filled(
+            [1, 1],
+            egui::Color32::RED,
+        )));
+        assert!(script.taken.lock().unwrap().is_none());
+    }
+
     #[test]
     fn clipboard_response_survives_script_input_isolation() {
         use super::*;

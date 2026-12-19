@@ -96,25 +96,32 @@ impl ViewFilters {
         &self,
         brush: &map_model::brush::Brush,
     ) -> Vec<(geometry_math::vec::Vec3d, geometry_math::vec::Vec3d)> {
-        if self.show_export_hidden || !brush.faces().iter().any(|face| face.export_hidden) {
-            return brush.edge_positions();
-        }
-        // A shared edge is drawn once if either adjacent surface is visible.
-        // Geometry face numbers can differ from indices in the source map.
+        let mut edges = Vec::with_capacity(brush.geometry().edges().len());
+        edges.extend(self.visible_edges(brush));
+        edges
+    }
+
+    pub(crate) fn visible_edges(
+        self,
+        brush: &map_model::brush::Brush,
+    ) -> impl Iterator<Item = (Vec3d, Vec3d)> + '_ {
         let geometry = brush.geometry();
-        let visible = |edge| {
+        let show_all =
+            self.show_export_hidden || !brush.faces().iter().any(|face| face.export_hidden);
+        let visible = move |edge| {
             let face = geometry.half_edge(edge).face;
             brush
                 .source_face_index(face.index())
                 .is_some_and(|source| !brush.faces()[source].export_hidden)
         };
-        let mut edges = Vec::with_capacity(geometry.edges().len());
-        for (edge, positions) in geometry.edges().iter().zip(brush.iter_edge_positions()) {
-            if visible(edge.first) || visible(edge.second) {
-                edges.push(positions);
-            }
-        }
-        edges
+        // A shared edge is drawn once if either adjacent surface is visible.
+        geometry
+            .edges()
+            .iter()
+            .zip(brush.iter_edge_positions())
+            .filter_map(move |(edge, positions)| {
+                (show_all || visible(edge.first) || visible(edge.second)).then_some(positions)
+            })
     }
 
     pub fn geometry_only(mut self) -> Self {

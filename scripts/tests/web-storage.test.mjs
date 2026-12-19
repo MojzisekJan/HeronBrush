@@ -121,18 +121,46 @@ test('reselecting the same physical file retains its stored path and save handle
   const file = {name: 'level.map', arrayBuffer: async () => new Uint8Array([3]).buffer};
   const firstHandle = {getFile: async () => file};
   window.showOpenFilePicker = async () => [firstHandle];
-  await bridge.pick_open(['map']);
-  const path = await bridge.picked_file_path('/heron-brush/picked', file.name);
-  bridge.adopt_handle(path);
+  const [, , opened] = await bridge.pick_open(['map']);
+  const path = await bridge.picked_file_path('/heron-brush/picked', file.name, opened);
+  bridge.adopt_handle(path, opened);
   await tick(); finish();
   const sameHandle = {getFile: async () => file, isSameEntry: async other => other === firstHandle};
   window.showOpenFilePicker = async () => [sameHandle];
-  await bridge.pick_open(['map']);
-  assert.equal(await bridge.picked_file_path('/heron-brush/picked', file.name), path);
+  const [, , same] = await bridge.pick_open(['map']);
+  assert.equal(await bridge.picked_file_path('/heron-brush/picked', file.name, same), path);
   const differentHandle = {getFile: async () => file, isSameEntry: async () => false};
   window.showOpenFilePicker = async () => [differentHandle];
-  await bridge.pick_open(['map']);
-  assert.notEqual(await bridge.picked_file_path('/heron-brush/picked', file.name), path);
+  const [, , other] = await bridge.pick_open(['map']);
+  assert.notEqual(await bridge.picked_file_path('/heron-brush/picked', file.name, other), path);
+});
+test('overlapping reads keep the save handle of each selection', async () => {
+  const page = await freshVisit();
+  const writes = [], reads = [];
+  const files = ['A.map', 'B.map'].map(name => ({
+    name, isSameEntry: async other => other.name === name,
+    getFile: async () => ({name, arrayBuffer: () => new Promise(resolve => reads.push(resolve))}),
+    queryPermission: async () => 'granted',
+    createWritable: async () => ({
+      write: async bytes => writes.push([name, ...bytes]), close: async () => {},
+    }),
+  }));
+  const previous = window.showOpenFilePicker;
+  window.showOpenFilePicker = async () => [files.shift()];
+  try {
+    const first = page.pick_open(['map']); await tick();
+    const second = page.pick_open(['map']); await tick();
+    assert.equal(reads.length, 2);
+    for (const [index, pending] of [first, second].entries()) {
+      reads[index](new Uint8Array([index + 1]).buffer);
+      const [name, bytes, handle] = await pending;
+      const path = await page.picked_file_path('/heron-brush/picked', name, handle);
+      page.adopt_handle(path, handle); await tick(); finish();
+      await page.save_user_file(path, name, bytes);
+      assert.deepEqual(writes.at(-1), [name, index + 1]);
+    }
+    assert.deepEqual(writes, [['A.map', 1], ['B.map', 2]]);
+  } finally { window.showOpenFilePicker = previous; }
 });
 test('startup archive round trips all staged source files byte for byte', async () => {
   const {mkdtemp, rm} = await import('node:fs/promises');
@@ -219,8 +247,8 @@ test('physical file writes wait for close, copy bytes and preserve save order', 
     createWritable: async () => ({write: async bytes => writes.push([...bytes]),
       close: () => new Promise(resolve => closes.push(resolve))})};
   window.showSaveFilePicker = async () => handle;
-  await bridge.pick_save('ordered.map', ['map']);
-  bridge.adopt_handle('/ordered.map'); await tick(); finish();
+  const [, selected] = await bridge.pick_save('ordered.map', ['map']);
+  bridge.adopt_handle('/ordered.map', selected); await tick(); finish();
   const bytes = new Uint8Array([1]);
   const first = bridge.save_user_file('/ordered.map', 'ordered.map', bytes);
   bytes[0] = 99;
@@ -240,8 +268,8 @@ test('failed physical writes abort their stream and visibly request a recovery d
     createWritable: async () => ({write: async () => {throw new Error('Disk full');},
       abort: async () => {aborted = true;}})};
   window.showSaveFilePicker = async () => handle;
-  await bridge.pick_save('denied.map', ['map']);
-  bridge.adopt_handle('/denied.map'); await tick(); finish();
+  const [, selected] = await bridge.pick_save('denied.map', ['map']);
+  bridge.adopt_handle('/denied.map', selected); await tick(); finish();
   const create = document.createElement, warn = console.warn, timer = globalThis.setTimeout;
   document.createElement = () => ({...element(), click() {downloads++;}});
   console.warn = () => {};
@@ -412,8 +440,8 @@ test('late failures writing a picked file cannot restore stale bytes after a sav
         }),
       };
       window.showSaveFilePicker = async () => handle;
-      await bridge.pick_save('late.map', ['map']);
-      bridge.adopt_handle(path); await tick(); finish();
+      const [, selected] = await bridge.pick_save('late.map', ['map']);
+      bridge.adopt_handle(path, selected); await tick(); finish();
       const old = bridge.save_user_file(path, handle.name, new Uint8Array([5]));
       await tick();
       const next = deletion ? bridge.delete_file(path) : bridge.store_file(path, new Uint8Array([6]));

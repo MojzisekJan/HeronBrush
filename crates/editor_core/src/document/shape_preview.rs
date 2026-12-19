@@ -179,8 +179,11 @@ impl Document {
         if !self.has_shape_preview() {
             return false;
         }
+        if self.undo().is_none() {
+            return false;
+        }
         self.shape_preview = None;
-        self.undo().is_some()
+        true
     }
 }
 

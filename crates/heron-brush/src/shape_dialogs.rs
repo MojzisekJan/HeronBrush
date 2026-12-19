@@ -57,9 +57,8 @@ pub struct ShapeDialogs {
     status: String,
     /// Why Join corner over more than two brushes is refused, to draw where.
     corner_refusal: Option<editor_core::document::CornerRefusal>,
-    /// The selection the preview was made for, so a change while the window is open
-    /// makes a new one.
-    corner_selection: Vec<map_model::node::NodeId>,
+    /// Both successful previews and refusals belong to a document revision.
+    corner_version: Option<(u64, u64)>,
 }
 impl Default for ShapeDialogs {
     fn default() -> Self {
@@ -82,7 +81,7 @@ impl Default for ShapeDialogs {
             text_status: tr(TEXT_HINT).to_string(),
             corner: None,
             corner_refusal: None,
-            corner_selection: Vec::new(),
+            corner_version: None,
             corner_rounded: false,
             corner_radius: 8.0,
             corner_segments: 8,
@@ -144,13 +143,24 @@ impl ShapeDialogs {
         self.refresh_corner_steps(editor);
     }
 
+    fn sync_corner(&mut self, editor: &Editor) -> bool {
+        let version = {
+            let d = editor.document.borrow();
+            (d.generation(), d.revision())
+        };
+        if self.corner_version == Some(version) {
+            return false;
+        }
+        self.refresh_corner_preview(editor);
+        self.refresh_corner_steps(editor);
+        true
+    }
+
     /// A new preview for the selection as it is now, and, when the command would be
     /// refused, where.
     fn refresh_corner_preview(&mut self, editor: &Editor) {
         let document = editor.document.borrow();
-        let mut selection: Vec<_> = document.selection_ids().iter().copied().collect();
-        selection.sort();
-        self.corner_selection = selection;
+        self.corner_version = Some((document.generation(), document.revision()));
         self.corner_refusal = None;
         self.corner = match document.preview_corner_join_options(self.corner_rounding()) {
             Ok(draft) => {
@@ -309,7 +319,7 @@ impl ShapeDialogs {
     /// faintly under it and the zoom buttons above. Scrolling zooms, dragging pans and a
     /// double click resets.
     fn corner_preview(&mut self, ui: &mut egui::Ui) {
-        let Some(join) = self.corner.as_ref().map(|draft| draft.join.clone()) else {
+        let Some(draft) = self.corner.as_ref() else {
             // Refused for several brushes: the selection, and the overlap it is about.
             if let Some(refusal) = &self.corner_refusal {
                 ui.label(egui::RichText::new(&refusal.message).color(theme::error()));
@@ -334,24 +344,14 @@ impl ShapeDialogs {
         // More than two brushes selected: the whole selection, even when only one pair
         // of them overlaps, so a brush the command leaves alone shows too. Keyed on the
         // selection rather than on the number of joins, which can be one.
-        let whole = self
-            .corner
-            .as_ref()
-            .filter(|draft| draft.before_all.len() > 2)
-            .map(|draft| {
-                (
-                    draft.before_all.clone(),
-                    draft.after_all.clone(),
-                    draft.axes,
-                    draft.corners,
-                )
-            });
-        if let Some((_, _, _, corners)) = &whole {
+        let whole = draft.before_all.len() > 2;
+        if whole {
+            let corners = draft.corners;
             ui.label(
                 egui::RichText::new(format!("{} {corners}", tr("Corners:"))).color(theme::fg()),
             );
             // The corners left alone and why, so a wall drawn short is found.
-            for note in self.corner.iter().flat_map(|draft| &draft.left) {
+            for note in &draft.left {
                 ui.add(
                     egui::Label::new(egui::RichText::new(note).color(theme::warning()))
                         .wrap()
@@ -406,21 +406,27 @@ impl ShapeDialogs {
         } else {
             self.corner_map_grid
         };
-        match whole {
-            // Several joins: the whole selection, every join on the pieces as the
-            // command leaves them, framed to fit; zoom and pan as for one corner.
-            Some((before, after, axes, _)) => draw_selection_zoomed(
+        if whole {
+            draw_selection_zoomed(
                 ui,
                 rect,
-                &before,
-                &after,
-                axes,
+                &draft.before_all,
+                &draft.after_all,
+                draft.axes,
                 grid,
                 None,
                 self.corner_zoom,
                 self.corner_pan,
-            ),
-            None => draw_join(ui, rect, &join, grid, self.corner_zoom, self.corner_pan),
+            );
+        } else {
+            draw_join(
+                ui,
+                rect,
+                &draft.join,
+                grid,
+                self.corner_zoom,
+                self.corner_pan,
+            );
         }
     }
 
@@ -844,6 +850,11 @@ impl ShapeDialogs {
         self.text_was_open = self.text_open;
 
         if self.corner_open {
+            // Do not accept a click meant for a different preview in the same frame.
+            let refreshed = self.sync_corner(editor);
+            if refreshed {
+                ctx.request_repaint();
+            }
             let mut close = false;
             let mut apply = false;
             self.corner_open = dialog::show_modal(
@@ -853,33 +864,18 @@ impl ShapeDialogs {
                 [880.0, 560.0],
                 |ui, part| {
                     if part == dialog::Part::Actions {
-                        apply |=
-                            dialog::accent_button(ui, tr("Apply"), self.corner.is_some()).clicked();
+                        apply |= dialog::accent_button(
+                            ui,
+                            tr("Apply"),
+                            !refreshed && self.corner.is_some(),
+                        )
+                        .clicked();
                         close |= dialog::button(ui, tr("Cancel"), true).clicked();
                         return;
                     }
                     let (escape, enter) = dialog::keys(ui);
                     close |= escape;
-                    apply |= enter && self.corner.is_some();
-                    if self
-                        .corner
-                        .as_ref()
-                        .is_some_and(|draft| draft.revision != editor.document.borrow().revision())
-                    {
-                        self.refresh_corner_steps(editor);
-                    }
-                    // The selection changed while the window is open: preview what
-                    // the command would now do.
-                    let selection = {
-                        let document = editor.document.borrow();
-                        let mut ids: Vec<_> = document.selection_ids().iter().copied().collect();
-                        ids.sort();
-                        ids
-                    };
-                    if selection != self.corner_selection {
-                        self.refresh_corner_preview(editor);
-                        self.refresh_corner_steps(editor);
-                    }
+                    apply |= enter && !refreshed && self.corner.is_some();
                     let old_options = self.corner_rounding();
                     let mut changed = false;
                     // Wide, the controls make a column on the left and the preview fills
@@ -1047,6 +1043,18 @@ fn text_preview(ui: &egui::Ui, rect: egui::Rect, text: &str) {
     cr.fill();
 }
 
+/// A preview needs a positive scale both to space its grid and to invert the projection.
+fn preview_scale(rect: egui::Rect, min: [f64; 2], max: [f64; 2], zoom: f32) -> Option<f64> {
+    let width = f64::from(rect.width()) - 32.0;
+    let height = f64::from(rect.height()) - 32.0;
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let scale = (width / (max[0] - min[0]).max(0.01)).min(height / (max[1] - min[1]).max(0.01))
+        * f64::from(zoom);
+    (scale.is_finite() && scale > 0.0).then_some(scale)
+}
+
 fn draw_join(
     ui: &egui::Ui,
     rect: egui::Rect,
@@ -1065,9 +1073,9 @@ fn draw_join(
     );
     let [u, v] = join.axes;
     let (min, max) = corner_frame(join);
-    let scale = ((rect.width() as f64 - 32.0) / (max[0] - min[0]).max(0.01))
-        .min((rect.height() as f64 - 32.0) / (max[1] - min[1]).max(0.01));
-    let scale = scale * zoom as f64;
+    let Some(scale) = preview_scale(rect, min, max, zoom) else {
+        return;
+    };
     let project = |p: geometry_math::vec::Vec3d| {
         egui::pos2(
             rect.center().x + pan.x + ((p[u] - (min[0] + max[0]) / 2.0) * scale) as f32,
@@ -1168,9 +1176,9 @@ fn draw_selection_zoomed(
     let Some((min, max)) = selection_frame(before.iter().chain(after), u, v) else {
         return;
     };
-    let scale = ((rect.width() as f64 - 32.0) / (max[0] - min[0]).max(0.01))
-        .min((rect.height() as f64 - 32.0) / (max[1] - min[1]).max(0.01))
-        * zoom as f64;
+    let Some(scale) = preview_scale(rect, min, max, zoom) else {
+        return;
+    };
     let centre = [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0];
     let project = |p: geometry_math::vec::Vec3d| {
         egui::pos2(
@@ -1334,8 +1342,22 @@ fn corner_number<T: egui::emath::Numeric>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn preview_grid_requires_positive_space_inside_the_margins() {
+        let scale = |w, h| {
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+            preview_scale(rect, [0.0; 2], [128.0; 2], 1.0)
+        };
+        for size in [0.0, 28.0, 32.0] {
+            assert_eq!(scale(size, 80.0), None);
+            assert_eq!(scale(80.0, size), None);
+        }
+        assert_eq!(scale(36.0, 80.0), Some(0.03125));
+        assert_eq!(scale(400.0, 288.0), Some(2.0));
+    }
+
     /// Increment targets in both native styles: an upward chevron on macOS,
-    /// or the upright stroke of a plus on platforms with separate step buttons.
+    /// or a plus on platforms with separate step buttons.
     fn plus_buttons(output: &egui::FullOutput) -> Vec<egui::Pos2> {
         output
             .shapes
@@ -1349,7 +1371,21 @@ mod tests {
                 egui::Shape::LineSegment { points: [a, b], .. }
                     if (a.x - b.x).abs() < 0.01 && (4.0..20.0).contains(&(b.y - a.y).abs()) =>
                 {
-                    Some(egui::pos2(a.x, (a.y + b.y) / 2.0))
+                    // A focused GTK entry also paints a vertical text cursor.
+                    // Require a horizontal stroke centred on the same point.
+                    let centre = egui::pos2(a.x, (a.y + b.y) / 2.0);
+                    output
+                        .shapes
+                        .iter()
+                        .any(|other| match &other.shape {
+                            egui::Shape::LineSegment { points: [l, r], .. } => {
+                                (l.y - r.y).abs() < 0.01
+                                    && (4.0..20.0).contains(&(r.x - l.x).abs())
+                                    && l.lerp(*r, 0.5).distance(centre) < 0.1
+                            }
+                            _ => false,
+                        })
+                        .then_some(centre)
                 }
                 _ => None,
             })
@@ -1694,7 +1730,12 @@ mod tests {
             let output = settings_frame(&ctx, &mut dialogs, &editor, vec![]);
             let plus = settings_increment(&output, tr("Brushes"));
             settings_click(&ctx, &mut dialogs, &editor, plus);
-            assert_eq!(editor.shape_parameters.borrow().sphere_brushes, count);
+            assert_eq!(
+                editor.shape_parameters.borrow().sphere_brushes,
+                count,
+                "{}",
+                dialogs.settings_status
+            );
             assert_eq!(editor.document.borrow().selection_count(), count);
         }
         assert!(editor.document.borrow().has_shape_preview());
@@ -1860,6 +1901,32 @@ mod tests {
             .collect();
         out.sort();
         out
+    }
+
+    #[test]
+    fn corner_preview_updates_once_when_selected_brushes_move_without_changing_ids() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let editor = gate_editor(&ctx);
+        let mut dialogs = ShapeDialogs::default();
+        dialogs.corner(&editor);
+        let ids = editor.document.borrow().selection_ids().clone();
+        let geometry = shapes(&dialogs.corner.as_ref().unwrap().before_all);
+        assert!(!dialogs.sync_corner(&editor));
+        assert!(editor
+            .document
+            .borrow_mut()
+            .translate_selection(Vec3d::new(32., 0., 0.)));
+        assert_eq!(&ids, editor.document.borrow().selection_ids());
+        assert!(dialogs.sync_corner(&editor));
+        assert!(!dialogs.sync_corner(&editor));
+        let draft = dialogs.corner.as_ref().unwrap();
+        assert_ne!(geometry, shapes(&draft.before_all));
+        assert_eq!(draft.revision, editor.document.borrow().revision());
+        editor.document.borrow_mut().clear_selection();
+        assert!(dialogs.sync_corner(&editor));
+        assert!(dialogs.corner.is_none());
+        assert!(!dialogs.sync_corner(&editor));
     }
 
     #[test]

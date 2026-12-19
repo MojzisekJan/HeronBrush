@@ -116,7 +116,7 @@ def prism(cx, cy, radius, z0, z1, tex, segments=16):
         a1 = math.radians(360 * (i + 1) / segments)
         p0 = (cx + radius * math.cos(a0), cy + radius * math.sin(a0))
         p1 = (cx + radius * math.cos(a1), cy + radius * math.sin(a1))
-        sides.append(face((p0[0], p0[1], z0), (p1[0], p1[1], z0), (p0[0], p0[1], z1), tex))
+        sides.append(face((p0[0], p0[1], z0), (p0[0], p0[1], z1), (p1[0], p1[1], z0), tex))
     sides.append(face((cx, cy, z0), (cx + 1, cy, z0), (cx, cy + 1, z0), tex))
     sides.append(face((cx, cy, z1), (cx, cy + 1, z1), (cx + 1, cy, z1), tex))
     return [brush(sides)]

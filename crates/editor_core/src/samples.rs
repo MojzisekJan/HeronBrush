@@ -312,8 +312,8 @@ mod tests {
 
     #[test]
     fn ensure_writes_then_leaves_alone() {
-        let dir = std::env::temp_dir().join("heron-samples-test");
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = std::env::temp_dir().join(format!("heron-samples-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
 
         let first = ensure_in(&dir);
         assert_eq!(first.len(), SAMPLES.len());

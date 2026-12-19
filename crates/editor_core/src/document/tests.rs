@@ -887,17 +887,20 @@ fn uv_coordinates_come_out_in_texels() {
     document.select_all();
     document.apply_current_material();
 
-    // The box is 64 units across and the default mapping is one texel per unit, so a
-    // face spans 64 texels -- not the 0-to-1 range a normalized coordinate would give.
+    // one_box spans -16..16 on each axis at one texel per unit.
     let triangles = document.triangles(&crate::view_filters::ViewFilters::default());
-    let spread = triangles
-        .iter()
-        .flat_map(|triangle| triangle.uv)
-        .fold(0.0f32, |widest, uv| widest.max(uv.x().abs()));
-    assert!(
-        spread > 1.0,
-        "the coordinates are normalized, not texels: {spread}"
-    );
+    let top: Vec<_> = triangles.iter().filter(|t| t.normal.z() > 0.99).collect();
+    assert_eq!(top.len(), 2);
+    for axis in 0..2 {
+        let (lo, hi) = top
+            .iter()
+            .flat_map(|t| t.uv)
+            .map(|uv| uv[axis])
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v), hi.max(v))
+            });
+        assert!((hi - lo - 32.).abs() < 1e-5, "axis {axis}: {lo}..{hi}");
+    }
 }
 
 #[test]
@@ -3900,6 +3903,7 @@ fn extracting_from_a_linked_set_splits_it_in_two() {
     };
     document.select_only(first_brush);
 
+    let original_link = link_ids(&document)[0].clone().unwrap();
     let new_groups = document.extract_linked_groups().expect("it extracts");
     assert_eq!(new_groups.len(), 2, "a new group per member");
     assert_eq!(document.groups().len(), 4, "two kept, two extracted");
@@ -3908,12 +3912,21 @@ fn extracting_from_a_linked_set_splits_it_in_two() {
         "every group holds one brush now"
     );
 
-    // The two new groups share a link id distinct from the originals'.
-    let links: Vec<Option<String>> = node::groups_with_ids(&document.tree.world)
+    let groups = node::groups_with_ids(&document.tree.world);
+    let mut extracted = groups
         .iter()
-        .map(|(_, g)| g.linked_group_id.clone())
-        .collect();
-    assert!(links.iter().all(|l| l.is_some()));
+        .filter(|(id, _)| new_groups.contains(id))
+        .map(|(_, g)| g.linked_group_id.as_deref().unwrap());
+    let first = extracted.next().unwrap();
+    assert_ne!(first, original_link.as_str());
+    assert_eq!(extracted.next(), Some(first));
+    assert_eq!(extracted.next(), None);
+    for (_, group) in groups.iter().filter(|(id, _)| !new_groups.contains(id)) {
+        assert_eq!(
+            group.linked_group_id.as_deref(),
+            Some(original_link.as_str())
+        );
+    }
 
     document.undo();
     assert_eq!(document.groups().len(), 2, "back to the one linked set");
@@ -4063,6 +4076,7 @@ fn separating_one_of_three_linked_groups_frees_only_it() {
     assert_eq!(document.separate_selected_linked_groups(), 1);
     let linked: Vec<_> = link_ids(&document).into_iter().flatten().collect();
     assert_eq!(linked.len(), 2, "two groups stay linked to each other");
+    assert_eq!(linked[0], linked[1]);
 }
 
 #[test]
@@ -4334,7 +4348,7 @@ fn a_linked_set_at_a_turn_turns_its_entities_facings_too() {
         .unwrap();
     let yaw = light_yaw_in(&document, copy_id).rem_euclid(360.0);
     assert!(
-        (yaw - 90.0).abs() < 1.0 || (yaw - 270.0).abs() < 1.0,
+        (yaw - 90.0).abs() < 1.0,
         "the copy's light turned a quarter circle, to yaw {yaw}"
     );
 }
@@ -4891,7 +4905,12 @@ fn a_control_point_moves_and_takes_the_surface_with_it() {
 
     let before = document.selected_patches()[0].clone();
     let corner = before.control_points[0].position;
-    let highest_before = highest_point(&document);
+    let drawn = |d: &Document, p| {
+        d.triangles(&Default::default())
+            .iter()
+            .any(|t| t.positions.contains(&p))
+    };
+    assert!(drawn(&document, corner));
 
     assert!(document.move_control_points(&[corner], Vec3d::new(0.0, 0.0, 32.0)));
 
@@ -4900,6 +4919,7 @@ fn a_control_point_moves_and_takes_the_surface_with_it() {
         after.control_points[0].position,
         corner + Vec3d::new(0.0, 0.0, 32.0)
     );
+    assert_eq!(after.control_points.len(), before.control_points.len());
     // Every other control point stayed where it was.
     for (moved, still) in after
         .control_points
@@ -4910,7 +4930,8 @@ fn a_control_point_moves_and_takes_the_surface_with_it() {
         assert_eq!(moved.position, still.position);
     }
     // And the surface followed, rather than the point moving on its own.
-    assert!(highest_point(&document) > highest_before - 1.0);
+    assert!(drawn(&document, after.control_points[0].position));
+    assert!(!drawn(&document, corner));
 }
 
 #[test]
@@ -4964,15 +4985,6 @@ fn resizing_with_no_patch_selected_does_nothing() {
         document.resize_selected_patches(map_model::patch_edit::add_rows),
         0
     );
-}
-
-/// The highest point of everything the document draws.
-fn highest_point(document: &Document) -> f64 {
-    document
-        .triangles(&crate::view_filters::ViewFilters::default())
-        .iter()
-        .flat_map(|triangle| triangle.positions)
-        .fold(f64::MIN, |highest, corner| highest.max(corner.z()))
 }
 
 #[test]
@@ -5266,8 +5278,12 @@ fn a_point_entity_is_drawn_as_a_box_at_its_origin() {
 
 #[test]
 fn a_brush_entity_is_not_drawn_as_a_box() {
-    // Only point entities get a box; a brush entity is its brushes.
-    let document = one_box();
+    let mut document = one_box();
+    document.select_all();
+    let owner = document.create_brush_entity("func_wall").unwrap();
+    assert!(node::contents_of(document.tree_world(), owner)
+        .into_iter()
+        .any(|id| document.brush(id).is_some()));
     assert!(document.entity_boxes().is_empty());
 }
 
@@ -6879,9 +6895,17 @@ fn md3_entity_preview_uses_quake_three_archive_surfaces_scale_and_normals() {
 #[test]
 fn water_volume_contract_and_runtime_adapters_export_to_all_five_targets() {
     use crate::export::{self, Target};
-    // Also consumed by examples/engine-checks/prepare_water.py after this test.
-    let dir = std::env::temp_dir().join("heron-water-check");
-    std::fs::create_dir_all(&dir).unwrap();
+    // Only explicit engine checks need artifacts after the test. Refuse an
+    // existing directory so that stale material files cannot affect this run.
+    let temporary;
+    let dir = if let Some(path) = std::env::var_os("HERON_WATER_TEST_DIR") {
+        let path = PathBuf::from(path);
+        std::fs::create_dir(&path).expect("HERON_WATER_TEST_DIR must name a new directory");
+        path
+    } else {
+        temporary = FixtureFolder::new("water");
+        temporary.0.clone()
+    };
     let mut doc = Document::new(WorldBounds::default());
     let mut add = |class: &str, min: Vec3d, max: Vec3d, props: &[(&str, &str)]| {
         doc.clear_selection();
@@ -7492,7 +7516,9 @@ fn quake3_native_export_uses_texture_dimensions_omits_layers_and_preserves_exist
     );
     let expected = map_model::io::map_reader::read_map(&source, None).unwrap();
     let mut actual = map_model::io::map_reader::read_map(&written, None).unwrap();
+    assert_eq!(expected.entities.len(), actual.entities.len());
     for (a, b) in expected.entities.iter().zip(&mut actual.entities) {
+        assert_eq!(a.brushes.len(), b.brushes.len());
         for (a, b) in a.brushes.iter().zip(&mut b.brushes) {
             assert_eq!(a.faces.len(), b.faces.len());
             for (a, b) in a.faces.iter().zip(&mut b.faces) {
@@ -7538,8 +7564,11 @@ fn doom3_native_export_preserves_world_geometry_and_rejects_unhandled_rotation_b
     assert_eq!(doc.to_map_text(), before);
     let expected = map_model::io::map_reader::read_map(&before, None).unwrap();
     let mut actual = map_model::io::map_reader::read_map(&text, None).unwrap();
+    assert_eq!(expected.entities.len(), actual.entities.len());
     for (a, b) in expected.entities.iter().zip(&mut actual.entities) {
+        assert_eq!(a.brushes.len(), b.brushes.len());
         for (a, b) in a.brushes.iter().zip(&mut b.brushes) {
+            assert_eq!(a.faces.len(), b.faces.len());
             for (a, b) in a.faces.iter().zip(&mut b.faces) {
                 geometry_math::assert_approx_eq!(a.plane.normal, b.plane.normal, 1e-9);
                 assert!((a.plane.distance - b.plane.distance).abs() < 1e-8);
@@ -7926,9 +7955,11 @@ fn temporary_section_picks_visible_surfaces_without_editing_or_hiding_flat_views
     let text = document.to_map_text();
     let revision = document.revision();
     let modified = document.is_modified();
-    let mut section = render::section::Section::default();
-    section.enabled = true;
-    section.position = -24.;
+    let mut section = render::section::Section {
+        enabled: true,
+        position: -24.,
+        ..Default::default()
+    };
     document.set_pick_section(section);
     let hit = document.pick(&ray).unwrap();
     assert_ne!(hit.node, original);
@@ -8184,4 +8215,458 @@ fn entity_model_orientation_handles_legacy_angles_and_imported_models() {
         x,
         "imported rotation is already baked"
     );
+}
+
+#[test]
+fn audit_lasso_returns_to_the_same_layer_and_slot() {
+    let mut doc = Document::new(WorldBounds::default());
+    let layer = doc.add_layer("Detail");
+    let lasso = add_box(
+        &mut doc,
+        Vec3d::new(-40., -40., -40.),
+        Vec3d::new(40., 40., 40.),
+    );
+    let inside = add_box(&mut doc, Vec3d::zero(), Vec3d::new(10., 10., 10.));
+    doc.select_only(lasso);
+    let initial = doc.to_map_text();
+    assert!(doc.select_inside());
+    assert!(doc.is_selected(inside));
+    assert!(doc.undo().is_some());
+    assert_eq!(node::layer_of(&doc.tree.world, lasso), Some(layer));
+    assert_eq!(doc.to_map_text(), initial);
+    assert!(doc.redo().is_some());
+    assert_eq!(doc.brush_count(), 1);
+}
+
+#[test]
+fn audit_lasso_obeys_individual_visibility() {
+    let mut doc = Document::new(WorldBounds::default());
+    let lasso = add_box(
+        &mut doc,
+        Vec3d::new(-40., -40., -40.),
+        Vec3d::new(40., 40., 40.),
+    );
+    let hidden = add_box(&mut doc, Vec3d::zero(), Vec3d::new(10., 10., 10.));
+    doc.select_only(hidden);
+    assert_eq!(doc.hide_selection(), 1);
+    doc.select_only(lasso);
+    assert!(doc.select_touching());
+    assert!(!doc.is_selected(hidden));
+}
+
+#[test]
+fn audit_lasso_obeys_group_and_restores_parent() {
+    let mut doc = Document::new(WorldBounds::default());
+    let outside = add_box(&mut doc, Vec3d::zero(), Vec3d::new(10., 10., 10.));
+    let lasso = add_box(
+        &mut doc,
+        Vec3d::new(-40., -40., -40.),
+        Vec3d::new(40., 40., 40.),
+    );
+    let inside = add_box(
+        &mut doc,
+        Vec3d::new(12., 12., 12.),
+        Vec3d::new(20., 20., 20.),
+    );
+    doc.select_nodes(&[lasso, inside]).unwrap();
+    let group = doc.group_selection("Choose").unwrap();
+    assert!(doc.open_selected_group());
+    doc.select_only(lasso);
+    assert!(doc.select_inside());
+    assert!(doc.is_selected(inside));
+    assert!(!doc.is_selected(outside));
+    doc.undo().unwrap();
+    assert_eq!(doc.object_scope(lasso), Some((0, Some(group))));
+}
+
+#[test]
+fn audit_layer_selection_includes_patches_and_excludes_hidden_nodes() {
+    let mut doc = document_with_a_patch("layer-patch");
+    assert_eq!(doc.layers()[0].objects, 1);
+    let hidden = add_box(&mut doc, Vec3d::zero(), Vec3d::new(10., 10., 10.));
+    doc.select_only(hidden);
+    doc.hide_selection();
+    assert_eq!(doc.select_layer(0), 1);
+    assert_eq!(doc.selected_patches().len(), 1);
+    assert_eq!(doc.select_layers(&[0]), 1);
+    assert_eq!(doc.selected_patches().len(), 1);
+}
+
+#[test]
+fn audit_repeat_recovers_after_listener_unwind() {
+    let mut doc = Document::new(WorldBounds::default());
+    let cube = add_box(&mut doc, Vec3d::zero(), Vec3d::new(10., 10., 10.));
+    doc.select_only(cube);
+    assert!(doc.translate_selection(Vec3d::new(16., 0., 0.)));
+    assert!(doc.can_repeat());
+    doc.set_on_edit(std::rc::Rc::new(|_, _| panic!("listener")));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| doc.repeat())).is_err());
+    doc.clear_on_edit();
+    doc.clear_repeatable();
+    assert!(doc.translate_selection(Vec3d::new(16., 0., 0.)));
+    assert!(doc.can_repeat());
+}
+
+#[cfg(test)]
+mod audited_boundaries {
+    use super::*;
+    fn cube(d: &mut Document) -> Vec<Vec3d> {
+        let b = map_model::shapes::create_cuboid(
+            &d.world_bounds(),
+            &Bbox3d::from_scalars(-32., 32.),
+            "stone",
+        )
+        .unwrap();
+        let top = b
+            .find_face_by_normal(Vec3d::new(0., 0., 1.), 0.001)
+            .unwrap();
+        let p = b.face_polygon(top).unwrap();
+        d.add_brushes(vec![b]);
+        p
+    }
+
+    #[test]
+    fn slab_gestures_keep_the_source_layer_and_entity() {
+        for entity in [false, true] {
+            for stamp in [false, true] {
+                for gesture in [false, true] {
+                    let mut d = Document::new(Default::default());
+                    let layer = d.add_layer("detail");
+                    let p = cube(&mut d);
+                    let owner = entity.then(|| d.create_brush_entity("func_detail").unwrap());
+                    let before = d.to_map_text();
+                    let drag = |doc: &mut Document| {
+                        if stamp {
+                            doc.stamp_faces(&p, Vec3d::new(0., 0., 8.))
+                        } else {
+                            doc.split_faces(&p, Vec3d::new(0., 0., -8.))
+                        }
+                    };
+                    if gesture {
+                        d.begin_transaction();
+                        assert!(drag(&mut d));
+                        d.rollback_transaction();
+                        assert_eq!(d.to_map_text(), before);
+                    }
+                    assert!(drag(&mut d));
+                    if gesture {
+                        assert!(d.commit_transaction());
+                    }
+                    let after = d.to_map_text();
+                    let check = |doc: &Document| {
+                        let brushes = node::brushes_by_layer(doc.tree_world());
+                        assert_eq!(brushes.len(), 2);
+                        assert!(brushes.iter().all(|(_, _, i)| *i == layer));
+                        if let Some(id) = owner {
+                            let children = node::contents_of(doc.tree_world(), id);
+                            assert!(brushes.iter().all(|(id, _, _)| children.contains(id)));
+                        }
+                    };
+                    check(&d);
+                    d.undo().unwrap();
+                    assert_eq!(d.to_map_text(), before);
+                    d.redo().unwrap();
+                    assert_eq!(d.to_map_text(), after);
+                    check(&d);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn outside_stamp_is_never_added() {
+        let mut d = Document::new(WorldBounds::new(128.));
+        let p = cube(&mut d);
+        let before = d.to_map_text();
+        assert!(!d.stamp_faces(&p, Vec3d::new(0., 0., 300.)));
+        assert_eq!(d.to_map_text(), before);
+    }
+
+    #[test]
+    fn cancelling_previews_during_a_transaction_does_not_forget_them() {
+        let mut d = Document::new(Default::default());
+        cube(&mut d);
+        d.begin_array_preview(Default::default()).unwrap();
+        d.begin_transaction();
+        assert!(!d.cancel_array_preview());
+        assert!(d.has_array_preview());
+        assert!(!d.commit_transaction());
+        assert!(d.cancel_array_preview());
+        d.begin_shape_preview(Bbox3d::from_scalars(-32., 32.), Default::default())
+            .unwrap();
+        d.begin_transaction();
+        assert!(!d.cancel_shape_preview());
+        assert!(d.has_shape_preview());
+        assert!(!d.commit_transaction());
+        assert!(d.cancel_shape_preview());
+    }
+
+    #[test]
+    fn point_outside_world_rejects_the_entire_move() {
+        let mut d = Document::new(WorldBounds::new(128.));
+        cube(&mut d);
+        d.create_point_entity("light", Vec3d::new(116., 0., 0.));
+        d.select_all();
+        let before = d.to_map_text();
+        let mark = d.history_mark();
+        assert!(!d.translate_selection(Vec3d::new(32., 0., 0.)));
+        assert_eq!(d.to_map_text(), before);
+        assert_eq!(d.history_mark(), mark);
+    }
+
+    #[test]
+    fn copying_face_attributes_respects_locked_layers() {
+        let mut d = Document::new(Default::default());
+        cube(&mut d);
+        let source = FaceRef {
+            node: *d.selection.iter().next().unwrap(),
+            face: 0,
+        };
+        d.select_face_only(source);
+        d.set_face_color(Some(map_model::brush_face::FaceColor::solid(
+            map_model::brush_face::Rgb::new(1, 2, 3),
+        )));
+        let payload = d.copy_face_attributes_text().unwrap();
+        let layer = d.add_layer("locked");
+        cube(&mut d);
+        let to = FaceRef {
+            node: *d.selection.iter().next().unwrap(),
+            face: 0,
+        };
+        d.set_layer_locked(layer, true);
+        let before = d.to_map_text();
+        assert_eq!(d.paste_face_attributes_on(&payload, &[to]), 0);
+        assert_eq!(d.to_map_text(), before);
+    }
+
+    #[test]
+    fn targeted_light_uses_its_own_cone() {
+        let mut d = Document::new(Default::default());
+        let light = d.create_point_entity("light", Vec3d::zero());
+        d.set_entity_property(light, "target", "somewhere");
+        d.set_entity_property(light, "_cone", "12");
+        d.set_entity_property(light, "_cone2", "22");
+        assert!(d.scene_lights()[0].spot.is_none());
+        let aim = d.create_point_entity("info_target", Vec3d::new(16., 0., 0.));
+        d.set_entity_property(aim, "targetname", "somewhere");
+        let (direction, cosine, _) = d.scene_lights()[0].spot.unwrap();
+        assert_eq!(direction, [1., 0., 0.]);
+        assert!((cosine - 22f32.to_radians().cos()).abs() < 1e-6);
+    }
+    #[test]
+    fn text_rejection_is_atomic_and_keeps_the_old_selection() {
+        let mut d = Document::new(Default::default());
+        cube(&mut d);
+        let before = d.to_map_text();
+        let selection = d.selection_snapshot();
+        let mark = d.history_mark();
+        d.set_on_edit(std::rc::Rc::new(|_, _| panic!("unexpected send")));
+        let old = crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.replace(1));
+        let result = d.insert_text("HI", 64., 16., Vec3d::zero(), &crate::grid::Grid::default());
+        crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.set(old));
+        assert_eq!(result, 0);
+        assert!(d.selection_snapshot() == selection);
+        assert_eq!(d.to_map_text(), before);
+        assert_eq!(d.history_mark(), mark);
+    }
+
+    #[test]
+    fn text_confirmation_stays_on_the_layer_that_was_previewed() {
+        let mut d = Document::new(Default::default());
+        let target = d.add_layer("detail");
+        d.begin_text_preview();
+        let n = d.update_text_preview("HI", 64., 16., Vec3d::zero(), &crate::grid::Grid::default());
+        assert!(n > 0);
+        d.set_current_layer(0);
+        assert_eq!(d.finish_text_preview("HI"), n);
+        assert!(node::brushes_by_layer(d.tree_world())
+            .iter()
+            .all(|(_, _, layer)| *layer == target));
+    }
+}
+#[cfg(test)]
+mod audited_links {
+    use super::*;
+
+    #[test]
+    fn transitive_selection_ignores_unplaced_targets_and_repeats() {
+        let mut d = Document::new(Default::default());
+        let mut ids = Vec::new();
+        for i in 0..7 {
+            let id = d.create_point_entity("light", Vec3d::new(i as f64, 0., 0.));
+            d.set_entity_property(id, "targetname", &format!("n{}", i.min(5)));
+            d.set_entity_property(id, "targetname2", &format!("n{}", i.min(5)));
+            if i != 3 && i <= 4 {
+                d.set_entity_property(id, "target2", &format!("n{}", i + 1));
+            }
+            ids.push(id);
+        }
+        d.select_only(ids[3]);
+        let links = d.entity_links();
+        assert_eq!(
+            links
+                .iter()
+                .map(|l| (
+                    l.from.x() as usize,
+                    l.to.x() as usize,
+                    l.touches_selection,
+                    l.reaches_selection
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, 1, false, true),
+                (1, 2, false, true),
+                (2, 3, true, true),
+                (4, 5, false, false),
+                (4, 6, false, false)
+            ]
+        );
+        d.remove_entity_property_on(&[ids[2]], "origin");
+        let links = d.entity_links();
+        assert_eq!(links.len(), 3);
+        assert!(links.iter().all(|l| !l.reaches_selection));
+    }
+
+    #[test]
+    fn locking_the_source_prevents_naming_the_target() {
+        let mut d = Document::new(Default::default());
+        let source = d.create_point_entity("light", Vec3d::zero());
+        let target = d.create_point_entity("light", Vec3d::new(32., 0., 0.));
+        let layer = d.add_layer("locked");
+        d.select_only(source);
+        assert_eq!(d.move_selection_to_layer(layer), 1);
+        assert!(d.set_layer_locked(layer, true));
+        let before = d.to_map_text();
+        let mark = d.history_mark();
+        assert!(d.link_entities(source, target).is_err());
+        assert_eq!(d.to_map_text(), before);
+        assert_eq!(d.history_mark(), mark);
+    }
+
+    #[test]
+    fn refusing_a_link_leaves_properties_unchanged() {
+        let mut d = Document::new(Default::default());
+        let a = d.create_point_entity("light", Vec3d::zero());
+        let b = d.create_point_entity("light", Vec3d::new(32., 0., 0.));
+        let before = d.to_map_text();
+        let mark = d.history_mark();
+        d.set_on_edit(std::rc::Rc::new(|_, _| panic!("unexpected send")));
+        let old = crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.replace(1));
+        let result = d.link_entities(a, b);
+        crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.set(old));
+        assert!(result.is_err());
+        assert_eq!(d.to_map_text(), before);
+        assert_eq!(d.history_mark(), mark);
+    }
+}
+
+#[cfg(test)]
+mod audited_material_ops {
+    use super::*;
+
+    #[test]
+    fn painting_must_obey_the_layer_lock() {
+        let mut d = Document::new(Default::default());
+        let layer = d.add_layer("locked");
+        let b = map_model::shapes::create_cuboid(
+            &d.world_bounds(),
+            &Bbox3d::from_scalars(-32., 32.),
+            "brick",
+        )
+        .unwrap();
+        d.add_brushes(vec![b]);
+        let id = *d.selection.iter().next().unwrap();
+        let target = FaceRef { node: id, face: 0 };
+        d.set_layer_locked(layer, true);
+        d.set_current_material("metal");
+        let before = d.to_map_text();
+        let mark = d.history_mark();
+        assert_eq!(d.apply_current_material_on(&[target]), 0);
+        assert!(!d.paint_face(target, "metal"));
+        assert!(!d.paint_brush(id, "metal"));
+        assert_eq!(d.replaceable_face_count("brick"), 0);
+        assert_eq!(d.replace_material("brick", "metal"), 0);
+        assert_eq!(d.to_map_text(), before);
+        assert_eq!(d.history_mark(), mark);
+    }
+
+    #[test]
+    fn fitting_keeps_redundant_source_planes_and_skips_a_repeat() {
+        let mut d = Document::new(Default::default());
+        let b = map_model::shapes::create_cuboid(
+            &d.world_bounds(),
+            &Bbox3d::from_scalars(-32., 32.),
+            "brick",
+        )
+        .unwrap();
+        let mut faces = b.faces().to_vec();
+        let mut extra = faces[0].clone();
+        extra.plane.distance += 128.;
+        for p in &mut extra.points {
+            *p += extra.plane.normal * 128.;
+        }
+        faces.insert(0, extra.clone());
+        d.add_brushes(vec![Brush::from_faces(&d.world_bounds(), faces).unwrap()]);
+        let id = *d.selection.iter().next().unwrap();
+        let before = d.to_map_text();
+        let size = geometry_math::vec::Vec2f::new(72., 48.);
+        d.fit_materials_to_selection(size);
+        assert_eq!(d.brush(id).unwrap().faces().len(), 7);
+        assert_eq!(d.brush(id).unwrap().faces()[0], extra);
+        assert_ne!(d.to_map_text(), before);
+        let mark = d.history_mark();
+        d.fit_materials_to_selection(size);
+        assert_eq!(d.history_mark(), mark);
+        d.undo().unwrap();
+        assert_eq!(d.to_map_text(), before);
+    }
+
+    #[test]
+    fn imported_asset_uses_the_active_layer_and_stays_in_bounds() {
+        let mut d = Document::new(WorldBounds::new(128.));
+        let layer = d.add_layer("objects");
+        let dir = std::env::temp_dir().join(format!("heron-audit-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("item.obj");
+        std::fs::write(&path, "v 0 0 0\nv 32 0 0\nv 0 32 0\nf 1 2 3\n").unwrap();
+        let id = d.import_model(&path, Vec3d::zero()).unwrap();
+        assert_eq!(node::layer_of(d.tree_world(), id), Some(layer));
+        let mark = d.history_mark();
+        assert!(d.import_model(&path, Vec3d::new(150., 0., 0.)).is_err());
+        assert_eq!(d.history_mark(), mark);
+        d.undo().unwrap();
+        assert!(node::find_node(d.tree_world(), id).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn inner_multi_preview_requires_the_same_parent_as_apply() {
+        let mut d = Document::new(Default::default());
+        for (i, (a, b)) in [
+            ([0., 0., 0.], [128., 16., 8.]),
+            ([0., 0., 0.], [16., 96., 8.]),
+            ([256., 256., 0.], [288., 288., 8.]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bounds = Bbox3d::new(Vec3d::new(a[0], a[1], a[2]), Vec3d::new(b[0], b[1], b[2]));
+            let brush =
+                map_model::shapes::create_cuboid(&d.world_bounds(), &bounds, "brick").unwrap();
+            d.add_brushes(vec![brush]);
+            if i == 0 {
+                d.add_layer("separate");
+            }
+        }
+        d.select_all();
+        let rounding = crate::corner_join::Rounding {
+            inner: Some((8., 4)),
+            ..Default::default()
+        };
+        let before = d.to_map_text();
+        assert!(d.join_corner_options(d.revision(), rounding).is_err());
+        assert!(d.preview_corner_join_options(rounding).is_err());
+        assert!(!d.corner_join_fits(rounding));
+        assert_eq!(d.to_map_text(), before);
+    }
 }

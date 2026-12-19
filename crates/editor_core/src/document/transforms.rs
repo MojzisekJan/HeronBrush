@@ -309,6 +309,12 @@ impl Document {
             .map(|(id, entity)| {
                 if entity.property("_heron_model").is_some() {
                     let moved = transform_imported_entity(entity, transform)?;
+                    let position = moved.origin()?;
+                    if !position.v.iter().all(|v| v.is_finite())
+                        || !self.world_bounds.contains_point(position)
+                    {
+                        return None;
+                    }
                     return Some(
                         (moved.properties != entity.properties)
                             .then(|| (entity_node(id, entity.clone()), entity_node(id, moved))),
@@ -327,6 +333,11 @@ impl Document {
                         .map_or_else(Vec3d::zero, |bounds| bounds.center());
                     let new_origin = *transform * (origin + offset) - offset;
                     if new_origin != origin {
+                        if !new_origin.v.iter().all(|v| v.is_finite())
+                            || !self.world_bounds.contains_point(new_origin)
+                        {
+                            return None;
+                        }
                         moved.set_origin(new_origin);
                         changed = true;
                     }

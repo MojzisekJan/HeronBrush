@@ -113,9 +113,10 @@ fn along(face: &BrushFace, vertex: Vec3d, axis: UvAxis, sign: UvSign) -> f32 {
 }
 
 /// Returns the smallest and largest values, or `None` when all values are equal.
-fn extent(values: &[f32]) -> Option<(f32, f32)> {
-    let min = values.iter().copied().fold(f32::INFINITY, f32::min);
-    let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+fn extent(values: impl Iterator<Item = f32>) -> Option<(f32, f32)> {
+    let (min, max) = values.fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), x| {
+        (min.min(x), max.max(x))
+    });
     (min.is_finite() && max.is_finite() && max > min).then_some((min, max))
 }
 
@@ -285,11 +286,10 @@ fn lengths(
     axis: UvAxis,
     sign: UvSign,
 ) -> Option<(f32, f32, f32)> {
-    let distances: Vec<f32> = polygon
+    let distances = polygon
         .iter()
-        .map(|vertex| along(face, *vertex, axis, sign))
-        .collect();
-    let (min, max) = extent(&distances)?;
+        .map(|vertex| along(face, *vertex, axis, sign));
+    let (min, max) = extent(distances)?;
     Some((max - min, axis.of(material_size), max))
 }
 
@@ -315,15 +315,16 @@ fn justified_offsets(
     material_size: Vec2f,
     axis: UvAxis,
     sign: UvSign,
-) -> Option<Vec<f32>> {
+) -> Option<impl ExactSizeIterator<Item = f32> + Clone> {
     let (face_length, material_length, max) = lengths(face, polygon, material_size, axis, sign)?;
     let count = subdivisions(material_length, face_length);
     let step = material_length / count as f32;
     let base = -sign.factor() * max;
+    // A very narrow trim can have millions of repeats. Keep a range and
+    // evaluate offsets on demand, in the same order used to break ties.
     Some(
         (0..count)
-            .map(|division| normalize_offset(division as f32 * step + base, material_length))
-            .collect(),
+            .map(move |division| normalize_offset(division as f32 * step + base, material_length)),
     )
 }
 
@@ -340,14 +341,12 @@ pub fn is_justified(
     axis: UvAxis,
     sign: UvSign,
 ) -> bool {
-    let Some(offsets) = justified_offsets(face, polygon, material_size, axis, sign) else {
+    let Some(mut offsets) = justified_offsets(face, polygon, material_size, axis, sign) else {
         return false;
     };
     let material_length = axis.of(material_size);
     let current = normalize_offset(axis.of(face.uv_attributes.offset), material_length);
-    offsets
-        .iter()
-        .any(|offset| (offset - current).abs() < EPSILON)
+    offsets.any(|offset| (offset - current).abs() < EPSILON)
 }
 
 /// Whether the material is already scaled to fit the face along this axis, `isFitted`.
@@ -403,24 +402,40 @@ pub fn justify(
     sign: UvSign,
     policy: UvPolicy,
 ) -> Option<f32> {
-    let offsets = justified_offsets(face, polygon, material_size, axis, sign)?;
-    if offsets.is_empty() {
-        return None;
+    let mut offsets = justified_offsets(face, polygon, material_size, axis, sign)?;
+    let first = offsets.clone().next()?;
+    if policy == UvPolicy::Best || offsets.len() == 1 {
+        return Some(first);
     }
     let material_length = axis.of(material_size);
     let current = normalize_offset(axis.of(face.uv_attributes.offset), material_length);
-    let best = (0..offsets.len()).min_by(|a, b| {
-        (offsets[*a] - current)
-            .abs()
-            .total_cmp(&(offsets[*b] - current).abs())
-    })?;
-    let exact = (offsets[best] - current).abs() < EPSILON;
-    Some(match policy {
-        UvPolicy::Best => offsets[0],
-        UvPolicy::Next if exact => offsets[(best + 1) % offsets.len()],
-        UvPolicy::Prev if exact => offsets[(best + offsets.len() - 1) % offsets.len()],
-        _ => offsets[0],
-    })
+    let mut best = 0;
+    let mut distance = (first - current).abs();
+    if distance != 0. {
+        for (index, offset) in offsets.clone().enumerate().skip(1) {
+            let candidate = (offset - current).abs();
+            if candidate.total_cmp(&distance).is_lt() {
+                best = index;
+                distance = candidate;
+                if distance == 0. {
+                    break;
+                }
+            }
+        }
+    }
+    let count = offsets.len();
+    let at = match policy {
+        UvPolicy::Next if distance < EPSILON => (best + 1) % count,
+        UvPolicy::Prev if distance < EPSILON => {
+            if best == 0 {
+                count - 1
+            } else {
+                best - 1
+            }
+        }
+        _ => return Some(first),
+    };
+    offsets.nth(at)
 }
 
 /// The scale that fits a whole number of copies of the material across the face, `fit`.
@@ -433,11 +448,10 @@ pub fn fit(
     mode: UvFitMode,
 ) -> Option<f32> {
     let unit = Vec2f::new(1.0, 1.0);
-    let distances: Vec<f32> = polygon
+    let distances = polygon
         .iter()
-        .map(|vertex| axis.of(to_uv(face, *vertex, Vec2f::zero(), unit)))
-        .collect();
-    let (min, max) = extent(&distances)?;
+        .map(|vertex| axis.of(to_uv(face, *vertex, Vec2f::zero(), unit)));
+    let (min, max) = extent(distances)?;
     let face_length = max - min;
     let material_length = axis.of(material_size);
     if material_length <= 0.0 {
@@ -580,10 +594,67 @@ mod tests {
         let long = Vec2f::new(256.0, 64.0);
         let offsets = justified_offsets(&face, &polygon, long, UvAxis::U, UvSign::Plus).unwrap();
         assert_eq!(offsets.len(), 4);
-        let mut sorted = offsets.clone();
+        let mut sorted: Vec<_> = offsets.collect();
         sorted.sort_by(f32::total_cmp);
         sorted.dedup();
-        assert_eq!(sorted.len(), 4, "four different offsets: {offsets:?}");
+        assert_eq!(sorted.len(), 4, "four different offsets: {sorted:?}");
+    }
+
+    #[test]
+    fn justification_cycles_in_both_directions_even_across_a_wrap() {
+        let (mut face, polygon) = front_face(parallel());
+        let size = Vec2f::new(256., 256.);
+        for axis in [UvAxis::U, UvAxis::V] {
+            for sign in [UvSign::Plus, UvSign::Minus] {
+                let base = match sign {
+                    UvSign::Plus => 224.,
+                    UvSign::Minus => 32.,
+                };
+                for n in 0..4 {
+                    let at = |i: i32| (base + i as f32 * 64.).rem_euclid(256.);
+                    face.uv_attributes.offset = Vec2f::fill(at(n));
+                    for (policy, expected) in [
+                        (UvPolicy::Best, base),
+                        (UvPolicy::Next, at(n + 1)),
+                        (UvPolicy::Prev, at(n - 1)),
+                    ] {
+                        assert_eq!(
+                            justify(&face, &polygon, size, axis, sign, policy),
+                            Some(expected)
+                        );
+                    }
+                }
+                face.uv_attributes.offset = Vec2f::fill(7.);
+                for policy in [UvPolicy::Best, UvPolicy::Next, UvPolicy::Prev] {
+                    assert_eq!(
+                        justify(&face, &polygon, size, axis, sign, policy),
+                        Some(base)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn best_offset_for_a_narrow_strip_does_not_need_the_rest_of_the_sheet() {
+        let (mut face, mut polygon) = front_face(parallel());
+        for p in &mut polygon {
+            p[0] = (p.x() + 32.) / 2048.;
+        }
+        face.uv_attributes.scale = Vec2f::fill(64.);
+        let sheet = Vec2f::fill(4096.);
+        assert_eq!(subdivisions(4096., 1. / 2048.), 8_388_608);
+        assert_eq!(
+            justify(
+                &face,
+                &polygon,
+                sheet,
+                UvAxis::U,
+                UvSign::Minus,
+                UvPolicy::Best
+            ),
+            Some(0.)
+        );
     }
 
     #[test]

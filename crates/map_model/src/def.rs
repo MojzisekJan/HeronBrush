@@ -143,10 +143,20 @@ fn read_block(block: &str, line: usize, warnings: &mut Vec<String>) -> Option<En
         .split_whitespace()
         .filter(|word| *word != "?")
         .enumerate()
-        .map(|(bit, description)| Flag {
-            value: 1 << bit,
-            description: description.to_string(),
-            set_by_default: false,
+        .filter_map(|(bit, description)| {
+            if bit >= 63 {
+                if bit == 63 {
+                    warnings.push(format!(
+                        "line {line}: `{name}`: spawnflags above bit 62 were skipped"
+                    ));
+                }
+                return None;
+            }
+            Some(Flag {
+                value: 1 << bit,
+                description: description.to_string(),
+                set_by_default: false,
+            })
         })
         .collect();
 
@@ -221,6 +231,19 @@ fn read_block(block: &str, line: usize, warnings: &mut Vec<String>) -> Option<En
     })
 }
 
+fn syntax_chars(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    let mut state = crate::fgd::ExpressionText::default();
+    let mut chars = text.char_indices().peekable();
+    std::iter::from_fn(move || {
+        while let Some((at, c)) = chars.next() {
+            if state.syntax(c, chars.peek().map(|&(_, ch)| ch)) {
+                return Some((at, c));
+            }
+        }
+        None
+    })
+}
+
 /// Splits a `{ directive(args); … }` block off the front of a block body, returning the
 /// directives as `(keyword, arguments)` pairs and the text left for the description. If
 /// the body does not begin with `{`, there are no directives and all of it is the
@@ -235,7 +258,7 @@ fn split_directives_block(body: &str) -> (Vec<(String, String)>, &str) {
     // `{{ ... }}` switch inside does not end it early.
     let mut depth = 0usize;
     let mut end = None;
-    for (offset, c) in trimmed.char_indices() {
+    for (offset, c) in syntax_chars(trimmed) {
         match c {
             '{' => depth += 1,
             '}' => {
@@ -256,14 +279,21 @@ fn split_directives_block(body: &str) -> (Vec<(String, String)>, &str) {
     let inside = &trimmed[1..end];
     let rest = &trimmed[end + 1..];
 
-    let directives = inside
-        .split(';')
+    let mut start = 0;
+    let directives = syntax_chars(inside)
+        .filter_map(|(at, c)| (c == ';').then_some(at))
+        .chain(std::iter::once(inside.len()))
+        .map(|at| {
+            let entry = &inside[start..at];
+            start = at + 1;
+            entry
+        })
         .filter_map(|entry| {
             let entry = entry.trim();
             if entry.is_empty() {
                 return None;
             }
-            let open = entry.find('(')?;
+            let open = syntax_chars(entry).find(|&(_, c)| c == '(')?.0;
             let close = entry.rfind(')')?;
             if close < open {
                 return None;
@@ -291,7 +321,7 @@ fn parse_choice_directive(arguments: &str) -> Option<(String, Vec<crate::fgd::Ch
 
     let mut choices = Vec::new();
     while let Some(after_open) = rest.strip_prefix('(') {
-        let close = after_open.find(')')?;
+        let close = syntax_chars(after_open).find(|&(_, c)| c == ')')?.0;
         let (value, name) = after_open[..close].split_once(',')?;
         let name = name.trim().trim_matches('"').to_string();
         choices.push(crate::fgd::Choice {

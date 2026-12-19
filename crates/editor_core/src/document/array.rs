@@ -306,7 +306,10 @@ impl Document {
         }
         let preview = self.array_preview.take().expect("checked");
         // Taken back first, so the copies are made from the original selection again.
-        self.undo();
+        if self.undo().is_none() {
+            self.array_preview = Some(preview);
+            return Err(translation_key("The array is no longer being previewed."));
+        }
         self.selection.clone_from(&preview.originals);
         let made = self.make_array(&preview.originals, &parameters, preview.linkable);
         let parameters = if made.is_ok() {
@@ -340,7 +343,10 @@ impl Document {
             return false;
         }
         let preview = self.array_preview.take().expect("checked");
-        self.undo();
+        if self.undo().is_none() {
+            self.array_preview = Some(preview);
+            return false;
+        }
         self.selection = preview.originals;
         self.face_selection.clear();
         self.mark_selection_changed();

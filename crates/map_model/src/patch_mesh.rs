@@ -287,4 +287,25 @@ mod tests {
         patch.control_points.truncate(4);
         assert!(tessellate(&patch, 4).is_empty());
     }
+
+    #[test]
+    fn picking_a_unit_patch_is_independent_of_subdivision_count() {
+        let mut patch = flat_patch(3, 3);
+        for point in &mut patch.control_points {
+            point.position /= 64.;
+        }
+        let ray = geometry_math::ray::Ray3d::new(Vec3d::new(0.37, 0.61, 1.), -Vec3d::axis(2));
+        for n in [6, 31, 32] {
+            patch.subdivisions = Some([n, n]);
+            let triangles = tessellate(&patch, DEFAULT_SUBDIVISIONS);
+            let hit = triangles
+                .iter()
+                .filter_map(|t| {
+                    let [a, b, c] = t.positions;
+                    geometry_math::intersection::intersect_ray_triangle(&ray, a, b, c)
+                })
+                .min_by(f64::total_cmp);
+            assert_eq!(hit, Some(1.), "{n} subdivisions per axis");
+        }
+    }
 }

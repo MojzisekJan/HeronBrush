@@ -317,7 +317,7 @@ fn first_texture(bytes: &[u8]) -> Option<String> {
 
 /// An image file as a skin.
 fn decode(bytes: &[u8]) -> Option<Skin> {
-    let image = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let image = image::load_from_memory(bytes).ok()?.into_rgba8();
     Some(Skin {
         width: image.width(),
         height: image.height(),
@@ -450,6 +450,31 @@ f 1/1 2/2 3/3 4/4
     fn a_file_with_no_faces_is_an_error() {
         assert_eq!(read(b"v 0 0 0\n", &mut nothing), Err(ObjError::NoTriangles));
         assert_eq!(read(&[0xff, 0xfe], &mut nothing), Err(ObjError::NotText));
+    }
+
+    #[test]
+    fn raster_skins_keep_rgba_bytes_and_expand_rgb_with_opaque_alpha() {
+        for (format, source, expected) in [
+            (
+                image::ExtendedColorType::Rgba8,
+                &[1, 2, 3, 7, 9, 10, 11, 0][..],
+                [1, 2, 3, 7, 9, 10, 11, 0],
+            ),
+            (
+                image::ExtendedColorType::Rgb8,
+                &[1, 2, 3, 9, 10, 11][..],
+                [1, 2, 3, 255, 9, 10, 11, 255],
+            ),
+        ] {
+            use image::ImageEncoder;
+            let mut png = Vec::new();
+            image::codecs::png::PngEncoder::new(&mut png)
+                .write_image(source, 2, 1, format)
+                .unwrap();
+            let skin = decode(&png).unwrap();
+            assert_eq!((skin.width, skin.height), (2, 1));
+            assert_eq!(skin.pixels, expected);
+        }
     }
 
     #[test]

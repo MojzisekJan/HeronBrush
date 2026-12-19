@@ -589,6 +589,18 @@ impl MaterialKey<'_> {
     }
 }
 
+/// A WAD material has decoded pixels in memory but its path names the entire
+/// archive. Pack those pixels just like the editor's resolved game assets.
+pub(crate) fn needs_embedded_pixels(material: &Material) -> bool {
+    material.is_game_asset()
+        || material
+            .path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("wad"))
+}
+
+type PreparedText<'a> = (std::borrow::Cow<'a, str>, Vec<(PathBuf, Contents)>);
+
 pub(crate) fn prepare_text_shared<'a>(
     text: std::borrow::Cow<'a, str>,
     world_bounds: &geometry_math::bbox::Bbox3d,
@@ -596,7 +608,7 @@ pub(crate) fn prepare_text_shared<'a>(
     directory: &Path,
     options: &Options,
     settings: &mut scene_export::settings::Settings,
-) -> Result<(std::borrow::Cow<'a, str>, Vec<(PathBuf, Contents)>), Error> {
+) -> Result<PreparedText<'a>, Error> {
     if options.target == super::Target::Obj {
         return Ok((text, Vec::new()));
     }
@@ -635,7 +647,7 @@ pub(crate) fn prepare_text_shared<'a>(
         if !settings.is_tool_texture(name)
             && !settings.generated_materials.contains_key(name)
             && (cfg!(target_arch = "wasm32")
-                || materials.get(name).is_some_and(Material::is_game_asset))
+                || materials.get(name).is_some_and(needs_embedded_pixels))
         {
             if let Some(material) = materials.get(name) {
                 if let Some(pixels) = material.pixels() {
@@ -1119,8 +1131,10 @@ mod tests {
         let image = bake(&face, &brush.face_polygon(0).unwrap(), Some(&base)).unwrap();
         assert!(image
             .pixels
-            .chunks_exact(4)
-            .all(|p| p == [128, 0, 127, 255]));
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [128, 0, 127, 255]));
     }
 
     #[test]

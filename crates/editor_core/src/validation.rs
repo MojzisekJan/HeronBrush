@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 
-use map_model::node::{Node, NodeId, NodeKind};
+use map_model::node::{EntityNode, Node, NodeId, NodeKind};
 
 use crate::document::Document;
 
@@ -64,10 +64,11 @@ const MAX_PROPERTY_LENGTH: usize = 1023;
 pub fn validate(document: &Document) -> Vec<Issue> {
     let mut issues = Vec::new();
 
-    check_entities(document, &mut issues);
-    check_entity_bounds(document, &mut issues);
+    let entities = map_model::node::entities_with_ids(document.tree_world());
+    check_entities(document, &entities, &mut issues);
+    check_entity_bounds(document, &entities, &mut issues);
     check_worldspawn_paths(document, &mut issues);
-    check_links(document, &mut issues);
+    check_links(document, &entities, &mut issues);
     check_groups(document, &mut issues);
     check_brushes(document, &mut issues);
 
@@ -80,9 +81,13 @@ pub fn validate(document: &Document) -> Vec<Issue> {
 /// every brush's, so an entity dropped far outside the world -- a bad paste, a hand edit
 /// -- is caught too. A brush entity's position is its brushes', which `check_brushes`
 /// already covers.
-fn check_entity_bounds(document: &Document, issues: &mut Vec<Issue>) {
+fn check_entity_bounds(
+    document: &Document,
+    entities: &[(NodeId, &EntityNode)],
+    issues: &mut Vec<Issue>,
+) {
     let world_bounds = document.world_bounds();
-    for (id, entity) in map_model::node::entities_with_ids(document.tree_world()) {
+    for &(id, entity) in entities {
         let Some(origin) = entity.origin() else {
             continue;
         };
@@ -120,9 +125,13 @@ fn check_worldspawn_paths(document: &Document, issues: &mut Vec<Issue>) {
 }
 
 /// The entity validators: classname, properties and what the class says the entity is.
-fn check_entities(document: &Document, issues: &mut Vec<Issue>) {
-    for (id, entity) in map_model::node::entities_with_ids(document.tree_world()) {
-        let name = entity.classname().unwrap_or("<no classname>").to_string();
+fn check_entities(
+    document: &Document,
+    entities: &[(NodeId, &EntityNode)],
+    issues: &mut Vec<Issue>,
+) {
+    for &(id, entity) in entities {
+        let name = entity.classname().unwrap_or("<no classname>");
         let render_camera = entity.classname() == Some(crate::render_camera::CLASS);
 
         // `MissingClassnameValidator`.
@@ -181,7 +190,7 @@ fn check_entities(document: &Document, issues: &mut Vec<Issue>) {
                     severity: Severity::Warning,
                     kind: "long property",
                     description: format!(
-                        "{name}'s property \"{key}\" is longer than {MAX_PROPERTY_LENGTH} characters and may be truncated"
+                        "{name}'s property \"{key}\" has a key or value of at least {MAX_PROPERTY_LENGTH} bytes and may be truncated"
                     ),
                     node: Some(id),
                 });
@@ -249,9 +258,7 @@ fn check_entities(document: &Document, issues: &mut Vec<Issue>) {
 /// `LinkSourceValidator` and `LinkTargetValidator`: a link with only one end.
 ///
 /// Which keys make a link is [`Document::link_keys`], `EntityLinkManager`'s two sets.
-fn check_links(document: &Document, issues: &mut Vec<Issue>) {
-    let entities = map_model::node::entities_with_ids(document.tree_world());
-
+fn check_links(document: &Document, entities: &[(NodeId, &EntityNode)], issues: &mut Vec<Issue>) {
     // The same two sets the views draw links from, so what is reported and what is drawn
     // cannot disagree.
     let keys = document.link_keys();
@@ -261,7 +268,7 @@ fn check_links(document: &Document, issues: &mut Vec<Issue>) {
     // Every name that exists, and every name something aims at.
     let mut names: HashSet<&str> = HashSet::new();
     let mut aimed_at: HashSet<&str> = HashSet::new();
-    for (_, entity) in &entities {
+    for (_, entity) in entities {
         for (key, value) in &entity.properties {
             if value.is_empty() {
                 continue;
@@ -275,7 +282,7 @@ fn check_links(document: &Document, issues: &mut Vec<Issue>) {
         }
     }
 
-    for (id, entity) in &entities {
+    for (id, entity) in entities {
         let name = entity.classname().unwrap_or("<no classname>");
         for (key, value) in &entity.properties {
             if value.is_empty() {
@@ -499,6 +506,9 @@ mod tests {
         document.set_entity_property_on(&[id], "blank", "");
 
         let severities: Vec<Severity> = validate(&document).iter().map(|i| i.severity).collect();
+        for level in [Severity::Error, Severity::Warning, Severity::Hint] {
+            assert!(severities.contains(&level));
+        }
         assert!(
             severities.windows(2).all(|w| w[0] >= w[1]),
             "not sorted worst-first: {severities:?}"
@@ -794,9 +804,9 @@ mod tests {
 
     #[test]
     fn a_material_the_collection_does_not_have_is_reported_once_per_name() {
-        let directory = std::env::temp_dir().join("heron-validation-materials");
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).expect("a directory");
+        let directory =
+            std::env::temp_dir().join(format!("heron-validation-materials-{}", std::process::id()));
+        std::fs::create_dir(&directory).expect("a directory");
         image::RgbaImage::from_pixel(8, 8, image::Rgba([255; 4]))
             .save(directory.join("brick.png"))
             .expect("a written png");
@@ -813,6 +823,7 @@ mod tests {
             .iter()
             .filter(|issue| issue.kind == "missing material")
             .count();
+        std::fs::remove_dir_all(&directory).unwrap();
         assert_eq!(missing, 1);
     }
 
@@ -856,12 +867,13 @@ mod bundled_assets {
     fn every_bundled_asset_checks_clean() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let mut found = Vec::new();
+        let mut checked = 0;
         for path in std::fs::read_dir(&dir)
             .unwrap()
-            .flatten()
-            .map(|e| e.path())
+            .map(|e| e.expect("asset directory entry").path())
             .filter(|p| p.extension().is_some_and(|e| e == "map"))
         {
+            checked += 1;
             let document = crate::document::Document::open(&path, Default::default()).unwrap();
             for issue in super::validate(&document) {
                 if issue.severity != super::Severity::Hint {
@@ -873,6 +885,7 @@ mod bundled_assets {
                 }
             }
         }
+        assert!(checked > 0, "no bundled maps found");
         found.sort();
         found.dedup();
         assert!(found.is_empty(), "{found:#?}");

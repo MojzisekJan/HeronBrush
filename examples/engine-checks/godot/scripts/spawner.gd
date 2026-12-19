@@ -60,6 +60,11 @@ func _spawn_one() -> void:
 	# position is not applied on top of the one just worked out.
 	get_parent().add_child(enemy)
 	_spawned.append(enemy)
+	enemy.tree_exiting.connect(_forget.bind(enemy), CONNECT_ONE_SHOT)
+
+
+func _forget(enemy: Node) -> void:
+	_spawned.erase(enemy)
 
 
 ## The enemies this spawner has put out and that are still alive.

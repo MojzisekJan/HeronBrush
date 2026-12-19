@@ -136,7 +136,7 @@ impl Document {
         let Ok(map) = map_model::io::map_reader::read_map(text, None) else {
             return 0;
         };
-        let tree = node::build_tree(&map, &self.world_bounds);
+        let tree = node::build_tree_owned(map, &self.world_bounds);
 
         // Everything in the pasted map, whichever layer it was written on: the layers it
         // came from mean nothing here.
@@ -314,16 +314,16 @@ impl Document {
         let Ok(map) = map_model::io::map_reader::read_map(body, None) else {
             return 0;
         };
-        let tree = node::build_tree(&map, &self.world_bounds);
+        let tree = node::build_tree_owned(map, &self.world_bounds);
         let Some(source) = node::brushes_with_ids(&tree.world)
-            .first()
+            .into_iter()
+            .next()
             .and_then(|(_, brush)| brush.faces().first())
-            .cloned()
         else {
             return 0;
         };
 
-        self.set_faces_from(&source, targets, FaceAttributeTransfer::Projection)
+        self.set_faces_from(source, targets, FaceAttributeTransfer::Projection)
     }
 
     /// Sets the given faces' material and mapping from a source face, in one undo step.
@@ -339,46 +339,52 @@ impl Document {
         mode: FaceAttributeTransfer,
     ) -> usize {
         let world_bounds = self.world_bounds;
-        let mut by_brush: Vec<(NodeId, Vec<usize>)> = Vec::new();
-        for target in targets {
-            let Some(brush) = self.brush(target.node) else {
-                continue;
-            };
-            let Some(index) = brush.source_face_index(target.face) else {
-                continue;
-            };
-            match by_brush.iter_mut().find(|(node, _)| *node == target.node) {
-                Some((_, indices)) => {
-                    if !indices.contains(&index) {
-                        indices.push(index);
-                    }
-                }
-                None => by_brush.push((target.node, vec![index])),
-            }
+        if targets.is_empty() {
+            return 0;
         }
-
+        let mut by_brush: std::collections::HashMap<NodeId, Vec<usize>> =
+            std::collections::HashMap::new();
+        for target in targets {
+            by_brush.entry(target.node).or_default().push(target.face);
+        }
+        let open = self.open_group_contents();
         let mut before = Vec::new();
         let mut after = Vec::new();
         let mut changed = 0;
-        for (node, indices) in by_brush {
-            let Some(brush) = self.brush(node) else {
-                continue;
+        node::visit_brushes(&self.tree.world, |node, brush, layer| {
+            let Some(mut indices) = by_brush.remove(&node) else {
+                return;
             };
-            let brush = brush.clone();
+            if !self.is_editable_on(node, layer, &open) {
+                return;
+            }
+            indices.retain_mut(|index| {
+                if let Some(source) = brush.source_face_index(*index) {
+                    *index = source;
+                    true
+                } else {
+                    false
+                }
+            });
+            if indices.is_empty() {
+                return;
+            }
+            indices.sort_unstable();
+            indices.dedup();
             let mut faces = brush.faces().to_vec();
             for &index in &indices {
                 apply_face_attributes(&mut faces[index], source, mode);
             }
             if faces.as_slice() == brush.faces() {
-                continue;
+                return;
             }
             let Ok(edited) = brush.with_updated_faces(&world_bounds, faces) else {
-                continue;
+                return;
             };
             changed += indices.len();
-            before.push(brush_node(node, brush));
+            before.push(brush_node(node, brush.clone()));
             after.push(brush_node(node, edited));
-        }
+        });
         if before.is_empty() {
             return 0;
         }
@@ -394,8 +400,7 @@ impl Document {
     /// nothing selected.
     pub fn cut_selection(&mut self) -> Option<String> {
         let text = self.copy_selection()?;
-        self.delete_selection();
-        Some(text)
+        (self.delete_selection() > 0).then_some(text)
     }
 }
 

@@ -610,7 +610,7 @@ pub fn align_to_view(doc: &mut Document, view: &Rc<RefCell<Camera3d>>) -> NodeId
         .unwrap_or(camera.fov_degrees);
     settings.far = camera.far;
     let settings = settings.validated();
-    doc.run_as_one_edit(|doc| save_target(doc, previous.map(|v| v.0), camera, &settings))
+    save_target(doc, previous.map(|v| v.0), camera, &settings)
 }
 #[cfg(any(test, feature = "test-support"))]
 pub fn save(doc: &mut Document, camera: Camera3d, settings: &Settings) -> NodeId {
@@ -623,16 +623,6 @@ pub fn save_target(
     settings: &Settings,
 ) -> NodeId {
     let current_layer = doc.current_layer();
-    let layer = doc
-        .layers()
-        .iter()
-        .find(|l| l.name == "Render cameras" && l.omit_from_export)
-        .map(|l| l.index)
-        .unwrap_or_else(|| {
-            let n = doc.add_layer("Render cameras");
-            doc.set_layer_omitted(n, true);
-            n
-        });
     let id = doc.run_as_one_edit(|doc| {
         let id = previous.unwrap_or_else(|| doc.create_point_entity(CLASS, camera.position));
         doc.set_entity_property(
@@ -660,6 +650,16 @@ pub fn save_target(
             &serde_json::to_string(settings).expect("finite render settings"),
         );
         if previous.is_none() {
+            let layer = doc
+                .layers()
+                .iter()
+                .find(|l| l.name == "Render cameras" && l.omit_from_export)
+                .map(|l| l.index)
+                .unwrap_or_else(|| {
+                    let n = doc.add_layer("Render cameras");
+                    doc.set_layer_omitted(n, true);
+                    n
+                });
             doc.select_only(id);
             doc.move_selection_to_layer(layer);
         }
@@ -853,6 +853,43 @@ mod tests {
         assert_eq!(bad, Settings::default().validated());
     }
 
+    #[test]
+    fn saving_the_first_camera_undoes_its_layer_in_the_same_step() {
+        let mut doc = Document::new(Default::default());
+        let before = doc.to_map_text();
+        let id = save_target(&mut doc, None, Camera3d::default(), &Settings::default());
+        let saved = doc.to_map_text();
+        assert!(exists(&doc, id));
+        assert!(doc
+            .layers()
+            .iter()
+            .any(|layer| layer.name == "Render cameras" && layer.omit_from_export));
+        doc.undo().unwrap();
+        assert_eq!(doc.to_map_text(), before);
+        doc.redo().unwrap();
+        assert_eq!(doc.to_map_text(), saved);
+    }
+
+    #[test]
+    fn updating_a_camera_keeps_a_renamed_layer() {
+        let mut doc = Document::new(Default::default());
+        let id = save_target(&mut doc, None, Camera3d::default(), &Settings::default());
+        let index = doc
+            .layers()
+            .iter()
+            .find(|layer| layer.name == "Render cameras")
+            .unwrap()
+            .index;
+        assert!(doc.rename_layer(index, "Studio"));
+        let count = doc.layers().len();
+        let settings = Settings {
+            width: 800,
+            ..Default::default()
+        };
+        save_target(&mut doc, Some(id), Camera3d::default(), &settings);
+        assert_eq!(doc.layers().len(), count);
+        assert_eq!(chosen(&doc, Some(id)).unwrap().2.width, 800);
+    }
     #[test]
     fn camera_guides_follow_edits_visibility_and_document_changes() {
         let mut doc = Document::new(Default::default());

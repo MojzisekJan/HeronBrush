@@ -37,6 +37,9 @@ func detach() -> void:
 	spectator.map_units = map_units
 	get_parent().add_child(spectator)
 	spectator.global_transform = camera.global_transform
+	# add_child ran _ready before the player's camera pose was applied.
+	spectator.yaw = spectator.global_rotation.y
+	spectator.pitch = spectator.global_rotation.x
 	spectator.fov = camera.fov
 
 	player.set_physics_process(false)

@@ -760,15 +760,31 @@ fn fallback_order(speaking: Language) -> Vec<&'static [(&'static str, u32)]> {
 /// that several scripts share is loaded once.
 fn system_fallback_fonts() -> Vec<(String, egui::FontData)> {
     let speaking = editor_core::preferences::pref(|p| p.language).resolved();
+    load_fallback_fonts(fallback_order(speaking), |path| {
+        editor_core::files::read(std::path::Path::new(path)).ok()
+    })
+}
+
+fn load_fallback_fonts(
+    groups: Vec<&'static [(&'static str, u32)]>,
+    mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Vec<(String, egui::FontData)> {
+    // One installation owns a lookup table. FontData clones share an Arc
+    // of bytes, but each face keeps its own index. Reinstalling rereads files.
+    let mut files = std::collections::HashMap::new();
     let mut found: Vec<(String, egui::FontData)> = Vec::new();
-    for script in fallback_order(speaking) {
+    for script in groups {
         for &(path, index) in script {
             let name = format!("system:{path}#{index}");
             if found.iter().any(|(n, _)| *n == name) {
                 break;
             }
-            if let Ok(bytes) = editor_core::files::read(std::path::Path::new(path)) {
-                let mut data = egui::FontData::from_owned(bytes);
+            if let Some(base) = files
+                .entry(path)
+                .or_insert_with(|| read(path).map(egui::FontData::from_owned))
+                .as_ref()
+            {
+                let mut data = base.clone();
                 data.index = index;
                 found.push((name, data));
                 break;
@@ -1028,6 +1044,35 @@ pub use egui_native_look::{galley_top, text};
 #[cfg(test)]
 mod fallback_tests {
     use super::*;
+
+    #[test]
+    fn fallback_faces_share_one_file_but_preserve_precedence_and_index() {
+        let mut reads = Vec::new();
+        let list = load_fallback_fonts(
+            vec![
+                &[("absent", 0), ("font.ttc", 2)],
+                &[("absent", 0), ("font.ttc", 0)],
+                &[("font.ttc", 1)],
+                &[("font.ttc", 3)],
+                &[("font.ttc", 2), ("unneeded", 0)],
+            ],
+            |path| {
+                reads.push(path.to_owned());
+                (path == "font.ttc").then(|| vec![0, 1, 2])
+            },
+        );
+        assert_eq!(reads, ["absent", "font.ttc"]);
+        assert_eq!(
+            list.iter().map(|(_, data)| data.index).collect::<Vec<_>>(),
+            [2, 0, 1, 3]
+        );
+        assert!(list
+            .iter()
+            .all(|(_, data)| std::sync::Arc::ptr_eq(&data.font, &list[0].1.font)));
+        let weak = std::sync::Arc::downgrade(&list[0].1.font);
+        drop(list);
+        assert!(weak.upgrade().is_none());
+    }
 
     #[test]
     fn the_language_spoken_draws_han_in_its_own_forms() {

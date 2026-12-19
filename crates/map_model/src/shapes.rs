@@ -661,7 +661,7 @@ fn make_aligned_uv_sphere(
     let center = footprint(bounds_xy).center();
 
     let mut vertices = vec![Vec3d::new(center.x(), center.y(), bounds_xy.max.z())];
-    for i in 0..num_rings {
+    for i in 1..=num_rings {
         vertices.extend(make_ring(i as f64 * angle_delta, circle_shape, bounds_xy));
     }
     vertices.push(Vec3d::new(center.x(), center.y(), bounds_xy.min.z()));
@@ -1534,7 +1534,7 @@ fn create_brush(
 
 #[path = "advanced_stairs.rs"]
 mod advanced_stairs;
-pub use advanced_stairs::{StairLayout, StairOptions, create_stairs_options};
+pub use advanced_stairs::{create_stairs_options, StairLayout, StairOptions};
 
 #[cfg(test)]
 mod shell_mesh_tests {

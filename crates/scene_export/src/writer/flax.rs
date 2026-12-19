@@ -98,7 +98,10 @@ pub fn validate(level: &Level) -> Result<(), String> {
                 _ => return Err(format!("{}: flax_mass must be numeric", entity.name)),
             };
             if !(mass as f32).is_finite() || (mass as f32) <= 0. {
-                return Err(format!("{}: flax_mass must be positive and fit a Flax float", entity.name));
+                return Err(format!(
+                    "{}: flax_mass must be positive and fit a Flax float",
+                    entity.name
+                ));
             }
         }
     }
@@ -648,9 +651,11 @@ namespace Game
         let namespace = namespace(level, options);
         for file in &mut files {
             if file.path.ends_with(".cs") {
-                file.contents = file
-                    .contents
-                    .replace("namespace Game", &format!("namespace {namespace}"));
+                file.contents = file.contents.replacen(
+                    "\nnamespace Game",
+                    &format!("\nnamespace {namespace}"),
+                    1,
+                );
             }
         }
     }
@@ -790,6 +795,37 @@ mod tests {
     }
 
     #[test]
+    fn live_display_and_probes_do_not_require_a_sky_texture() {
+        let importer = live_importer();
+        let body = importer
+            .split_once("private static void AddLiveEnvironment")
+            .unwrap()
+            .1;
+        let guard = body
+            .find("if (string.IsNullOrEmpty(source)) return;")
+            .unwrap();
+        assert!(body.find("AddProbes(root,").unwrap() < guard);
+        assert!(body.find("AddCameraSettings(root,").unwrap() < guard);
+        assert!(guard < body.find("Content.Load<CubeTexture>").unwrap());
+    }
+
+    #[test]
+    fn namespace_substitution_preserves_metadata_text() {
+        let mut input = level();
+        input.entities[0].properties.insert(
+            "message".into(),
+            crate::level::Value::String("namespace Game".into()),
+        );
+        let options = FlaxOptions::for_level("arena");
+        let files = write(&input, &options);
+        let declaration = format!("namespace {}", namespace(&input, &options));
+        for file in files.iter().filter(|file| file.path.ends_with(".cs")) {
+            assert!(file.contents.contains(&declaration), "{}", file.path);
+        }
+        assert!(files[0].contents.contains("namespace Game"));
+    }
+
+    #[test]
     fn project_prefabs_reject_nonportable_and_escaping_paths() {
         for path in [
             "../outside.prefab",
@@ -816,7 +852,14 @@ mod tests {
     #[test]
     fn mass_must_fit_flax_single_precision() {
         let mut input = level();
-        for mass in [f64::MAX, f64::MIN_POSITIVE, f64::INFINITY, f64::NAN, 0., -1.] {
+        for mass in [
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            f64::INFINITY,
+            f64::NAN,
+            0.,
+            -1.,
+        ] {
             input.entities[0]
                 .properties
                 .insert("flax_mass".into(), crate::level::Value::Float(mass));

@@ -456,10 +456,17 @@ fn read_spawnflags(element: &Element, warnings: &mut Vec<String>) -> Option<Prop
                 ));
                 return None;
             };
+            if bit >= 63 {
+                warnings.push(format!(
+                    "line {}: spawnflag bit {bit} exceeds bit 62 and was skipped",
+                    flag.line
+                ));
+                return None;
+            }
             let key = flag.string("key");
             let name = flag.string("name");
             Some(Flag {
-                value: 1i64 << bit.min(62),
+                value: 1i64 << bit,
                 description: if name.is_empty() { key } else { name },
                 set_by_default: false,
             })

@@ -167,22 +167,18 @@ pub enum MoveMode {
 /// Which mode a drag is in, from the modifier keys and how far it has come.
 ///
 /// `MoveHandleDragDelegate::moveMode`. Shift only constricts once the drag has a dominant
-/// axis: while the two largest components are the same one, there is nothing to constrict
-/// to.
+/// axis: while the two largest components have equal magnitudes there is no such axis.
 pub fn move_mode(alt: bool, shift: bool, initial: Vec3d, current: Vec3d) -> MoveMode {
     if alt {
         return MoveMode::Vertical;
     }
 
     if shift {
-        // `get_abs_max_component(delta, 0) != get_abs_max_component(delta, 1)`: the
-        // largest component and the second largest, compared as values. While they are
-        // the same -- both zero at the start of a drag -- there is no axis to constrict
-        // to and the drag stays free.
+        // The signs choose the direction along an axis, not which axis dominates.
         let delta = current - initial;
         let largest = delta[delta.find_abs_max_component(0)];
         let second = delta[delta.find_abs_max_component(1)];
-        if largest != second {
+        if largest.abs() != second.abs() {
             return MoveMode::Constricted;
         }
     }
@@ -508,6 +504,24 @@ mod tests {
             move_mode(false, true, Vec3d::zero(), Vec3d::zero()),
             MoveMode::Default
         );
+    }
+
+    #[test]
+    fn shift_keeps_diagonals_free_in_both_directions() {
+        let start = Vec3d::new(1.0, 5.0, -2.0);
+        for delta in [
+            Vec3d::new(8.0, 8.0, 0.0),
+            Vec3d::new(8.0, -8.0, 0.0),
+            Vec3d::new(-8.0, 1.0, 8.0),
+            Vec3d::new(0.0, -8.0, 8.0),
+        ] {
+            for end in [start + delta, start - delta] {
+                assert_eq!(move_mode(false, true, start, end), MoveMode::Default);
+                assert_eq!(move_mode(true, true, start, end), MoveMode::Vertical);
+            }
+        }
+        let end = start + Vec3d::new(8.0, -9.0, 0.0);
+        assert_eq!(move_mode(false, true, start, end), MoveMode::Constricted);
     }
 
     #[test]

@@ -639,7 +639,8 @@ impl Session {
         {
             let links = self.links.borrow();
             for peer_link in links.iter() {
-                for line in peer_link.link.drain() {
+                let (lines, eof) = peer_link.link.drain_with_eof();
+                for line in lines {
                     match WireMessage::from_json(&line) {
                         Ok(message) => {
                             drop(line);
@@ -684,7 +685,7 @@ impl Session {
                         Err(e) => events.push(SessionEvent::Undecodable(e.to_string())),
                     }
                 }
-                if peer_link.link.is_closed() {
+                if eof {
                     // A peer dropped for breaking a limit is named, with why.
                     if let Some(reason) = peer_link.link.close_reason() {
                         crate::complain!(
@@ -1201,6 +1202,36 @@ mod tests {
             panic!("expected the world after the rejoin");
         };
         assert_eq!(flatten_map(&world), flatten_map(adopted));
+    }
+
+    #[test]
+    fn last_edit_queued_while_relaying_precedes_the_departure() {
+        let edit = |layer| {
+            WireMessage::Edit(WireEdit::Added {
+                layer,
+                layer_id: None,
+                nodes: vec![],
+            })
+            .to_json()
+        };
+        let host = Session::new(
+            Link::closing_during_echo(edit(1), edit(2)),
+            Origin::TcpHost(0),
+        );
+        let first = host.poll(&bounds());
+        assert!(matches!(
+            first.as_slice(),
+            [SessionEvent::ApplyEdit(Edit::Added { layer: 1, .. }, _)]
+        ));
+        let last = host.poll(&bounds());
+        assert!(matches!(
+            last.as_slice(),
+            [
+                SessionEvent::ApplyEdit(Edit::Added { layer: 2, .. }, _),
+                SessionEvent::PeerLeft { peer: 1, .. }
+            ]
+        ));
+        assert!(host.poll(&bounds()).is_empty());
     }
 
     #[test]

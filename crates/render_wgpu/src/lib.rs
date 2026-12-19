@@ -1362,7 +1362,7 @@ impl Renderer {
             device,
             queue,
             wgpu::TextureFormat::Rgba8UnormSrgb,
-            vec![(w, h, pixels)],
+            vec![(w, h, textures::Texels::Owned(pixels))],
             "MatCap atlas",
         );
         let matcap_view = matcap.create_view(&Default::default());
@@ -1502,6 +1502,9 @@ impl Renderer {
         if self.targets.as_ref().is_some_and(|t| t.size == size) {
             return;
         }
+        // The offline sample groups bind these exact views. A display frame can
+        // change size between two exports of the same dimensions.
+        self.release_accumulation();
         let device = &self.device;
         let make = |label: &str, format, (width, height): (u32, u32), mips: u32, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
@@ -1988,6 +1991,7 @@ impl Renderer {
     }
 
     /// Draws a frame into [`Renderer::output`] and submits it. Sync the scene first.
+    /// Resizing the render targets releases any offline sample history.
     pub fn render(&mut self, view: &ViewParams<'_>) {
         self.render_frame(view, FrameOutput::Display);
     }
@@ -2408,9 +2412,14 @@ impl Renderer {
                     hidden,
                     materials,
                 );
-                if !shadows.claim(&self.queue, i, key, matrix) {
+                if !shadows.claim(&self.queue, i, key, matrix)
+                    && shadows.textures[i].matches(&self.scene)
+                {
+                    shadows.textures[i].pin(&mut self.used_materials);
                     continue;
                 }
+                let mut deps = std::mem::take(&mut shadows.textures[i]);
+                deps.reset();
                 stats.cascades_drawn += 1;
                 let depth = wgpu::RenderPassDepthStencilAttachment {
                     view: shadows.layer(i),
@@ -2479,6 +2488,7 @@ impl Renderer {
                     rp.set_vertex_buffer(0, vb.slice(..));
                     rp.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                     for draw in masked {
+                        deps.record(&self.scene, draw.material);
                         rp.set_bind_group(1, self.scene.texture_bind_group(draw.material), &[]);
                         rp.draw_indexed(draw.indices.clone(), 0, draw.material..draw.material + 1);
                         stats.draws += 1;
@@ -2525,6 +2535,7 @@ impl Renderer {
                             .iter()
                             .filter(|draw| draw.phase == Phase::Refractive)
                         {
+                            deps.record(&self.scene, draw.material);
                             transmission.set_bind_group(
                                 1,
                                 self.scene.texture_bind_group(draw.material),
@@ -2539,6 +2550,8 @@ impl Renderer {
                         }
                     }
                 }
+                deps.finish(&mut self.used_materials);
+                shadows.textures[i] = deps;
             }
         }
 
@@ -2573,9 +2586,15 @@ impl Renderer {
                         hidden,
                         materials,
                     );
-                    if !cubes.claim(&self.queue, slot, face, key, &matrix) {
+                    let layer = slot * 6 + face;
+                    if !cubes.claim(&self.queue, slot, face, key, &matrix)
+                        && cubes.textures[layer].matches(&self.scene)
+                    {
+                        cubes.textures[layer].pin(&mut self.used_materials);
                         continue;
                     }
+                    let mut deps = std::mem::take(&mut cubes.textures[layer]);
+                    deps.reset();
                     stats.light_faces_drawn += 1;
                     let depth = wgpu::RenderPassDepthStencilAttachment {
                         view: cubes.face(slot, face),
@@ -2632,6 +2651,7 @@ impl Renderer {
                             }
                         }
                         for draw in chunk.draws.iter().filter(|d| d.phase == Phase::Masked) {
+                            deps.record(&self.scene, draw.material);
                             rp.set_pipeline(&self.pipelines.cube_masked);
                             rp.set_bind_group(1, self.scene.texture_bind_group(draw.material), &[]);
                             rp.draw_indexed(
@@ -2642,6 +2662,9 @@ impl Renderer {
                             stats.draws += 1;
                         }
                     }
+                    drop(rp);
+                    deps.finish(&mut self.used_materials);
+                    cubes.textures[layer] = deps;
                 }
             }
         }
@@ -2718,7 +2741,7 @@ impl Renderer {
         // `depth_only`: the prepass needs a material for masked holes, normal maps and
         // imported face rules; ordinary opaque surfaces are one call. It also reads last
         // frame's positions (second vertex buffer) for the motion target.
-        let draw_phase = |pass: &mut wgpu::RenderPass<'static>,
+        let draw_phase = |pass: &mut wgpu::RenderPass<'_>,
                           phases: &[Phase],
                           wire: bool,
                           depth_only: bool,
@@ -2727,7 +2750,7 @@ impl Renderer {
             // pending texture slots also share the white fallback. Keep the
             // binding across chunks within this phase, preserving draw order.
             let mut bound = None;
-            let mut bind = |pass: &mut wgpu::RenderPass<'static>, slot| {
+            let mut bind = |pass: &mut wgpu::RenderPass<'_>, slot| {
                 let group = self.scene.texture_bind_group(slot);
                 if bound != Some(group) {
                     pass.set_bind_group(1, group, &[]);
@@ -2956,7 +2979,14 @@ impl Renderer {
                     &mut stats,
                 );
                 rp.set_pipeline(&p.blended);
-                draw_phase(&mut rp, &[Phase::Blended], false, false, &mut stats);
+                // Solid shading returns a flat colour before the shader's refraction
+                // path. Draw glass here because this mode has no HDR refraction pass.
+                let blended: &[Phase] = if view.mode == DisplayMode::Solid {
+                    &[Phase::Blended, Phase::Refractive]
+                } else {
+                    &[Phase::Blended]
+                };
+                draw_phase(&mut rp, blended, false, false, &mut stats);
                 drop(rp);
                 if let Some((copy, _)) = &targets.opaque_copy {
                     let mut panes: Vec<_> = visible
@@ -3184,7 +3214,17 @@ impl Renderer {
     /// over) and leaves the average so far in [`Renderer::output`]. Each sample is a full
     /// frame with sub-pixel jitter and a turned depth-of-field disc. Scene-linear HDR
     /// radiance and coverage are averaged before exposure, tone mapping and dithering.
+    /// Wireframe lines are display-space only. Draw them directly and discard
+    /// any previous HDR average, since this mode produces no HDR sample.
     pub fn accumulate(&mut self, view: &ViewParams<'_>) {
+        if view.mode == DisplayMode::Wireframe {
+            self.release_accumulation();
+            self.render(&ViewParams {
+                sample: None,
+                ..*view
+            });
+            return;
+        }
         let restart = view.sample.unwrap_or(0) == 0;
         let size = self.target_size(view.size);
         let index = if restart {
@@ -3432,21 +3472,19 @@ fn draw_fullscreen(
 }
 
 /// Begins a render pass, detached from the encoder's borrow.
-fn pass(
-    encoder: &mut wgpu::CommandEncoder,
+fn pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
     label: &str,
     colors: &[Option<wgpu::RenderPassColorAttachment<'_>>],
     depth: Option<wgpu::RenderPassDepthStencilAttachment<'_>>,
     timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
-) -> wgpu::RenderPass<'static> {
-    encoder
-        .begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(label),
-            color_attachments: colors,
-            depth_stencil_attachment: depth,
-            timestamp_writes: timestamps,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        })
-        .forget_lifetime()
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: colors,
+        depth_stencil_attachment: depth,
+        timestamp_writes: timestamps,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
 }

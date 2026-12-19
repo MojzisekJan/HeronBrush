@@ -38,7 +38,14 @@ pub(super) fn probes(
             },
         );
         let path = format!("probe_{}.dds", super::paint_export::image_name(&bytes));
-        files.push((directory.join(name).join(&path), Contents::Bytes(bytes)));
+        // Each volume needs its own metadata, but the batch must write each
+        // content-addressed image only once.
+        let target = directory.join(name).join(&path);
+        match files.iter().find(|(file, _)| file == &target) {
+            Some((_, Contents::Bytes(previous))) if previous == &bytes => {}
+            Some(_) => return Err(Error::Map(format!("Conflicting Flax probe image: {path}"))),
+            None => files.push((target, Contents::Bytes(bytes))),
+        }
         let v = &probe.volume;
         let factor = 100.0 / units as f32;
         probes.push(json!({"texture":path, "position":[v.position[1]*factor,v.position[2]*factor,-v.position[0]*factor],
@@ -113,4 +120,38 @@ pub(super) fn material_warnings(files: &[(std::path::PathBuf, Contents)]) -> Vec
         warnings.push("Flax Lit materials do not support anisotropy; the GLB retains the layer for a custom material.".into());
     }
     warnings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::light_probes::{self, Probe, Settings};
+
+    #[test]
+    fn identical_flax_captures_share_a_file_but_keep_both_volumes() {
+        let mut document = Document::new(Default::default());
+        let config = Settings {
+            resolution: 16,
+            probes: vec![
+                Probe::default(),
+                Probe {
+                    id: 2,
+                    half_size: [128.0; 3],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        light_probes::save(&mut document, &config);
+        let mut files = Vec::new();
+        let data = probes(&document, 32.0, Path::new("."), "arena", &mut files).unwrap();
+        assert_eq!(data.as_array().unwrap().len(), 2);
+        assert_ne!(data[0]["half_size"], data[1]["half_size"]);
+        assert_eq!(data[0]["texture"], data[1]["texture"]);
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            files[0].0,
+            Path::new("./arena").join(data[0]["texture"].as_str().unwrap())
+        );
+    }
 }

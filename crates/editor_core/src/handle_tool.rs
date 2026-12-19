@@ -64,6 +64,8 @@ pub struct Handle {
     /// Where the handle is drawn and picked.
     pub position: Vec3d,
     /// The vertex positions that move when it is dragged.
+    /// For an edge handle these are consecutive endpoint pairs, including
+    /// distinct edges which happen to have a shared midpoint.
     pub vertices: Vec<Vec3d>,
     /// Whether dragging it adds a corner rather than moving the ones it stands for.
     ///
@@ -73,7 +75,17 @@ pub struct Handle {
     pub splits: bool,
 }
 
-/// The lines that mark what a handle stands for.
+fn edge_pairs(handle: &Handle) -> impl Iterator<Item = (Vec3d, Vec3d)> + '_ {
+    handle
+        .vertices
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[a, b]| (a, b))
+}
+
+/// The outline of a single geometric feature. For shared edge handles,
+/// use [`HandleManager::outline`] to retain the separate endpoint pairs.
 ///
 /// A vertex handle marks nothing but itself, so the point is all there is to draw; an edge
 /// handle marks its edge, and a face handle the outline of its face. This is what a view
@@ -303,6 +315,18 @@ impl HandleManager {
                 return;
             }
             let existing = &mut self.handles[i];
+            if self.kind == Some(HandleKind::Edge) {
+                let [from, to] = vertices.as_slice() else {
+                    unreachable!("edge endpoints")
+                };
+                let duplicate = edge_pairs(existing).any(|(a, b)| {
+                    (is_same(a, *from) && is_same(b, *to)) || (is_same(a, *to) && is_same(b, *from))
+                });
+                if !duplicate {
+                    existing.vertices.extend(vertices);
+                }
+                return;
+            }
             for vertex in vertices {
                 if !existing.vertices.iter().any(|v| is_same(*v, vertex)) {
                     existing.vertices.push(vertex);
@@ -528,6 +552,15 @@ impl HandleManager {
         self.selection_index.rebuild(&self.selected);
     }
 
+    /// Draw separate edges even where several brushes share a handle.
+    pub fn outline(&self, handle: &Handle) -> Vec<(Vec3d, Vec3d)> {
+        if self.kind == Some(HandleKind::Edge) {
+            edge_pairs(handle).collect()
+        } else {
+            outline_of(handle)
+        }
+    }
+
     /// The ends of the selected edge handles, as pairs.
     ///
     /// Empty unless the handles are edges: a vertex or a face handle is not an edge, and
@@ -539,10 +572,7 @@ impl HandleManager {
         self.handles
             .iter()
             .filter(|handle| self.is_selected(handle.position))
-            .filter_map(|handle| match handle.vertices.as_slice() {
-                [from, to] => Some((*from, *to)),
-                _ => None,
-            })
+            .flat_map(edge_pairs)
             .collect()
     }
 

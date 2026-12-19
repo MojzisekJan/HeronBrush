@@ -38,6 +38,8 @@ pub struct GameConfig {
     pub version: i64,
     pub name: String,
     pub icon: Option<String>,
+    /// Map format names and optional template files, in profile order.
+    pub file_formats: Vec<(String, Option<String>)>,
     pub search_path: Option<String>,
     /// Directory holding textures, relative to the game's search path.
     pub materials_root: Option<String>,
@@ -129,6 +131,20 @@ pub fn parse(text: &str, path: &str) -> Result<GameConfig, GameConfigError> {
             .to_string(),
         ..Default::default()
     };
+
+    if let Some(Value::Array(entries)) = root.get("fileformats") {
+        config.file_formats = entries
+            .iter()
+            .filter_map(|entry| {
+                let name = entry.get("format")?.as_str()?.to_owned();
+                let initial = entry
+                    .get("initialmap")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                Some((name, initial))
+            })
+            .collect();
+    }
 
     // Version 9 renamed "textures" to "materials" and flattened the root path.
     let materials = root.get("materials").or_else(|| root.get("textures"));
@@ -383,29 +399,30 @@ fn strip_comments_and_trailing_commas(text: &str) -> String {
     }
 
     // Second pass for trailing commas, now that comments are gone.
-    let chars: Vec<char> = out.chars().collect();
-    let mut result = String::with_capacity(chars.len());
+    let mut chars = out.chars().peekable();
+    let mut result = String::with_capacity(out.len());
     let mut in_string = false;
-    for (i, c) in chars.iter().enumerate() {
+    while let Some(c) = chars.next() {
         if in_string {
-            result.push(*c);
-            if *c == '"' && chars.get(i.wrapping_sub(1)) != Some(&'\\') {
+            result.push(c);
+            if c == '\\' {
+                if let Some(escaped) = chars.next() {
+                    result.push(escaped);
+                }
+            } else if c == '"' {
                 in_string = false;
             }
             continue;
         }
-        if *c == '"' {
+        if c == '"' {
             in_string = true;
-            result.push(*c);
-            continue;
-        }
-        if *c == ',' {
-            let next = chars[i + 1..].iter().find(|c| !c.is_whitespace());
+        } else if c == ',' {
+            let next = chars.clone().find(|c| !c.is_whitespace());
             if matches!(next, Some(']') | Some('}')) {
                 continue;
             }
         }
-        result.push(*c);
+        result.push(c);
     }
     result
 }
@@ -571,5 +588,16 @@ mod tests {
     fn comment_markers_inside_strings_survive() {
         let cfg = parse(r#"{ "name": "a // b", "version": 9 }"#, "c").unwrap();
         assert_eq!(cfg.name, "a // b");
+    }
+
+    #[test]
+    fn scene_audit_even_backslashes_end_the_string_before_a_trailing_comma() {
+        let config = parse(
+            r#"{ "filesystem": { "searchpath": "Data\\", }, "name": "a\\\"b,]", }"#,
+            "GameConfig.cfg",
+        )
+        .unwrap();
+        assert_eq!(config.search_path.as_deref(), Some("Data\\"));
+        assert_eq!(config.name, "a\\\"b,]");
     }
 }

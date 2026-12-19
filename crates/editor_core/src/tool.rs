@@ -49,7 +49,7 @@ pub enum Tool {
 impl Tool {
     /// The tools that go in the window's title bar, in the order `ALL` has them.
     ///
-    /// The title bar has room for a handful of buttons, not eleven, so it carries the
+    /// The title bar has room for a subset of the tools, so it carries the
     /// ones a hand switches between while shaping a brush: selecting, the clip plane, the
     /// three that drag geometry, and the two transforms. What is left is for building
     /// from scratch, which comes in stretches rather than between every edit, and keeps
@@ -181,12 +181,8 @@ impl Tool {
     /// Returns whether this tool drags the geometry's own handles rather than whole
     /// objects.
     ///
-    /// The three handle tools differ only in what a drag grabs, so they share their
+    /// The handle tools differ only in what a drag grabs, so they share their
     /// input handling.
-    #[allow(
-        dead_code,
-        reason = "used once the handle tools are wired into the views"
-    )]
     pub fn is_handle_tool(self) -> bool {
         matches!(
             self,
@@ -231,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn the_handle_tools_are_the_three_that_grab_geometry() {
+    fn the_handle_tools_grab_geometry() {
         for tool in Tool::ALL {
             assert_eq!(
                 tool.is_handle_tool(),

@@ -7,6 +7,15 @@ use editor_core::{
 };
 use eframe::egui;
 use std::{cell::RefCell, rc::Rc};
+
+// The list is limited to eight probes. Among n+1 positive IDs at least one
+// is free, even if a map contains duplicates, zero or u64::MAX.
+fn next_probe_id(probes: &[Probe]) -> u64 {
+    (1..=probes.len() as u64 + 1)
+        .find(|id| probes.iter().all(|probe| probe.id != *id))
+        .expect("one more candidate than probes")
+}
+
 pub fn show(
     ui: &mut egui::Ui,
     document: &Rc<RefCell<Document>>,
@@ -55,7 +64,7 @@ pub fn show(
             )
             .clicked()
             {
-                let next = config.probes.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+                let next = next_probe_id(&config.probes);
                 config.probes.push(Probe {
                     id: next,
                     position: [
@@ -292,6 +301,18 @@ pub fn guides(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_probes_fill_gaps_even_after_the_largest_id() {
+        let p = |id| Probe {
+            id,
+            ..Default::default()
+        };
+        assert_eq!(next_probe_id(&[]), 1);
+        assert_eq!(next_probe_id(&[p(u64::MAX)]), 1);
+        assert_eq!(next_probe_id(&[p(0), p(1), p(3), p(1), p(u64::MAX)]), 2);
+        assert_eq!(next_probe_id(&[p(3), p(1), p(2)]), 4);
+    }
+
     #[test]
     fn probe_controls_fit_a_narrow_panel_and_guides_do_not_modify_the_document() {
         let ctx = egui::Context::default();

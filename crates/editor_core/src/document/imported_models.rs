@@ -12,6 +12,13 @@ fn key(entity: &EntityNode) -> Option<String> {
 impl Document {
     /// Inserts a validated model reference as one undoable point entity.
     pub fn import_model(&mut self, path: &Path, origin: Vec3d) -> Result<NodeId, String> {
+        let layer = self.current_layer();
+        if self.in_transaction() || !self.layer_is_editable(layer) {
+            return Err("The current layer cannot be edited.".into());
+        }
+        if !origin.v.iter().all(|v| v.is_finite()) || !self.world_bounds.contains_point(origin) {
+            return Err("Model placement must be inside the world bounds.".into());
+        }
         let path = path.canonicalize().map_err(|e| e.to_string())?;
         if !matches!(
             path.extension()
@@ -37,12 +44,6 @@ impl Document {
             .any(|p| ![p.x(), p.y(), p.z()].iter().all(|v| v.is_finite()))
         {
             return Err("Model contains non-finite positions".into());
-        }
-        if ![origin.x(), origin.y(), origin.z()]
-            .iter()
-            .all(|v| v.is_finite())
-        {
-            return Err("Model placement must be finite".into());
         }
         let reference = self
             .path
@@ -77,7 +78,7 @@ impl Document {
         let node = Node::new(NodeKind::Entity(entity));
         let id = node.id;
         if !self.apply_and_record(Edit::Added {
-            layer: 0,
+            layer,
             nodes: vec![node],
         }) {
             return Err("Model insertion exceeds the live session limit".into());
@@ -318,7 +319,12 @@ impl Document {
                     let properties = if self.models.contains_key(&key) {
                         Vec::new()
                     } else {
-                        entity.properties.clone()
+                        entity
+                            .properties
+                            .iter()
+                            .filter(|(k, _)| matches!(k.as_str(), "modelscale" | "angles"))
+                            .cloned()
+                            .collect()
                     };
                     wanted.push((key, path, properties));
                 }
@@ -443,8 +449,7 @@ fn copy_model_bundle(source: &Path, folder: &Path) -> Result<std::path::PathBuf,
     }
     let bytes = std::fs::read(&source).map_err(|e| e.to_string())?;
     let file = source.file_name().ok_or("Model has no file name")?;
-    let mut files =
-        std::collections::BTreeMap::from([(std::path::PathBuf::from(file), bytes.clone())]);
+    let mut files = std::collections::BTreeMap::new();
     let mut missing = None;
     if source
         .extension()
@@ -477,6 +482,9 @@ fn copy_model_bundle(source: &Path, folder: &Path) -> Result<std::path::PathBuf,
     } else {
         map_model::glb_model::read(&bytes)?;
     }
+    // The parsers above borrow the source bytes. We now own the only
+    // remaining use, so even a large GLB needs just one input buffer.
+    files.insert(file.into(), bytes);
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for (name, bytes) in &files {
@@ -488,7 +496,18 @@ fn copy_model_bundle(source: &Path, folder: &Path) -> Result<std::path::PathBuf,
         .join(format!("{:016x}", hasher.finish()));
     if destination.exists() {
         for (name, bytes) in &files {
-            if std::fs::read(destination.join(name)).ok().as_ref() != Some(bytes) {
+            let matches = std::fs::File::open(destination.join(name)).is_ok_and(|mut existing| {
+                use std::io::Read;
+                let mut scratch = [0u8; 16384];
+                for chunk in bytes.chunks(scratch.len()) {
+                    let buffer = &mut scratch[..chunk.len()];
+                    if existing.read_exact(buffer).is_err() || buffer != chunk {
+                        return false;
+                    }
+                }
+                matches!(existing.read(&mut scratch[..1]), Ok(0))
+            });
+            if !matches {
                 return Err(
                     "Imported asset folder contains different files; it was retained".into(),
                 );
@@ -685,10 +704,12 @@ mod tests {
             assert_eq!(report.triangles, 2, "{target:?}");
             let (_, replica) =
                 crate::export::export_files(&isolated, &directory, &options).unwrap();
-            let bytes = |content: &crate::export::Contents| match content {
-                crate::export::Contents::Text(s) => s.as_bytes().to_vec(),
-                crate::export::Contents::Bytes(b) => b.clone(),
-            };
+            fn file_bytes(content: &crate::export::Contents) -> &[u8] {
+                match content {
+                    crate::export::Contents::Text(s) => s.as_bytes(),
+                    crate::export::Contents::Bytes(b) => b,
+                }
+            }
             assert_eq!(
                 files.len(),
                 replica.len(),
@@ -697,8 +718,8 @@ mod tests {
             for ((path, data), (replica_path, replica_data)) in files.iter().zip(&replica) {
                 assert_eq!(path, replica_path, "{target:?}: snapshot asset path");
                 assert_eq!(
-                    bytes(data),
-                    bytes(replica_data),
+                    file_bytes(data),
+                    file_bytes(replica_data),
                     "{target:?}: snapshot asset bytes at {}",
                     path.display()
                 );

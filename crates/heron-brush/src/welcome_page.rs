@@ -191,6 +191,20 @@ pub fn middle_ellipsis(text: &str, fits: impl Fn(&str) -> bool) -> String {
     best
 }
 
+/// A keyboard card index is relative to the visible grid. Preserve its path
+/// across sorting or refreshing, without switching from recent maps to examples.
+fn refreshed_card(old: &[Listed], new: &[Listed], examples: bool, card: usize) -> Option<usize> {
+    let showing_examples = |list: &[Listed]| examples || list.iter().all(|m| m.example);
+    let was = showing_examples(old);
+    if was != showing_examples(new) {
+        return None;
+    }
+    let previous = old.iter().filter(|m| m.example == was).nth(card)?;
+    new.iter()
+        .filter(|m| m.example == was)
+        .position(|m| m.path == previous.path)
+}
+
 impl WelcomePage {
     fn refresh(&mut self) {
         let recent = recent_documents::load();
@@ -227,16 +241,19 @@ impl WelcomePage {
                 example,
             }));
         }
+        if let Some(Focus::Card(card)) = self.focus {
+            let at = refreshed_card(&self.maps, &list, self.examples, card);
+            self.focus = at.map(Focus::Card);
+            self.last_card = at.unwrap_or_default();
+        } else {
+            self.last_card = refreshed_card(&self.maps, &list, self.examples, self.last_card)
+                .unwrap_or_default();
+        }
         self.maps = list;
         self.games = editor_core::games::all();
         self.thumbnails
             .retain(|path, _| self.maps.iter().any(|m| &m.path == path));
         self.refreshed = Some(Instant::now());
-        if let Some(Focus::Card(card)) = self.focus {
-            if card >= self.maps.len() {
-                self.focus = None;
-            }
-        }
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Request> {
@@ -603,7 +620,7 @@ impl WelcomePage {
         cards: usize,
         columns: usize,
     ) -> Option<Activation> {
-        if ui.ctx().egui_wants_keyboard_input() {
+        if ui.ctx().egui_wants_keyboard_input() || dialog::blocks_editor(ui.ctx()) {
             return None;
         }
         let (up, down, left, right, enter, star, trash) = ui.input(|i| {
@@ -776,6 +793,7 @@ impl WelcomePage {
                     Item::Switch => {
                         self.examples = !examples;
                         self.focus = None;
+                        self.last_card = 0;
                     }
                     Item::Manual | Item::Preferences => {}
                 }
@@ -1479,6 +1497,35 @@ fn trash_file(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starring_a_card_keeps_keyboard_focus_on_its_map() {
+        let map = |name: &str, example, starred| Listed {
+            path: PathBuf::from(name),
+            example,
+            starred,
+            modified: SystemTime::UNIX_EPOCH,
+        };
+        let old = [
+            map("A", false, false),
+            map("B", false, false),
+            map("X", true, false),
+            map("Y", true, false),
+        ];
+        let new = [
+            map("B", false, true),
+            map("A", false, false),
+            map("Y", true, true),
+            map("X", true, false),
+        ];
+        for examples in [false, true] {
+            assert_eq!(refreshed_card(&old, &new, examples, 1), Some(0));
+            assert_eq!(refreshed_card(&new, &old, examples, 0), Some(1));
+        }
+        assert_eq!(refreshed_card(&old, &new[1..], false, 1), None);
+        assert_eq!(refreshed_card(&old, &new[2..], false, 1), None);
+        assert_eq!(refreshed_card(&old[2..], &new[2..], false, 1), Some(0));
+    }
 
     #[test]
     fn starred_maps_go_first_keeping_their_order() {

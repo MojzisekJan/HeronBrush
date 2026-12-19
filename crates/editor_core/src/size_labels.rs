@@ -269,10 +269,10 @@ mod tests {
             vec::normalize(Vec3d::new(1.0, 1.0, 1.0)),
         );
         assert_eq!(labels.len(), 3);
-        // X along the bottom, on the edge with the smaller y, hanging below.
+        // X along the bottom, on the edge with the larger y, hanging below.
         assert_eq!(labels[0].base, Vec3d::new(32.0, 32.0, 0.0));
         assert_eq!(labels[0].alignment, Alignment::Top);
-        // Z on the corner nearest the camera, to the left of it.
+        // Z along the left silhouette, to the left of it.
         assert_eq!(labels[2].base, Vec3d::new(0.0, 32.0, 8.0));
         assert_eq!(labels[2].alignment, Alignment::Right);
     }

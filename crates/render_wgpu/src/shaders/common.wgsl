@@ -2,6 +2,11 @@
 // small encoding and screen-space helpers. Lighting, environment, material sampling
 // and surface-grid helpers are included only by the passes that use them.
 
+// Six additive RGBA16Float bloom levels can overflow even with finite
+// inputs. Store the chain at 1/8 scale after thresholding and undo it
+// only in the full precision post pass.
+const BLOOM_HEADROOM: f32 = 8.0;
+
 struct Frame {
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,

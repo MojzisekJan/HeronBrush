@@ -3,6 +3,7 @@ use map_model::brush_face::{FaceColor, SurfaceMaterial};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -36,7 +37,7 @@ struct Cache {
     preferences: Option<u64>,
     revision: u64,
     json: String,
-    library: Library,
+    library: Rc<Library>,
 }
 thread_local! {
     static CACHE: std::cell::RefCell<Cache> = Default::default();
@@ -44,7 +45,7 @@ thread_local! {
 impl Library {
     // All panels on the UI thread share a single parse. Only compare the
     // serialized library when preferences changed, never on a steady frame.
-    fn cached<T>(read: impl FnOnce(&Self, u64) -> T) -> T {
+    fn cached<T>(read: impl FnOnce(&Rc<Self>, u64) -> T) -> T {
         CACHE.with(|cache| {
             let version = crate::preferences::version();
             if cache.borrow().preferences != Some(version) {
@@ -52,7 +53,7 @@ impl Library {
                 crate::preferences::pref(|p| {
                     if cache.json != p.workflow_library {
                         cache.library =
-                            serde_json::from_str(&p.workflow_library).unwrap_or_default();
+                            Rc::new(serde_json::from_str(&p.workflow_library).unwrap_or_default());
                         cache.json.clone_from(&p.workflow_library);
                         cache.revision = cache.revision.wrapping_add(1);
                     }
@@ -60,7 +61,10 @@ impl Library {
                 cache.preferences = Some(version);
             }
             let cache = cache.borrow();
-            read(&cache.library, cache.revision)
+            let revision = cache.revision;
+            let data = Rc::clone(&cache.library);
+            drop(cache);
+            read(&data, revision)
         })
     }
 
@@ -68,6 +72,11 @@ impl Library {
     pub fn with<T>(read: impl FnOnce(&Self) -> T) -> T {
         Self::cached(|library, _| read(library))
     }
+    /// Retain the current snapshot while drawing controls that can edit the library.
+    pub fn snapshot() -> Rc<Self> {
+        Self::cached(|library, _| Rc::clone(library))
+    }
+
     pub fn read() -> Self {
         Self::with(Clone::clone)
     }
@@ -302,5 +311,26 @@ mod tests {
             l,
             serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap()
         );
+    }
+
+    #[test]
+    fn a_read_callback_can_refresh_another_panel_after_a_change() {
+        let _guard = PreferencesGuard::new();
+        crate::preferences::edit(|p| p.workflow_library.clear());
+        let original = Library::snapshot();
+        Library::with(|old| {
+            Library::edit(|lib| {
+                lib.pins
+                    .entry("a".into())
+                    .or_default()
+                    .insert("test".into());
+            });
+            Library::with(|new| assert!(new.pins["a"].contains("test")));
+            assert!(old.pins.is_empty());
+        });
+        let latest = Library::snapshot();
+        assert!(original.pins.is_empty());
+        assert!(!Rc::ptr_eq(&original, &latest));
+        assert!(Rc::ptr_eq(&latest, &Library::snapshot()));
     }
 }

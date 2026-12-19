@@ -18,6 +18,8 @@ pub(super) struct Free {
     samples: HashMap<[i64; 3], f32>,
     /// The box round the grids of the dabs so far, where the stroke built brushes.
     reached: Option<Bbox3d>,
+    /// A held pointer can retry the same refused dab many times.
+    warned_mixed_parents: bool,
 }
 
 /// A face of the terrain with some of it on the outside.
@@ -264,6 +266,7 @@ impl Document {
                 step: step.max(MIN_CELL),
                 samples: HashMap::new(),
                 reached: None,
+                warned_mixed_parents: false,
             }),
             along: vec::normalize(along),
             ..self.begin_sculpt_stroke()
@@ -298,8 +301,9 @@ impl Document {
         if replacements.is_empty() {
             return;
         }
-        self.grouped_since(stroke.mark, |doc| doc.replace_sculpt_geometry(replacements));
-        stroke.revision = self.revision();
+        if self.grouped_since(stroke.mark, |doc| doc.replace_sculpt_geometry(replacements)) {
+            stroke.revision = self.revision();
+        }
     }
 
     /// One dab of a free stroke at `centre`. See [`Self::begin_free_stroke`].
@@ -313,6 +317,9 @@ impl Document {
             return false;
         };
         let radius = parameters.free_radius(step);
+        if !radius.is_finite() || !step.is_finite() {
+            return false;
+        }
         let strength = parameters.strength.clamp(0.0, 1.0);
         let along = stroke.along;
         let raise = match parameters.mode {
@@ -378,7 +385,7 @@ impl Document {
             }
             None => centre,
         };
-        let level = *stroke.level.get_or_insert(vec::dot(centre, along));
+        let level = stroke.level.unwrap_or_else(|| vec::dot(centre, along));
 
         // The grid round the dab, on the world's grid lines and a step wider than the
         // ball, so its edge is where nothing changes.
@@ -388,7 +395,14 @@ impl Document {
             Vec3d::new(lo[0], lo[1], lo[2]) * step,
             Vec3d::new(hi[0], hi[1], hi[2]) * step,
         );
-        let dims = [0, 1, 2].map(|a| (hi[a] - lo[a]) as usize + 1);
+        let dims = [0, 1, 2].map(|a| ((hi[a] - lo[a]) as usize).saturating_add(1));
+        // VoxelField::sampled enforces this too, but the surface index below
+        // already expands each face by the radius in all three dimensions.
+        if dims.iter().any(|&n| n < 2)
+            || dims.into_iter().fold(1, usize::saturating_mul) > map_model::voxel::MAX_SAMPLES
+        {
+            return false;
+        }
 
         let everything = self.selection.is_empty();
         let world = node::brushes_by_layer(&self.tree.world);
@@ -552,6 +566,8 @@ impl Document {
             .sculpt_where(centre, radius, strength, tool, affects)
             .is_none()
         {
+            // Flatten starts at the initial height even on a flat surface.
+            stroke.level = Some(level);
             return false;
         }
         // Only the cells the dab changed are built again; the rest keep the brushes as
@@ -560,28 +576,6 @@ impl Document {
         if changed.is_empty() {
             return false;
         }
-        if let Some(free) = stroke.free.as_mut() {
-            free.reached = Some(
-                free.reached
-                    .map_or(region, |reached| reached.merged(&region)),
-            );
-            for &[i, j, k] in &changed {
-                for n in 0..8 {
-                    let at = [i + (n & 1), j + ((n >> 1) & 1), k + (n >> 2)];
-                    let p =
-                        region.min + Vec3d::new(at[0] as f64, at[1] as f64, at[2] as f64) * step;
-                    // Far from the surface a sample is held at the edge of the range and
-                    // says little; measured again, it comes out right.
-                    let value = field.value(at);
-                    if value.abs() < RANGE - 1.0 {
-                        free.samples.insert(key(p), value);
-                    } else {
-                        free.samples.remove(&key(p));
-                    }
-                }
-            }
-        }
-
         // The ground in the grid as brushes, merged where they can be, and what lies
         // outside the grid of the brushes it reached, kept as it was.
         let material = candidates
@@ -689,28 +683,29 @@ impl Document {
                 )
             })
             .collect();
-        let Some((_, first)) = replacements.first_mut() else {
+        let Some((first_id, _)) = replacements.first() else {
             return false;
         };
-        first.extend(pieces);
-        // The pieces and what the cutters left of the brushes round them, merged again
-        // where they can be, so dab after dab does not leave the ground in slivers. Only
-        // brushes with one parent merge, and they stay in it.
+        // The density field describes the union. Newly reconstructed pieces
+        // have no parent labels. Assigning them all to the first brush would
+        // move geometry between layers, groups or entities.
         let parents = self.brush_parents();
-        let mut families: HashMap<Option<NodeId>, Vec<usize>> = HashMap::new();
-        for (index, (id, _)) in replacements.iter().enumerate() {
-            families
-                .entry(parents.get(id).copied().flatten())
-                .or_default()
-                .push(index);
+        let parent = parents[first_id];
+        if replacements.iter().any(|(id, _)| parents[id] != parent) {
+            if let Some(free) = stroke.free.as_mut() {
+                if !free.warned_mixed_parents {
+                    free.warned_mixed_parents = true;
+                    crate::complain!("Freeform cannot reshape brushes from different layers, groups or entities together. Select brushes from one layer and the same group or entity, or reduce the radius.");
+                }
+            }
+            return false;
         }
-        for members in families.into_values() {
-            let pool: Vec<Brush> = members
-                .iter()
-                .flat_map(|&index| std::mem::take(&mut replacements[index].1))
-                .collect();
-            replacements[members[0]].1 = merge(pool, super::super::merge_columns::Effort::Quick);
-        }
+        replacements[0].1.extend(pieces);
+        let pool = replacements
+            .iter_mut()
+            .flat_map(|(_, brushes)| std::mem::take(brushes))
+            .collect();
+        replacements[0].1 = merge(pool, super::super::merge_columns::Effort::Quick);
 
         // A face against another piece is left out of exports; one on the outside shows.
         {
@@ -762,9 +757,36 @@ impl Document {
             replacements.extend(uncovered.into_iter().map(|(id, brush)| (id, vec![brush])));
         }
 
-        self.grouped_since(stroke.mark, |doc| {
+        if !self.grouped_since(stroke.mark, |doc| {
             doc.replace_sculpt_geometry(replacements.into_iter().collect())
-        });
+        }) {
+            return false;
+        }
+        // A rejected edit must not change the next landing or the region
+        // considered for the final merge.
+        stroke.level = Some(level);
+        if let Some(free) = stroke.free.as_mut() {
+            free.reached = Some(
+                free.reached
+                    .map_or(region, |reached| reached.merged(&region)),
+            );
+            for &[i, j, k] in &changed {
+                for n in 0..8 {
+                    let at = [i + (n & 1), j + ((n >> 1) & 1), k + (n >> 2)];
+                    let p =
+                        region.min + Vec3d::new(at[0] as f64, at[1] as f64, at[2] as f64) * step;
+                    // Far from the surface a sample is held at the edge of the range and
+                    // says little; measured again, it comes out right.
+                    let value = field.value(at);
+                    if value.abs() < RANGE - 1.0 {
+                        free.samples.insert(key(p), value);
+                    } else {
+                        free.samples.remove(&key(p));
+                    }
+                }
+            }
+        }
+
         stroke.revision = self.revision();
         true
     }
@@ -803,6 +825,98 @@ mod tests {
             .count();
         d.end_free_stroke(&mut stroke);
         made
+    }
+
+    #[test]
+    fn rejected_free_dab_leaves_no_samples_or_pending_merge() {
+        let mut d = slab();
+        let before = d.to_map_text();
+        let mark = d.history_mark();
+        let mut stroke = d.begin_free_stroke(16., Vec3d::new(0., 0., 1.));
+        let params = SculptParameters {
+            radius: 40.,
+            strength: 1.,
+            ..Default::default()
+        };
+        let centre = Vec3d::new(64., 64., 32.);
+        d.set_on_edit(std::rc::Rc::new(|_, _| panic!("unexpected send")));
+        let old = crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.replace(1));
+        let changed = d.sculpt_dab(centre, &params, &mut stroke);
+        crate::collab::net::TEST_EDIT_LIMIT.with(|v| v.set(old));
+        d.clear_on_edit();
+        assert!(!changed);
+        let free = stroke.free.as_ref().unwrap();
+        assert!(free.samples.is_empty());
+        assert!(free.reached.is_none());
+        assert!(stroke.level.is_none());
+        d.end_free_stroke(&mut stroke);
+        assert_eq!(d.history_mark(), mark);
+        assert_eq!(d.to_map_text(), before);
+    }
+
+    #[test]
+    fn oversized_free_field_is_rejected_before_sampling() {
+        let mut d = slab();
+        let mark = d.history_mark();
+        let mut stroke = d.begin_free_stroke(1., Vec3d::new(0., 0., 1.));
+        let params = SculptParameters {
+            radius: 85.,
+            strength: 1.,
+            mode: SculptMode::Smooth,
+            ..Default::default()
+        };
+        assert!(!d.sculpt_dab(Vec3d::new(64., 64., 32.), &params, &mut stroke));
+        assert!(stroke.level.is_none());
+        assert_eq!(d.history_mark(), mark);
+    }
+
+    #[test]
+    fn free_dab_preserves_layer_ownership_at_a_seam() {
+        for separate in [false, true] {
+            let mut d = Document::new(Default::default());
+            for x in [0., 64.] {
+                if separate && x > 0. {
+                    d.add_layer("right");
+                }
+                let bounds = Bbox3d::new(Vec3d::new(x, 0., 0.), Vec3d::new(x + 64., 128., 32.));
+                d.add_brushes(vec![map_model::shapes::create_cuboid(
+                    &d.world_bounds(),
+                    &bounds,
+                    "stone",
+                )
+                .unwrap()]);
+            }
+            d.clear_selection();
+            let before = d.to_map_text();
+            let mark = d.history_mark();
+            let mut stroke = d.begin_free_stroke(16., Vec3d::new(0., 0., 1.));
+            let params = SculptParameters {
+                radius: 40.,
+                strength: 1.,
+                ..Default::default()
+            };
+            let at = Vec3d::new(64., 64., 32.);
+            if separate {
+                assert!(!d.sculpt_dab(at, &params, &mut stroke));
+                let (kind, message) = crate::console::last_line().unwrap();
+                assert_eq!(kind, crate::console::Kind::Complaint);
+                assert!(
+                    message.contains("different layers") && message.contains("reduce the radius")
+                );
+                d.end_free_stroke(&mut stroke);
+                assert_eq!(d.history_mark(), mark);
+                assert_eq!(d.to_map_text(), before);
+            } else {
+                assert!(d.sculpt_dab(at, &params, &mut stroke));
+                d.end_free_stroke(&mut stroke);
+                assert!(volume(&d) > 128. * 128. * 32.);
+                assert!(node::brushes_by_layer(d.tree_world())
+                    .iter()
+                    .all(|(_, _, layer)| *layer == 0));
+                d.undo().unwrap();
+                assert_eq!(d.to_map_text(), before);
+            }
+        }
     }
 
     #[test]

@@ -617,29 +617,20 @@ impl<'a> Parser<'a> {
     // --- grammar -------------------------------------------------------------
 
     fn parse_expression(&mut self) -> Result<ExpressionNode, ElError> {
-        if self.peek_raw()?.kind == Tok::OParen {
-            self.parse_grouped_term()
-        } else {
-            self.parse_term()
-        }
+        self.parse_term()
     }
 
     fn parse_grouped_term(&mut self) -> Result<ExpressionNode, ElError> {
         let token = self.next_token(|k| k == Tok::OParen)?;
         let expression = self.parse_term()?;
         self.next_token(|k| k == Tok::CParen)?;
-        let lhs = ExpressionNode::new(
+        Ok(ExpressionNode::new(
             ExpressionKind::Unary {
                 operation: UnaryOperation::Group,
                 operand: expression,
             },
             token.location(),
-        );
-        if is_compound_term_tok(self.peek_raw()?.kind) {
-            self.parse_compound_term(lhs)
-        } else {
-            Ok(lhs)
-        }
+        ))
     }
 
     fn parse_term(&mut self) -> Result<ExpressionNode, ElError> {

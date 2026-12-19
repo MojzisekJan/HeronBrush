@@ -518,7 +518,15 @@ fn generate_painted_scaled(
         if paint_images.contains_key(name) {
             continue;
         }
-        let Some(material) = document.materials().get(name).filter(|m| m.is_game_asset()) else {
+        let source = surfaces
+            .get(name)
+            .map(|(base, _)| base.as_str())
+            .unwrap_or(name);
+        let Some(material) = document
+            .materials()
+            .get(source)
+            .filter(|m| crate::export::paint_export::needs_embedded_pixels(m))
+        else {
             continue;
         };
         if let Some(pixels) = material.pixels() {
@@ -648,6 +656,12 @@ fn generate_painted_scaled(
                 None => material.path.display().to_string(),
             };
             let _ = writeln!(mtl, "map_Kd {path}");
+            if surfaces
+                .get(name)
+                .is_some_and(|(_, surface)| surface.emission > 0)
+            {
+                let _ = writeln!(mtl, "map_Ke {path}");
+            }
         }
     }
 
@@ -958,6 +972,47 @@ common/caulk
     }
 
     #[test]
+    fn wad_pixels_travel_with_obj_and_shared_exports() {
+        let root = std::env::temp_dir().join(format!("heron-obj-wad-{}", std::process::id()));
+        let wad = root.join("packed.WAD");
+        crate::document::quake_tests::write_wad(&wad, "stone");
+        let mut document = one_cube();
+        document.load_wad(&wad).unwrap();
+        document.select_all();
+        let options = crate::export::Options {
+            target: crate::export::Target::Bevy,
+            name: "pack".into(),
+            ..Default::default()
+        };
+        let mut settings = Settings::default();
+        crate::export::paint_export::prepare(&document, &root, &options, &mut settings).unwrap();
+        let check = |png: &[u8]| {
+            assert!(png.starts_with(b"\x89PNG"));
+            let decoded = image::load_from_memory(png).unwrap().to_rgba8();
+            assert_eq!(decoded.dimensions(), (8, 8));
+            assert_eq!(decoded.get_pixel(0, 0).0, [90, 90, 90, 255]);
+        };
+        check(&settings.generated_materials["stone"].png);
+        for surface in [
+            None,
+            Some(map_model::brush_face::SurfaceMaterial {
+                emission: 200,
+                ..Default::default()
+            }),
+        ] {
+            document.set_surface_material(surface);
+            let (_, mtl, _, images) = generate_painted(&document, "m.mtl", opts());
+            let albedo = mtl.lines().find_map(|l| l.strip_prefix("map_Kd ")).unwrap();
+            assert!(albedo.ends_with(".png"));
+            check(&images.iter().find(|(path, _)| path == albedo).unwrap().1);
+            if surface.is_some() {
+                assert!(mtl.contains(&format!("map_Ke {albedo}")));
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_texture_file_is_copied_beside_the_mtl() {
         // Found loading the .obj target's output in Blender: map_Kd held the absolute
         // path of the texture on the machine that exported it, and the export did not
@@ -987,6 +1042,13 @@ common/caulk
                 .any(|(path, bytes)| *path == copy && bytes.starts_with(b"\x89PNG")),
             "the texture travels with the export"
         );
+        document.select_all();
+        document.set_surface_material(Some(map_model::brush_face::SurfaceMaterial {
+            emission: 200,
+            ..Default::default()
+        }));
+        let (_, mtl, _) = generate(&document, "room.mtl", opts());
+        assert!(mtl.contains("map_Ke room_textures/stone.png"));
         let _ = fs::remove_dir_all(&root);
     }
 

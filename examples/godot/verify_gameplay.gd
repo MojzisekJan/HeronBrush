@@ -7,7 +7,7 @@ extends SceneTree
 
 var failures := 0
 var main: Node = null
-var frames := 0
+var elapsed := 0.0
 var stage := 0
 
 var door: Node3D = null
@@ -44,9 +44,10 @@ func _watch(area_name: String) -> void:
 	print("  %s at %v, mask %d" % [area_name, area.global_position, area.collision_mask])
 
 
-func _process(_delta: float) -> bool:
-	frames += 1
-	if frames < 3:
+# The door moves in physics time, independently of the rendering frame rate.
+func _physics_process(delta: float) -> bool:
+	elapsed += delta
+	if elapsed < 0.05:
 		return false
 
 	if stage == 0:
@@ -61,7 +62,7 @@ func _process(_delta: float) -> bool:
 		stage = 1
 		return false
 
-	if stage == 1 and frames > 40:
+	if stage == 1 and elapsed > 0.67:
 		check(seen.has("trigger_multiple"), "walking into the trigger fired it")
 		var risen: float = door.global_position.y - closed_at.y
 		check(risen > 0.5, "the door opened %.2f units" % risen)
@@ -71,7 +72,7 @@ func _process(_delta: float) -> bool:
 		stage = 2
 		return false
 
-	if stage == 2 and frames > 300:
+	if stage == 2 and elapsed > 5.0:
 		check(door.global_position.is_equal_approx(closed_at),
 			"the door closed again, y = %.2f" % door.global_position.y)
 
@@ -80,7 +81,7 @@ func _process(_delta: float) -> bool:
 		stage = 3
 		return false
 
-	if stage == 3 and frames > 360:
+	if stage == 3 and elapsed > 6.0:
 		check(seen.has("func_button"), "stepping on the button fired it")
 		var risen: float = door.global_position.y - closed_at.y
 		check(risen > 0.5, "the button opened the door %.2f units" % risen)
@@ -103,7 +104,7 @@ func _process(_delta: float) -> bool:
 		stage = 4
 		return false
 
-	if stage == 4 and frames > 420:
+	if stage == 4 and elapsed > 7.0:
 		check(not seen.has("trigger_multiple"),
 			"a body on layer 4 is ignored, so the mask really is being honoured")
 

@@ -561,6 +561,20 @@ fn an_entity_reads_and_writes_its_protected_property_list() {
 }
 
 #[test]
+fn protected_keys_keep_escaped_semicolons_and_literal_backslashes() {
+    let mut entity = map_model::node::EntityNode {
+        properties: Vec::new(),
+        children: Vec::new(),
+    };
+    let keys = ["a;b", r"end\", "angle", r"x\;y", "ž;ž", ";"].map(String::from);
+    entity.set_protected_properties(&keys);
+    assert_eq!(entity.protected_properties(), keys);
+
+    entity.set_property("_tb_protected_properties", r";;one;;two\z;end\");
+    assert_eq!(entity.protected_properties(), ["one", r"two\z", r"end\"]);
+}
+
+#[test]
 fn snapping_a_brush_that_is_already_on_the_grid_changes_nothing() {
     let brush = box_brush(
         Vec3d::new(-64.0, -64.0, -16.0),
@@ -1089,4 +1103,47 @@ fn bulk_move_keeps_selected_subtrees_whole_and_orders_nested_nodes() {
     assert_eq!(items[0], (id, 0., 1));
     assert_eq!(items[1].1, 8.);
     assert_eq!(items[1].2, 1);
+}
+
+#[test]
+fn extra_worldspawn_survives_both_tree_builders_and_a_save() {
+    use map_model::io::map_writer::write_map;
+    use map_model::node::{build_tree_owned, flatten_tree};
+
+    let source = format!(
+        "{{\n\"classname\" \"light\"\n}}\n\
+         {{\n\"classname\" \"worldspawn\"\n\"message\" \"first\"\n{}}}\n\
+         // heron_brush id 71\n\
+         {{\n\"classname\" \"worldspawn\"\n\"message\" \"extra\"\n\"_tb_type\" \"_tb_layer\"\n\
+         // heron_brush id 72\n{}}}\n",
+        cube(-64, -32),
+        cube(32, 64)
+    );
+    let map = read_map(&source, None).unwrap();
+    let format = map.format;
+    let (first, extra) = (map.entities[1].line, map.entities[2].line);
+    for tree in [
+        build_tree(&map, &world_bounds()),
+        build_tree_owned(map, &world_bounds()),
+    ] {
+        assert_eq!(brushes(&tree.world).len(), 2);
+        assert_eq!(tree.world.layers.len(), 1);
+        assert_eq!(tree.warnings.len(), 1);
+        let warning = tree.warnings[0].to_string();
+        assert!(warning.contains(&format!("line {first}")), "{warning}");
+        assert!(warning.contains(&format!("line {extra}")), "{warning}");
+        let text = write_map(&flatten_tree(&tree.world, format, None));
+        let saved = read_map(&text, None).unwrap();
+        assert_eq!(saved.entities.len(), 3);
+        assert_eq!(saved.entities[0].property("message"), Some("first"));
+        assert_eq!(saved.entities[0].brushes.len(), 1);
+        assert_eq!(saved.entities[1].classname(), Some("light"));
+        let extra = &saved.entities[2];
+        assert_eq!(extra.classname(), Some("worldspawn"));
+        assert_eq!(extra.property("message"), Some("extra"));
+        assert_eq!(extra.property("_tb_type"), Some("_tb_layer"));
+        assert_eq!(extra.id, Some(0x71));
+        assert_eq!(extra.brushes.len(), 1);
+        assert_eq!(extra.brushes[0].id, Some(0x72));
+    }
 }

@@ -277,18 +277,33 @@ impl Document {
             .properties
             .iter()
             .all(|(k, v)| !(keys.is_source(k) && !v.is_empty()));
-        self.run_as_one_edit(|document| {
-            if set_name {
-                document.set_entity_property(to, "targetname", &name);
-            }
-            document.set_entity_property(from, &key, &name);
-        });
+        if self.in_transaction() || !self.is_editable(from) || (set_name && !self.is_editable(to)) {
+            return Err("The link cannot be edited now.".into());
+        }
+        let mut before = Vec::with_capacity(2);
+        let mut after = Vec::with_capacity(2);
+        let mut change = |id, original: &node::EntityNode, property: &str| {
+            let mut changed = original.clone();
+            changed.set_property(property, &name);
+            before.push(super::entity_node(id, original.clone()));
+            after.push(super::entity_node(id, changed));
+        };
+        if set_name {
+            change(to, target, "targetname");
+        }
+        change(from, source, &key);
+        if !self.apply_and_record(super::Edit::Changed { before, after }) {
+            return Err("The change could not be applied.".into());
+        }
         Ok(name)
     }
 
     /// Breaks the link `from` makes under `key`, as one undo step.
     pub fn unlink_entities(&mut self, from: NodeId, key: &str) -> bool {
-        self.remove_entity_property_on(&[from], key)
+        self.link_keys().is_target(key)
+            && self.is_editable(from)
+            && !self.in_transaction()
+            && self.remove_entity_property_on(&[from], key)
     }
 }
 

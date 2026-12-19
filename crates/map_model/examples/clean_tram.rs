@@ -1,16 +1,15 @@
 //! Tram cleanup: exact convex subtraction, material-compatible merges and small joint mitres.
 //! Mitres may remove at most 0.5 map units near a joint; no volume is added.
 //! Run the native-editor SAT audit afterwards because interactive reconstruction uses a larger tolerance.
+mod common;
+
 use geometry_math::{
     bbox::Bbox3d,
     vec::{self, Vec3d},
 };
 use map_model::{
     brush::Brush as NativeBrush,
-    io::{
-        map_reader::{read_map, Brush as Raw},
-        map_writer::write_map,
-    },
+    io::map_reader::{read_map, Brush as Raw},
     polyhedron::{FaceId, Polyhedron},
 };
 // Work below the editor's interactive 0.001-unit clipping tolerance: ornament rods
@@ -659,13 +658,7 @@ fn main() {
         raw.faces = p.b.faces().to_vec();
         map.entities[p.entity].brushes.push(raw);
     }
-    let mut text = String::new();
-    for l in source.lines().take_while(|l| !l.starts_with("// Format:")) {
-        text.push_str(l);
-        text.push('\n');
-    }
-    text.push_str(&write_map(&map));
-    let check = read_map(&text, None).unwrap();
+    let (text, check) = common::write_and_check(&source, &map);
     for raw in check.entities.iter().flat_map(|e| &e.brushes) {
         assert!(NativeBrush::from_faces(&world, raw.faces.clone()).is_ok());
     }

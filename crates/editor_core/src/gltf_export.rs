@@ -15,6 +15,7 @@ struct Scene<'a> {
     images: scene_export::indexmap::IndexSet<Vec<u8>>,
     model_meshes: HashMap<String, (usize, usize)>,
     texture_cache: HashMap<(usize, bool), usize>,
+    paint_materials: HashMap<(usize, Option<map_model::brush_face::SurfaceMaterial>), usize>,
     materials: HashMap<String, usize>,
     /// Materials given a `normalTexture`, whose primitives also get `TANGENT`.
     normal_materials: std::collections::HashSet<usize>,
@@ -69,10 +70,16 @@ impl Scene<'_> {
         // Editor images, including textures loaded from WADs, are all 8-bit RGBA.
         let png = crate::assets::encode_png(width, height, pixels)
             .expect("RGBA pixels of the stated size encode");
+        self.encoded_image(png, repeat)
+    }
+    fn encoded_image(&mut self, png: Vec<u8>, repeat: bool) -> usize {
         let (image, added) = self.images.insert_full(png);
         if added {
             self.push("images", json!({}));
         }
+        self.texture(image, repeat)
+    }
+    fn texture(&mut self, image: usize, repeat: bool) -> usize {
         if let Some(index) = self.texture_cache.get(&(image, repeat)) {
             return *index;
         }
@@ -325,8 +332,22 @@ impl Scene<'_> {
                 [uv.x(), uv.y()]
             })
             .collect();
+        let image = if let Some(png) = baked.encoded {
+            // Shared gradients arrive as PNG. Copy only the first occurrence into
+            // the owned file table, and keep the clamped sampler for face paint.
+            match self.images.get_index_of(png.as_ref()) {
+                Some(index) => self.texture(index, false),
+                None => self.encoded_image(png.to_vec(), false),
+            }
+        } else {
+            self.image(baked.width, baked.height, &baked.pixels, false)
+        };
+        // The image includes alpha. Surface factors still distinguish materials.
+        let key = (image, face.surface_material);
+        if let Some(&id) = self.paint_materials.get(&key) {
+            return (id, uv);
+        }
         let alpha = baked.pixels.as_chunks::<4>().0.iter().any(|p| p[3] < 255);
-        let image = self.image(baked.width, baked.height, &baked.pixels, false);
         let id = self.material(
             "Face paint",
             None,
@@ -335,6 +356,7 @@ impl Scene<'_> {
             false,
             face.surface_material,
         );
+        self.paint_materials.insert(key, id);
         (id, uv)
     }
 
@@ -376,7 +398,9 @@ impl Scene<'_> {
                 texcoords.extend([
                     uv[j][0],
                     if self.options.flip_uv_v {
-                        -uv[j][1]
+                        // Paint uses CLAMP_TO_EDGE. Negating V alone would clamp
+                        // the whole painted surface to its first row.
+                        1.0 - uv[j][1]
                     } else {
                         uv[j][1]
                     },
@@ -727,7 +751,7 @@ pub(super) fn build(
     directory: &Path,
     options: &Options,
 ) -> Result<(Report, Vec<(std::path::PathBuf, Contents)>), Error> {
-    if !options.scale.is_finite() || options.scale <= 0.0 {
+    if !options.valid_scale() {
         return Err(Error::Map(
             "Units per metre must be finite and greater than zero".into(),
         ));
@@ -744,6 +768,7 @@ pub(super) fn build(
         images: Default::default(),
         model_meshes: HashMap::new(),
         texture_cache: HashMap::new(),
+        paint_materials: HashMap::new(),
         materials: HashMap::new(),
         normal_materials: Default::default(),
         report: Report::default(),
@@ -1181,6 +1206,51 @@ mod tests {
     }
 
     #[test]
+    fn flipped_radial_paint_stays_inside_the_clamped_texture() {
+        use map_model::brush_face::{ColorStop, GradientStops};
+        let mut doc = cube();
+        doc.select_all();
+        doc.set_face_color(Some(FaceColor::MultiGradient {
+            stops: GradientStops::new(&[
+                ColorStop {
+                    position: 0.0,
+                    color: Rgb::new(255, 0, 0),
+                },
+                ColorStop {
+                    position: 1.0,
+                    color: Rgb::new(0, 0, 255),
+                },
+            ])
+            .unwrap(),
+            radial: true,
+            angle: 0.0,
+            alpha: 255,
+            ends: None,
+        }));
+        let coords = |flip| {
+            let mut opts = options(Target::Glb);
+            opts.flip_uv_v = flip;
+            let (_, files) = build(&doc, Path::new("."), &opts).unwrap();
+            let Contents::Bytes(bytes) = &files[0].1 else {
+                panic!()
+            };
+            let (json, bin) = unpack(bytes);
+            let primitive = &json["meshes"][0]["primitives"][0];
+            let index = primitive["attributes"]["TEXCOORD_0"].as_u64().unwrap() as usize;
+            read(&json, bin, index, 2)
+        };
+        let original = coords(false);
+        let flipped = coords(true);
+        assert!(original.iter().any(|uv| uv[1] > 0.5));
+        assert_eq!(original.len(), flipped.len());
+        for (a, b) in original.iter().zip(&flipped) {
+            assert_eq!(a[0], b[0]);
+            assert!((a[1] + b[1] - 1.0).abs() < 1e-5);
+            assert!((-1e-5..=1.00001).contains(&b[1]));
+        }
+    }
+
+    #[test]
     fn untextured_crystal_paint_preserves_transparency_in_glb_and_engine_bake() {
         use map_model::brush_face::{Rgb, SurfaceMaterial};
         for paint in [
@@ -1314,6 +1384,43 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn gradient_reuses_a_clamped_texture_and_only_matching_materials() {
+        let mut doc = cube();
+        doc.select_all();
+        doc.set_face_color(Some(
+            FaceColor::gradient(Rgb::new(230, 70, 30), Rgb::new(30, 70, 230), 90.0).with_alpha(128),
+        ));
+        let id = *doc.selection_ids().iter().next().unwrap();
+        doc.set_surface_material_on(
+            &[crate::document::FaceRef { node: id, face: 0 }],
+            Some(map_model::brush_face::SurfaceMaterial {
+                emission: 200,
+                ..Default::default()
+            }),
+        );
+        let (_, json, _) = glb(&doc);
+        assert_eq!(json["images"].as_array().unwrap().len(), 1);
+        assert_eq!(json["textures"].as_array().unwrap().len(), 1);
+        assert_eq!(json["textures"][0]["sampler"], 1);
+        let materials = json["materials"].as_array().unwrap();
+        assert_eq!(materials.len(), 2);
+        assert_eq!(
+            materials
+                .iter()
+                .filter(|m| m["emissiveTexture"].is_object())
+                .count(),
+            1
+        );
+        for material in materials {
+            assert_eq!(material["alphaMode"], "BLEND");
+            assert_eq!(
+                material["pbrMetallicRoughness"]["baseColorTexture"]["index"],
+                0
+            );
+        }
+    }
+
     #[test]
     fn painted_gradient_is_embedded_and_external_gltf_matches() {
         let mut doc = cube();
@@ -1449,7 +1556,7 @@ mod tests {
     }
     /// A map whose worldspawn holds a 64-unit cube, with a trigger and a water volume
     /// as 64-unit cubes beside it.
-    fn volumes() -> Document {
+    fn volumes(case: &str) -> Document {
         let cube = |min: i32, max: i32| {
             let (a, b, c, d) = (min, max, min + 1, max + 1);
             format!(
@@ -1469,8 +1576,10 @@ mod tests {
             cube(128, 192),
             cube(256, 320)
         );
-        let path =
-            std::env::temp_dir().join(format!("heron-gltf-volumes-{}.map", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "heron-gltf-volumes-{case}-{}.map",
+            std::process::id()
+        ));
         std::fs::write(&path, source).unwrap();
         let doc = Document::open(&path, WorldBounds::default()).unwrap();
         std::fs::remove_file(path).unwrap();
@@ -1488,7 +1597,7 @@ mod tests {
     #[test]
     fn a_trigger_is_an_empty_node_with_its_volume_in_the_extras() {
         // The class's `visuals=false` used to be ignored, so the trigger drew as a box.
-        let (report, json, _) = glb(&volumes());
+        let (report, json, _) = glb(&volumes("trigger"));
         let trigger = named(&json, "gate");
         assert!(trigger.get("mesh").is_none() && trigger.get("children").is_none());
         assert_eq!(trigger["extras"]["entity"]["target"], "door");
@@ -1506,7 +1615,7 @@ mod tests {
 
     #[test]
     fn water_draws_only_its_top_and_keeps_its_volume_in_the_extras() {
-        let (_, json, bin) = glb(&volumes());
+        let (_, json, bin) = glb(&volumes("water"));
         let water = named(&json, "pool");
         assert!(water.get("mesh").is_none());
         let volume = &water["extras"]["heron"]["volume"]["brushes"][0];

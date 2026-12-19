@@ -247,6 +247,12 @@ pub fn write_with_materials(
     }
     let mut surface_setup = String::new();
     for texture in &level.textures {
+        if materials
+            .get(&texture.name)
+            .is_some_and(|m| m.pbr.is_some())
+        {
+            continue;
+        }
         if let Some([roughness, metallic, emission]) = texture.surface {
             surface_setup.push_str(&format!(
                 "        ApplySurface(root, here, \"{}\", {:.6}f, {:.6}f, {:.6}f);\n",
@@ -258,6 +264,9 @@ pub fn write_with_materials(
         }
     }
     for name in &options.normal_maps {
+        if materials.get(name).is_some_and(|m| m.pbr.is_some()) {
+            continue;
+        }
         surface_setup.push_str(&format!(
             "        ApplyNormal(root, here, \"{}\", \"{}_paint\");\n",
             escape(name),
@@ -268,7 +277,7 @@ pub fn write_with_materials(
     // far edge into the near one.
     let clamped = materials
         .iter()
-        .filter(|(_, material)| !material.repeat && material.pbr.is_none())
+        .filter(|(_, material)| !material.repeat)
         .map(|(name, _)| format!("\"{}\"", escape(name)))
         .collect::<Vec<_>>();
     if !clamped.is_empty() {
@@ -281,11 +290,19 @@ pub fn write_with_materials(
     for (name, material) in materials {
         let Some(pbr) = &material.pbr else { continue };
         let has = |slot| pbr.images.iter().any(|image| image.slot == slot);
-        let [r, g, b] = pbr.emissive_factor;
+        // A painted face can also carry a PBR descriptor. Its surface emits
+        // through its albedo and its normal lives beside the paint images.
+        let glow = material.surface.map_or(0.0, |surface| surface[2]);
+        let use_albedo = glow > 0.0;
+        let [r, g, b] = if use_albedo {
+            [glow; 3]
+        } else {
+            pbr.emissive_factor
+        };
         surface_setup.push_str(&format!(
-            "        ApplyPbr(root, here, \"{}\", \"{}_paint\", {:.6}f, {:.6}f, new Color({r:.6}f,{g:.6}f,{b:.6}f,1f), {:.6}f, {:.6}f, {}, {}, {}, {}, {}, {:.6}f, {});\n",
+            "        ApplyPbr(root, here, \"{}\", \"{}_paint\", {:.6}f, {:.6}f, new Color({r:.6}f,{g:.6}f,{b:.6}f,1f), {:.6}f, {:.6}f, {}, {}, {}, {}, {use_albedo}, {}, {:.6}f, {});\n",
             escape(name), escape(&level.name), pbr.roughness, pbr.metallic, pbr.normal_scale, pbr.occlusion_strength,
-            has("mr"), has("normal"), has("ao"), has("emissive"),
+            has("mr"), has("normal") || options.normal_maps.contains(name), has("ao"), has("emissive"),
             match pbr.alpha_mode {crate::materials::AlphaMode::Opaque=>0,crate::materials::AlphaMode::Mask=>1,crate::materials::AlphaMode::Blend=>2}, pbr.alpha_cutoff, pbr.double_sided));
     }
     let environment_helper = options
@@ -559,13 +576,18 @@ public static class HeronBrushLevelImporter
     let namespace = namespace(level, options);
     for file in &mut files {
         if file.path.ends_with(".cs") {
-            file.contents = if file.contents.contains("#if UNITY_EDITOR") {
-                file.contents
-                    .replace(
-                        "#if UNITY_EDITOR",
-                        &format!("#if UNITY_EDITOR\nnamespace {namespace} {{"),
-                    )
-                    .replace("#endif", "}\n#endif")
+            file.contents = if file.path == "Editor/HeronBrushLevelImporter.cs" {
+                let template = file
+                    .contents
+                    .strip_suffix("#endif\n")
+                    .expect("editor guard");
+                let mut script = template.replacen(
+                    "\n#if UNITY_EDITOR\n",
+                    &format!("\n#if UNITY_EDITOR\nnamespace {namespace} {{\n"),
+                    1,
+                );
+                script.push_str("}\n#endif\n");
+                script
             } else {
                 format!("namespace {namespace} {{\n{}\n}}\n", file.contents)
             };
@@ -738,6 +760,18 @@ mod tests {
     }
 
     #[test]
+    fn editor_guards_do_not_rewrite_entity_data() {
+        let mut input = a_level();
+        input.entities[0].properties.insert(
+            "message".into(),
+            crate::level::Value::String("#if UNITY_EDITOR #endif".into()),
+        );
+        let script = &write(&input, &[], &UnityOptions::default())[0].contents;
+        assert!(script.contains("#if UNITY_EDITOR #endif"));
+        assert!(script.ends_with("}\n}\n#endif\n"));
+    }
+
+    #[test]
     fn the_script_bakes_the_placement_with_x_negated() {
         let files = write(&a_level(), &[], &UnityOptions::default());
         let script = &files[0].contents;
@@ -835,6 +869,41 @@ mod tests {
         // Unity's Standard editor drops _EMISSION from a material flagged
         // EmissiveIsBlack, the flag an OBJ material starts with.
         assert!(script.contains("replacement.globalIlluminationFlags = emission > 0f"));
+    }
+
+    #[test]
+    fn pbr_surface_keeps_brush_normals_and_emission_and_clamps_baked_paint() {
+        let surface = [0.4, 0.25, 2.5];
+        let painted = |repeat| crate::materials::GeneratedMaterial {
+            path: String::new(),
+            width: 1,
+            height: 1,
+            png: Vec::new(),
+            alpha: false,
+            surface: Some(surface),
+            repeat,
+            pbr: Some(crate::materials::GeneratedPbr {
+                roughness: surface[0],
+                metallic: surface[1],
+                ..Default::default()
+            }),
+        };
+        let mut materials = indexmap::IndexMap::new();
+        materials.insert("tiled".into(), painted(true));
+        materials.insert("paint".into(), painted(false));
+        let options = UnityOptions {
+            normal_maps: vec!["tiled".into()],
+            ..UnityOptions::default()
+        };
+        let script = &write_with_materials(&a_level(), &[], &options, &materials)[0].contents;
+        let tiled = script
+            .lines()
+            .find(|line| line.contains("ApplyPbr(root, here, \"tiled\""))
+            .unwrap();
+        assert!(tiled.contains("new Color(2.500000f,2.500000f,2.500000f,1f)"));
+        assert!(tiled.contains("false, true, false, false, true, 0,"));
+        assert!(script.contains("ClampPaint(here, \"arena_paint\", new[] { \"paint\" });"));
+        assert!(script.contains("useAlbedoEmission ? replacement.mainTexture : emissive"));
     }
 
     #[test]

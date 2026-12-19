@@ -13,10 +13,10 @@ impl Document {
 
     /// The class of the entity with the given id, if it is one.
     pub fn classname_of(&self, id: NodeId) -> Option<String> {
-        node::entities_with_ids(&self.tree.world)
-            .into_iter()
-            .find(|(other, _)| *other == id)
-            .and_then(|(_, entity)| entity.classname().map(ToString::to_string))
+        let NodeKind::Entity(entity) = &node::find_node(&self.tree.world, id)?.kind else {
+            return None;
+        };
+        entity.classname().map(str::to_owned)
     }
 
     /// The entity the given node is or belongs to, worldspawn aside, with its class.
@@ -165,29 +165,33 @@ impl Document {
     /// brushes, which is how a brush entity is held in the selection here. Anything on a
     /// hidden or locked layer is skipped, as it is for `select_all`.
     pub fn select_entities_with_classname(&mut self, classname: &str) -> usize {
-        let wanted = classname.to_ascii_lowercase();
-        let mut picked: Vec<NodeId> = Vec::new();
-        for (id, entity) in node::entities_with_ids(&self.tree.world) {
+        let mut picked = HashSet::new();
+        let open = self.open_group_contents();
+        node::visit_entities(&self.tree.world, |id, entity, layer| {
             let Some(name) = entity.classname() else {
-                continue;
+                return;
             };
-            if name.eq_ignore_ascii_case("worldspawn") || name.to_ascii_lowercase() != wanted {
-                continue;
-            }
-            if !node::layer_of(&self.tree.world, id)
-                .is_some_and(|layer| self.layer_is_editable(layer))
+            if name.eq_ignore_ascii_case("worldspawn")
+                || !name.eq_ignore_ascii_case(classname)
+                || !self.is_editable_on(id, layer, &open)
             {
-                continue;
+                return;
             }
             if entity.is_brush_entity() {
-                picked.extend(entity.children.iter().map(|child| child.id));
-            } else if !self.is_hidden(id) {
-                picked.push(id);
+                picked.extend(
+                    entity
+                        .children
+                        .iter()
+                        .map(|n| n.id)
+                        .filter(|&id| self.is_editable_on(id, layer, &open)),
+                );
+            } else {
+                picked.insert(id);
             }
-        }
-        self.selection = picked.into_iter().collect();
+        });
+        self.selection = picked;
         self.face_selection.clear();
-        self.mark_changed();
+        self.mark_selection_changed();
         self.selection.len()
     }
 
@@ -312,7 +316,7 @@ impl Document {
             else {
                 continue;
             };
-            let mut changed = entity.clone();
+            let mut changed = None;
             let mut count = 0;
             for property in &definition.properties {
                 let Some(value) = &property.default else {
@@ -324,11 +328,13 @@ impl Document {
                     DefaultProperties::Missing => present.is_none(),
                 };
                 if wanted && present != Some(value.as_str()) {
-                    changed.set_property(&property.key, value.clone());
+                    changed
+                        .get_or_insert_with(|| entity.clone())
+                        .set_property(&property.key, value.clone());
                     count += 1;
                 }
             }
-            if count > 0 {
+            if let Some(changed) = changed {
                 before.push(Node {
                     id,
                     kind: NodeKind::Entity(entity.clone()),
@@ -340,10 +346,8 @@ impl Document {
                 written += count;
             }
         }
-        if written > 0 {
-            if !self.apply_and_record(Edit::Changed { before, after }) {
-                return 0;
-            }
+        if written > 0 && !self.apply_and_record(Edit::Changed { before, after }) {
+            return 0;
         }
         written
     }
@@ -362,10 +366,7 @@ impl Document {
     /// Whether the given node sits inside a linked group -- the only place a protected
     /// property does anything.
     pub fn node_is_in_linked_group(&self, id: NodeId) -> bool {
-        node::groups_with_ids(&self.tree.world)
-            .iter()
-            .filter(|(_, group)| group.linked_group_id.is_some())
-            .any(|(group_id, _)| node::contents_of(&self.tree.world, *group_id).contains(&id))
+        self.any_in_linked_group(&[id])
     }
 
     /// Applies a change to the entity held by the given node, recording it for undo.
@@ -408,17 +409,22 @@ impl Document {
         let mut before = Vec::new();
         let mut after = Vec::new();
         for &id in ids {
-            let Some(node) = node::find_node(&self.tree.world, id).cloned() else {
+            let Some(node) = node::find_node(&self.tree.world, id) else {
                 continue;
             };
             let NodeKind::Entity(entity) = &node.kind else {
                 continue;
             };
-            let mut changed = entity.clone();
+            // This helper edits properties only. A no-op needs no copy of the geometry.
+            let mut changed = EntityNode {
+                properties: entity.properties.clone(),
+                children: Vec::new(),
+            };
             edit(&mut changed);
             if changed.properties == entity.properties {
                 continue;
             }
+            changed.children.clone_from(&entity.children);
             before.push(node.clone());
             after.push(Node {
                 id,
@@ -554,7 +560,7 @@ impl Document {
                 .or_else(|| property.and_then(|p| p.1.as_deref()))
                 .unwrap_or("");
             let value = crate::entity_panel::write_colour(value, rgb, normalized);
-            entity.set_property(key, &value);
+            entity.set_property(key, value);
         })
     }
 
@@ -598,6 +604,13 @@ impl Document {
 
     /// Renaming an entity property across several entities, one undo step.
     pub fn rename_entity_property_on(&mut self, ids: &[NodeId], from: &str, to: &str) -> bool {
+        // Reject the whole batch before altering any property or protection list.
+        let collides =
+            |entity: &EntityNode| entity.property(from).is_some() && entity.property(to).is_some();
+        if from == to || to.is_empty() || ids.iter().any(|&id| {
+            if id == Self::WORLDSPAWN {return collides(&self.worldspawn());}
+            matches!(node::find_node(&self.tree.world,id).map(|n|&n.kind),Some(NodeKind::Entity(e)) if collides(e))
+        }) {return false;}
         self.change_entities(ids, |entity| {
             if let Some((key, _)) = entity.properties.iter_mut().find(|(k, _)| k == from) {
                 *key = to.to_string();
@@ -660,11 +673,13 @@ impl Document {
                     moved.extend(leaving.iter().map(|n| n.id));
                     let mut result = Vec::new();
                     if !staying.is_empty() {
-                        let mut trimmed = node.clone();
-                        if let NodeKind::Entity(e) = &mut trimmed.kind {
-                            e.children = staying;
-                        }
-                        result.push(trimmed);
+                        result.push(Node {
+                            id: node.id,
+                            kind: NodeKind::Entity(EntityNode {
+                                properties: entity.properties.clone(),
+                                children: staying,
+                            }),
+                        });
                     }
                     result.extend(leaving);
                     Some(result)
@@ -788,10 +803,8 @@ impl Document {
             after.push(replacement);
         }
         let count = before.len();
-        if count > 0 {
-            if !self.apply_and_record(Edit::Changed { before, after }) {
-                return 0;
-            }
+        if count > 0 && !self.apply_and_record(Edit::Changed { before, after }) {
+            return 0;
         }
         count
     }
@@ -826,7 +839,8 @@ impl Document {
                     continue;
                 };
                 if let Some(path) = path_to(&g.children, entity_id) {
-                    candidates.push((path, *own, members.clone()));
+                    let own = *own;
+                    candidates.push((path, own, members));
                     break;
                 }
             }
@@ -904,4 +918,66 @@ fn refused_initial_properties_preserve_previous_selection_and_history() {
     assert_eq!(d.to_map_text(), text);
     assert!(d.is_selected(first));
     assert_eq!(d.history_mark(), mark);
+}
+
+#[cfg(test)]
+mod audited_entity_edits {
+    use super::*;
+    #[test]
+    fn by_class_ignores_individually_hidden_children() {
+        let mut d = Document::new(Default::default());
+        let boxes = [0., 64.].map(|x| {
+            map_model::shapes::create_cuboid(
+                &d.world_bounds(),
+                &geometry_math::bbox::Bbox3d::new(
+                    Vec3d::new(x, 0., 0.),
+                    Vec3d::new(x + 32., 32., 32.),
+                ),
+                "brick",
+            )
+            .unwrap()
+        });
+        d.add_brushes(Vec::from(boxes));
+        let owner = d.create_brush_entity("func_wall").unwrap();
+        let children: Vec<_> = node::brushes_with_ids(d.tree_world())
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(d.entity_around(children[0]).unwrap().id, owner);
+        assert_eq!(children.len(), 2);
+        d.select_only(children[0]);
+        assert_eq!(d.hide_selection(), 1);
+        assert_eq!(d.select_entities_with_classname("FUNC_wall"), 1);
+        assert!(d.is_selected(children[1]));
+        assert!(!d.is_selected(children[0]));
+    }
+
+    #[test]
+    fn by_class_stays_in_open_group() {
+        let mut d = Document::new(Default::default());
+        let inside = d.create_point_entity("light", Vec3d::zero());
+        let group = d.group_selection("inside").unwrap();
+        let outside = d.create_point_entity("light", Vec3d::new(32., 0., 0.));
+        d.open_group = Some(group);
+        assert_eq!(d.select_entities_with_classname("Light"), 1);
+        assert!(d.is_selected(inside));
+        assert!(!d.is_selected(outside));
+    }
+
+    #[test]
+    fn colliding_rename_leaves_all_entities_and_history_unchanged() {
+        let mut d = Document::new(Default::default());
+        let a = d.create_point_entity("light", Vec3d::zero());
+        let b = d.create_point_entity("light", Vec3d::new(32., 0., 0.));
+        d.set_entity_property_on(&[a, b], "mine", "keep");
+        d.set_entity_property_on(&[b], "taken", "other");
+        d.set_entity_property_protected_on(&[a], "mine", true);
+        let before = d.to_map_text();
+        let mark = d.history_mark();
+        assert!(!d.rename_entity_property_on(&[a, b], "mine", "taken"));
+        assert_eq!(d.history_mark(), mark);
+        assert_eq!(d.to_map_text(), before);
+        assert!(d.is_entity_property_protected(a, "mine"));
+        assert!(!d.rename_entity_property_on(&[a], "mine", "classname"));
+    }
 }

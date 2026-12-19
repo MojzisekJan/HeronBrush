@@ -17,13 +17,13 @@ enum Node {
     /// One view.
     View(usize),
     /// Several views one at a time; which one shows is kept per pane.
-    Cycling(&'static str, Vec<usize>),
+    Cycling(&'static str, &'static [usize]),
     /// Two nodes side by side (`horizontal`) or one above the other, with a splitter.
     Split {
         id: &'static str,
         horizontal: bool,
-        first: Box<Node>,
-        second: Box<Node>,
+        first: &'static Node,
+        second: &'static Node,
     },
 }
 
@@ -45,39 +45,53 @@ pub struct Panes {
 }
 
 impl Panes {
-    fn tree(&self, layout: Layout) -> Node {
+    fn tree(&self, layout: Layout) -> &'static Node {
         use Node::*;
-        let split = |id, horizontal, a, b| Split {
-            id,
-            horizontal,
-            first: Box::new(a),
-            second: Box::new(b),
-        };
-        if self.detached {
-            return match layout {
-                Layout::One | Layout::Two => Cycling("flat", vec![1, 2, 3]),
-                Layout::Three => split("h", true, View(1), Cycling("sides", vec![2, 3])),
-                Layout::Four => split("h", true, View(1), split("right", false, View(2), View(3))),
-            };
+        // Only cycle indices and divider positions change. The tree is shared.
+        const fn split(
+            id: &'static str,
+            horizontal: bool,
+            first: &'static Node,
+            second: &'static Node,
+        ) -> Node {
+            Split {
+                id,
+                horizontal,
+                first,
+                second,
+            }
         }
-        match layout {
-            Layout::One => Cycling("all", vec![0, 1, 2, 3]),
-            Layout::Two => split("h", true, View(0), Cycling("flat", vec![1, 2, 3])),
-            // The top view above the two side views.
-            Layout::Three => split(
-                "h",
-                true,
-                View(0),
-                split("right", false, View(1), Cycling("sides", vec![2, 3])),
-            ),
-            // `FourPaneMapView`: 3D over YZ on the left, XY over XZ on the right, so X runs
-            // across the screen in both right-hand views.
-            Layout::Four => split(
-                "h",
-                true,
-                split("left", false, View(0), View(3)),
-                split("right", false, View(1), View(2)),
-            ),
+        const FLAT: Node = Cycling("flat", &[1, 2, 3]);
+        const SIDES: Node = Cycling("sides", &[2, 3]);
+        const TWO: Node = split("h", true, &View(0), &FLAT);
+        const THREE: Node = split(
+            "h",
+            true,
+            &View(0),
+            &split("right", false, &View(1), &SIDES),
+        );
+        // 3D over YZ on the left, XY over XZ on the right.
+        const FOUR: Node = split(
+            "h",
+            true,
+            &split("left", false, &View(0), &View(3)),
+            &split("right", false, &View(1), &View(2)),
+        );
+        const DETACHED_THREE: Node = split("h", true, &View(1), &SIDES);
+        const DETACHED_FOUR: Node = split(
+            "h",
+            true,
+            &View(1),
+            &split("right", false, &View(2), &View(3)),
+        );
+        match (self.detached, layout) {
+            (false, Layout::One) => &Cycling("all", &[0, 1, 2, 3]),
+            (false, Layout::Two) => &TWO,
+            (false, Layout::Three) => &THREE,
+            (false, Layout::Four) => &FOUR,
+            (true, Layout::One | Layout::Two) => &FLAT,
+            (true, Layout::Three) => &DETACHED_THREE,
+            (true, Layout::Four) => &DETACHED_FOUR,
         }
     }
 
@@ -110,7 +124,7 @@ impl Panes {
             let right = *self.splits.get("right").unwrap_or(&0.5);
             self.splits.insert("left", right);
         }
-        self.place(ui, &tree, area, &mut out);
+        self.place(ui, tree, area, &mut out);
         out
     }
 
@@ -182,18 +196,18 @@ impl Panes {
         if self.detached && self.focused == Some(0) {
             return;
         }
-        let tree = self.tree(layout);
-        let mut panes = Vec::new();
-        collect_cycling(&tree, &mut panes);
-        let focused = self.focused;
-        let pane = panes
-            .iter()
-            .find(|(_, views)| focused.is_some_and(|f| views.contains(&f)))
-            .or_else(|| panes.first());
-        if let Some((id, views)) = pane {
-            let next = (*self.cycles.get(id).unwrap_or(&0) + 1) % views.len();
+        let shown = self.maximised.or(self.focused);
+        if let Some((id, views)) = cycling_pane(self.tree(layout), shown) {
+            let at = self
+                .maximised
+                .and_then(|m| views.iter().position(|v| *v == m))
+                .unwrap_or_else(|| *self.cycles.get(id).unwrap_or(&0));
+            let next = (at + 1) % views.len();
             self.cycles.insert(id, next);
             self.focused = Some(views[next]);
+            if self.maximised.is_some() {
+                self.maximised = self.focused;
+            }
         }
     }
 
@@ -207,14 +221,15 @@ impl Panes {
     }
 }
 
-fn collect_cycling(node: &Node, out: &mut Vec<(&'static str, Vec<usize>)>) {
+fn cycling_pane(node: &Node, focused: Option<usize>) -> Option<(&'static str, &'static [usize])> {
     match node {
-        Node::View(_) => {}
-        Node::Cycling(id, views) => out.push((id, views.clone())),
-        Node::Split { first, second, .. } => {
-            collect_cycling(first, out);
-            collect_cycling(second, out);
+        Node::Cycling(id, views) if focused.is_none_or(|f| views.contains(&f)) => {
+            Some((*id, *views))
         }
+        Node::Split { first, second, .. } => {
+            cycling_pane(first, focused).or_else(|| cycling_pane(second, focused))
+        }
+        _ => None,
     }
 }
 

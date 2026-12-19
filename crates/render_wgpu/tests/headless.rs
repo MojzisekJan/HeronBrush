@@ -553,16 +553,24 @@ fn draws_point_entity_sprites() {
     let mut settings = editor_core::render_settings::from_preferences();
     settings.procedural_sky = false;
     settings.background_color = [0.0, 0.0, 0.0];
-    // The sprite's texture is streamed in: frames are drawn until it is resident.
+    // The first shaded frame only discovers visible sprites. In particular,
+    // shader compilation on a software adapter can outlast the entire timeout
+    // before a single decode is queued. Time the streaming frames separately.
+    let params = view(
+        &camera,
+        &settings,
+        DisplayMode::Material,
+        Tonemapper::Agx,
+        (200, 200),
+    );
+    renderer.render(&params);
+    renderer.wait_idle();
+    assert!(renderer.streaming());
+    assert_eq!(renderer.scene.texture_stats.waiting, 0);
+    assert_eq!(renderer.scene.texture_stats.resident, 0);
     let start = std::time::Instant::now();
     loop {
-        renderer.render(&view(
-            &camera,
-            &settings,
-            DisplayMode::Material,
-            Tonemapper::Agx,
-            (200, 200),
-        ));
+        renderer.render(&params);
         renderer.wait_idle();
         if !renderer.streaming() {
             break;
@@ -1113,14 +1121,14 @@ fn light_entities_light_the_scene_and_cache_their_shadows() {
         .as_chunks::<4>()
         .0
         .iter()
-        .filter(|p| p[0] > 60 && p[0] > p[2] + 20)
+        .filter(|p| p[0] > 60 && p[0] > p[2].saturating_add(20))
         .count();
     let cool = lit
         .2
         .as_chunks::<4>()
         .0
         .iter()
-        .filter(|p| p[2] > 60 && p[2] > p[0] + 20)
+        .filter(|p| p[2] > 60 && p[2] > p[0].saturating_add(20))
         .count();
     assert!(warm > 500 && cool > 200, "warm {warm}, cool {cool}");
 
@@ -4819,4 +4827,237 @@ fn additional_renderers_keep_independent_scenes_and_survive_owner_drop() {
         &mut reopened.scene,
     );
     assert_eq!(draw(&mut reopened), expected);
+}
+
+#[test]
+fn wgpu_audit_resized_preview_drops_stale_sample_bindings() {
+    let (device, queue) = device().expect("HDR validation requires a GPU adapter");
+    let mut renderer = Renderer::new(&device, &queue);
+    let camera = Camera3d::default();
+    let mut settings = single_frame_settings();
+    settings.environment = None;
+    settings.procedural_sky = true;
+    settings.bloom = false;
+    let mut first = view(
+        &camera,
+        &settings,
+        DisplayMode::Material,
+        Tonemapper::Aces,
+        (64, 48),
+    );
+    first.sample = Some(0);
+    renderer.accumulate(&first);
+    let (_, _, sky) = renderer.read_hdr().expect("first sky sample");
+    assert!(sky.as_chunks::<4>().0.iter().all(|p| p[3] > 0.99));
+
+    // The preview uses another set of targets. The next export returns to
+    // the first dimensions, but its source texture is a new allocation.
+    renderer.render(&view(
+        &camera,
+        &settings,
+        DisplayMode::Solid,
+        Tonemapper::Aces,
+        (80, 40),
+    ));
+    settings.procedural_sky = false;
+    let mut clear = view(
+        &camera,
+        &settings,
+        DisplayMode::Material,
+        Tonemapper::Aces,
+        (64, 48),
+    );
+    clear.sample = Some(0);
+    renderer.accumulate(&clear);
+    let (w, h, rgba) = renderer.read_hdr().expect("empty scene");
+    assert_eq!((w, h), (64, 48));
+    assert!(
+        rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0.0),
+        "the previous sky was sampled"
+    );
+}
+
+fn audit_front_triangle() -> render::Triangle {
+    use geometry_math::vec::{Vec2f, Vec3d};
+    render::Triangle {
+        positions: [
+            Vec3d::new(0.0, -48.0, -48.0),
+            Vec3d::new(0.0, 0.0, 48.0),
+            Vec3d::new(0.0, 48.0, -48.0),
+        ],
+        normal: Vec3d::new(-1.0, 0.0, 0.0),
+        corner_normals: None,
+        uv: [Vec2f::zero(); 3],
+        material: None,
+        corner_colors: None,
+        color: [1.0; 3],
+        alpha: 1.0,
+        surface_material: None,
+        locked: false,
+        selected: false,
+        painted: false,
+    }
+}
+
+fn audit_solid_view() -> (Camera3d, render::RenderSettings) {
+    let camera = Camera3d {
+        position: geometry_math::vec::Vec3d::new(-64.0, 0.0, 0.0),
+        yaw: 0.0,
+        pitch: 0.0,
+        ..Default::default()
+    };
+    let mut settings = single_frame_settings();
+    settings.environment = None;
+    settings.procedural_sky = false;
+    settings.background_color = [0.0; 3];
+    settings.ambient_intensity = 0.4;
+    settings.exposure = 1.0;
+    (camera, settings)
+}
+
+#[test]
+fn wgpu_audit_glass_is_visible_in_solid_mode() {
+    use editor_core::render_scene::SceneSink;
+    use map_model::{material::Material, model_pbr::ModelPbr};
+    let (device, queue) = device().expect("solid glass validation requires a GPU adapter");
+    let mut renderer = Renderer::new(&device, &queue);
+    let (camera, settings) = audit_solid_view();
+    let mut glass = Material::rgba("glass".into(), Default::default(), 1, 1, vec![255; 4]);
+    glass.model_pbr = Some(std::sync::Arc::new(ModelPbr {
+        transmission: 1.0,
+        metallic: 0.0,
+        double_sided: true,
+        ..Default::default()
+    }));
+    let mut triangle = audit_front_triangle();
+    triangle.material = Some(0);
+    renderer.scene.set_materials(&[glass]);
+    renderer.scene.upsert(0, &[triangle], Default::default());
+    renderer.scene.finish();
+    renderer.scene.load_textures_now();
+    renderer.render(&view(
+        &camera,
+        &settings,
+        DisplayMode::Solid,
+        Tonemapper::Aces,
+        (64, 64),
+    ));
+    let (_, _, pixels) = renderer.read_output().expect("solid view");
+    assert!(pixels[(32 * 64 + 32) * 4] > 32, "the glass disappeared");
+}
+
+#[test]
+fn wgpu_audit_partial_coverage_matches_offline_display() {
+    use editor_core::render_scene::SceneSink;
+    let (device, queue) = device().expect("coverage validation requires a GPU adapter");
+    let mut renderer = Renderer::new(&device, &queue);
+    let (camera, settings) = audit_solid_view();
+    let mut triangle = audit_front_triangle();
+    triangle.alpha = 0.5;
+    renderer.scene.upsert(0, &[triangle], Default::default());
+    renderer.scene.finish();
+    let mut params = view(
+        &camera,
+        &settings,
+        DisplayMode::Solid,
+        Tonemapper::Aces,
+        (64, 64),
+    );
+    renderer.render(&params);
+    let (_, _, preview) = renderer.read_output().expect("preview");
+    params.sample = Some(0);
+    renderer.accumulate(&params);
+    let (_, _, still) = renderer.read_output().expect("one offline sample");
+    let center = (32 * 64 + 32) * 4;
+    assert!(still[center] > 32);
+    assert!(
+        preview[center].abs_diff(still[center]) <= 2,
+        "partial coverage changed from {} to {}",
+        preview[center],
+        still[center]
+    );
+}
+
+#[test]
+fn wgpu_audit_wireframe_does_not_display_previous_radiance() {
+    let (device, queue) = device().expect("requires GPU adapter");
+    let mut renderer = Renderer::new(&device, &queue);
+    let camera = Camera3d::default();
+    let mut settings = single_frame_settings();
+    settings.environment = None;
+    settings.procedural_sky = true;
+    settings.bloom = false;
+    let size = (64, 48);
+    let mut first = view(
+        &camera,
+        &settings,
+        DisplayMode::Material,
+        Tonemapper::Aces,
+        size,
+    );
+    first.sample = Some(0);
+    renderer.accumulate(&first);
+    assert!(renderer
+        .read_hdr()
+        .unwrap()
+        .2
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|p| p[3] > 0.99));
+    settings.procedural_sky = false;
+    let mut lines = view(
+        &camera,
+        &settings,
+        DisplayMode::Wireframe,
+        Tonemapper::Aces,
+        size,
+    );
+    renderer.render(&lines);
+    let expected = renderer.read_output().unwrap();
+    lines.sample = Some(0);
+    renderer.accumulate(&lines);
+    let actual = renderer.read_output().unwrap();
+    assert!(
+        actual == expected,
+        "wireframe must match the ordinary wireframe view"
+    );
+    assert!(renderer.read_hdr().is_none(), "no HDR sample was produced");
+}
+
+#[test]
+fn wgpu_audit_bloom_keeps_a_bright_panorama_finite() {
+    use render::environment::{Environment, EnvironmentImage};
+    let (device, queue) = device().expect("requires GPU adapter");
+    let mut renderer = Renderer::new(&device, &queue);
+    let mut settings = single_frame_settings();
+    let camera = Camera3d::default();
+    settings.environment = Some(Environment {
+        image: std::sync::Arc::new(
+            EnvironmentImage::new(8, 4, vec![[12000., 12000., 12000., 1.]; 32]).unwrap(),
+        ),
+        rotation_degrees: 0.,
+        intensity: 1.,
+        show_background: true,
+    });
+    settings.procedural_sky = false;
+    settings.bloom_intensity = 0.1;
+    settings.bloom_threshold = 1.;
+    settings.bloom = true;
+    let mut params = view(
+        &camera,
+        &settings,
+        DisplayMode::Material,
+        Tonemapper::Aces,
+        (512, 512),
+    );
+    params.sample = Some(0);
+    renderer.accumulate(&params);
+    let (_, _, image) = renderer.read_hdr().expect("HDR samples");
+    for channel in &image[(256 * 512 + 256) * 4..][..3] {
+        assert!(
+            (*channel - 13200.).abs() < 32.,
+            "expected HDR sky plus ten percent bloom, got {channel}"
+        );
+    }
 }

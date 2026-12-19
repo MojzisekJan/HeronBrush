@@ -642,6 +642,9 @@ pub(crate) fn index_out_of_bounds_loc_key(
 
 /// Renders near-integers without decimals and other numbers with 17 significant digits.
 fn format_number(n: f64) -> String {
+    if !n.is_finite() {
+        return n.to_string();
+    }
     const ROUNDING_THRESHOLD: f64 = 0.00001;
     if (n - n.round()).abs() < ROUNDING_THRESHOLD {
         format!("{n:.0}")

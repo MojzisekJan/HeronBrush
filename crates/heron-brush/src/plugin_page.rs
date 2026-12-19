@@ -68,6 +68,11 @@ pub fn groups<'a>(plugins: &'a [Plugin], query: &str) -> [(bool, Vec<&'a Plugin>
     [(true, matching(true)), (false, matching(false))]
 }
 
+fn inspect_delay(have_result: bool, elapsed: web_time::Duration) -> Option<web_time::Duration> {
+    let delay = web_time::Duration::from_millis(150);
+    (have_result && elapsed < delay).then(|| delay - elapsed)
+}
+
 /// What a plugin was last inspected at: the document generation and revision, and the answers.
 type InspectStamp = ((u64, u64), Vec<(String, SettingValue)>);
 
@@ -390,9 +395,11 @@ fn body(ui: &mut egui::Ui, plugin: &Plugin, cards: &mut Cards, document: &Rc<Ref
             if (waiting.0, waiting.1) != revision {
                 *waiting = (revision.0, revision.1, web_time::Instant::now());
             }
-            let delay = web_time::Duration::from_millis(150);
-            if cards.inspected.contains_key(&plugin.id) && waiting.2.elapsed() < delay {
-                ui.ctx().request_repaint_after(delay - waiting.2.elapsed());
+            if let Some(remaining) = inspect_delay(
+                cards.inspected.contains_key(&plugin.id),
+                waiting.2.elapsed(),
+            ) {
+                ui.ctx().request_repaint_after(remaining);
             } else {
                 let session = cards.sessions.entry(plugin.id.clone()).or_insert_with(|| {
                     (
@@ -677,6 +684,15 @@ mod tests {
             panel_action: None,
             source: String::new(),
         }
+    }
+
+    #[test]
+    fn inspect_delay_only_waits_before_the_deadline() {
+        let ms = web_time::Duration::from_millis;
+        assert_eq!(inspect_delay(false, ms(0)), None);
+        assert_eq!(inspect_delay(true, ms(149)), Some(ms(1)));
+        assert_eq!(inspect_delay(true, ms(150)), None);
+        assert_eq!(inspect_delay(true, ms(151)), None);
     }
 
     #[test]

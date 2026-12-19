@@ -18,6 +18,8 @@ pub struct UpdatePage {
     #[cfg(not(target_arch = "wasm32"))]
     checked_repository: String,
     #[cfg(not(target_arch = "wasm32"))]
+    checked_prereleases: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     events: Option<mpsc::Receiver<Event>>,
     #[cfg(not(target_arch = "wasm32"))]
     cancel: Option<Arc<AtomicBool>>,
@@ -31,6 +33,14 @@ enum Event {
     Installed(Result<(), String>),
 }
 impl UpdatePage {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn check_is_current(&self) -> bool {
+        preferences::pref(|p| {
+            p.update_repository == self.checked_repository
+                && p.update_prereleases == self.checked_prereleases
+        })
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) {
         if !self.initialized {
             self.initialized = true;
@@ -57,6 +67,11 @@ impl UpdatePage {
                 match event {
                     Event::Checked(result) => {
                         done = true;
+                        if !self.check_is_current() {
+                            self.result = None;
+                            self.status.clear();
+                            continue;
+                        }
                         match result {
                             Ok(result) => {
                                 self.status = match &result {
@@ -106,9 +121,7 @@ impl UpdatePage {
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if self.result.is_some()
-            && preferences::pref(|p| p.update_repository != self.checked_repository)
-        {
+        if self.result.is_some() && !self.installing && !self.check_is_current() {
             self.result = None;
             self.status.clear();
         }
@@ -179,6 +192,11 @@ impl UpdatePage {
                                 p.update_prereleases = value
                             }
                         });
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if kind == 1 && !self.installing {
+                            self.result = None;
+                            self.status.clear();
+                        }
                     }
                 }
                 #[cfg(target_arch = "wasm32")]
@@ -253,6 +271,8 @@ impl UpdatePage {
             return;
         }
         self.checked_repository = repo.clone();
+        self.checked_prereleases = pre;
+        self.result = None;
         let (send, events) = mpsc::channel();
         self.events = Some(events);
         self.status = tr("Checking…").into();
@@ -274,6 +294,38 @@ impl Drop for UpdatePage {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    #[test]
+    fn changed_prerelease_preference_discards_late_and_visible_results() {
+        use editor_core::updates::{Check, Release};
+        let ctx = egui::Context::default();
+        let mut page = UpdatePage::default();
+        page.initialized = true;
+        page.checked_repository = preferences::pref(|p| p.update_repository.clone());
+        let pre = preferences::pref(|p| p.update_prereleases);
+        page.checked_prereleases = !pre;
+        let (sender, events) = mpsc::channel();
+        page.events = Some(events);
+        sender
+            .send(Event::Checked(Ok(Check::Available(Release {
+                version: "2.0.0-rc.1".into(),
+                url: String::new(),
+                artifact: None,
+            }))))
+            .unwrap();
+        page.show(&ctx);
+        assert!(!page.open && page.result.is_none() && page.events.is_none());
+
+        page.checked_prereleases = pre;
+        let (sender, events) = mpsc::channel();
+        page.events = Some(events);
+        sender.send(Event::Checked(Ok(Check::Current))).unwrap();
+        page.show(&ctx);
+        assert!(page.result.is_some());
+        page.checked_prereleases = !pre;
+        page.show(&ctx);
+        assert!(page.result.is_none() && page.status.is_empty());
+    }
+
     #[test]
     fn lost_update_worker_releases_the_install_controls() {
         let (sender, events) = mpsc::channel();

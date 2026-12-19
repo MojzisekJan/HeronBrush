@@ -296,6 +296,15 @@ fn preview_materials(glb: &[u8]) -> Option<(Vec<usize>, Vec<[f64; 4]>)> {
     Some((clamped, parameters))
 }
 
+// The C preprocessor reads a header name literally, without decoding octal
+// escapes. Keep UTF-8 filenames intact, and keep control characters escaped.
+fn include_name(s: &str) -> String {
+    if s.chars().any(|c| c.is_control() || matches!(c, '"' | '\\')) {
+        return quoted(s);
+    }
+    format!("\"{s}\"")
+}
+
 /// `sky` is the sky cube's image path, when the export wrote one; `water` the water
 /// header's, when the level has water.
 pub fn preview(
@@ -306,17 +315,20 @@ pub fn preview(
     water: Option<&str>,
     lighting: Option<&str>,
 ) -> String {
-    let mut out = format!("#include \"raylib.h\"\n#include {}\n", quoted(header));
+    let mut out = format!("#include \"raylib.h\"\n#include {}\n", include_name(header));
     if let Some(sky) = sky {
         out.push_str(&format!("#define HB_SKY {}\n", quoted(sky)));
     }
     if let Some(water) = water {
-        out.push_str(&format!("#define HB_WATER\n#include {}\n", quoted(water)));
+        out.push_str(&format!(
+            "#define HB_WATER\n#include {}\n",
+            include_name(water)
+        ));
     }
     if let Some(lighting) = lighting {
         out.push_str(&format!(
             "#define HB_LIGHTING\n#include {}\n",
-            quoted(lighting)
+            include_name(lighting)
         ));
     }
     out.push_str("typedef struct {const char *mesh; double pos[3],rot[3],scale[3]; const int *clamped_albedo; const float (*material_parameters)[4]; int material_count;} PreviewEntity;\nstatic const PreviewEntity entities[]={\n");
@@ -388,6 +400,13 @@ pub fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn header_names_preserve_utf8_for_the_c_preprocessor() {
+        assert_eq!(include_name("žluť_animation.h"), r#""žluť_animation.h""#);
+        assert_eq!(include_name("arena_water.h"), quoted("arena_water.h"));
+        assert!(!include_name("a\nb.h").contains('\n'));
+    }
+
     #[test]
     fn raylib_exported_c_matches_editor_curves_pivots_modes_and_controls() {
         use crate::{document::Document, export};

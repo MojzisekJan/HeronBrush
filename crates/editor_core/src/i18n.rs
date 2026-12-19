@@ -367,15 +367,20 @@ impl Language {
     pub fn resolved(self) -> Language {
         match self {
             Language::System => {
-                // `LC_ALL`, `LC_MESSAGES`, then `LANG`, which is the order gettext reads
-                // them in. A language still being translated is passed over -- `zh_TW`
-                // reads Simplified Chinese until Traditional is complete -- and anything
-                // else is English, since English is what the source is written in.
-                let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
-                    .iter()
-                    .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
-                    .unwrap_or_default();
-                Self::from_locale_among(&locale, true)
+                // Resolve the process locale once. Explicit preference edits
+                // still take effect immediately via the named branch.
+                static SYSTEM: std::sync::OnceLock<Language> = std::sync::OnceLock::new();
+                *SYSTEM.get_or_init(|| {
+                    // `LC_ALL`, `LC_MESSAGES`, then `LANG`, which is the order gettext reads
+                    // them in. A language still being translated is passed over -- `zh_TW`
+                    // reads Simplified Chinese until Traditional is complete -- and anything
+                    // else is English, since English is what the source is written in.
+                    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+                        .iter()
+                        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+                        .unwrap_or_default();
+                    Self::from_locale_among(&locale, true)
+                })
             }
             named => named,
         }
@@ -433,7 +438,15 @@ pub fn tr(text: &'static str) -> &'static str {
 /// with a [`translation_key`]. Text the tables do not know is returned as it is.
 pub fn tr_text(text: &str) -> String {
     look_up(speaking().table, text)
-        .unwrap_or_else(|| without_context(text))
+        .unwrap_or_else(|| {
+            // Dynamic errors can contain arbitrary input. Only strip context
+            // from a known key. The complete catalogs share cs::TABLE's keys.
+            if text.contains(CONTEXT) && look_up(cs::TABLE, text).is_some() {
+                without_context(text)
+            } else {
+                text
+            }
+        })
         .to_owned()
 }
 
@@ -1117,6 +1130,18 @@ mod tests {
         );
         // A noun the table does not know is counted the English way.
         assert_eq!(counted(2, "widget"), "2 widget");
+    }
+
+    #[test]
+    fn dynamic_errors_keep_literal_pipes_and_explicit_languages_override_the_locale() {
+        let _desktop = Language::System.resolved();
+        let error = "Invalid animation curves: unknown variant `door|east`";
+        for (language, save) in [(Language::Czech, "Uložit"), (Language::English, "Save")] {
+            preferences::edit(|p| p.language = language);
+            assert_eq!(tr_text(error), error);
+            assert_eq!(tr("Save"), save);
+        }
+        assert_eq!(tr_text("tool material|Clip"), "Clip");
     }
 
     #[test]

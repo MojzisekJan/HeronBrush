@@ -141,6 +141,20 @@ impl Library {
         *self = next;
         Ok(selected)
     }
+    /// Reserve all names together before creating a preset. In particular,
+    /// an occupied "close" must leave "open" and the active clip untouched.
+    pub fn check_preset_names(&self, door: bool) -> Result<(), String> {
+        let names: &[&str] = if door {
+            &["open", "close"]
+        } else {
+            &["translate"]
+        };
+        if names.iter().any(|name| self.clips.contains_key(*name)) {
+            return Err(crate::i18n::translation_key("Animation name already exists").into());
+        }
+        Ok(())
+    }
+
     pub fn door(clip: Clip) -> Self {
         // The door preset uses a smooth curve, so reversing has no discontinuities.
         let mut close = clip.clone();

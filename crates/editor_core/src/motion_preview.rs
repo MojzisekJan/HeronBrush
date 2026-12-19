@@ -259,11 +259,15 @@ fn collect_brushes<'a>(nodes: &'a [Node], output: &mut Vec<(NodeId, &'a map_mode
     }
 }
 fn entity_motion(entity: &EntityNode) -> Option<Motion> {
-    if let Some(text) = entity.property("animation_keys") {
+    let keys = entity.property("animation_keys");
+    let curves = entity
+        .property("animation_curves")
+        .filter(|s| !s.is_empty());
+    if keys.is_some() || curves.is_some() {
         let track = crate::keyframe_animation::Track::from_properties(
-            text,
+            keys.unwrap_or(""),
             entity.property("animation_mode").unwrap_or("loop"),
-            entity.property("animation_curves"),
+            curves,
         )
         .ok()?;
         let mut parts = Vec::new();

@@ -1509,12 +1509,11 @@ fn select(document: &mut Document, args: &Value) -> Result<String, String> {
                 let id = extensions::node_id(id)?;
                 chosen.insert(map_model::node::NodeId(id));
             }
-            let taken = chosen.len();
             let ids: Vec<_> = chosen.into_iter().collect();
             document
                 .select_nodes(&ids)
                 .map_err(|id| format!("no object with id {}", id.0))?;
-            Ok(format!("selected {taken} objects"))
+            Ok(format!("selected {} objects", document.selection_count()))
         }
     }
 }
@@ -1592,7 +1591,7 @@ fn set_face_color(document: &mut Document, args: &Value) -> Result<String, Strin
                 .ok_or(format!("{name} must be [u, v]"))?;
             let p = [pair[0].as_f64(), pair[1].as_f64()];
             match p {
-                [Some(u), Some(v)] if u.is_finite() && v.is_finite() => {
+                [Some(u), Some(v)] if (u as f32).is_finite() && (v as f32).is_finite() => {
                     Ok(Some([u as f32, v as f32]))
                 }
                 _ => Err(format!("{name} must be two finite numbers")),
@@ -2370,12 +2369,13 @@ mod tests {
         // One member expands to the whole group, and further members cannot toggle it off.
         for chosen in [vec![ids[0]], vec![ids[0], ids[1]], ids.clone()] {
             let before = events.get();
-            call(
+            let reply = call(
                 &mut document,
                 "select",
                 &json!({"ids": chosen.iter().map(|id| id.0.to_string()).collect::<Vec<_>>()}),
             )
             .unwrap();
+            assert_eq!(reply, "selected 3 objects");
             assert_eq!(document.selection_count(), 3);
             assert!(ids.iter().all(|id| document.is_selected(*id)));
             assert_eq!(events.get(), before + 1);

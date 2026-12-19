@@ -756,3 +756,96 @@ fn patch_move_into_a_concurrently_removed_parent_preserves_destination_and_conte
         assert_eq!(result, &edited.entities[0].patches[0]);
     }
 }
+
+#[test]
+fn extra_worldspawn_has_its_own_merge_key() {
+    let source = doc(&[
+        &world("\"message\" \"first\"\n", BRUSH_A),
+        &world("\"message\" \"extra\"\n", BRUSH_B),
+    ]);
+    let theirs = source.replace("extra", "second");
+    let (text, conflicts) = merge_text(&source, &source, &theirs).unwrap();
+    assert!(conflicts.is_empty(), "{conflicts:?}");
+    let out = m(&text);
+    assert_eq!(out.entities.len(), 2);
+    assert_eq!(out.entities[0].property("message"), Some("first"));
+    assert_eq!(out.entities[1].property("message"), Some("second"));
+    assert_eq!(out.entities[1].brushes[0].faces[0].material_name, "metal");
+}
+
+#[test]
+fn distinct_brush_ids_survive_identical_geometry_in_either_branch_order() {
+    let base = m(&world("", &format!("// heron_brush id a1\n{BRUSH_A}")));
+    let added = m(&with_ids(BRUSH_A, BRUSH_A));
+    let empty = m(&world("", ""));
+    let other = m(&world("", &format!("// heron_brush id b2\n{BRUSH_A}")));
+    for (ancestor, ours, theirs) in [
+        (&base, &base, &added),
+        (&base, &added, &base),
+        (&empty, &base, &other),
+        (&empty, &other, &base),
+    ] {
+        let out = merge(ancestor, ours, theirs);
+        assert!(out.conflicts.is_empty(), "{:?}", out.conflicts);
+        assert_eq!(brushes_with_id(&out.map, 0xa1).len(), 1);
+        assert_eq!(brushes_with_id(&out.map, 0xb2).len(), 1);
+    }
+    let anonymous = m(&world("", BRUSH_A));
+    for branch in [&base, &anonymous] {
+        let out = merge(&empty, branch, branch);
+        assert!(out.conflicts.is_empty(), "{:?}", out.conflicts);
+        assert_eq!(merged_world(&out.map).brushes.len(), 1);
+    }
+}
+
+#[test]
+fn coincident_patch_additions_keep_distinct_ids() {
+    let empty = m(&world("", ""));
+    let a = m(&world("", &patch_42(64)));
+    let b = m(&world("", &patch_42(64).replace("id 2a", "id 2b")));
+    for (ours, theirs) in [(&a, &b), (&b, &a)] {
+        let out = merge(&empty, ours, theirs);
+        assert!(out.conflicts.is_empty());
+        let mut ids: Vec<_> = merged_world(&out.map)
+            .patches
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [Some(42), Some(43)]);
+    }
+}
+
+#[test]
+fn anonymous_patch_multiplicity_and_property_order_survive_merge() {
+    let anonymous = |z| patch_42(z).replace("// heron_brush id 2a\n", "");
+    let first = anonymous(64);
+    let next = anonymous(96);
+    let base = m(&world("\"key\" \"old\"\n", &format!("{first}{first}")));
+    let ours = m(&world(
+        "\"key\" \"new\"\n\"ours\" \"1\"\n",
+        &format!("{first}{next}{next}"),
+    ));
+    let theirs = m(&world(
+        "\"theirs\" \"2\"\n\"key\" \"old\"\n",
+        &format!("{first}{first}{next}"),
+    ));
+    let out = merge(&base, &ours, &theirs);
+    assert!(out.conflicts.is_empty());
+    let result = merged_world(&out.map);
+    assert_eq!(result.patches, merged_world(&ours).patches);
+    let pairs: Vec<_> = result
+        .properties
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("classname", "worldspawn"),
+            ("key", "new"),
+            ("ours", "1"),
+            ("theirs", "2")
+        ]
+    );
+}

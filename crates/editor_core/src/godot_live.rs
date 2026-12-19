@@ -41,6 +41,9 @@ struct State {
     changed: Instant,
     first_change: Instant,
     last_text: Option<Arc<String>>,
+    // A failed build cancels acknowledgement polling, but the prior
+    // manifest still belongs to this link until replaced or stopped.
+    owned_revision: Option<String>,
     published: String,
     pending: Option<mpsc::Receiver<Result<Prepared, String>>>,
     defold_pending: Option<mpsc::Receiver<Result<String, String>>>,
@@ -246,11 +249,15 @@ impl LiveLink {
         self.engine.set(target);
         let doc = self.document.upgrade().ok_or("Map closed")?;
         let doc = doc.borrow();
-        let mut options =
-            crate::export_settings::Settings::for_map(doc.path.as_deref()).for_target(target);
+        let profile = crate::export_settings::Settings::for_map(doc.path.as_deref());
+        profile.validate()?;
+        let mut options = profile.for_target(target);
         let root = project(&options)?;
         if target == Target::Defold {
             options = crate::defold_addon::live_options(&root, &options)?;
+        }
+        if !options.valid_scale() {
+            return Err("Units per metre must be finite and greater than zero".into());
         }
         if ACTIVE_PROJECTS.with(|active| active.borrow().contains(&root)) {
             return Err(format!("This {} project already has a live link from another map window. Stop that link first.", target.name()));
@@ -312,6 +319,7 @@ impl LiveLink {
             changed: now,
             first_change: now,
             last_text: None,
+            owned_revision: None,
             published: String::new(),
             pending: None,
             defold_pending: None,
@@ -331,7 +339,12 @@ impl LiveLink {
             if let Ok(bytes) = std::fs::read(&path) {
                 if serde_json::from_slice::<serde_json::Value>(&bytes)
                     .ok()
-                    .is_some_and(|v| v["revision"] == state.published)
+                    .is_some_and(|v| {
+                        state.owned_revision.as_ref().is_some_and(|owned| {
+                            v["source"] == state.source
+                                && v["revision"].as_str() == Some(owned.as_str())
+                        })
+                    })
                 {
                     let _ = std::fs::remove_file(path);
                 }
@@ -393,6 +406,7 @@ impl LiveLink {
                     match result.and_then(|prepared| publish(prepared, &state.root, &state.source))
                     {
                         Ok((revision, warnings)) => {
+                            state.owned_revision = Some(revision.clone());
                             state.published = revision;
                             self.say(if state.options.target == Target::Defold {
                                 format!("Defold files published. {}", warnings.join("; "))
@@ -700,7 +714,7 @@ fn prepare_with(
         None => Vec::new(),
     };
     let classes = crate::export_bindings::classes(&map, classes, &options.entities)?;
-    let mut built = scene_export::builder::build(
+    let mut built = scene_export::builder::build_with_collision(
         &map,
         &classes,
         &settings,
@@ -708,6 +722,7 @@ fn prepare_with(
             scene_name: options.name.clone(),
             mesh_dir: options.name.clone(),
         },
+        options.collision,
     );
     crate::godot_animation::attach(&mut built.scene, settings.scale_factor, &mut built.warnings);
     let res = |p: &Path| {
@@ -838,6 +853,63 @@ mod tests {
         }
     }
     #[test]
+    fn stop_after_a_failed_build_removes_only_our_previous_manifest() {
+        for replacement in ["none", "revision", "source"] {
+            let root = Temp::new(&format!("failed-link-{replacement}"));
+            std::fs::write(root.0.join("project.godot"), "config_version=5").unwrap();
+            install(&root.0).unwrap();
+            let mut document = Document::new(WorldBounds::default());
+            document.path = Some(root.0.join("room.map"));
+            crate::export_settings::Settings::default().set_in(
+                Target::Godot,
+                Options {
+                    target: Target::Godot,
+                    directory: root.0.to_string_lossy().into_owned(),
+                    project_dir: root.0.to_string_lossy().into_owned(),
+                    ..Default::default()
+                },
+                &root.0.join(".heron-brush/exports.json"),
+            );
+            let document = Rc::new(RefCell::new(document));
+            let link = LiveLink::new(&document);
+            link.start(Target::Godot).unwrap();
+            let complete = |result: Option<Result<Prepared, String>>| {
+                let (send, receive) = mpsc::channel();
+                if let Some(result) = result {
+                    assert!(send.send(result).is_ok());
+                }
+                drop(send);
+                {
+                    let mut borrow = link.state.borrow_mut();
+                    let state = borrow.as_mut().unwrap();
+                    state.dirty = false;
+                    state.pending = Some(receive);
+                }
+                link.tick();
+            };
+            complete(Some(Ok(Prepared {
+                files: vec![],
+                meshes: vec![],
+                scene: "res://heron_brush_live/room.tscn".into(),
+                warnings: vec![],
+            })));
+            let path = root.0.join(MANIFEST);
+            let mut manifest: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            complete(Some(Err("test build failure".into())));
+            assert!(link.status().message.contains("test build failure"));
+            complete(None);
+            assert!(link.status().message.contains("builder stopped"));
+            if replacement != "none" {
+                manifest[replacement] = serde_json::json!("another link");
+                std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+            }
+            link.stop("done");
+            assert_eq!(path.exists(), replacement != "none");
+        }
+    }
+
+    #[test]
     fn live_comparison_checks_the_tail_and_exact_length() {
         let root = Temp::new("compare");
         let path = root.0.join("mesh.glb");
@@ -919,6 +991,26 @@ mod tests {
         assert!(text.contains("script/source ="));
         assert!(text.contains("pivot = Vector3(1.0, 1.0, 1.0)"));
         assert!(text.contains("AnimationLibrary"));
+
+        let track =
+            crate::keyframe_animation::Track::parse("0 0 0 0 0 0 0; 2 32 0 0 0 0 360", "loop")
+                .unwrap();
+        document.set_entity_property(id, "animation_curves", &track.into_clip().json());
+        document.remove_entity_property_on(&[id], "animation_keys");
+        let curves = prepare(
+            &document.to_map_text(),
+            &classes,
+            &scene_export::settings::Settings::default(),
+            &options,
+            &temp.0,
+        )
+        .unwrap();
+        let (_, scene) = curves
+            .files
+            .iter()
+            .find(|(p, _)| p.extension().is_some_and(|e| e == "tscn"))
+            .unwrap();
+        assert!(String::from_utf8_lossy(scene).contains("pivot = Vector3(1.0, 1.0, 1.0)"));
     }
 
     #[test]
@@ -967,6 +1059,71 @@ mod tests {
             .unwrap();
         let with = String::from_utf8_lossy(scene);
         assert!(with.contains("MeshInstance3D"), "{with}");
+    }
+
+    #[test]
+    fn godot_export_and_live_preview_honour_collision_even_with_class_directives() {
+        let temp = Temp::new("collision-setting");
+        let dir = temp.0.join("heron_brush_live");
+        let mut document = Document::new(WorldBounds::default());
+        document.add_brushes(vec![map_model::shapes::create_cuboid(
+            &document.world_bounds(),
+            &Bbox3d::new(Vec3d::zero(), Vec3d::fill(64.0)),
+            "stone",
+        )
+        .unwrap()]);
+        let (classes, _) = crate::export::entity_classes(&document);
+        let mut options = Options {
+            target: Target::Godot,
+            name: "test".into(),
+            directory: dir.to_string_lossy().into_owned(),
+            project_dir: temp.0.to_string_lossy().into_owned(),
+            sky: false,
+            ..Default::default()
+        };
+        for rule in ["", "convex", "concave", "none"] {
+            if !rule.is_empty() {
+                options
+                    .entities
+                    .entry("worldspawn".into())
+                    .or_default()
+                    .build
+                    .insert("collision".into(), rule.into());
+            }
+            for enabled in [false, true] {
+                options.collision = enabled;
+                let expected = enabled && rule != "none";
+                let (_, offline) = crate::export::export_files(&document, &dir, &options).unwrap();
+                let live = prepare(
+                    &document.to_map_text(),
+                    &classes,
+                    &options.settings(&dir),
+                    &options,
+                    &temp.0,
+                )
+                .unwrap();
+                let scene = dir.join("test.tscn");
+                let saved = offline.iter().find(|(path, _)| path == &scene).unwrap();
+                let crate::export::Contents::Text(saved) = &saved.1 else {
+                    panic!("expected scene text")
+                };
+                let preview = live.files.iter().find(|(path, _)| path == &scene).unwrap();
+                for bytes in [saved.as_bytes(), preview.1.as_slice()] {
+                    let text = std::str::from_utf8(bytes).unwrap();
+                    assert!(text.contains("MeshInstance3D"));
+                    assert_eq!(
+                        text.contains("CollisionShape3D"),
+                        expected,
+                        "rule={rule} enabled={enabled}"
+                    );
+                    assert_eq!(
+                        text.contains("PolygonShape3D"),
+                        expected,
+                        "rule={rule} enabled={enabled}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -18,11 +18,12 @@
         {
             var env = LiveEnvironment;
             if (env == null) return;
-            var texture = Content.Load<CubeTexture>(Path.Combine(Globals.ProjectContentFolder, (string)env["sky"] + ".flax"));
-            if (texture == null || texture.WaitForLoaded()) throw new InvalidOperationException("Live sky unavailable.");
             AddProbes(root, env["probes"] as JArray);
             AddCameraSettings(root, env["display"] as JObject);
-            if (env["sky"] == null) return;
+            string source = (string)env["sky"];
+            if (string.IsNullOrEmpty(source)) return;
+            var texture = Content.Load<CubeTexture>(Path.Combine(Globals.ProjectContentFolder, source + ".flax"));
+            if (texture == null || texture.WaitForLoaded()) throw new InvalidOperationException("Live sky unavailable.");
             float scale = (float)env["scale"];
             var sky = new Skybox { Name = "HeronSky", CubeTexture = texture, IsActive = (bool)env["show_background"], Exposure = (float)Math.Log2(Mathf.Max((env["display"] == null ? (float)env["exposure"] * 1.8f : 1f) * scale, 0.000001f)) };
             if (Level.SpawnActor(sky, root)) throw new InvalidOperationException("Cannot spawn sky.");
