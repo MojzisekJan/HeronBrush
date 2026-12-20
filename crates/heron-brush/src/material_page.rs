@@ -416,12 +416,7 @@ impl MaterialPage {
                             .borrow()
                             .material_sources()
                             .iter()
-                            .map(|source| {
-                                (
-                                    source.name(),
-                                    source.path().display().to_string(),
-                                )
-                            })
+                            .map(|source| (source.name(), source.path().display().to_string()))
                             .collect();
                         if !sources.is_empty() {
                             let count = sources.len().to_string();
@@ -1473,7 +1468,21 @@ mod tests {
             );
         };
         // A star is an independent action, even though it overlaps the cell button.
-        let star = at("☆");
+        let outline = |frame: &egui::FullOutput| {
+            frame
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "☆" => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .next_back()
+        };
+        assert!(outline(&output).is_none());
+        let hover = draw(&mut page, vec![egui::Event::PointerMoved(at("t0000"))]);
+        let star = outline(&hover).expect("hovering the caption reveals the star");
         let mark = document.borrow().edit_mark();
         click(&mut page, star);
         assert!(page.favourites.items.materials.contains("t0000"));

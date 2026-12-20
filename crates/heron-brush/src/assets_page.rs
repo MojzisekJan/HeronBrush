@@ -829,6 +829,70 @@ mod tests {
     }
 
     #[test]
+    fn hovering_and_starring_a_prefab_does_not_insert_or_select_it() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let doc = Rc::new(RefCell::new(Document::new(Default::default())));
+        let grid = Rc::new(RefCell::new(Grid::default()));
+        let mut page = page(&["crate"]);
+        page.thumbnails
+            .insert("/lib/crate.map".into(), (0, Thumbnail::None));
+        let before = doc.borrow().edit_mark();
+        let draw = |page: &mut AssetsPage, events| {
+            page.scanned = Some(Instant::now());
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    page.show(ui, &doc, &grid);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let centre = |out: &egui::FullOutput, label: &str| {
+            out.shapes.iter().rev().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        draw(&mut page, vec![]);
+        let out = draw(&mut page, vec![]);
+        assert!(centre(&out, "☆").is_none());
+        let caption = centre(&out, "crate").unwrap();
+        let hover = draw(&mut page, vec![egui::Event::PointerMoved(caption)]);
+        let pos = centre(&hover, "☆").unwrap();
+        for pressed in [true, false] {
+            draw(
+                &mut page,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let out = draw(&mut page, vec![egui::Event::PointerGone]);
+        let filled = centre(&out, "★").unwrap();
+        assert!(filled.distance(pos) < 3.);
+        assert!(page.favourites.items.assets.contains("/lib/crate.map"));
+        assert!(page.selected.is_none());
+        assert_eq!(doc.borrow().edit_mark(), before);
+    }
+
+    #[test]
     fn favourite_filter_combines_with_search_and_clears_hidden_selection() {
         let mut page = page(&["crate", "barrel", "crate_small"]);
         page.favourites.items.assets.insert("/lib/crate.map".into());

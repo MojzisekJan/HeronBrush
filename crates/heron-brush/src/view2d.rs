@@ -47,7 +47,7 @@ impl DoublePress {
 
 /// One flat pane.
 pub struct Pane2d {
-    measure: crate::construction::FlatMeasure,
+    pub(crate) measure: crate::construction::FlatMeasure,
     guides: Option<editor_core::smart_guides::Guides>,
     target_pick: Rc<RefCell<crate::editor::TargetPick>>,
     pub animation: crate::animation_gizmo::Gizmo,
@@ -220,8 +220,6 @@ impl Pane2d {
 
     /// Lays the pane out in `rect`: input first, then the drawing.
     pub fn show(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
-        let over_guides =
-            crate::guide_overlay::controls(ui, rect, self.flat.state.borrow().camera.plane);
         let plane = self.flat.state.borrow().camera.plane;
         let response = ui.interact(
             rect,
@@ -281,7 +279,7 @@ impl Pane2d {
         if pressed
             && !cancelled
             && !measuring
-            && !over_guides
+            && !egui::Popup::is_any_open(ui.ctx())
             && !picking
             && response.hovered()
             && self.flat.filters.borrow().animation_frame.is_none()

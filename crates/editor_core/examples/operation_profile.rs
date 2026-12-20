@@ -51,7 +51,7 @@ fn run(name: &str, n: usize, mut f: impl FnMut() -> usize) {
 
 fn open() -> Document {
     let doc = Document::open(MAP, WorldBounds::default()).unwrap();
-    assert_eq!(doc.brush_count(), 2365);
+    assert_eq!(doc.brush_count(), 2860);
     doc
 }
 
@@ -102,14 +102,14 @@ fn main() {
                     .iter()
                     .map(|e| e.brushes.len())
                     .sum();
-                assert_eq!(count, 2365);
+                assert_eq!(count, 2860);
                 count
             })
         }
         "open" => run(&name, n, || {
             let d = open();
             black_box(&d);
-            2365
+            2860
         }),
         "write" => {
             let d = open();

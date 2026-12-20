@@ -105,7 +105,7 @@ enum Backend {
 
 /// A 3D view with its own camera and GPU resources.
 pub struct View3d {
-    construction: crate::construction::Construction,
+    pub(crate) construction: crate::construction::Construction,
     target_pick: Rc<RefCell<crate::editor::TargetPick>>,
     pub animation: crate::animation_gizmo::Gizmo,
     /// The paint handles on the selected faces.

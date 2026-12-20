@@ -201,46 +201,6 @@ def airship(ed):
     ed.call("render_preview", path="assets/airship_preview.png", size=760)
 
 
-# --- fishing boat ---------------------------------------------------------
-
-def boat(ed):
-    ed.call("new_map")
-
-    hull = [156, 74, 58]
-    deck = [190, 156, 108]
-    house = [232, 228, 214]
-    glass = [150, 196, 214]
-    mast = [140, 102, 66]
-
-    # The hull, a pyramid prow tapering to the stem, and a strip of gunwale.
-    box(ed, 0, 0, 20, 220, 80, 56, hull, material="wood")
-    ed.call("add_shape", kind="cone", min=[220, 0, 20], max=[290, 80, 56],
-            axis="x", sides=4, material="wood")
-    ed.call("set_face_color", color=hull)
-    box(ed, 0, 0, 56, 220, 6, 64, hull, material="wood")
-    box(ed, 0, 74, 56, 220, 80, 64, hull, material="wood")
-    box(ed, 0, 0, 56, 8, 80, 64, hull, material="wood")
-
-    # The deck, and the wheelhouse aft with windows all round.
-    box(ed, 8, 6, 52, 220, 74, 56, deck, material="wood")
-    box(ed, 30, 14, 56, 110, 66, 108, house, material="wood")
-    for y0, y1 in ((10, 18), (62, 70)):
-        box(ed, 40, y0, 76, 100, y1, 100, glass, material="glass")
-    box(ed, 104, 20, 76, 112, 60, 100, glass, material="glass")
-    ed.call("add_shape", kind="wedge", min=[30, 14, 108], max=[110, 66, 124],
-            axis="x", rotate=[0, 0, 180], material="wood")
-    ed.call("set_face_color", color=hull)
-
-    # A mast forward with its boom.
-    cyl(ed, 160, 36, 56, 172, 44, 190, mast, axis="z", sides=8, material="wood")
-    box(ed, 130, 38, 150, 210, 42, 156, mast, material="wood")
-
-    ed.call("add_point_entity", classname="light", origin=[140, 40, 280],
-            properties={"light": "400"})
-    ed.call("save", path="assets/boat.map")
-    ed.call("render_preview", path="assets/boat_preview.png", size=760)
-
-
 # --- propeller plane ------------------------------------------------------
 
 def plane(ed):
@@ -297,12 +257,14 @@ def windmill(ed):
 
 
 def main():
+    from waterfront_gen import build as build_waterfront
+
+    build_waterfront("boat")
     for build, name in (
         (truck, "truck"),
         (locomotive, "locomotive"),
         (tram, "tram"),
         (airship, "airship"),
-        (boat, "boat"),
         (plane, "plane"),
         (windmill, "windmill"),
     ):

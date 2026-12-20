@@ -8,26 +8,26 @@ v -0.375 -0.375 0.375
 v -0.375 0.375 0.375
 v 0.375 -0.375 0.375
 v 0.375 0.375 0.375
-vt 2.71875 0.9375
-vt 2.71875 0.5625
-vt 3.09375 0.5625
-vt 3.09375 0.9375
-vt 5.15625 0.5625
-vt 4.78125 0.5625
-vt 4.78125 0.9375
-vt 5.15625 0.9375
-vt 5.15625 4.09375
-vt 4.78125 4.09375
-vt 4.78125 3.71875
-vt 5.15625 3.71875
+vt 0.000001 1.0
+vt 0.000001 0.0
+vt 1.000001 0.0
+vt 1.000001 1.0
+vt 1.0 0.0
+vt 0.0 0.0
+vt 0.0 1.0
+vt 1.0 1.0
+vt 1.0 1.000001
+vt 0.0 1.000001
+vt 0.0 0.000001
+vt 1.0 0.000001
 vn 0.0 0.0 -1.0
 vn -1.0 0.0 0.0
 vn 0.0 -1.0 0.0
 vn 0.0 1.0 0.0
 vn 1.0 0.0 0.0
 vn 0.0 0.0 1.0
-o kenney_fantasy/timber_square_planks
-usemtl kenney_fantasy/timber_square_planks
+o kenney_fantasy/timber_square_planks_cross
+usemtl kenney_fantasy/timber_square_planks_cross
 f 4/4/1 2/2/1 1/1/1
 f 2/2/1 4/4/1 3/3/1
 f 6/8/2 2/6/2 5/5/2

@@ -87,6 +87,11 @@ pub struct Indicator {
 pub struct Status {
     /// The map's title, for the middle of the title bar.
     pub title: String,
+    /// The pane targeted by View > Measure, including a detached 3D view.
+    pub measure_view: usize,
+    pub measuring: bool,
+    pub can_set_plane: bool,
+    pub plane_active: bool,
     /// A point file is loaded and can be read again.
     pub can_reload_point: bool,
     /// A point file is loaded.
@@ -370,6 +375,45 @@ fn build_menu(
         ],
         // View
         2 => vec![
+            item(tr("Measure"), Action::Measure(status.measure_view))
+                .icon(icon::RULER)
+                .icon_tone(menu::IconTone::View)
+                .checked(status.measuring),
+            {
+                let (enabled, snap) =
+                    editor_core::preferences::pref(|p| (p.smart_guides, p.smart_guide_snap));
+                Entry::sub(
+                    tr("Guides"),
+                    vec![
+                        item(
+                            tr("Off"),
+                            Action::Guides {
+                                enabled: false,
+                                snap: false,
+                            },
+                        )
+                        .checked(!enabled),
+                        item(
+                            tr("Guides only"),
+                            Action::Guides {
+                                enabled: true,
+                                snap: false,
+                            },
+                        )
+                        .checked(enabled && !snap),
+                        item(
+                            tr("Guides and snapping"),
+                            Action::Guides {
+                                enabled: true,
+                                snap: true,
+                            },
+                        )
+                        .checked(enabled && snap),
+                    ],
+                )
+                .icon(icon::ALIGN_CENTER_HORIZONTAL)
+            },
+            Entry::Separator,
             item(tr("Section view"), Action::SectionView).checked(filters.section.enabled),
             Entry::sub(
                 tr("MatCap"),
@@ -418,6 +462,17 @@ fn build_menu(
         ],
         // Geometry
         3 => vec![
+            Entry::sub(
+                tr("Working plane"),
+                vec![
+                    item(tr("From selected face"), Action::PlaneFromFace)
+                        .enabled(status.can_set_plane),
+                    item(tr("Brush depth"), Action::PlaneDepth).enabled(status.plane_active),
+                    item(tr("Reset plane"), Action::ResetPlane).enabled(status.plane_active),
+                ],
+            )
+            .icon(icon::PERSPECTIVE),
+            Entry::Separator,
             item(tr("Import model"), Action::ImportModel)
                 .icon(icon::CUBE)
                 .icon_tone(menu::IconTone::Geometry)
@@ -1580,6 +1635,71 @@ pub fn draw_grid_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
 #[cfg(test)]
 mod shape_preview_tests {
     use super::*;
+    #[test]
+    fn construction_menus_follow_the_active_pane_selection_and_plane() {
+        let grid = Default::default();
+        let filters = Default::default();
+        let mut status = Status {
+            measure_view: 2,
+            measuring: true,
+            ..Default::default()
+        };
+        let view = build_menu(2, &status, true, &grid, &filters);
+        assert!(view.iter().any(|entry| matches!(entry, Entry::Item {
+            action: Action::Measure(2), checked: Some(true), icon, ..
+        } if !icon.is_empty())));
+        let options = view
+            .iter()
+            .find_map(|entry| match entry {
+                Entry::Sub {
+                    entries,
+                    icon,
+                    label,
+                } if label == tr("Guides") && !icon.is_empty() => Some(entries),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(options.len(), 3);
+        assert_eq!(
+            options
+                .iter()
+                .filter(|entry| matches!(
+                    entry,
+                    Entry::Item {
+                        action: Action::Guides { .. },
+                        checked: Some(true),
+                        ..
+                    }
+                ))
+                .count(),
+            1
+        );
+        for (face, plane) in [(false, false), (true, false), (false, true)] {
+            status.can_set_plane = face;
+            status.plane_active = plane;
+            let geometry = build_menu(3, &status, false, &grid, &filters);
+            let commands = geometry
+                .iter()
+                .find_map(|entry| match entry {
+                    Entry::Sub {
+                        entries,
+                        icon,
+                        label,
+                    } if label == tr("Working plane") && !icon.is_empty() => Some(entries),
+                    _ => None,
+                })
+                .unwrap();
+            for (command, allowed) in [
+                (Action::PlaneFromFace, face),
+                (Action::PlaneDepth, plane),
+                (Action::ResetPlane, plane),
+            ] {
+                assert!(commands.iter().any(|entry| matches!(entry,
+                    Entry::Item { action, enabled, .. } if *action == command && *enabled == allowed)));
+            }
+        }
+    }
+
     #[test]
     fn shortcut_bindings_are_shared_and_invalidated_by_preferences() {
         use editor_core::preferences;

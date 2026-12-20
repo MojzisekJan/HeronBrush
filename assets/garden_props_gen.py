@@ -55,26 +55,12 @@ def fallen_log():
     rod(r.add(b,r.mul(direction,-.005)),r.add(b,r.mul(direction,.008)),.080,CUT,6)
 
 
-def fountain():
-    profile([(0,1.01),(.05,1.12),(.12,1.12),(.16,1.02)],STONE)
-    # Eight convex wall sectors leave a real open basin around the central pedestal.
-    for i in range(8):
-        a=i*math.pi/4;b=a+math.pi/4
-        hull([(radius*math.cos(t),radius*math.sin(t),z)
-              for z,outer,inner in [(.12,1.02,.87),(.36,1.12,.88),(.44,1.08,.91)]
-              for radius,t in [(inner,a),(outer,a),(outer,b),(inner,b)]],STONE)
-    profile([(.16,.88),(.265,.88)],WATER)
-    profile([(.15,.25),(.27,.25),(.87,.14),(.92,.18)],STONE)
-    profile([(.87,.15),(1.00,.41),(1.055,.41)],STONE)
-    profile([(1.053,.34),(1.062,.34)],WATER)
-    profile([(1.06,.055),(1.34,.035)],WATER,sides=6)
-    crown(0,0,1.36,.065,.065,.14,WATER)
-
-
 if __name__=='__main__':
+    from waterfront_gen import build
+    build('fountain')
     profiles=Path('assets/scale_profiles.json')
     data=json.loads(profiles.read_text())
-    for name,generator in [('bush_flowering',bush_flowering),('fallen_log',fallen_log),('fountain',fountain)]:
+    for name,generator in [('bush_flowering',bush_flowering),('fallen_log',fallen_log)]:
         r.BRUSHES.clear();r.SOLIDS.clear();generator()
         points=[p for pts,_ in r.SOLIDS for p in pts]
         dims=[max(p[i] for p in points)-min(p[i] for p in points) for i in range(3)]

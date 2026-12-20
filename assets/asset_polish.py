@@ -67,8 +67,12 @@ if __name__=='__main__':
     import sys,importlib
     import redesign_gen as core
     modules={'car':'road_gen','car_retro_compact':'retro_cars_gen','car_retro_sedan':'retro_cars_gen',
-             'tram':'redesign_gen','bookshelf':'redesign_gen','house':'building_gen','well':'building_gen',
+             'tram':'redesign_gen','bookshelf':'redesign_gen','well':'building_gen',
              'tree_oak':'nature_gen','tree_pine':'nature_gen','tree_maple':'tall_trees_gen'}
     for name in sys.argv[1:] or TARGETS:
+        if name == 'house':
+            from waterfront_gen import build
+            build(name)
+            continue
         if name not in modules:raise SystemExit(f'No finish profile: {name}')
         setattr(core,name,getattr(importlib.import_module(modules[name]),name));core.build(name)

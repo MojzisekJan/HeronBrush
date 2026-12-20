@@ -25,7 +25,7 @@ class Editor(p.Editor):
         return super().call(name, **args)
 
     def finish(self, name):
-        if name in ('bookshelf', 'bench'):
+        if name == 'bookshelf':
             self.call('select', what='all')
             self.call('rotate_selection', axis=[0,0,1], degrees=180)
         count = len(json.loads(self.call('list_brushes')))
@@ -66,17 +66,6 @@ def crate(ed):
         beam(ed,(-23,y,15),(23,y,46),5,EDGE)
         for x in (-27,27):
             for z in (9,51): v.cyl(ed,x-1.5,y-1,z-1.5,x+1.5,y+3,z+1.5,BRASS,sides=8)
-
-def bench(ed):
-    for y in (-17,-7,3,13): box(ed,(-58,y,38,58,y+8,44))
-    for z in (52,64,76): box(ed,(-58,20,z,58,25,z+9))
-    for x in (-46,40):
-        for y in (-14,15): box(ed,(x,y,0,x+6,y+6,39),METAL,'metal')
-        box(ed,(x,19,35,x+6,24,86),METAL,'metal')
-        box(ed,(x,-17,32,x+6,25,38),METAL,'metal')
-        box(ed,(x,-14,44,x+6,-9,61),METAL,'metal')
-        box(ed,(x-2,-20,61,x+8,26,66),EDGE)
-    box(ed,(-40,16,15,40,21,20),METAL,'metal')
 
 def pillar(ed):
     for b in [(-30,-30,0,30,30,8),(-25,-25,8,25,25,16),(-25,-25,134,25,25,142),(-31,-31,142,31,31,152)]: box(ed,b,STONE,'stone')
@@ -181,19 +170,6 @@ def details(ed,name):
         for y in (-36,28):
             v.cyl(ed,164,y,47,190,y+8,59,METAL,axis='x')
             box(ed,(190,y+2,36,193,y+6,70),WOOD)
-    elif name=='boat':
-        box(ed,(26,10,108,114,70,113),METAL,'metal')
-        for x in range(120,210,18): box(ed,(x,7,56,x+1,73,57),EDGE)
-        for x in (16,120,200):
-            for y in (4,74):
-                box(ed,(x,y,64,x+3,y+3,85),[225,222,201],'metal')
-        for y in (4,74): box(ed,(12,y,84,220,y+3,87),[225,222,201],'metal')
-        beam(ed,(24,40,67),(166,40,180),2,EDGE)
-        beam(ed,(270,40,56),(166,40,180),2,EDGE)
-        for x in (55,90):
-            for y in (-6,81): v.cyl(ed,x-8,y,35,x+8,y+4,51,METAL,sides=12)
-        box(ed,(80,29,113,93,41,140),METAL,'metal')
-        box(ed,(78,27,138,95,43,142),[161,65,49],'metal')
     elif name=='plane':
         for y in (-125,100): box(ed,(123,y,82,173,y+22,83),[230,214,167],'metal')
         for y in (-15,14): box(ed,(112,y,105,157,y+1,120),GLASS,'glass')
@@ -203,8 +179,11 @@ def details(ed,name):
 
 
 def main():
-    simple={'crate':crate,'bench':bench,'pillar':pillar,'lamp':lamp,'bookshelf':bookshelf,'bridge':bridge}
-    for name in [*simple,'truck','locomotive','tram','airship','boat','plane','windmill']:
+    from waterfront_gen import build as build_waterfront
+    build_waterfront('bench')
+    build_waterfront('boat')
+    simple={'crate':crate,'pillar':pillar,'lamp':lamp,'bookshelf':bookshelf,'bridge':bridge}
+    for name in [*simple,'truck','locomotive','tram','airship','plane','windmill']:
         if name == 'windmill':
             from windmill_gen import build
             build()

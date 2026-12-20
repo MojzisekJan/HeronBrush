@@ -12,11 +12,11 @@ ROOT = Path(__file__).resolve().parents[2]
 # Result signature, allocation calls, cumulative bytes requested. Keep headroom
 # for compiler/library changes. Recheck the workload before updating a limit.
 LIMITS = {
-    "parse": (2365, 6000, 6700000),
-    "open": (2365, 157000, 51000000),
-    "write": (2117789, 820, 3500000),
-    "preview": (35282, 5300, 23500000),
-    "pick": (224, 14, 5000),
+    "parse": (2860, 6000, 6700000),
+    "open": (2860, 187000, 57200000),
+    "write": (2556437, 1160, 4000000),
+    "preview": (46916, 6460, 31400000),
+    "pick": (240, 17, 6700),
     "move": (2496, 1300, 1320000),
     "level": (221580, 29500, 8700000),
     "glb": (158916, 36, 550000),

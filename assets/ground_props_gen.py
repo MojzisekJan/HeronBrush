@@ -2,7 +2,6 @@
 """Minimal-brush ground props, authored in metres at 32 units per metre.
 Run from repository root: python3 assets/ground_props_gen.py
 """
-import math
 import redesign_gen as r
 from nature_gen import crown
 
@@ -24,15 +23,9 @@ def shrub():
     crown(.57*32,.12*32,.32*32,.48*32,.4*32,.4*32,(112,153,76),sides=6)
 
 
-def stump():
-    # Flared bark and a shallow inset cut end. Two brushes, no decorative rings.
-    hull_metres([(rad*math.cos(i*math.pi/4),rad*math.sin(i*math.pi/4),z)
-                 for z,rad in ((0,.43),(.58,.29)) for i in range(8)],(117,82,53))
-    hull_metres([(.255*math.cos(i*math.pi/4),.255*math.sin(i*math.pi/4),z)
-                 for z in (.54,.6) for i in range(8)],(209,174,113))
-
-
-PROPS={'rock_boulder':rock_boulder,'shrub':shrub,'stump':stump}
+PROPS={'rock_boulder':rock_boulder,'shrub':shrub}
 if __name__=='__main__':
+    from waterfront_gen import build
+    build('stump')
     for name,builder in PROPS.items():
         setattr(r,name,builder);r.build(name)

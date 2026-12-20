@@ -218,6 +218,7 @@ impl App {
             self.editor.document.borrow().window_title()
         );
         let mut viewport_size = (1.0, 1.0);
+        let mut pressed_view = false;
         let mut close = false;
         let mut input = None;
         let mut menu_action = None;
@@ -269,6 +270,8 @@ impl App {
                     body.max.y = rect.top();
                 }
                 viewport_size = (f64::from(body.width()), f64::from(body.height()));
+                pressed_view =
+                    ui.rect_contains_pointer(body) && ui.input(|i| i.pointer.any_pressed());
                 detached.view.show(ui, body);
                 if let Some((at, probe)) = detached.view.context_click.take() {
                     let mut sections =
@@ -307,6 +310,9 @@ impl App {
                 }
             },
         );
+        if pressed_view {
+            self.window.borrow_mut().measure_view = 0;
+        }
         self.window.borrow_mut().perspective_size = Some(viewport_size);
         if let Some((events, modifiers, field_focused)) = input {
             let scene = self

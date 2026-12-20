@@ -36,12 +36,58 @@ struct PlaneDrag {
     movement: Option<editor_core::construction::PlaneMove>,
 }
 impl Construction {
-    fn toolbar(rect: egui::Rect) -> egui::Rect {
-        egui::Rect::from_min_size(
-            egui::pos2((rect.right() - 220.0).max(rect.left()), rect.top() + 4.0),
-            egui::vec2(216.0, 30.0),
-        )
+    fn sync_generation(&mut self, generation: u64) {
+        if self.generation != Some(generation) {
+            *self = Self {
+                generation: Some(generation),
+                ..Default::default()
+            };
+        }
     }
+
+    pub fn toggle_measure(&mut self, generation: u64) {
+        self.sync_generation(generation);
+        self.cancel();
+        self.measuring = !self.measuring;
+        self.measurement = Measurement::default();
+    }
+
+    pub fn plane_active(&self) -> bool {
+        self.plane.is_some()
+    }
+
+    pub fn set_from_face(&mut self, scene: &Scene3d) {
+        self.sync_generation(scene.document.borrow().generation());
+        self.cancel();
+        let document = scene.document.borrow();
+        let Some(face) = document.single_selected_face() else {
+            return;
+        };
+        let plane = document.brush(face.node).and_then(|b| {
+            let index = b.source_face_index(face.face)?;
+            WorkingPlane::from_face(&b.face_polygon(index)?, b.faces()[index].normal())
+        });
+        if let Some(plane) = plane {
+            self.plane = Some(plane);
+            self.height = scene.grid.borrow().actual_size();
+            self.measuring = false;
+            self.measurement = Measurement::default();
+        }
+    }
+
+    pub fn reset_plane(&mut self) {
+        self.cancel();
+        self.plane = None;
+    }
+
+    pub fn edit_depth(&mut self, ui: &mut egui::Ui, grid: f64) {
+        ui.add(
+            egui::DragValue::new(&mut self.height)
+                .range(0.125..=16384.0)
+                .speed(grid),
+        );
+    }
+
     pub fn busy(&self) -> bool {
         self.measuring || self.drag.is_some()
     }
@@ -100,12 +146,7 @@ impl Construction {
             return true;
         }
         let generation = scene.document.borrow().generation();
-        if self.generation != Some(generation) {
-            *self = Self {
-                generation: Some(generation),
-                ..Default::default()
-            };
-        }
+        self.sync_generation(generation);
         if !available {
             self.cancel();
             return self.cancel_pending;
@@ -145,10 +186,6 @@ impl Construction {
         let Some(pointer) = pointer else {
             return self.busy();
         };
-        let over_controls = Self::toolbar(rect).contains(pointer);
-        if over_controls && self.drag.is_none() {
-            return true;
-        }
         if !hovered && self.drag.is_none() {
             return false;
         }
@@ -400,33 +437,6 @@ impl Construction {
         if self.measuring {
             paint_measurement(&painter, rect, &self.measurement, project);
         }
-        egui::Area::new(ui.scope_id().with(("construction",std::rc::Rc::as_ptr(&scene.document) as usize,rect.left().to_bits(),rect.top().to_bits())))
-            .fixed_pos(Self::toolbar(rect).min).movable(false).order(egui::Order::Foreground).show(ui.ctx(),|ui| {
-                egui::Frame::new().fill(theme::bg().gamma_multiply(0.94)).corner_radius(3.0).show(ui,|ui| {
-                    ui.horizontal(|ui| {
-                        if ui.selectable_label(self.measuring,tr("Measure")).on_hover_text(tr("Click two points for distance; a third measures the angle at the second point. Escape clears.")).clicked() {
-                            self.cancel(); self.measuring = !self.measuring; self.measurement=Measurement::default();
-                        }
-                        ui.menu_button(if self.plane.is_some(){tr("Plane active")}else{tr("Working plane")},|ui| {
-                            let selected=scene.document.borrow().single_selected_face();
-                            if ui.add_enabled(selected.is_some(),egui::Button::new(tr("From selected face"))).clicked() {
-                                if let Some(face)=selected {
-                                    let document=scene.document.borrow();
-                                    self.plane=document.brush(face.node).and_then(|b| {
-                                        let index=b.source_face_index(face.face)?;
-                                        WorkingPlane::from_face(&b.face_polygon(index)?,b.faces()[index].normal())
-                                    });
-                                    self.height=scene.grid.borrow().actual_size();
-                                }
-                                ui.close();
-                            }
-                            ui.horizontal(|ui| {ui.label(tr("Brush depth"));ui.add(egui::DragValue::new(&mut self.height).range(0.125..=16384.0).speed(scene.grid.borrow().actual_size()));});
-                            if ui.add_enabled(self.plane.is_some(),egui::Button::new(tr("Reset plane"))).clicked(){self.cancel();self.plane=None;ui.close();}
-                            ui.label(tr("Draw with Brush or drag selected objects. Shift constrains movement to a plane axis. Escape returns to world coordinates."));
-                        });
-                    });
-                });
-            });
         if self.plane.is_some() && !self.measuring {
             painter.text(
                 rect.left_bottom() + egui::vec2(8.0, -8.0),
@@ -540,12 +550,18 @@ pub struct FlatMeasure {
     generation: Option<u64>,
 }
 impl FlatMeasure {
-    fn toolbar(rect: egui::Rect) -> egui::Rect {
-        egui::Rect::from_min_size(
-            egui::pos2(rect.right() - 88.0, rect.top() + 4.0),
-            egui::vec2(84.0, 28.0),
-        )
+    pub fn active(&self) -> bool {
+        self.active
     }
+
+    pub fn toggle_measure(&mut self, generation: u64) {
+        *self = Self {
+            active: self.generation != Some(generation) || !self.active,
+            generation: Some(generation),
+            measurement: Measurement::default(),
+        };
+    }
+
     pub fn keys(&mut self, ui: &egui::Ui, hovered: bool) {
         if self.active
             && hovered
@@ -578,9 +594,6 @@ impl FlatMeasure {
         let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) else {
             return false;
         };
-        if Self::toolbar(rect).contains(pointer) {
-            return true;
-        }
         if !self.active || !hovered {
             return false;
         }
@@ -623,14 +636,6 @@ impl FlatMeasure {
                 Some(rect.left_top() + egui::vec2(p.x() as f32, p.y() as f32))
             });
         }
-        egui::Area::new(ui.scope_id().with(("flat-measure",flat.state.borrow().camera.plane.name())))
-            .fixed_pos(Self::toolbar(rect).min).movable(false).order(egui::Order::Foreground).show(ui.ctx(),|ui| {
-                egui::Frame::new().fill(theme::bg().gamma_multiply(0.94)).corner_radius(3.0).show(ui,|ui| {
-                    if ui.selectable_label(self.active,tr("Measure")).on_hover_text(tr("Measure projected distance and angle in this view. Click three points; Escape clears.")).clicked() {
-                        self.active = !self.active;self.measurement=Measurement::default();
-                    }
-                });
-            });
     }
 }
 
@@ -698,14 +703,66 @@ mod tests {
         }
     }
     #[test]
+    fn former_toolbar_area_is_available_to_the_view() {
+        let scene = scene();
+        let mut construction = Construction::default();
+        let at = egui::pos2(rect().right() - 34.0, rect().top() + 14.0);
+        let mut output = egui::Context::default().run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect()),
+                events: vec![egui::Event::PointerMoved(at), button(at, true)],
+                ..Default::default()
+            },
+            |ui| assert!(!construction.input(ui, rect(), &scene, true, true)),
+        );
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn plane_commands_use_the_selected_face_and_grid_then_restore_world_coordinates() {
+        let scene = scene();
+        let mut c = Construction::default();
+        c.set_from_face(&scene);
+        assert!(!c.plane_active());
+        let node = *scene
+            .document
+            .borrow()
+            .selection_ids()
+            .iter()
+            .next()
+            .unwrap();
+        scene
+            .document
+            .borrow_mut()
+            .select_face_only(editor_core::document::FaceRef { node, face: 0 });
+        c.toggle_measure(scene.document.borrow().generation());
+        c.set_from_face(&scene);
+        assert!(c.plane_active());
+        assert!(!c.measuring);
+        assert_eq!(c.height, scene.grid.borrow().actual_size());
+        c.reset_plane();
+        assert!(!c.plane_active());
+    }
+
+    #[test]
+    fn flat_measure_toggle_targets_only_one_pane_and_survives_a_new_map() {
+        let mut panes = [FlatMeasure::default(), FlatMeasure::default()];
+        panes[1].toggle_measure(1);
+        assert!(!panes[0].active() && panes[1].active());
+        panes[1].measurement.click(Vec3d::zero());
+        panes[1].toggle_measure(2);
+        assert!(panes[1].active());
+        assert!(panes[1].measurement.points.is_empty());
+        panes[1].toggle_measure(2);
+        assert!(!panes[1].active());
+    }
+
+    #[test]
     fn measurement_clicks_do_not_change_selection_or_history() {
         let scene = scene();
         let ctx = egui::Context::default();
-        let mut c = Construction {
-            generation: Some(scene.document.borrow().generation()),
-            measuring: true,
-            ..Default::default()
-        };
+        let mut c = Construction::default();
+        c.toggle_measure(scene.document.borrow().generation());
         let before = scene.document.borrow().to_map_text();
         let mark = scene.document.borrow().edit_mark();
         let selection = scene.document.borrow().selection_ids().clone();

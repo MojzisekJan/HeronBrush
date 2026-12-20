@@ -4,6 +4,11 @@ An editable fantasy canal quarter with Kenney's Retro Textures Fantasy, laid out
 walking tour of every FPS-kit entity: from a stepped quay through a stone arch to a
 market square.
 
+The main carriageway spans 176 map units including two 12-unit gutters.
+The bridge continues the same paving and drainage lines. The rear lane spans
+152 units. Stairs, a lift, a ladder and a ramp link the promenade to the quay.
+The towpath returns via steps at either end of the river.
+
 ![Lantern Lane](preview.png)
 
 Open `lantern_lane.map` in Heron Brush; `lantern_lane.fgd` and the `textures` folder
@@ -30,7 +35,10 @@ along the route explain the stops:
 
 ```sh
 python3 demos/lantern_lane/generate.py
+python3 demos/lantern_lane/check_map.py
 python3 demos/lantern_lane/export_demo.py
+python3 demos/lantern_lane/bundle_resources.py
+godot --headless --path demos/lantern_lane/godot --import
 godot --headless --path demos/lantern_lane/godot --script res://verify_showcase.gd
 ```
 

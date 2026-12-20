@@ -62,41 +62,6 @@ def roof(y0,y1,half,eave,ridge):
     r.rod((0,y0,ridge),(0,y1,ridge),2,ROOF,6)
 
 
-def house():
-    r.box(-64,-50,0,64,50,7,STONE)
-    r.box(-60,-46,7,60,46,77,CREAM)
-    r.prism([(-60,77),(60,77),(0,117)],-46,46,CREAM)
-    roof(-53,53,69,77,123)
-    # Wooden corner trim and low foundation course.
-    for x in (-60.5,57.5):
-        for y in (-46.5,43.5): r.box(x,y,7,x+3,y+3,77,WOOD)
-    r.box(-61,-47,7,61,47,14,(153,158,147))
-    # Front door and doorstep.
-    r.box(-14,46,14,12,48,57,WOOD)
-    r.box(-11,48,16,9,49,54,(104,66,39))
-    r.box(-7,49,38,5,49.4,50,GLASS)
-    r.rod((5,49,30),(5,51,30),1.2,(215,174,76),8)
-    r.box(-19,47,0,17,65,5,STONE)
-    r.box(-16,47,5,14,58,10,STONE)
-    # Paired front windows and a smaller attic window.
-    for x in (-46,28):
-        r.box(x,46,31,x+22,48,55,WOOD)
-        r.box(x+2,48,33,x+20,48.4,53,GLASS)
-        r.box(x+10,48.4,33,x+12,49,53,CREAM)
-        r.box(x+2,48.4,42,x+20,49,44,CREAM)
-        r.box(x-2,46,29,x+24,52,32,WOOD)
-    r.box(-9,46,84,9,47.5,101,WOOD)
-    r.box(-7,47.5,86,7,48,99,GLASS)
-    for s in (-1,1):
-        for y in (-28,10):
-            r.box(s*60-.3,y,32,s*60+.3,y+20,55,WOOD)
-            r.box(s*60.5-.2,y+2,34,s*60.5+.2,y+18,53,GLASS)
-    # Chimney rises through the rear roof slope.
-    r.box(28,-31,88,42,-17,130,(132,82,63))
-    r.box(26,-33,130,44,-15,135,(100,77,65))
-    r.box(30,-29,135,40,-19,135.5,DARK)
-
-
 def well():
     # Three staggered masonry courses around a real open shaft.
     n=12
@@ -130,7 +95,9 @@ def well():
 
 
 def main():
-    for name,builder in [('crane',crane),('house',house),('well',well)]:
+    from waterfront_gen import build
+    build('house')
+    for name,builder in [('crane',crane),('well',well)]:
         setattr(r,name,builder);r.build(name)
 
 if __name__=='__main__':main()

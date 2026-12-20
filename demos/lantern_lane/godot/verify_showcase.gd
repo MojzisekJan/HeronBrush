@@ -58,13 +58,21 @@ func run() -> void:
  check((-spectator.global_basis.z).is_equal_approx(expected_forward), "spectator keeps the initial camera direction")
  inspector.reattach()
  # Finish the audio voices before shutting down the headless server.
- for stream in main.find_children("*", "AudioStreamPlayer3D", true, false):
-  stream.stop()
+ main.process_mode = Node.PROCESS_MODE_DISABLED
+ # Paused footsteps are a non-spatial voice. Release both kinds of player.
+ for kind in ["AudioStreamPlayer", "AudioStreamPlayer3D"]:
+  for stream in main.find_children("*", kind, true, false):
+   stream.stream_paused = false
+   stream.stop()
+   stream.stream = null
  var audio = root.get_node_or_null("Audio")
  if audio:
   audio.queue.clear()
-  for stream in audio.get_children(): stream.stop()
+  for stream in audio.get_children():
+   stream.stop()
+   stream.stream = null
  main.queue_free()
- for i in range(8): await process_frame
+ # Headless drawing can run much faster than the mixer. Wait in real time.
+ await create_timer(0.25).timeout
  print('Showcase failures: ', failures)
  quit(1 if failures else 0)

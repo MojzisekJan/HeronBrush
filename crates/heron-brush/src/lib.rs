@@ -129,6 +129,8 @@ pub(crate) struct WindowState {
     action: Option<app_actions::Action>,
     /// The view arrangement.
     panes: layout::Panes,
+    /// Last active visible pane, including the detached window (0).
+    measure_view: usize,
     /// Each flat view's size last frame, in the order of the shared cameras.
     flat_sizes: [Option<(f64, f64)>; 3],
     perspective_size: Option<(f64, f64)>,
@@ -795,21 +797,37 @@ impl App {
         };
         touch::set_views(ui.ctx(), &placed);
 
-        // A press in a view gives it the keyboard.
-        if let Some(press) = ui.input(|i| {
-            if i.pointer.any_pressed() {
-                i.pointer.press_origin()
-            } else {
-                None
-            }
-        }) {
-            if let Some((view, _)) = placed.iter().find(|(_, rect)| rect.contains(press)) {
-                self.window.borrow_mut().panes.focused = Some(*view);
-            }
-        }
-
+        // A menu click belongs to its row even if it is above another pane.
+        let pressed = ui
+            .input(|i| {
+                i.pointer
+                    .any_pressed()
+                    .then(|| i.pointer.press_origin())
+                    .flatten()
+            })
+            .filter(|_| self.chrome.popup.is_none() && !self.chrome.palette.open)
+            .filter(|&p| ui.ctx().layer_id_at(p) == Some(ui.layer_id()));
         let mut sizes = [None; 3];
-        let focused = self.window.borrow().panes.focused;
+        let focused = {
+            let mut window = self.window.borrow_mut();
+            if let Some((view, _)) = placed
+                .iter()
+                .find(|(_, r)| pressed.is_some_and(|p| r.contains(p)))
+            {
+                window.panes.focused = Some(*view);
+                window.measure_view = *view;
+            }
+            // Space may cycle a pane or a layout change may hide the old focus.
+            if !window.panes.detached || window.measure_view != 0 {
+                window.measure_view = window
+                    .panes
+                    .focused
+                    .filter(|focused| placed.iter().any(|(v, _)| v == focused))
+                    .or_else(|| placed.first().map(|(v, _)| *v))
+                    .unwrap_or_default();
+            }
+            window.panes.focused
+        };
         for &(view, rect) in &placed {
             match view {
                 0 => {
@@ -1013,8 +1031,25 @@ impl App {
                 action: app_actions::Action::Mcp,
             });
         }
+        let measure_view = self.window.borrow().measure_view;
+        let perspective = self
+            .view3d
+            .as_ref()
+            .or_else(|| self.detached.as_ref().map(|d| &d.view));
         chrome::Status {
             title,
+            measure_view,
+            measuring: if measure_view == 0 {
+                perspective.is_some_and(|v| v.construction.measuring)
+            } else {
+                self.flat[measure_view - 1].measure.active()
+            },
+            plane_active: perspective.is_some_and(|v| v.construction.plane_active()),
+            // Avoid collecting a potentially large explicit face selection on every frame.
+            can_set_plane: match document.face_selection_count() {
+                0 => document.single_selected_face().is_some(),
+                count => count == 1,
+            },
             can_reload_point: document.can_reload_point_file(),
             point_loaded: document.point_file_loaded(),
             can_reload_portal: document.can_reload_portal_file(),

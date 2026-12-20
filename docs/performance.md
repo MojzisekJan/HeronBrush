@@ -48,6 +48,11 @@ and sync again (`move`). The sync sink counts triangles without a GPU. On
 prepared meshes without collision. The numeric signatures catch changed fixture
 sizes or hit counts. Run correctness tests separately for content and order.
 
+The revised Lantern Lane contains 2,860 brushes (previously 2,365). Use
+the same revision of the map and profiling example on both sides of any
+comparison. The open, write, preview and pick budgets were recalibrated for
+this larger scene. Dragon workloads and budgets are unchanged.
+
 ## Workloads
 
 The benchmark maps are generated in code from a seed (`editor_core::bench_support`,

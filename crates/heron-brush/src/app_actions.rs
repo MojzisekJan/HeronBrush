@@ -66,6 +66,14 @@ pub enum Action {
     /// Every brush joined to the selected ones: a room's walls, a T's stem.
     SelectLoop,
     ActivateTool(editor_core::tool::Tool),
+    Measure(usize),
+    Guides {
+        enabled: bool,
+        snap: bool,
+    },
+    PlaneFromFace,
+    PlaneDepth,
+    ResetPlane,
     FrameSelection,
     PreviousView,
     HideObjects,
@@ -560,6 +568,7 @@ pub fn toggle(editor: &Editor, action: Action) {
 
 #[derive(Default)]
 pub struct Dialogs {
+    plane_depth: bool,
     pub mcp: bool,
     pub go_to: bool,
     pub about: bool,
@@ -573,6 +582,50 @@ pub struct Dialogs {
 impl App {
     pub(crate) fn action(&mut self, ctx: &egui::Context, action: Action) {
         match action {
+            Action::Measure(view) => {
+                let generation = self.editor.document.borrow().generation();
+                if view == 0 {
+                    if let Some(view) = self.perspective_mut() {
+                        view.construction.toggle_measure(generation);
+                        if view.construction.measuring {
+                            editor_core::say!("{}", tr("Click two points for distance; a third measures the angle at the second point. Escape clears."));
+                        }
+                    }
+                } else if let Some(pane) = self.flat.get_mut(view - 1) {
+                    pane.measure.toggle_measure(generation);
+                    if pane.measure.active() {
+                        editor_core::say!("{}", tr("Measure projected distance and angle in this view. Click three points; Escape clears."));
+                    }
+                }
+            }
+            Action::Guides { enabled, snap } => {
+                editor_core::preferences::edit(|p| {
+                    p.smart_guides = enabled;
+                    p.smart_guide_snap = snap;
+                });
+                crate::workflow_widgets::save();
+                if enabled {
+                    editor_core::say!(
+                        "{}",
+                        tr("Hold Alt to ignore guides. Grid snapping takes priority.")
+                    );
+                }
+            }
+            Action::PlaneFromFace => {
+                if let Some(view) = self.perspective_mut() {
+                    view.construction.set_from_face(&view.scene);
+                    if view.construction.plane_active() {
+                        editor_core::say!("{}", tr("Draw with Brush or drag selected objects. Shift constrains movement to a plane axis. Escape returns to world coordinates."));
+                    }
+                }
+            }
+            Action::PlaneDepth => self.dialogs.plane_depth = true,
+            Action::ResetPlane => {
+                if let Some(view) = self.perspective_mut() {
+                    view.construction.reset_plane();
+                }
+                self.dialogs.plane_depth = false;
+            }
             Action::ActivateTool(tool) => {
                 if *self.editor.tool.borrow() != tool {
                     self.chrome.pick(tool);
@@ -1163,7 +1216,38 @@ impl App {
         }
     }
 
+    fn perspective_mut(&mut self) -> Option<&mut crate::View3d> {
+        self.view3d
+            .as_mut()
+            .or_else(|| self.detached.as_mut().map(|d| &mut d.view))
+    }
+
     pub(crate) fn show_dialogs(&mut self, ctx: &egui::Context) {
+        if self.dialogs.plane_depth {
+            self.dialogs.plane_depth = self
+                .perspective_mut()
+                .filter(|v| v.construction.plane_active())
+                .is_some_and(|view| {
+                    let grid = view.scene.grid.borrow().actual_size();
+                    let mut close = false;
+                    dialog::show(
+                        ctx,
+                        "plane-depth",
+                        tr("Working plane"),
+                        [320.0, 122.0],
+                        |ui, part| {
+                            if part == dialog::Part::Actions {
+                                close = dialog::button(ui, tr("Close"), true).clicked();
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui.label(tr("Brush depth"));
+                                    view.construction.edit_depth(ui, grid);
+                                });
+                            }
+                        },
+                    ) && !close
+                });
+        }
         if self.dialogs.mcp {
             let mut stop = false;
             let mut close = false;
