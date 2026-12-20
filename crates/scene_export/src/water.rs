@@ -86,19 +86,22 @@ pub fn build(source: &map::Entity, entity: &Entity, scale: f64) -> Option<Water>
         return None;
     }
     let inverse = matrix.inverse();
+    let transpose = matrix.transpose();
     let mut volumes = Vec::new();
     let mut surface_vertices = Vec::new();
     let mut surface_indices = Vec::new();
+    let mut polygon = Vec::new();
+    let mut scratch = Vec::new();
     for brush in &source.brushes {
         if brush.faces.len() < 4 {
             continue;
         }
-        let mut points = Vec::new();
-        let mut planes = Vec::new();
+        let mut surface: Option<f64> = None;
+        let mut planes = Vec::with_capacity(brush.faces.len());
         for face in &brush.faces {
             let n = math::to_godot(face.plane.normal);
             let d = face.plane.d * scale;
-            let local = matrix.transpose() * glam::DVec4::new(n.x, n.y, n.z, -d);
+            let local = transpose * glam::DVec4::new(n.x, n.y, n.z, -d);
             let length = local.truncate().length();
             if length < 1e-12 {
                 return None;
@@ -109,18 +112,24 @@ pub fn build(source: &map::Entity, entity: &Entity, scale: f64) -> Option<Water>
                 z: local.z / length,
                 d: -local.w / length,
             });
-            let mut polygon = math::base_winding(&face.plane, math::DEFAULT_HYPERPLANE_SIZE);
+            math::base_winding_around_into(
+                &mut polygon,
+                &face.plane,
+                face.plane.center(),
+                math::DEFAULT_HYPERPLANE_SIZE,
+            );
             for clip in &brush.faces {
                 if !std::ptr::eq(face, clip) {
-                    polygon = math::clip_polygon(&polygon, &clip.plane, 1e-7);
+                    math::clip_polygon_in_place(&mut polygon, &mut scratch, &clip.plane, 1e-7);
+                    if polygon.is_empty() {
+                        break;
+                    }
                 }
             }
-            let local_points: Vec<_> = polygon
-                .into_iter()
-                .map(|p| inverse.transform_point3(math::to_godot(p) * scale))
-                .collect();
             let base = surface_vertices.len() as u32;
-            for p in &local_points {
+            for &corner in &polygon {
+                let p = inverse.transform_point3(math::to_godot(corner) * scale);
+                surface = Some(surface.map_or(p.y, |y| y.max(p.y)));
                 surface_vertices.push(SurfaceVertex {
                     x: p.x,
                     y: p.y,
@@ -140,12 +149,11 @@ pub fn build(source: &map::Entity, entity: &Entity, scale: f64) -> Option<Water>
                     },
                 });
             }
-            for i in (1..local_points.len().saturating_sub(1)).filter(|_| n.y > 0.5) {
+            for i in (1..polygon.len().saturating_sub(1)).filter(|_| n.y > 0.5) {
                 surface_indices.extend([base, base + i as u32, base + i as u32 + 1]);
             }
-            points.extend(local_points);
         }
-        let surface = points.iter().map(|p| p.y).reduce(f64::max)?;
+        let surface = surface?;
         if !surface.is_finite() {
             return None;
         }

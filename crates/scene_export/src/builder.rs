@@ -336,7 +336,6 @@ fn prepare(
 
     // Geometry buried inside a solid, thrown away rather than reported: two
     // brushes of one solid never move apart.
-    let mut buried_faces = 0usize;
     let mut buried_brushes = 0usize;
     if settings.cull_hidden {
         for entity in entities.iter_mut() {
@@ -356,19 +355,16 @@ fn prepare(
                     keep
                 });
             }
-            let gone = crate::hidden::within(&entity.brushes, |t| settings.is_tool_texture(t));
-            for (brush, face) in gone {
-                // Marked with the texture that already means "do not draw
-                // this", so the rest of the build needs to know nothing new.
-                entity.brushes[brush].faces[face].texture = settings.skip_texture.clone();
-                buried_faces += 1;
-            }
         }
+        let (buried_faces, reports) =
+            crate::hidden::cull_and_report(&mut entities, &settings.skip_texture, |t| {
+                settings.is_tool_texture(t)
+            });
         stats.buried_faces = buried_faces;
         stats.buried_brushes = buried_brushes;
 
         // Whatever is left is buried by another solid, which might move.
-        for hidden in crate::hidden::find(&entities, |t| settings.is_tool_texture(t)) {
+        for hidden in reports {
             warnings.push(format!("hidden face: {hidden}"));
         }
     }

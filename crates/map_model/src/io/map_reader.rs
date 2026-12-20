@@ -910,7 +910,15 @@ impl<'a> Reader<'a> {
                 Some(Token::Comment(_)) => {
                     self.advance();
                 }
-                Some(_) => faces.push(self.read_face()?),
+                Some(_) => {
+                    let face = self.read_face()?;
+                    // Most brushes are boxes. Allocate only after the first valid
+                    // face so empty or rejected brushes don't retain six slots.
+                    if faces.is_empty() {
+                        faces.reserve_exact(6);
+                    }
+                    faces.push(face);
+                }
             }
         }
     }
@@ -934,7 +942,13 @@ impl<'a> Reader<'a> {
                 Some(Token::Comment(_)) => {
                     self.advance();
                 }
-                Some(_) => faces.push(self.read_primitive_face(doom3)?),
+                Some(_) => {
+                    let face = self.read_primitive_face(doom3)?;
+                    if faces.is_empty() {
+                        faces.reserve_exact(6);
+                    }
+                    faces.push(face);
+                }
             }
         }
         self.expect(&Token::CloseBrace)?;

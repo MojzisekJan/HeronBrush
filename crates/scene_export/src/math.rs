@@ -68,8 +68,11 @@ pub fn clip_polygon_in_place(
     plane: &Plane,
     eps: f64,
 ) {
-    if poly.is_empty() {
-        return;
+    match poly.len() {
+        0 => return,
+        3 => return clip_small::<3>(poly, scratch, plane, eps),
+        4 => return clip_small::<4>(poly, scratch, plane, eps),
+        _ => {}
     }
     // Settle the two whole-sided cases in one pass; recomputing a distance later is
     // five flops, cheaper than keeping them in a heap-allocated list.
@@ -97,17 +100,55 @@ pub fn clip_polygon_in_place(
         let j = if i + 1 == poly.len() { 0 } else { i + 1 };
         let dj = plane.distance_to(poly[j]);
 
-        if di <= eps {
-            scratch.push(poly[i]);
-        }
-        // Only split the edge when the two ends sit on opposite sides for real.
-        if (di > eps && dj < -eps) || (di < -eps && dj > eps) {
-            let t = di / (di - dj);
-            scratch.push(poly[i] + (poly[j] - poly[i]) * t);
-        }
+        clip_edge(scratch, poly[i], poly[j], di, dj, eps);
         di = dj;
     }
     std::mem::swap(poly, scratch);
+}
+
+// Most clips start with a triangle or quad. A fixed count lets the compiler
+// evaluate distances in parallel and keep them for the edge pass.
+#[inline]
+fn clip_small<const N: usize>(
+    poly: &mut Vec<Vec3>,
+    scratch: &mut Vec<Vec3>,
+    plane: &Plane,
+    eps: f64,
+) {
+    let points = &poly[..N];
+    let distances: [f64; N] = std::array::from_fn(|i| plane.distance_to(points[i]));
+    if distances.iter().all(|&d| d <= eps) {
+        return;
+    }
+    if distances.iter().all(|&d| d >= -eps) {
+        poly.clear();
+        return;
+    }
+    scratch.clear();
+    for i in 0..N {
+        let j = if i + 1 == N { 0 } else { i + 1 };
+        clip_edge(
+            scratch,
+            points[i],
+            points[j],
+            distances[i],
+            distances[j],
+            eps,
+        );
+    }
+    std::mem::swap(poly, scratch);
+}
+
+#[inline]
+fn clip_edge(out: &mut Vec<Vec3>, a: Vec3, b: Vec3, da: f64, db: f64, eps: f64) {
+    if da <= eps {
+        out.push(a);
+    }
+    // Split only when the ends sit on opposite sides for real.
+    if (da > eps && db < -eps) || (da < -eps && db > eps) {
+        let t = da / (da - db);
+        out.push(a + (b - a) * t);
+    }
 }
 
 /// The oversized square a face starts as, centred on the plane.
@@ -283,6 +324,33 @@ mod tests {
                 d: 1.0,
             },
         ]
+    }
+
+    #[test]
+    fn short_clips_keep_coplanar_vertices_and_split_the_closing_edge_in_order() {
+        let plane = Plane {
+            normal: Vec3::X,
+            d: 0.0,
+        };
+        let eps = 0.125;
+        let a = Vec3::new(-1.0, 0.0, 0.0);
+        let b = Vec3::new(-eps, 1.0, 0.0);
+        let c = Vec3::new(eps, 1.0, 0.0);
+        let d = Vec3::new(1.0, 0.0, 0.0);
+        assert_eq!(clip_polygon(&[a, b, d], &plane, eps), [a, b, Vec3::ZERO]);
+        assert_eq!(
+            clip_polygon(&[a, b, c, d], &plane, eps),
+            [a, b, c, Vec3::ZERO]
+        );
+        assert_eq!(
+            clip_polygon(&[b, c, Vec3::ZERO], &plane, eps),
+            [b, c, Vec3::ZERO]
+        );
+        assert!(clip_polygon(&[b, c, d], &plane, eps).is_empty());
+        assert_eq!(
+            clip_polygon(&[a, d, d + Vec3::Y, a + Vec3::Y], &plane, eps),
+            [a, Vec3::ZERO, Vec3::Y, a + Vec3::Y]
+        );
     }
 
     #[test]

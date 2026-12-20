@@ -1344,19 +1344,15 @@ impl Document {
         let editable = |(node, layer, _): &(&Node, usize, Bbox3d)| {
             self.is_editable_on(node.id, *layer, &open) && accepts(node.id)
         };
+        let mut picker = pick::BrushPicker::default();
         let brushes = candidates.iter().filter_map(|entry| {
             let brush = entry.0.as_brush()?;
             if !editable(entry) {
                 return None;
             }
             let id = entry.0.id;
-            let hit = pick::pick_brush(id, brush, ray)?;
-            let size = looks(&|axis| {
-                brush
-                    .source_face_index(hit.face)
-                    .and_then(|index| brush.face_polygon(index))
-                    .map_or(0.0, |polygon| pick::projected_area(&polygon, axis))
-            });
+            let hit = picker.pick(id, brush, ray)?;
+            let size = by_size.map_or(0.0, |axis| picker.hit_area(brush, hit.face, axis));
             let picked = Picked {
                 node: hit.node,
                 face: Some(hit.face),

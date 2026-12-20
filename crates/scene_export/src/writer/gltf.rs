@@ -187,9 +187,8 @@ impl Blob {
 
     fn push_floats(&mut self, values: &[f32]) -> usize {
         let start = self.bytes.len();
-        for v in values {
-            self.bytes.extend_from_slice(&v.to_le_bytes());
-        }
+        self.bytes
+            .extend(values.iter().flat_map(|v| v.to_le_bytes()));
         self.view(start, ARRAY_BUFFER)
     }
 
@@ -201,12 +200,12 @@ impl Blob {
         // glTF reserves the type's maximum (65535) as the primitive-restart value,
         // so it must not appear in a 16-bit index list.
         let short = values.iter().all(|&v| v < u16::MAX as u32);
-        for &v in values {
-            if short {
-                self.bytes.extend_from_slice(&(v as u16).to_le_bytes());
-            } else {
-                self.bytes.extend_from_slice(&v.to_le_bytes());
-            }
+        if short {
+            self.bytes
+                .extend(values.iter().flat_map(|&v| (v as u16).to_le_bytes()));
+        } else {
+            self.bytes
+                .extend(values.iter().flat_map(|v| v.to_le_bytes()));
         }
         let view = self.view(start, ELEMENT_ARRAY_BUFFER);
         // The next view holds floats, which glTF wants 4-byte aligned.
@@ -1214,6 +1213,19 @@ mod tests {
     /// The quad, no collision, default options: what most of these tests want.
     fn plain(mesh: &Mesh) -> Glb {
         write(mesh, &Collision::default(), "wall", GltfOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn float_views_preserve_little_endian_bits_and_offsets() {
+        let mut blob = Blob::new(0);
+        blob.push_floats(&[1.0]);
+        let empty = blob.push_floats(&[]);
+        let tail = blob.push_floats(&[-0.0, f32::from_bits(0x7fc0_1234)]);
+        assert_eq!(blob.views[empty].byte_offset, 4);
+        assert_eq!(blob.views[empty].byte_length, 0);
+        assert_eq!(blob.views[tail].byte_offset, 4);
+        assert_eq!(blob.views[tail].byte_length, 8);
+        assert_eq!(blob.bytes, [0, 0, 128, 63, 0, 0, 0, 128, 52, 18, 192, 127]);
     }
 
     #[test]

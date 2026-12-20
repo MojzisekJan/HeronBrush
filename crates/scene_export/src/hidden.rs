@@ -4,7 +4,7 @@
 //! whether the cover ever moves is something only the mapper knows.
 
 use crate::map::{Brush, Entity};
-use crate::math::{self, base_winding, clip_polygon_in_place, Plane, Vec3};
+use crate::math::{self, base_winding_around_into, clip_polygon_in_place, Plane, Vec3};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap as HashMap;
 
@@ -59,13 +59,25 @@ impl std::fmt::Display for Hidden {
     }
 }
 
-struct FaceShape {
-    place: Where,
+struct FaceShape<'a> {
+    entity: usize,
+    brush: usize,
+    classname: &'a str,
     face: usize,
-    texture: String,
+    texture: &'a str,
     plane: Plane,
-    points: Vec<Vec3>,
+    points: Box<[Vec3]>,
     area: f64,
+}
+
+impl FaceShape<'_> {
+    fn place(&self) -> Where {
+        Where {
+            entity: self.entity,
+            brush: self.brush,
+            classname: self.classname.to_owned(),
+        }
+    }
 }
 
 /// How far off a plane a face may be and still count as lying on it.
@@ -84,25 +96,80 @@ pub fn find(entities: &[Entity], is_tool: impl Fn(&str) -> bool) -> Vec<Hidden> 
     for (entity_index, entity) in entities.iter().enumerate() {
         shapes.extend(shapes_of(&entity.brushes, entity_index, entity.classname()));
     }
+    reports(&shapes, is_tool)
+}
+
+fn reports(shapes: &[FaceShape<'_>], is_tool: impl Fn(&str) -> bool) -> Vec<Hidden> {
     pairs(shapes, is_tool, false)
+        .into_iter()
+        .map(|(a, b)| Hidden {
+            place: shapes[a].place(),
+            face: shapes[a].face,
+            texture: shapes[a].texture.to_owned(),
+            covered_by: shapes[b].place(),
+            at: middle(&shapes[a].points),
+            area: shapes[a].area,
+        })
+        .collect()
+}
+
+/// Clip the faces once for both the local cull and the global warning pass.
+/// Only the texture changes between passes. Mirror that change on the shapes
+/// before writing it back to the entities whose strings they borrow.
+pub(crate) fn cull_and_report(
+    entities: &mut [Entity],
+    skip: &str,
+    is_tool: impl Fn(&str) -> bool,
+) -> (usize, Vec<Hidden>) {
+    let mut shapes = Vec::new();
+    let mut skipped = Vec::new();
+    let mut solids = 0;
+    for (index, entity) in entities.iter().enumerate() {
+        if entity.brushes.is_empty() {
+            continue;
+        }
+        solids += 1;
+        let start = shapes.len();
+        shapes.extend(shapes_of(&entity.brushes, index, entity.classname()));
+        let local = &mut shapes[start..];
+        for (face, _) in pairs(local, &is_tool, false) {
+            let shape = &mut local[face];
+            shape.texture = skip;
+            skipped.push((index, shape.brush, shape.face));
+        }
+    }
+    // Removing eligible faces from a single solid cannot create new covers.
+    // A custom skip marker need not be recognised as a tool, however.
+    let warnings = if solids < 2 && is_tool(skip) {
+        Vec::new()
+    } else {
+        reports(&shapes, is_tool)
+    };
+    drop(shapes);
+    for &(entity, brush, face) in &skipped {
+        skip.clone_into(&mut entities[entity].brushes[brush].faces[face].texture);
+    }
+    (skipped.len(), warnings)
 }
 
 /// The faces of one solid that another brush of it is flat against.
 ///
 /// Safe to throw away: two brushes of one solid never move apart.
 pub fn within(brushes: &[Brush], is_tool: impl Fn(&str) -> bool) -> Vec<(usize, usize)> {
-    pairs(shapes_of(brushes, 0, ""), is_tool, false)
+    let shapes = shapes_of(brushes, 0, "");
+    pairs(&shapes, is_tool, false)
         .into_iter()
-        .map(|hidden| (hidden.place.brush, hidden.face))
+        .map(|(a, _)| (shapes[a].brush, shapes[a].face))
         .collect()
 }
 
 /// Editor omission also includes exactly matching faces. The export builder
 /// normally removes those in its separate shared-face pass.
 pub fn covered_faces(brushes: &[Brush], is_tool: impl Fn(&str) -> bool) -> Vec<(usize, usize)> {
-    pairs(shapes_of(brushes, 0, ""), is_tool, true)
+    let shapes = shapes_of(brushes, 0, "");
+    pairs(&shapes, is_tool, true)
         .into_iter()
-        .map(|h| (h.place.brush, h.face))
+        .map(|(a, _)| (shapes[a].brush, shapes[a].face))
         .collect()
 }
 
@@ -203,27 +270,26 @@ fn inside(points: &[Vec3], brush: &Brush) -> bool {
     })
 }
 
-fn shapes_of(brushes: &[Brush], entity: usize, classname: &str) -> Vec<FaceShape> {
-    let one_brush = |(brush_index, brush): (usize, &Brush)| -> Vec<FaceShape> {
+fn shapes_of<'a>(brushes: &'a [Brush], entity: usize, classname: &'a str) -> Vec<FaceShape<'a>> {
+    let one_brush = |(brush_index, brush): (usize, &'a Brush)| -> Vec<FaceShape<'a>> {
         let planes = brush.planes();
         let mut out = Vec::with_capacity(brush.faces.len());
-        let mut scratch: Vec<Vec3> = Vec::new();
+        let mut scratch = Vec::new();
+        let mut points = Vec::new();
         for (face_index, face) in brush.faces.iter().enumerate() {
-            let points = winding_of(&planes, face_index, &mut scratch);
+            winding_of(&planes, face_index, &mut points, &mut scratch);
             if points.len() < 3 {
                 continue;
             }
             let area = area_of(&points);
             out.push(FaceShape {
-                place: Where {
-                    entity,
-                    classname: classname.to_string(),
-                    brush: brush_index,
-                },
+                entity,
+                classname,
+                brush: brush_index,
                 face: face_index,
-                texture: face.texture.clone(),
+                texture: &face.texture,
                 plane: face.plane,
-                points,
+                points: points.as_slice().into(),
                 area,
             });
         }
@@ -243,10 +309,10 @@ fn shapes_of(brushes: &[Brush], entity: usize, classname: &str) -> Vec<FaceShape
 }
 
 fn pairs(
-    shapes: Vec<FaceShape>,
+    shapes: &[FaceShape<'_>],
     is_tool: impl Fn(&str) -> bool,
     include_equal: bool,
-) -> Vec<Hidden> {
+) -> Vec<(usize, usize)> {
     // Only faces sharing a surface can hide each other. Two faces of one surface
     // facing opposite ways have the same key.
     let mut by_surface: HashMap<[i64; 4], Vec<usize>> = HashMap::default();
@@ -275,7 +341,7 @@ fn pairs(
             .iter()
             .partition(|&&i| shapes[i].plane.normal.dot(reference) > 0.0);
         for &a in group.iter() {
-            if is_tool(&shapes[a].texture) {
+            if is_tool(shapes[a].texture) {
                 continue;
             }
             let area = shapes[a].area;
@@ -299,8 +365,7 @@ fn pairs(
                     break;
                 }
                 if a == b
-                    || shapes[a].place.brush == shapes[b].place.brush
-                        && shapes[a].place.entity == shapes[b].place.entity
+                    || shapes[a].brush == shapes[b].brush && shapes[a].entity == shapes[b].entity
                 {
                     continue;
                 }
@@ -309,27 +374,21 @@ fn pairs(
                 if shapes[a].plane.normal.dot(shapes[b].plane.normal) > -0.999 {
                     continue;
                 }
-                if is_tool(&shapes[b].texture) {
+                if is_tool(shapes[b].texture) {
                     continue;
                 }
                 if !covers(&shapes[b], &shapes[a]) {
                     continue;
                 }
-                found.push(Hidden {
-                    place: shapes[a].place.clone(),
-                    face: shapes[a].face,
-                    texture: shapes[a].texture.clone(),
-                    covered_by: shapes[b].place.clone(),
-                    at: middle(&shapes[a].points),
-                    area,
-                });
+                found.push((a, b));
                 break;
             }
         }
     }
-    found.sort_by(|a, b| {
-        b.area
-            .partial_cmp(&a.area)
+    found.sort_by(|&(a, _), &(b, _)| {
+        shapes[b]
+            .area
+            .partial_cmp(&shapes[a].area)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     found
@@ -363,7 +422,7 @@ fn surface_key(plane: &Plane) -> [i64; 4] {
 
 /// Whether `cover` swallows `face` whole. Both are convex and on one surface,
 /// so every corner of one being inside the other settles it.
-fn covers(cover: &FaceShape, face: &FaceShape) -> bool {
+fn covers(cover: &FaceShape<'_>, face: &FaceShape<'_>) -> bool {
     // Same surface, allowing for the last bits of a float.
     for point in &face.points {
         if cover.plane.distance_to(*point).abs() > ON_THE_PLANE {
@@ -398,21 +457,20 @@ fn covers(cover: &FaceShape, face: &FaceShape) -> bool {
     true
 }
 
-/// The corners of one face of a brush, in order. `scratch` is the clip passes'
-/// working buffer, kept by the caller so a loop over faces allocates nothing here.
-fn winding_of(planes: &[Plane], face: usize, scratch: &mut Vec<Vec3>) -> Vec<Vec3> {
-    let mut winding = base_winding(&planes[face], 1.0e5);
+/// Retain the capacity of both clipping buffers across faces.
+fn winding_of(planes: &[Plane], face: usize, winding: &mut Vec<Vec3>, scratch: &mut Vec<Vec3>) {
+    let plane = &planes[face];
+    base_winding_around_into(winding, plane, plane.center(), 1.0e5);
     for (i, other) in planes.iter().enumerate() {
         if i == face {
             continue;
         }
-        clip_polygon_in_place(&mut winding, scratch, other, 1.0e-4);
+        clip_polygon_in_place(winding, scratch, other, 1.0e-4);
         if winding.is_empty() {
-            return Vec::new();
+            return;
         }
     }
-    math::dedup_winding_in_place(&mut winding, 1.0e-3);
-    winding
+    math::dedup_winding_in_place(winding, 1.0e-3);
 }
 
 fn middle(points: &[Vec3]) -> Vec3 {
@@ -488,6 +546,42 @@ mod tests {
 
     fn tools(texture: &str) -> bool {
         matches!(texture, "skip" | "clip" | "origin")
+    }
+
+    #[test]
+    fn shared_windings_match_separate_local_and_global_checks() {
+        let world = entity(
+            "worldspawn",
+            vec![
+                plain(
+                    Vec3::new(-256.0, -256.0, -16.0),
+                    Vec3::new(256.0, 256.0, 0.0),
+                ),
+                plain(Vec3::ZERO, Vec3::splat(32.0)),
+            ],
+        );
+        let door = entity(
+            "func_door",
+            vec![plain(
+                Vec3::new(64.0, 0.0, 0.0),
+                Vec3::new(96.0, 32.0, 32.0),
+            )],
+        );
+        for skip in ["skip", "custom"] {
+            for mut actual in [vec![world.clone()], vec![world.clone(), door.clone()]] {
+                let mut expected = actual.clone();
+                for entity in &mut expected {
+                    for (brush, face) in within(&entity.brushes, tools) {
+                        entity.brushes[brush].faces[face].texture = skip.to_owned();
+                    }
+                }
+                let reports = find(&expected, tools);
+                let (count, found) = cull_and_report(&mut actual, skip, tools);
+                assert_eq!(count, 1);
+                assert_eq!(format!("{found:?}"), format!("{reports:?}"));
+                assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
+            }
+        }
     }
 
     #[test]

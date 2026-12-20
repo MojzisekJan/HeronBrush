@@ -7,7 +7,7 @@
 //! right-handed. Converting to an engine's frame is the engine importer's job, not the
 //! writer's, so that a file saved here and loaded again is unchanged.
 
-use std::fmt::Write;
+use std::{borrow::Cow, fmt::Write};
 
 use geometry_math::vec::{Vec2f, Vec3d};
 
@@ -466,10 +466,17 @@ impl std::fmt::Display for Scalar {
             // Keep a negative zero from being written as `-0`.
             return out.write_str("0");
         }
-        if self.0 == self.0.trunc() && self.0.abs() < 1e15 {
-            return write!(out, "{}", self.0 as i64);
+        // UV axes and scales are dominated by zero and unit components.
+        if self.0 == 1.0 {
+            return out.write_str("1");
         }
-        write!(out, "{}", self.0)
+        if self.0 == -1.0 {
+            return out.write_str("-1");
+        }
+        if self.0 == self.0.trunc() && self.0.abs() < 1e15 {
+            return (self.0 as i64).fmt(out);
+        }
+        self.0.fmt(out)
     }
 }
 
@@ -483,7 +490,7 @@ impl std::fmt::Display for UvScalar {
         if self.0 == self.0.trunc() {
             return Scalar(f64::from(self.0)).fmt(out);
         }
-        write!(out, "{}", self.0)
+        self.0.fmt(out)
     }
 }
 
@@ -492,6 +499,9 @@ impl std::fmt::Display for UvScalar {
 struct Coordinate(f64);
 impl std::fmt::Display for Coordinate {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0 == self.0.trunc() {
+            return Scalar(self.0).fmt(out);
+        }
         let nearest = (self.0 * 8.0).round() / 8.0;
         let value = if self.0.is_finite() && (self.0 - nearest).abs() <= 1e-9 {
             nearest
@@ -587,7 +597,10 @@ impl std::fmt::Display for MaterialWord<'_> {
 /// value's last backslash stays single too, since the reader takes a `\"` that ends the
 /// line as the closing quote; a key is followed by its value on the same line, so its
 /// last backslash is escaped.
-fn escape(value: &str, is_key: bool) -> String {
+fn escape(value: &str, is_key: bool) -> Cow<'_, str> {
+    if !value.contains(['"', '\\']) {
+        return Cow::Borrowed(value);
+    }
     let mut out = String::with_capacity(value.len());
     let mut chars = value.chars().peekable();
     while let Some(c) = chars.next() {
@@ -604,12 +617,44 @@ fn escape(value: &str, is_key: bool) -> String {
             _ => out.push(c),
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 #[cfg(test)]
 mod coordinate_tests {
     use super::*;
+    #[test]
+    fn scalar_output_matches_the_map_format_at_grid_and_precision_boundaries() {
+        for n in [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.125,
+            -2.0,
+            1.0e15 - 1.0,
+            1.0e15,
+            -1e20,
+            1.0 / 3.0,
+            f64::MIN_POSITIVE,
+            f64::from_bits(1),
+            f64::MAX,
+        ] {
+            let expected = if n == 0.0 {
+                "0".to_owned()
+            } else if n == n.trunc() && n.abs() < 1e15 {
+                (n as i64).to_string()
+            } else {
+                n.to_string()
+            };
+            assert_eq!(Scalar(n).to_string(), expected);
+        }
+        assert!(matches!(escape("běžný text", false), Cow::Borrowed(_)));
+        assert_eq!(escape("a\\", true), "a\\\\");
+        assert_eq!(escape("a\\", false), "a\\");
+        assert_eq!(escape("a\"b", false), "a\\\"b");
+    }
+
     #[test]
     fn geometry_noise_is_removed_without_rounding_uv_or_real_detail() {
         for (value, expected) in [

@@ -89,12 +89,31 @@ impl<T: Float> Polyhedron<T> {
     /// than `epsilon` are treated as the same vertex, which is how faces get stitched to
     /// their neighbours.
     pub fn from_faces(faces: &[Vec<Vector<T, 3>>], epsilon: T) -> Result<Self, BuildError> {
+        Self::from_polygons(faces.iter().map(|face| face.iter().copied()), epsilon)
+    }
+
+    /// The hull has vertex indices already. Read their positions in winding order
+    /// without materialising a fresh vector of points for each polygon.
+    pub(super) fn from_polygons<P>(
+        faces: impl ExactSizeIterator<Item = P> + Clone,
+        epsilon: T,
+    ) -> Result<Self, BuildError>
+    where
+        P: ExactSizeIterator<Item = Vector<T, 3>>,
+    {
         if faces.len() < 4 {
             return Err(BuildError::NotEnoughFaces { given: faces.len() });
         }
-
-        let mut builder = Builder::new(epsilon);
-        for (index, face) in faces.iter().enumerate() {
+        // Limit speculative reservations for malformed input. For ordinary closed
+        // meshes the number of corners predicts both half-edges and vertices.
+        let face_count = faces.len().min(4096);
+        let corners = faces
+            .clone()
+            .take(face_count)
+            .map(|p| p.len().min(64))
+            .sum();
+        let mut builder = Builder::new(epsilon, face_count, corners);
+        for (index, face) in faces.enumerate() {
             builder.add_face(index, face)?;
         }
         builder.finish()
@@ -105,68 +124,68 @@ impl<T: Float> Polyhedron<T> {
     /// This is the starting point for building a brush from planes: the box is the
     /// editable world, and each plane clips a piece off it.
     pub fn from_bbox(bounds: &Bbox<T, 3>) -> Result<Self, BuildError> {
-        let faces: Vec<Vec<Vector<T, 3>>> = bounds
-            .faces()
-            .iter()
-            .map(|face| face.vertices.to_vec())
-            .collect();
-        Self::from_faces(&faces, T::ALMOST_ZERO)
+        let faces = bounds.faces();
+        Self::from_polygons(
+            faces.iter().map(|f| f.vertices.iter().copied()),
+            T::ALMOST_ZERO,
+        )
     }
 }
 
 /// Accumulates vertices and half-edges while faces are added, then ties them together.
 struct Builder<T> {
     epsilon: T,
-    positions: Vec<Vector<T, 3>>,
-    vertex_leaving: Vec<Option<HalfEdgeId>>,
-    half_edges: Vec<PartialHalfEdge>,
+    vertices: Vec<Vertex<T>>,
+    half_edges: Vec<HalfEdge>,
     faces: Vec<Face<T>>,
     /// Maps a directed vertex pair to the half-edge running along it, so a half-edge can
     /// find the one facing it.
     directed: FxHashMap<(u32, u32), HalfEdgeId>,
 }
 
-/// A half-edge before its edge has been identified.
-struct PartialHalfEdge {
-    origin: VertexId,
-    face: FaceId,
-    next: HalfEdgeId,
-    previous: HalfEdgeId,
-}
+// Two half-edges per edge, so this value cannot be a valid edge id in a
+// mesh whose half-edge ids fit in u32. It never escapes the builder.
+const UNPAIRED: EdgeId = EdgeId(u32::MAX);
 
 impl<T: Float> Builder<T> {
-    fn new(epsilon: T) -> Self {
+    fn new(epsilon: T, faces: usize, corners: usize) -> Self {
+        // Euler's formula for a closed convex hull. Duplicate points can
+        // change the count, so these are only capacity hints.
+        let vertices = (corners / 2 + 2).saturating_sub(faces);
         Self {
             epsilon,
-            positions: Vec::new(),
-            vertex_leaving: Vec::new(),
-            half_edges: Vec::new(),
-            faces: Vec::new(),
-            directed: FxHashMap::default(),
+            vertices: Vec::with_capacity(vertices),
+            half_edges: Vec::with_capacity(corners),
+            faces: Vec::with_capacity(faces),
+            directed: FxHashMap::with_capacity_and_hasher(corners, Default::default()),
         }
     }
 
-    /// Returns the id of the vertex at the given position, creating it if this is the
-    /// first face to mention it.
-    fn vertex_at(&mut self, position: Vector<T, 3>) -> VertexId {
-        // A brush has a handful of vertices, so a linear scan beats any index we could
-        // build, and it lets us match within an epsilon rather than exactly.
-        for (index, existing) in self.positions.iter().enumerate() {
-            if vec::squared_distance(*existing, position) <= self.epsilon * self.epsilon {
+    /// A newly seen vertex cannot duplicate the first or previous vertex
+    /// of this ring. Its first outgoing half-edge is therefore already known.
+    fn vertex_at(&mut self, position: Vector<T, 3>, offset: usize) -> VertexId {
+        for (index, existing) in self.vertices.iter().enumerate() {
+            if vec::squared_distance(existing.position, position) <= self.epsilon * self.epsilon {
                 return VertexId::from_index(index);
             }
         }
-        self.positions.push(position);
-        self.vertex_leaving.push(None);
-        VertexId::from_index(self.positions.len() - 1)
+        self.vertices.push(Vertex {
+            position,
+            leaving: HalfEdgeId::from_index(self.half_edges.len() + offset),
+        });
+        VertexId::from_index(self.vertices.len() - 1)
     }
 
-    fn add_face(&mut self, index: usize, polygon: &[Vector<T, 3>]) -> Result<(), BuildError> {
+    fn add_face(
+        &mut self,
+        index: usize,
+        polygon: impl ExactSizeIterator<Item = Vector<T, 3>>,
+    ) -> Result<(), BuildError> {
         // Resolve the polygon's points to vertex ids, dropping any that repeat the
         // previous one after snapping.
-        let mut ring: Vec<VertexId> = Vec::with_capacity(polygon.len());
+        let mut ring = smallvec::SmallVec::<[VertexId; 8]>::with_capacity(polygon.len());
         for point in polygon {
-            let id = self.vertex_at(*point);
+            let id = self.vertex_at(point, ring.len());
             if ring.last() != Some(&id) {
                 ring.push(id);
             }
@@ -182,9 +201,9 @@ impl<T: Float> Builder<T> {
         }
 
         let face_plane = plane::from_points(
-            self.positions[ring[0].index()],
-            self.positions[ring[1].index()],
-            self.positions[ring[2].index()],
+            self.vertices[ring[0].index()].position,
+            self.vertices[ring[1].index()].position,
+            self.vertices[ring[2].index()].position,
         )
         .ok_or(BuildError::FaceHasNoPlane { face: index })?;
 
@@ -206,15 +225,13 @@ impl<T: Float> Builder<T> {
                 });
             }
 
-            self.half_edges.push(PartialHalfEdge {
+            self.half_edges.push(HalfEdge {
+                edge: UNPAIRED,
                 origin: *origin,
                 face: face_id,
                 next,
                 previous,
             });
-            if self.vertex_leaving[origin.index()].is_none() {
-                self.vertex_leaving[origin.index()] = Some(id);
-            }
         }
 
         self.faces.push(Face {
@@ -227,20 +244,18 @@ impl<T: Float> Builder<T> {
     /// Pairs up opposing half-edges into edges and assembles the finished polyhedron.
     fn finish(self) -> Result<Polyhedron<T>, BuildError> {
         let Self {
-            positions,
-            vertex_leaving,
-            half_edges,
+            vertices,
+            mut half_edges,
             faces,
             directed,
             ..
         } = self;
 
         let mut edges: Vec<Edge> = Vec::with_capacity(half_edges.len() / 2);
-        let mut edge_of: Vec<Option<EdgeId>> = vec![None; half_edges.len()];
-
-        for (index, half_edge) in half_edges.iter().enumerate() {
+        for index in 0..half_edges.len() {
+            let half_edge = &half_edges[index];
             let id = HalfEdgeId::from_index(index);
-            if edge_of[index].is_some() {
+            if half_edge.edge != UNPAIRED {
                 continue;
             }
 
@@ -256,32 +271,11 @@ impl<T: Float> Builder<T> {
                 first: id,
                 second: twin,
             });
-            edge_of[index] = Some(edge_id);
-            edge_of[twin.index()] = Some(edge_id);
+            half_edges[index].edge = edge_id;
+            half_edges[twin.index()].edge = edge_id;
         }
 
-        let half_edges: Vec<HalfEdge> = half_edges
-            .into_iter()
-            .zip(edge_of)
-            .map(|(partial, edge)| HalfEdge {
-                origin: partial.origin,
-                edge: edge.expect("every half-edge was paired above"),
-                face: partial.face,
-                next: partial.next,
-                previous: partial.previous,
-            })
-            .collect();
-
-        let vertices: Vec<Vertex<T>> = positions
-            .iter()
-            .zip(&vertex_leaving)
-            .map(|(position, leaving)| Vertex {
-                position: *position,
-                leaving: leaving.expect("every vertex is on at least one face"),
-            })
-            .collect();
-
-        let bounds = Bbox::merge_all(positions.iter().copied())
+        let bounds = Bbox::merge_all(vertices.iter().map(|v| v.position))
             .expect("a polyhedron with four faces has vertices");
 
         Ok(Polyhedron {
@@ -291,5 +285,49 @@ impl<T: Float> Builder<T> {
             faces,
             bounds,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use geometry_math::bbox::Bbox3d;
+
+    #[test]
+    fn snapped_duplicates_preserve_first_outgoing_edges() {
+        let bounds = Bbox3d::from_scalars(-2., 2.);
+        let expected = Polyhedron::from_bbox(&bounds).unwrap();
+        let mut faces = Vec::new();
+        for face in bounds.faces() {
+            let mut corners = Vec::new();
+            for p in face.vertices {
+                let mut near = p;
+                near[0] += 1e-9;
+                corners.extend([p, near]);
+            }
+            corners.push(corners[0]);
+            faces.push(corners);
+        }
+        let mesh = Polyhedron::from_faces(&faces, 1e-7).unwrap();
+        mesh.check_invariant().unwrap();
+        assert_eq!(mesh.vertex_count(), expected.vertex_count());
+        for (v, reference) in mesh.vertices.iter().zip(&expected.vertices) {
+            assert_eq!(v.position, reference.position);
+            assert_eq!(v.leaving, reference.leaving);
+        }
+        assert_eq!(mesh.edge_count(), expected.edge_count());
+        for (e, reference) in mesh.edges.iter().zip(&expected.edges) {
+            assert_eq!((e.first, e.second), (reference.first, reference.second));
+        }
+        faces.pop();
+        assert!(matches!(
+            Polyhedron::from_faces(&faces, 1e-7),
+            Err(BuildError::OpenEdge { .. })
+        ));
+        faces.push(faces[0].clone());
+        assert!(matches!(
+            Polyhedron::from_faces(&faces, 1e-7),
+            Err(BuildError::DuplicateDirectedEdge { .. })
+        ));
     }
 }

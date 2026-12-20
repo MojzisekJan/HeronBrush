@@ -4,6 +4,50 @@ How the editor's speed on big maps is measured, how to repeat the measurements, 
 they show today, and where it is still slow. The renderer's own design and profiling are
 in [the renderer doc](renderer-wgpu.md).
 
+## Checking editor regressions
+
+Build the example from the workspace root. It runs one operation once to warm up,
+then checks and times the requested repetitions on one Rayon thread. Its last line
+is JSON with the workload signature and elapsed nanoseconds for each sample.
+
+```sh
+cargo build --locked --release -p editor_core --example operation_profile
+target/release/examples/operation_profile pick 256
+python3 scripts/tests/benchmark_editor_allocations.py
+```
+
+The allocation check needs Python 3, Linux, Heaptrack 1.5 and zstd (or a gzip
+trace). Use `--binary PATH` for a custom target directory, `--case move` to
+select a workload or `--report-only` to inspect counts without enforcing limits.
+The script enables two marker allocations around a single warmed operation and
+counts allocation events and cumulative requested bytes strictly between them.
+These are not peak or retained bytes. The trace is temporary. Missing or duplicate
+markers, a bad result or an exceeded budget fail the check. Limits in
+`scripts/tests/benchmark_editor_allocations.py` target release builds on Linux
+x86-64. Review toolchain and fixture changes before adjusting them.
+
+To compare wall time, build this same example in both checkouts. Save the two
+executables separately and run on an idle machine with identical assets and
+compiler settings. For example, on a machine with CPU 4 available:
+
+```sh
+taskset -c 4 python3 scripts/tests/compare_editor_times.py /path/to/old /path/to/new
+```
+
+The script alternates process order across eight pairs. It reports pooled p50,
+p95 and p99 and fails if the median paired ratio of per-process medians exceeds
+1.10 for any operation. Change `--pairs` or `--max-slowdown-percent` to suit the
+host. Confirm a slowdown on a quiet machine before acting on it. Tail percentiles
+are descriptive and especially noisy with few samples.
+
+The Lantern Lane workloads parse the map text (`parse`), open a document
+(`open`), write map text (`write`), invalidate and rebuild a flat preview
+(`preview`), cast 256 rays (`pick`), or move 100 selected brushes, sync, undo
+and sync again (`move`). The sync sink counts triangles without a GPU. On
+`assets/dragon.map`, `level` builds meshes with collision and `glb` serializes
+prepared meshes without collision. The numeric signatures catch changed fixture
+sizes or hit counts. Run correctness tests separately for content and order.
+
 ## Workloads
 
 The benchmark maps are generated in code from a seed (`editor_core::bench_support`,

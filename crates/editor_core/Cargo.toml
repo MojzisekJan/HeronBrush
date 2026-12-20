@@ -37,6 +37,7 @@ tiny-skia = "0.11"
 rayon = "1"
 # Hash maps keyed by node id on the per-frame paths (the 3D surfaces' cache).
 rustc-hash = "2"
+smallvec = "1"
 
 # A browser joins a live session over a WebSocket on the host's port (collab/net.rs).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

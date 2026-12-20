@@ -10,8 +10,8 @@
 //!
 //! Selection is not geometry: a selection change patches the `selected` flags of just the
 //! nodes whose selection changed. Visibility (layers, hidden nodes, tags, filters) is
-//! decided again by a walk of the tree on every rebuild, which is cheap next to
-//! triangulating, so hiding a layer reuses every surface.
+//! decided again on structural changes. Replacing selected brushes can keep the drawn
+//! order and patch only the changed surfaces when visibility and motions are stable.
 //!
 //! Each rebuild appends the nodes it changed to a log, so a retained renderer
 //! ([`crate::render_scene::SceneTracker`]) can ask what changed since it last looked
@@ -93,8 +93,7 @@ pub struct SurfaceCache {
     /// moved without saying, and rebuilds everything.
     pub(super) dirty_at: u64,
     /// Something may have changed what is drawn (a node's presence, layer or visibility),
-    /// so the next rebuild walks the tree. Without it (a selection change) the drawn set
-    /// and its order stay as they are.
+    /// so a later brush edit in the same frame must not skip the full visibility pass.
     pub(super) rewalk: bool,
     clip: Option<ClipTool>,
     fillet: Option<std::rc::Rc<crate::fillet_tool::SurfacePreview>>,
@@ -273,7 +272,7 @@ impl Document {
         if let Dirty::Nodes(dirty) = &mut cache.dirty {
             dirty.extend(ids);
         }
-        cache.rewalk = true;
+        cache.rewalk |= !selected_brushes_only;
         self.note_changed(selected_brushes_only);
     }
 
@@ -388,25 +387,67 @@ impl Document {
         // A change of the selection alone leaves what is drawn, and its order, as it was.
         let walk_needed = all || rewalk || !dirty.is_empty() || cache.clip != clip_owned;
         if walk_needed {
-            cache.walk += 1;
             let motions_stale = all
                 || dirty.is_empty()
                 || dirty
                     .iter()
                     .any(|id| !cache.nodes.contains_key(id) || cache.motions.contains_key(id));
-            // The walk: what is drawn, in order. Kept surfaces are taken as they are; brushes
-            // to build are collected and built afterwards, on all cores when there are many
-            // (a drag of thousands), patches and entities as they come.
-            let walk = cache.walk;
-            let mut order = Vec::with_capacity(cache.order.len());
-            let mut clipped = FxHashSet::default();
+            // Only in-place brush replacements leave rewalk clear. Never reuse
+            // the old order across tool previews, tag visibility or motion changes.
+            let shown_through = if filters.show_brushes {
+                self.brushes_shown_through()
+            } else {
+                HashSet::new()
+            };
             let mut jobs: Vec<(
                 NodeId,
                 &map_model::brush::Brush,
                 bool,
                 bool,
                 Option<&ClipTool>,
-            )> = Vec::new();
+            )> = Vec::with_capacity(dirty.len());
+            let mut patch_only = !rewalk
+                && !motions_stale
+                && filters.show_brushes
+                && self.hidden_tags.is_empty()
+                && clip.is_none()
+                && cache.clip.is_none()
+                && fillet.is_none()
+                && cache.fillet.is_none();
+            if patch_only {
+                // Resolve all ids in one traversal. A missing, hidden or retyped
+                // node falls back before changing any of the cached surfaces.
+                node::visit_brushes(&self.tree.world, |id, brush, layer| {
+                    if dirty.contains(&id)
+                        && self.node_is_drawn(id, layer)
+                        && !cache.nodes[&id].faces.is_empty()
+                    {
+                        jobs.push((
+                            id,
+                            brush,
+                            !self.layer_is_editable(layer),
+                            shown_through.contains(&id),
+                            None,
+                        ));
+                    }
+                });
+                if jobs.len() != dirty.len() {
+                    jobs.clear();
+                    patch_only = false;
+                }
+            }
+
+            // The walk: what is drawn, in order. Kept surfaces are taken as they are; brushes
+            // to build are collected and built afterwards, on all cores when there are many
+            // (a drag of thousands), patches and entities as they come.
+            let mut order = Vec::new();
+            if !patch_only {
+                cache.walk += 1;
+                order = std::mem::take(&mut cache.order);
+                order.clear();
+            }
+            let walk = cache.walk;
+            let mut clipped = FxHashSet::default();
             // Whether a node has to be built; if not, its kept surface is brought up to date
             // with its layer's lock and marked drawn.
             let keep = |cache: &mut SurfaceCache, id: NodeId, locked: bool| -> bool {
@@ -430,14 +471,13 @@ impl Document {
                 true
             };
 
-            if filters.show_brushes {
+            if !patch_only && filters.show_brushes {
                 let hidden_by_tag = self.brushes_hidden_by_tags();
-                let shown_through = self.brushes_shown_through();
-                for (id, brush, layer) in node::brushes_by_layer(&self.tree.world) {
+                node::visit_brushes(&self.tree.world, |id, brush, layer| {
                     if !self.node_is_drawn(id, layer)
                         || (!hidden_by_tag.is_empty() && hidden_by_tag.contains(&id))
                     {
-                        continue;
+                        return;
                     }
                     let locked = !self.layer_is_editable(layer);
                     let cut = clip.filter(|_| self.selection.contains(&id));
@@ -457,12 +497,12 @@ impl Document {
                         }
                     }
                     order.push(id);
-                }
+                });
             }
-            if filters.show_patches {
-                for (id, patch, layer) in node::patches_by_layer(&self.tree.world) {
+            if !patch_only && filters.show_patches {
+                node::visit_patches(&self.tree.world, |id, patch, layer| {
                     if !self.node_is_drawn(id, layer) {
-                        continue;
+                        return;
                     }
                     let locked = !self.layer_is_editable(layer);
                     if !keep(cache, id, locked) {
@@ -470,21 +510,21 @@ impl Document {
                         commit(cache, id, locked, triangles, faces);
                     }
                     order.push(id);
-                }
+                });
             }
-            if filters.show_point_entities {
-                for (id, entity, layer) in node::point_entities_by_layer(&self.tree.world) {
+            if !patch_only && filters.show_point_entities {
+                node::visit_point_entities(&self.tree.world, |id, entity, layer| {
                     if !self.node_is_drawn(id, layer)
                         || !self.entity_is_drawn_as_surface(entity, &filters)
                     {
-                        continue;
+                        return;
                     }
                     let locked = !self.layer_is_editable(layer);
                     if !keep(cache, id, locked) {
                         let Some((triangles, faces, shadowless)) =
                             self.entity_surface(id, entity, locked, &filters)
                         else {
-                            continue;
+                            return;
                         };
                         commit(cache, id, locked, triangles, faces);
                         if let Some(surface) = cache.nodes.get_mut(&id) {
@@ -492,7 +532,7 @@ impl Document {
                         }
                     }
                     order.push(id);
-                }
+                });
             }
 
             let inputs = BrushInputs {
@@ -510,68 +550,102 @@ impl Document {
             };
             // Face tags ask the document, which cannot be shared between threads; with none
             // hidden (the usual case) a face is never hidden by one.
-            let built: Vec<(Vec<Triangle>, Vec<FaceRun>)> = if jobs.len() >= PARALLEL_BUILDS
-                && self.hidden_tags.is_empty()
-            {
-                use rayon::prelude::*;
-                jobs.par_iter()
-                    .map(|(id, brush, locked, see_through, cut)| {
-                        brush_surface(&inputs, *id, brush, *locked, *see_through, *cut, |_| false)
-                    })
-                    .collect()
+            // On a full rebuild the cache can still own the previous mesh.
+            // Commit batches in tree order so only a bounded number of new
+            // surfaces are waiting for comparison at any time. A fillet can
+            // replace one brush with many jobs that must be combined together.
+            let batch_size = if fillet.is_some() {
+                jobs.len().max(1)
             } else {
-                jobs.iter()
-                    .map(|(id, brush, locked, see_through, cut)| {
-                        brush_surface(&inputs, *id, brush, *locked, *see_through, *cut, |face| {
-                            self.face_hidden_by_tag(face)
-                        })
-                    })
-                    .collect()
+                SURFACE_BATCH
             };
-            let mut combined: Vec<(NodeId, bool, Vec<Triangle>, Vec<FaceRun>)> = Vec::new();
-            for ((id, _, locked, _, _), (triangles, mut faces)) in jobs.iter().zip(built) {
-                if let Some((_, _, out, runs)) =
-                    combined.last_mut().filter(|(last, _, _, _)| last == id)
-                {
-                    let offset = out.len() as u32;
-                    for face in &mut faces {
-                        face.range.start += offset;
-                        face.range.end += offset;
-                    }
-                    out.extend(triangles);
-                    runs.extend(faces);
+            // Keep at most one batch of output buffers. When a surface
+            // compares equal, its temporary storage can serve the next batch.
+            let mut built = Vec::<(Vec<Triangle>, Vec<FaceRun>)>::new();
+            for jobs in jobs.chunks(batch_size) {
+                built.resize_with(jobs.len(), Default::default);
+                if jobs.len() >= PARALLEL_BUILDS && self.hidden_tags.is_empty() {
+                    use rayon::prelude::*;
+                    jobs.par_iter().zip(&mut built).for_each(
+                        |(&(id, brush, locked, see_through, cut), buffers)| {
+                            brush_surface(
+                                &inputs,
+                                id,
+                                brush,
+                                locked,
+                                see_through,
+                                cut,
+                                |_| false,
+                                buffers,
+                            );
+                        },
+                    );
                 } else {
-                    combined.push((*id, *locked, triangles, faces));
+                    for (&(id, brush, locked, see_through, cut), buffers) in
+                        jobs.iter().zip(&mut built)
+                    {
+                        brush_surface(
+                            &inputs,
+                            id,
+                            brush,
+                            locked,
+                            see_through,
+                            cut,
+                            |face| self.face_hidden_by_tag(face),
+                            buffers,
+                        );
+                    }
                 }
-            }
-            for (id, locked, triangles, faces) in combined {
-                commit(cache, id, locked, triangles, faces);
+                // Fillet replacements are consecutive jobs sharing the original brush id.
+                let mut results = jobs.iter().copied().zip(&mut built).peekable();
+                while let Some(((id, _, locked, _, _), buffers)) = results.next() {
+                    let (mut triangles, mut faces) = std::mem::take(buffers);
+                    while let Some((_, (more, runs))) =
+                        results.next_if(|((next, ..), _)| *next == id)
+                    {
+                        let offset = triangles.len() as u32;
+                        for face in runs.iter_mut() {
+                            face.range.start += offset;
+                            face.range.end += offset;
+                        }
+                        triangles.append(more);
+                        faces.append(runs);
+                    }
+                    if patch_only {
+                        cache.triangle_count = cache.triangle_count
+                            - cache.nodes[&id].triangles.len()
+                            + triangles.len();
+                    }
+                    *buffers = commit(cache, id, locked, triangles, faces);
+                }
             }
 
-            // Whatever the walk did not reach is no longer drawn: drop it, freeing its memory.
-            let mut gone = Vec::new();
-            cache.nodes.retain(|id, surface| {
-                let keep = surface.walk == walk;
-                if !keep {
-                    gone.push(*id);
+            if !patch_only {
+                // Whatever the walk did not reach is no longer drawn: drop it, freeing its memory.
+                let mut gone = Vec::new();
+                cache.nodes.retain(|id, surface| {
+                    let keep = surface.walk == walk;
+                    if !keep {
+                        gone.push(*id);
+                    }
+                    keep
+                });
+                for id in gone {
+                    cache.note(id);
                 }
-                keep
-            });
-            for id in gone {
-                cache.note(id);
+                cache.triangle_count = cache.nodes.values().map(|s| s.triangles.len()).sum();
+                cache.order = order;
+                cache.clipped = clipped;
+                cache.clip = clip_owned;
+                cache.fillet = fillet.cloned();
+                // Motions belong to brushes in animated entities, and their pivots to all of an
+                // entity's brushes: an edit of brushes that were drawn before, none of them
+                // animated, leaves them as they were. Anything else asks again.
+                if motions_stale {
+                    cache.motions = self.preview_motions();
+                }
+                cache.motions.retain(|id, _| cache.nodes.contains_key(id));
             }
-            cache.triangle_count = cache.nodes.values().map(|s| s.triangles.len()).sum();
-            cache.order = order;
-            cache.clipped = clipped;
-            cache.clip = clip_owned;
-            cache.fillet = fillet.cloned();
-            // Motions belong to brushes in animated entities, and their pivots to all of an
-            // entity's brushes: an edit of brushes that were drawn before, none of them
-            // animated, leaves them as they were. Anything else asks again.
-            if motions_stale {
-                cache.motions = self.preview_motions();
-            }
-            cache.motions.retain(|id, _| cache.nodes.contains_key(id));
         }
         cache.revision = Some(self.revision);
         cache.context = Some(context);
@@ -738,6 +812,7 @@ impl Document {
 
 /// From this many brushes up, a rebuild builds them on all cores.
 const PARALLEL_BUILDS: usize = 64;
+const SURFACE_BATCH: usize = 4096;
 
 /// What building a brush's surface reads from the document, in a form worker threads
 /// can share.
@@ -764,13 +839,18 @@ fn commit(
     locked: bool,
     triangles: Vec<Triangle>,
     faces: Vec<FaceRun>,
-) {
+) -> (Vec<Triangle>, Vec<FaceRun>) {
     let walk = cache.walk;
     cache.rebuilt += 1;
     match cache.nodes.get_mut(&id) {
-        Some(old) if old.triangles == triangles && old.faces == faces && old.walk + 1 == walk => {
+        Some(old)
+            if old.triangles == triangles
+                && old.faces == faces
+                && (old.walk == walk || old.walk + 1 == walk) =>
+        {
             old.walk = walk;
             old.locked = locked;
+            (triangles, faces)
         }
         _ => {
             let stamp = cache.next_stamp();
@@ -786,6 +866,7 @@ fn commit(
                 },
             );
             cache.note(id);
+            Default::default()
         }
     }
 }
@@ -801,7 +882,8 @@ fn brush_surface(
     see_through: bool,
     clip: Option<&ClipTool>,
     hidden_by_tag: impl Fn(&map_model::brush_face::BrushFace) -> bool,
-) -> (Vec<Triangle>, Vec<FaceRun>) {
+    (result, runs): &mut (Vec<Triangle>, Vec<FaceRun>),
+) {
     let filters = &inputs.filters;
     let skip_material = |face: &map_model::brush_face::BrushFace| {
         face.material_name
@@ -830,23 +912,19 @@ fn brush_surface(
             ));
         });
     }
-    let mut result = Vec::with_capacity(capacity.min(65536));
-    let mut runs = Vec::with_capacity(brush.geometry().face_count());
+    // Avoid retaining a subdivided face's large buffer on a later simple brush.
+    fn prepare<T>(buffer: &mut Vec<T>, needed: usize) {
+        if buffer.capacity() > needed.saturating_mul(2) {
+            *buffer = Vec::with_capacity(needed);
+        } else {
+            buffer.clear();
+            buffer.reserve_exact(needed);
+        }
+    }
+    prepare(result, capacity.min(65536));
+    prepare(runs, brush.geometry().face_count());
     let brush_selected = inputs.selection.contains(&id);
-    let halves: Vec<_> = if let Some(clip) = clip {
-        clip.clip_brush(&inputs.world_bounds, brush)
-            .into_iter()
-            .map(|b| (std::borrow::Cow::Owned(b), 1.0))
-            .chain(
-                clip.clipped_away(brush)
-                    .into_iter()
-                    .map(|b| (std::borrow::Cow::Owned(b), 0.25)),
-            )
-            .collect()
-    } else {
-        vec![(std::borrow::Cow::Borrowed(brush), 1.0)]
-    };
-    for (brush, opacity) in halves {
+    let mut append = |brush: &map_model::brush::Brush, opacity: f32| {
         brush.for_each_geometry_face(|index, face, polygon| {
             if hidden_by_tag(face) || (!filters.show_export_hidden && face.export_hidden) {
                 return;
@@ -914,7 +992,7 @@ fn brush_surface(
             };
             let projection = face.uv_coord_system.projection(normal, &face.uv_attributes);
             let face_start = result.len();
-            for corners in map_model::brush_face::paint_triangles(face, polygon, paint) {
+            map_model::brush_face::for_each_paint_triangle(face, polygon, paint, |corners| {
                 let uv = corners.map(|corner| projection.uv_coords(corner));
                 result.push(Triangle {
                     corner_normals: None,
@@ -932,15 +1010,24 @@ fn brush_surface(
                     selected: selected && paint.is_none(),
                     painted: paint.is_some(),
                 });
-            }
+            });
             runs.push(FaceRun {
                 range: face_start as u32..result.len() as u32,
                 face: index as u32,
                 painted: paint.is_some(),
             });
         });
+    };
+    if let Some(clip) = clip {
+        for half in clip.clip_brush(&inputs.world_bounds, brush) {
+            append(&half, 1.0);
+        }
+        for half in clip.clipped_away(brush) {
+            append(&half, 0.25);
+        }
+    } else {
+        append(brush, 1.0);
     }
-    (result, runs)
 }
 
 #[cfg(test)]
@@ -966,6 +1053,31 @@ mod tests {
         }
         document.clear_selection();
         document
+    }
+
+    #[test]
+    fn full_rebuild_preserves_order_and_counts_across_batches() {
+        let mut document = Document::new(WorldBounds::default());
+        let brush = map_model::shapes::create_cuboid(
+            &document.world_bounds(),
+            &Bbox3d::from_scalars(-32., 32.),
+            "stone",
+        )
+        .unwrap();
+        document.add_brushes(vec![brush; SURFACE_BATCH + 1]);
+        document.clear_selection();
+        let filters = ViewFilters::default();
+        let mut ids = Vec::new();
+        node::visit_brushes(document.tree_world(), |id, _, _| ids.push(id));
+        assert_eq!(ids.len(), SURFACE_BATCH + 1);
+        for _ in 0..2 {
+            document.mark_changed();
+            document.with_preview_surfaces(&filters, None, |cache| {
+                assert_eq!(cache.order(), ids.as_slice());
+                assert_eq!(cache.triangle_count, 12 * ids.len());
+                assert!(ids.iter().all(|id| cache.nodes[id].triangles.len() == 12));
+            });
+        }
     }
 
     #[test]
@@ -1221,12 +1333,14 @@ mod tests {
         document.toggle_selected(ids[7]);
         assert_fresh(&document, &filters, None);
         assert_eq!(rebuilt(&document), 0, "a selection change patches flags");
+        let walk = document.surface_cache.borrow().walk;
         document.begin_transaction();
         for step in 1..=3 {
             document.rollback_transaction();
             assert!(document.translate_selection(Vec3d::new(16.0 * f64::from(step), 0.0, 0.0)));
             assert_fresh(&document, &filters, None);
             assert_eq!(rebuilt(&document), 2, "step {step}");
+            assert_eq!(document.surface_cache.borrow().walk, walk);
         }
         document.commit_transaction();
         assert_fresh(&document, &filters, None);
@@ -1235,10 +1349,45 @@ mod tests {
         assert_eq!(rebuilt(&document), 2);
         document.redo();
         assert_fresh(&document, &filters, None);
+        assert_eq!(document.surface_cache.borrow().walk, walk);
         // Something that does not say what it changed rebuilds everything.
         document.mark_changed();
         assert_fresh(&document, &filters, None);
         assert_eq!(rebuilt(&document), 20);
+    }
+
+    #[test]
+    fn pending_visibility_change_survives_brush_edits_in_the_same_frame() {
+        let mut document = boxes(4);
+        let filters = ViewFilters::default();
+        assert_fresh(&document, &filters, None);
+        let (walk, ids) =
+            document.with_preview_surfaces(&filters, None, |c| (c.walk, c.order.clone()));
+        let delta = Vec3d::new(0.0, 0.0, 8.0);
+        for id in [ids[2], ids[0], ids[2]] {
+            document.select_only(id);
+            assert!(document.translate_selection(delta));
+        }
+        assert_fresh(&document, &filters, None);
+        assert_eq!(document.surface_cache.borrow().walk, walk);
+        assert_eq!(rebuilt(&document), 2);
+
+        document.hide_selection();
+        document.select_only(ids[1]);
+        assert!(document.translate_selection(delta));
+        assert_fresh(&document, &filters, None);
+        assert_eq!(document.surface_cache.borrow().walk, walk + 1);
+        assert_eq!(
+            document.surface_cache.borrow().order(),
+            &[ids[0], ids[1], ids[3]]
+        );
+        document.undo().unwrap();
+        document.redo().unwrap();
+        assert_fresh(&document, &filters, None);
+        document.show_all();
+        assert!(document.translate_selection(delta));
+        assert_fresh(&document, &filters, None);
+        assert_eq!(document.surface_cache.borrow().order(), ids);
     }
 
     #[test]

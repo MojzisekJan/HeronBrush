@@ -236,17 +236,18 @@ impl Brush {
         // directly when it has exactly these supporting planes. This avoids clipping
         // tiny near-coplanar facets against the large world box. Arbitrary plane
         // defining points still use the usual intersection path.
-        let points: Vec<_> = faces.iter().flat_map(|f| f.points).collect();
+        let points = faces.iter().flat_map(|f| &f.points);
         let lattice = points
-            .iter()
+            .clone()
             .all(|p| (0..3).all(|a| (p[a] * 8.0 - (p[a] * 8.0).round()).abs() < 1e-8));
         let direct = if lattice
-            && points.iter().all(|p| {
+            && points.clone().all(|p| {
                 world_bounds.contains_point(*p)
                     && planes
                         .iter()
                         .all(|plane| vec::dot(plane.normal, *p) - plane.distance <= 1e-7)
             }) {
+            let points: Vec<_> = points.copied().collect();
             Polyhedron::from_points(&points, 1e-7).ok().filter(|hull| {
                 hull.faces().iter().all(|f| {
                     planes.iter().any(|p| {
@@ -348,12 +349,19 @@ impl Brush {
 
     /// Calls `visit` with each surface's geometry-face index, its [`BrushFace`] and the
     /// polygon it covers, reusing one buffer for the polygon across the whole walk.
-    pub fn for_each_geometry_face(&self, mut visit: impl FnMut(usize, &BrushFace, &[Vec3d])) {
-        let mut polygon: Vec<Vec3d> = Vec::new();
+    pub fn for_each_geometry_face(&self, visit: impl FnMut(usize, &BrushFace, &[Vec3d])) {
+        self.for_each_geometry_face_with(&mut smallvec::SmallVec::new(), visit);
+    }
+
+    pub(crate) fn for_each_geometry_face_with(
+        &self,
+        polygon: &mut smallvec::SmallVec<[Vec3d; 8]>,
+        mut visit: impl FnMut(usize, &BrushFace, &[Vec3d]),
+    ) {
         for index in 0..self.geometry.face_count() {
-            self.geometry
-                .face_positions_into(FaceId(index as u32), &mut polygon);
-            visit(index, &self.faces[self.face_of_geometry[index]], &polygon);
+            polygon.clear();
+            polygon.extend(self.geometry.iter_face_positions(FaceId(index as u32)));
+            visit(index, &self.faces[self.face_of_geometry[index]], polygon);
         }
     }
 

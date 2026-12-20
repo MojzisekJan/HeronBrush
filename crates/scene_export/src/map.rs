@@ -1,7 +1,8 @@
 //! Reader for the Quake `.map` format as level editors write it.
 //!
 //! Handles the Standard (Quake) and Valve 220 texture formats, the extra
-//! Quake II / III face attributes, and the `_tb_` layer and group entities.
+//! Quake II / III face attributes, labelled Hexen II maps, and the `_tb_` layer
+//! and group entities.
 //! Reads patchDef2/3 surfaces and skips brushDef blocks with a warning.
 
 use crate::math::{Plane, Vec2, Vec3};
@@ -359,14 +360,28 @@ enum Block {
 struct Parser<'a> {
     lexer: Lexer<'a>,
     path: &'a str,
+    hexen2: bool,
     warnings: Vec<String>,
 }
 
 impl<'a> Parser<'a> {
     fn new(text: &'a str, path: &'a str) -> Self {
+        // A lone trailing number is ambiguous with truncated Quake II flags.
+        // Only accept it under the editor's explicit Hexen II header.
+        let hexen2 = text
+            .lines()
+            .map(str::trim)
+            .take_while(|line| line.is_empty() || line.starts_with("//"))
+            .find_map(|line| {
+                line.strip_prefix("//")?
+                    .trim_start()
+                    .strip_prefix("Format:")
+            })
+            .is_some_and(|format| format.trim().eq_ignore_ascii_case("Hexen2"));
         Parser {
             lexer: Lexer::new(text),
             path,
+            hexen2,
             warnings: Vec::new(),
         }
     }
@@ -739,20 +754,26 @@ impl<'a> Parser<'a> {
         face.rotation = self.number()?;
         face.scale = Vec2::new(self.number()?, self.number()?);
 
-        // Quake II and III append content flags, surface flags and a value.
+        // Hexen II appends one unused number to Standard faces. Quake II
+        // and III append content flags, surface flags and a value.
         if self.peek_is_number() {
             let content_flags = self.number()? as i64;
-            let surface_flags = self.number()? as i64;
-            let value = self.number()? as i64;
-            face.surface = Some(SurfaceAttribs {
-                content_flags,
-                surface_flags,
-                value,
-            });
-            // Daikatana's surface light colour, which no export uses.
-            if self.peek_is_number() {
-                for _ in 0..3 {
-                    self.number()?;
+            let hexen2_value = self.hexen2
+                && face.format == UvFormat::Standard
+                && matches!(self.peek(), Some(Tok::Punct('(' | '}')));
+            if !hexen2_value {
+                let surface_flags = self.number()? as i64;
+                let value = self.number()? as i64;
+                face.surface = Some(SurfaceAttribs {
+                    content_flags,
+                    surface_flags,
+                    value,
+                });
+                // Daikatana's surface light colour, which no export uses.
+                if self.peek_is_number() {
+                    for _ in 0..3 {
+                        self.number()?;
+                    }
                 }
             }
         }
@@ -952,6 +973,33 @@ mod tests {
         let faces = &map.entities[0].brushes[0].faces;
         assert_eq!(faces.len(), 2);
         assert_eq!(faces[0].surface.map(|s| s.value), Some(600));
+    }
+
+    #[test]
+    fn a_single_trailing_number_requires_a_hexen2_header_and_standard_uvs() {
+        let body = r#"{
+"classname" "worldspawn"
+{
+( 0 0 0 ) ( 1 0 0 ) ( 0 1 0 ) wall 0 0 0 1 1 0
+( 0 0 0 ) ( 0 1 0 ) ( 0 0 1 ) wall 0 0 0 1 1 7
+}
+}"#;
+        let text = format!("// Game: Hexen II\r\n// Format: Hexen2\r\n{body}");
+        let map = parse(&text, "game.map").unwrap();
+        let faces = &map.entities[0].brushes[0].faces;
+        assert_eq!(faces.len(), 2);
+        assert!(faces.iter().all(|face| face.surface.is_none()));
+        for header in [
+            "",
+            "// Format: Quake2\n",
+            "// Format: Quake3\n",
+            "// Format: Standard\n",
+        ] {
+            assert!(parse(&format!("{header}{body}"), "bad.map").is_err());
+        }
+        assert!(parse(&text.replace("1 1 0\n", "1 1 0 2\n"), "bad.map").is_err());
+        let valve = text.replace("wall 0 0", "wall [ 1 0 0 0 ] [ 0 1 0 0 ]");
+        assert!(parse(&valve, "bad.map").is_err());
     }
 
     #[test]

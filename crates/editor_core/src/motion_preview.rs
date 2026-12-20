@@ -194,17 +194,30 @@ pub struct Mesh {
 impl Mesh {
     pub fn at_frame(&self, time: f64) -> Vec<Triangle> {
         let mut triangles = self.triangles.clone();
-        for (range, motion) in &self.motions {
-            pose(&mut triangles[range.clone()], motion, time, true);
-        }
+        pose_ranges(&mut triangles, &self.motions, time, true);
         triangles
     }
     pub fn at(&self, time: f64) -> Vec<Triangle> {
         let mut triangles = self.triangles.clone();
-        for (range, motion) in &self.motions {
-            pose(&mut triangles[range.clone()], motion, time, false);
-        }
+        pose_ranges(&mut triangles, &self.motions, time, false);
         triangles
+    }
+
+    /// Pose a one-shot image in place. The viewport keeps its rest mesh and uses `at`.
+    pub(crate) fn into_at(mut self, time: f64) -> Vec<Triangle> {
+        pose_ranges(&mut self.triangles, &self.motions, time, false);
+        self.triangles
+    }
+}
+
+fn pose_ranges(
+    triangles: &mut [Triangle],
+    motions: &[(Range<usize>, Motion)],
+    time: f64,
+    scrubbed: bool,
+) {
+    for (range, motion) in motions {
+        pose(&mut triangles[range.clone()], motion, time, scrubbed);
     }
 }
 
@@ -503,6 +516,11 @@ mod asset_tests {
                 }
             }
             let frame = mesh.at(1.0);
+            let owned = mesh.clone();
+            let storage = owned.triangles.as_ptr();
+            let posed = owned.into_at(1.0);
+            assert_eq!(storage, posed.as_ptr());
+            assert!(posed == frame);
             let mut changed = 0;
             let mut unchanged = 0;
             for (index, (base, animated)) in mesh.triangles.iter().zip(&frame).enumerate() {

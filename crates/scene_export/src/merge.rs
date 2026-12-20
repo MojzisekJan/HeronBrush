@@ -21,6 +21,26 @@ const ROOM_TO_SPARE: f64 = 1.0e-9;
 ///
 /// Greedy and in passes, so a row of blocks collapses one block at a time.
 pub fn convex_groups(brushes: Vec<Vec<Plane>>, most_joins: usize) -> Vec<Vec<Plane>> {
+    groups_with_corners(brushes, most_joins)
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// Reuse the initial corners only for unchanged sets. A joined brush was clipped
+/// against a smaller box, so use the same full-size winding as the original
+/// collision path to preserve the exact vertices (including rounding).
+pub(crate) fn convex_corners(
+    brushes: Vec<Vec<Plane>>,
+    most_joins: usize,
+) -> impl Iterator<Item = Vec<Vec3>> {
+    groups_with_corners(brushes, most_joins)
+        .map(|(planes, cached)| cached.unwrap_or_else(|| corners_of(&planes)))
+}
+
+fn groups_with_corners(
+    brushes: Vec<Vec<Plane>>,
+    most_joins: usize,
+) -> impl Iterator<Item = (Vec<Plane>, Option<Vec<Vec3>>)> {
     let mut planes = brushes;
     // One brush's corners have nothing to do with another's, so spread them over the
     // cores: a few hundred small clips each.
@@ -34,6 +54,7 @@ pub fn convex_groups(brushes: Vec<Vec<Plane>>, most_joins: usize) -> Vec<Vec<Pla
     // changes.
     let mut boxes: Vec<(Vec3, Vec3)> = corners.iter().map(|c| bounds(c)).collect();
     let mut alive = vec![true; planes.len()];
+    let mut changed = vec![false; planes.len()];
 
     // Sorted by where each brush starts, so the sweep can stop early.
     let mut order: Vec<usize> = (0..planes.len()).collect();
@@ -93,6 +114,7 @@ pub fn convex_groups(brushes: Vec<Vec<Plane>>, most_joins: usize) -> Vec<Vec<Pla
                 boxes[a] = bounds(&joined_corners);
                 corners[a] = joined_corners;
                 planes[a] = joined;
+                changed[a] = true;
                 alive[b] = false;
                 joins += 1;
                 // No restart. This brush carries on swallowing whatever else
@@ -104,10 +126,10 @@ pub fn convex_groups(brushes: Vec<Vec<Plane>>, most_joins: usize) -> Vec<Vec<Pla
 
     planes
         .into_iter()
+        .zip(corners)
         .enumerate()
-        .filter(|(i, _)| alive[*i])
-        .map(|(_, p)| p)
-        .collect()
+        .filter(move |(i, _)| alive[*i])
+        .map(move |(i, (p, c))| (p, (!changed[i]).then_some(c)))
 }
 
 /// A necessary condition for the two brushes to have a convex union: one contains the
@@ -281,6 +303,21 @@ mod tests {
         let joined = convex_groups(brushes, 8);
         assert_eq!(joined.len(), 1);
         assert!((volume(&joined[0]) - 8192.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn reused_and_rebuilt_corners_match_the_final_planes_exactly() {
+        let brushes = vec![
+            box_planes(Vec3::ZERO, Vec3::splat(16.0)),
+            box_planes(Vec3::new(16.0, 0.0, 0.0), Vec3::new(32.0, 16.0, 16.0)),
+            box_planes(Vec3::splat(80.125), Vec3::splat(96.25)),
+        ];
+        let expected: Vec<_> = convex_groups(brushes.clone(), 8)
+            .iter()
+            .map(|planes| corners_of(planes))
+            .collect();
+        assert_eq!(expected.len(), 2);
+        assert_eq!(convex_corners(brushes, 8).collect::<Vec<_>>(), expected);
     }
 
     #[test]

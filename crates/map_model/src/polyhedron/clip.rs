@@ -160,8 +160,9 @@ impl<T: Float> Polyhedron<T> {
         let mut faces: Vec<Vec<Vector<T, 3>>> = Vec::with_capacity(self.faces.len() + 1);
         let mut cut_points: Vec<Vector<T, 3>> = Vec::new();
 
+        let mut positions = Vec::new();
         for index in 0..self.faces.len() {
-            let positions = self.face_positions(FaceId::from_index(index));
+            self.face_positions_into(FaceId::from_index(index), &mut positions);
             let clipped = clip_polygon(plane, &positions, epsilon);
 
             if clipped.len() >= 3 {
@@ -246,28 +247,27 @@ impl<T: Float> Polyhedron<T> {
             // buffer, and a face that is cut trades buffers with `scratch` -- so the
             // pass allocates nothing per polygon. This loop is where `build_tree`
             // spends its time, one cut per face per plane per brush.
-            let mut next: Vec<Vec<Vector<T, 3>>> = Vec::with_capacity(faces.len() + 1);
             let mut cut_points: Vec<Vector<T, 3>> = Vec::new();
-            for mut polygon in std::mem::take(&mut faces) {
-                clip_polygon_in_place(plane, &mut polygon, &mut scratch, epsilon);
-                if polygon.len() >= 3 {
-                    for point in &polygon {
-                        if plane.point_status(*point, epsilon) == PlaneStatus::Inside {
-                            push_distinct(&mut cut_points, *point, epsilon);
-                        }
-                    }
-                    next.push(polygon);
+            faces.retain_mut(|polygon| {
+                clip_polygon_in_place(plane, polygon, &mut scratch, epsilon);
+                if polygon.len() < 3 {
+                    return false;
                 }
-            }
+                for point in polygon.iter() {
+                    if plane.point_status(*point, epsilon) == PlaneStatus::Inside {
+                        push_distinct(&mut cut_points, *point, epsilon);
+                    }
+                }
+                true
+            });
             if cut_points.len() < 3 {
                 return Err(ClipError::Degenerate(BuildError::DegenerateFace {
-                    face: next.len(),
+                    face: faces.len(),
                     vertices: cut_points.len(),
                 }));
             }
             wind_around(&mut cut_points, plane);
-            next.push(cut_points);
-            faces = next;
+            faces.push(cut_points);
         }
 
         let polyhedron = Polyhedron::from_faces(&faces, epsilon).map_err(ClipError::Degenerate)?;

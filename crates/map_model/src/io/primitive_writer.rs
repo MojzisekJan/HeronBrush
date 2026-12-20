@@ -120,12 +120,12 @@ fn write_primitive_map(
                 continue;
             }
             let key = if doom3 {
-                doom3_string(key)?.to_string()
+                Cow::Borrowed(doom3_string(key)?)
             } else {
                 escape(key, true)
             };
             let value = if doom3 {
-                doom3_string(value)?.to_string()
+                Cow::Borrowed(doom3_string(value)?)
             } else {
                 escape(value, false)
             };
@@ -181,7 +181,7 @@ fn write_primitive_map(
                     }
                 }
                 let material = if doom3 {
-                    doom3_string(&face.material_name)?.to_string()
+                    Cow::Borrowed(doom3_string(&face.material_name)?)
                 } else {
                     escape(&face.material_name, true)
                 };

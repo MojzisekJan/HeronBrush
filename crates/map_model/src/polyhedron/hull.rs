@@ -12,6 +12,7 @@
 //! leave behind.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
 use geometry_math::plane::{self, Plane3d};
 use geometry_math::scalar::Float;
@@ -77,14 +78,10 @@ impl Polyhedron<f64> {
         }
 
         let triangles = build_hull(&points, epsilon)?;
-        let faces = merge_coplanar(&points, triangles, epsilon);
+        let faces = merge_coplanar(&points, &triangles, epsilon);
 
-        let polygons: Vec<Vec<Vec3d>> = faces
-            .into_iter()
-            .map(|ring| ring.into_iter().map(|i| points[i]).collect())
-            .collect();
-
-        Polyhedron::from_faces(&polygons, epsilon).map_err(HullError::Degenerate)
+        let polygons = faces.iter().map(|ring| ring.iter().map(|&i| points[i]));
+        Polyhedron::from_polygons(polygons, epsilon).map_err(HullError::Degenerate)
     }
 }
 
@@ -124,6 +121,8 @@ impl Triangle {
 fn build_hull(points: &[Vec3d], epsilon: f64) -> Result<Vec<Triangle>, HullError> {
     let (seed, seed_plane) = initial_tetrahedron(points, epsilon)?;
     let mut triangles = seed;
+    let mut visible_edges = SmallVec::<[(usize, usize); 12]>::new();
+    let mut edge_set = FxHashSet::default();
 
     for (index, point) in points.iter().enumerate() {
         if seed_plane.contains(&index) {
@@ -131,40 +130,34 @@ fn build_hull(points: &[Vec3d], epsilon: f64) -> Result<Vec<Triangle>, HullError
         }
 
         // A point is outside the hull exactly when some face has it in front.
-        let visible: Vec<usize> = triangles
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.plane.point_distance(*point) > epsilon)
-            .map(|(i, _)| i)
-            .collect();
-        if visible.is_empty() {
-            // Inside the hull so far, so it is not a hull vertex.
-            continue;
+        // Save its visible edges in their original order while compacting
+        // the surviving triangles in place. The order fixes the next hull.
+        visible_edges.clear();
+        triangles.retain(|t| {
+            if t.plane.point_distance(*point) > epsilon {
+                visible_edges.extend(t.edges());
+                false
+            } else {
+                true
+            }
+        });
+
+        // A horizon edge has no visible reverse. Small regions are common
+        // and fit inline. Keep the large-region hash table local to this hull.
+        let use_set = visible_edges.len() > visible_edges.inline_size();
+        if use_set {
+            edge_set.clear();
+            edge_set.extend(visible_edges.iter().copied());
         }
-
-        // The horizon is the boundary of the visible region: a directed edge of a visible
-        // face whose reverse belongs to a face that is not visible.
-        let visible_set: FxHashSet<usize> = visible.iter().copied().collect();
-        let visible_edges: FxHashSet<(usize, usize)> =
-            visible.iter().flat_map(|i| triangles[*i].edges()).collect();
-
-        let horizon: Vec<(usize, usize)> = visible
-            .iter()
-            .flat_map(|i| triangles[*i].edges())
-            .filter(|(a, b)| !visible_edges.contains(&(*b, *a)))
-            .collect();
-
-        // Drop the faces the point can see, keeping the indices stable while filtering.
-        triangles = triangles
-            .into_iter()
-            .enumerate()
-            .filter(|(i, _)| !visible_set.contains(i))
-            .map(|(_, t)| t)
-            .collect();
-
-        // Stitch the point to the horizon. Keeping the edge's own direction means the new
-        // face pairs with the face still on the other side of it.
-        for (a, b) in horizon {
+        for &(a, b) in &visible_edges {
+            let internal = if use_set {
+                edge_set.contains(&(b, a))
+            } else {
+                visible_edges.contains(&(b, a))
+            };
+            if internal {
+                continue;
+            }
             if let Some(triangle) = make_triangle(points, [a, b, index]) {
                 triangles.push(triangle);
             }
@@ -193,7 +186,7 @@ fn make_triangle(points: &[Vec3d], vertices: [usize; 3]) -> Option<Triangle> {
 fn initial_tetrahedron(
     points: &[Vec3d],
     epsilon: f64,
-) -> Result<(Vec<Triangle>, FxHashSet<usize>), HullError> {
+) -> Result<(Vec<Triangle>, [usize; 4]), HullError> {
     // Two distinct points.
     let (a, b) = (0, 1);
 
@@ -231,8 +224,7 @@ fn initial_tetrahedron(
         triangles.push(make_triangle(points, [from, to, d]).ok_or(HullError::Coplanar)?);
     }
 
-    let used = FxHashSet::from_iter([a, b, c, d]);
-    Ok((triangles, used))
+    Ok((triangles, [a, b, c, d]))
 }
 
 /// How close two planes must be to count as the same, when merging coplanar faces.
@@ -240,27 +232,29 @@ const COPLANAR_NORMAL_TOLERANCE: f64 = 1e-6;
 /// The distance tolerance used alongside [`COPLANAR_NORMAL_TOLERANCE`].
 const COPLANAR_DISTANCE_TOLERANCE: f64 = 1e-6;
 
+type Ring = SmallVec<[usize; 4]>;
+
 /// Merges triangles that share a plane into single polygonal faces.
 ///
 /// Without this the hull of a box would have twelve triangular faces rather than six
 /// quadrilateral ones, and every edit would multiply a brush's face count.
-fn merge_coplanar(points: &[Vec3d], triangles: Vec<Triangle>, epsilon: f64) -> Vec<Vec<usize>> {
-    // Group the triangles by the plane they lie in.
-    let mut groups: Vec<(Plane3d, Vec<Triangle>)> = Vec::new();
-    for triangle in triangles {
+fn merge_coplanar(points: &[Vec3d], triangles: &[Triangle], epsilon: f64) -> Vec<Ring> {
+    // Index into the existing triangles. A quad needs just two members.
+    let mut groups: Vec<(Plane3d, SmallVec<[usize; 2]>)> = Vec::new();
+    for (i, triangle) in triangles.iter().enumerate() {
         let group = groups.iter_mut().find(|(plane, _)| {
             vec::dot(plane.normal, triangle.plane.normal) > 1.0 - COPLANAR_NORMAL_TOLERANCE
                 && (plane.distance - triangle.plane.distance).abs() < COPLANAR_DISTANCE_TOLERANCE
         });
         match group {
-            Some((_, members)) => members.push(triangle),
-            None => groups.push((triangle.plane, vec![triangle])),
+            Some((_, members)) => members.push(i),
+            None => groups.push((triangle.plane, smallvec::smallvec![i])),
         }
     }
 
     groups
         .into_iter()
-        .filter_map(|(_, members)| merge_group(points, &members, epsilon))
+        .filter_map(|(_, members)| merge_group(points, triangles, &members, epsilon))
         .collect()
 }
 
@@ -268,12 +262,20 @@ fn merge_coplanar(points: &[Vec3d], triangles: Vec<Triangle>, epsilon: f64) -> V
 ///
 /// An edge shared by two triangles of the group is interior and is dropped; what is left
 /// is the group's outline, and each of its vertices has exactly one outgoing edge.
-fn merge_group(points: &[Vec3d], triangles: &[Triangle], epsilon: f64) -> Option<Vec<usize>> {
-    if triangles.len() == 1 {
-        return Some(triangles[0].vertices.to_vec());
+fn merge_group(
+    points: &[Vec3d],
+    triangles: &[Triangle],
+    members: &[usize],
+    epsilon: f64,
+) -> Option<Ring> {
+    if let &[single] = members {
+        return Some(Ring::from_slice(&triangles[single].vertices));
     }
 
-    let all_edges: FxHashSet<(usize, usize)> = triangles.iter().flat_map(Triangle::edges).collect();
+    // Keep insertion and iteration order unchanged: the first key in `next`
+    // below determines which corner starts this ring.
+    let all_edges: FxHashSet<(usize, usize)> =
+        members.iter().flat_map(|&i| triangles[i].edges()).collect();
 
     let mut next: FxHashMap<usize, usize> = FxHashMap::default();
     for (a, b) in &all_edges {
@@ -287,7 +289,8 @@ fn merge_group(points: &[Vec3d], triangles: &[Triangle], epsilon: f64) -> Option
 
     // Walk the boundary from any vertex on it.
     let start = *next.keys().next()?;
-    let mut ring = vec![start];
+    let mut ring = Ring::new();
+    ring.push(start);
     let mut current = *next.get(&start)?;
     while current != start {
         ring.push(current);
@@ -305,12 +308,12 @@ fn merge_group(points: &[Vec3d], triangles: &[Triangle], epsilon: f64) -> Option
 ///
 /// Merging triangles can leave a vertex in the middle of what is now a straight edge; it
 /// is not a corner of the face and would make the mesh's edge pairing inconsistent.
-fn drop_colinear(points: &[Vec3d], ring: Vec<usize>, epsilon: f64) -> Vec<usize> {
+fn drop_colinear(points: &[Vec3d], ring: Ring, epsilon: f64) -> Ring {
     if ring.len() <= 3 {
         return ring;
     }
 
-    let mut result: Vec<usize> = Vec::with_capacity(ring.len());
+    let mut result = Ring::with_capacity(ring.len());
     for i in 0..ring.len() {
         let previous = points[ring[(i + ring.len() - 1) % ring.len()]];
         let current = points[ring[i]];
@@ -327,5 +330,31 @@ fn drop_colinear(points: &[Vec3d], ring: Vec<usize>, epsilon: f64) -> Vec<usize>
         result
     } else {
         ring
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consecutive_large_horizons_replace_the_previous_tip() {
+        let mut points = Vec::new();
+        for z in [-48., 48.] {
+            for i in 0..16 {
+                let (y, x) = (std::f64::consts::TAU * i as f64 / 16.).sin_cos();
+                points.push(Vec3d::new(64. * x, 64. * y, z));
+            }
+        }
+        // First remove the bottom cap, then all sixteen new triangles.
+        // The top stays furthest from the seed plane throughout.
+        points.push(Vec3d::new(0., 0., -96.));
+        points.push(Vec3d::new(0., 0., -120.));
+        let hull = Polyhedron::from_points(&points, 1e-7).unwrap();
+        hull.check_invariant().unwrap();
+        assert_eq!(hull.vertex_count(), 33);
+        assert_eq!(hull.edge_count(), 64);
+        assert_eq!(hull.face_count(), 33);
+        assert_eq!(hull.bounds().min[2], -120.);
     }
 }

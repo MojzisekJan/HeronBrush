@@ -2838,7 +2838,7 @@ impl Document {
         };
         let mesh = self.preview_mesh(&filters);
         let mut triangles = match time {
-            Some(time) => mesh.at(time),
+            Some(time) => mesh.into_at(time),
             None => mesh.triangles,
         };
         node::visit_point_entities(&self.tree.world, |id, entity, layer| {

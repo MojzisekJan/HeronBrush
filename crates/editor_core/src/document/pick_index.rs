@@ -2,8 +2,13 @@
 //! A content change invalidates all paths. Selection and section changes do not.
 use super::*;
 use geometry_math::intersection::intersect_ray_bbox;
+use smallvec::SmallVec;
 
 const LEAF: usize = 12;
+
+// Keep modest rays inline. The resolved list owns its bounds so that the
+// RefCell borrow ends before the caller starts visiting hits.
+type Candidates<'a> = SmallVec<[(&'a Node, usize, Bbox3d); 8]>;
 
 struct Entry {
     bounds: Bbox3d,
@@ -93,11 +98,33 @@ impl Index {
         self.branches[at].end = self.branches.len();
     }
 
-    fn candidates<'a>(&'a self, ray: &Ray3d) -> Vec<&'a Entry> {
-        // An orthographic ray is parallel to two slabs. Reject those misses
-        // before running the general box test, including when building the index.
+    fn candidates<'a>(&'a self, ray: &Ray3d) -> SmallVec<[&'a Entry; 8]> {
+        // For an axis-aligned unit ray the other two coordinates never
+        // change. It hits if they are in bounds and the box is not wholly
+        // behind the origin. Keep the general test for oblique rays.
+        let axes = match ray.direction.v {
+            [1.0 | -1.0, 0.0, 0.0] => Some((1, 2, 0)),
+            [0.0, 1.0 | -1.0, 0.0] => Some((0, 2, 1)),
+            [0.0, 0.0, 1.0 | -1.0] => Some((0, 1, 2)),
+            _ => None,
+        };
+        if let Some((u, v, w)) = axes.filter(|_| ray.origin.v.iter().all(|x| x.is_finite())) {
+            let p = ray.origin;
+            let positive = ray.direction[w] > 0.0;
+            return self.hits_where(|b| {
+                p[u] >= b.min[u]
+                    && p[u] <= b.max[u]
+                    && p[v] >= b.min[v]
+                    && p[v] <= b.max[v]
+                    && if positive {
+                        p[w] <= b.max[w]
+                    } else {
+                        p[w] >= b.min[w]
+                    }
+            });
+        }
         let parallel = (0..3).filter(|&i| ray.direction[i] == 0.0);
-        let intersects = |b: &Bbox3d| {
+        self.hits_where(|b| {
             if parallel
                 .clone()
                 .any(|i| ray.origin[i] < b.min[i] || ray.origin[i] > b.max[i])
@@ -105,8 +132,11 @@ impl Index {
                 return false;
             }
             b.contains_point(ray.origin) || intersect_ray_bbox(ray, b).is_some()
-        };
-        let mut hits = Vec::new();
+        })
+    }
+
+    fn hits_where<'a>(&'a self, intersects: impl Fn(&Bbox3d) -> bool) -> SmallVec<[&'a Entry; 8]> {
+        let mut hits = SmallVec::<[&Entry; 8]>::new();
         let mut check =
             |entries: &'a [Entry]| hits.extend(entries.iter().filter(|e| intersects(&e.bounds)));
         if self.branches.is_empty() {
@@ -131,7 +161,7 @@ impl Index {
 }
 
 impl Document {
-    pub(super) fn pick_candidates(&self, ray: &Ray3d) -> Vec<(&Node, usize, Bbox3d)> {
+    pub(super) fn pick_candidates(&self, ray: &Ray3d) -> Candidates<'_> {
         let mut index = self.pick_index.borrow_mut();
         let revision = self.content_revision();
         if index.revision != Some(revision) {
@@ -155,18 +185,17 @@ impl Document {
                 index.indexed = end;
             }
         }
-        index
-            .candidates(ray)
-            .into_iter()
-            .filter_map(|entry| {
-                let mut nodes = self.tree.world.layers.get(entry.layer)?.children.as_slice();
-                let path = &index.paths[entry.path.clone()];
-                for &i in &path[..path.len() - 1] {
-                    nodes = children(nodes.get(i)?);
-                }
-                Some((nodes.get(*path.last()?)?, entry.layer, entry.bounds))
-            })
-            .collect()
+        let hits = index.candidates(ray);
+        let mut resolved = Candidates::with_capacity(hits.len());
+        resolved.extend(hits.iter().filter_map(|entry| {
+            let mut nodes = self.tree.world.layers.get(entry.layer)?.children.as_slice();
+            let path = &index.paths[entry.path.clone()];
+            for &i in &path[..path.len() - 1] {
+                nodes = children(nodes.get(i)?);
+            }
+            Some((nodes.get(*path.last()?)?, entry.layer, entry.bounds))
+        }));
+        resolved
     }
 }
 
@@ -174,6 +203,59 @@ impl Document {
 mod tests {
     use super::*;
     use geometry_math::intersection::intersect_ray_bbox;
+
+    #[test]
+    fn axial_candidates_match_box_test_on_both_sides_and_at_boundaries() {
+        let bounds = Bbox3d::from_scalars(-1., 1.);
+        let mut index = Index::default();
+        index.entries.push(Entry {
+            bounds,
+            layer: 0,
+            path: 0..1,
+            ordinal: 0,
+        });
+        for axis in 0..3 {
+            for sign in [-1., 1.] {
+                let mut direction = Vec3d::new(0., -0., 0.);
+                direction[axis] = sign;
+                let coordinates = [-2., -1., 0., 1., 2.];
+                for x in coordinates {
+                    for y in coordinates {
+                        for z in coordinates {
+                            let ray = Ray3d::new(Vec3d::new(x, y, z), direction);
+                            assert_eq!(
+                                !index.candidates(&ray).is_empty(),
+                                intersect_ray_bbox(&ray, &bounds).is_some(),
+                                "{ray:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_candidates_keep_first_hit_across_inline_capacity() {
+        let ray = Ray3d::new(Vec3d::new(1., 1., 128.), Vec3d::new(0., 0., -1.));
+        for count in [8, 9, 130] {
+            let mut doc = Document::new(Default::default());
+            let brush = map_model::shapes::create_cuboid(
+                &doc.world_bounds(),
+                &Bbox3d::from_scalars(-16., 16.),
+                "stone",
+            )
+            .unwrap();
+            doc.add_brushes(vec![brush; count]);
+            doc.clear_selection();
+            let candidates = doc.pick_candidates(&ray);
+            assert_eq!(candidates.len(), count);
+            assert_eq!(candidates.spilled(), count > 8);
+            // A second query may partition the index while the first result is live.
+            assert_eq!(doc.pick(&ray).unwrap().node, candidates[0].0.id);
+            assert_eq!(doc.pick_flat(&ray).unwrap().node, candidates[0].0.id);
+        }
+    }
 
     #[test]
     fn indexed_rays_keep_tree_order_and_follow_history() {

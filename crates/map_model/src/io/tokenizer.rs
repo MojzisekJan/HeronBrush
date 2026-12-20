@@ -337,9 +337,29 @@ impl<'a> Tokenizer<'a> {
     /// one is a convenience, not a commitment.
     fn read_word_or_number(&mut self) -> Token<'a> {
         let start = self.position;
+        // Grid coordinates and UV axes are often short integers followed by a
+        // space. Nine digits fit in u32 and convert exactly, including -0 when
+        // the sign is applied after conversion. For decimals, exponents, longer
+        // numbers and material names continue scanning the same token below.
+        let negative = self.bytes[start] == b'-';
+        let digits = start + usize::from(negative);
+        let mut end = digits;
+        let mut value = 0u32;
+        while let Some(&c) = self.bytes.get(end) {
+            if c.is_ascii_whitespace() && end != digits {
+                self.position = end;
+                self.column += end - start;
+                let value = f64::from(value);
+                return Token::Number(if negative { -value } else { value });
+            }
+            if !c.is_ascii_digit() || end - digits == 9 {
+                break;
+            }
+            value = value * 10 + u32::from(c - b'0');
+            end += 1;
+        }
         // A word never includes whitespace, so every consumed byte advances
         // the column without changing the line (also for UTF-8 material names).
-        let mut end = start;
         while let Some(&c) = self.bytes.get(end) {
             if c.is_ascii_whitespace()
                 || matches!(c, b'{' | b'}' | b'(' | b')' | b'[' | b']' | b'"')
@@ -356,5 +376,54 @@ impl<'a> Tokenizer<'a> {
             Ok(number) => Token::Number(number),
             Err(_) => Token::Word(text),
         }
+    }
+}
+
+#[cfg(test)]
+mod integer_tests {
+    use super::*;
+
+    #[test]
+    fn grid_numbers_preserve_spelling_sign_and_token_boundaries() {
+        for raw in [
+            "0",
+            "-0",
+            "0004",
+            "-999999999",
+            "1234567890",
+            "9007199254740993",
+            "+42",
+            "1.25",
+            "-.5",
+            "-1e-300",
+            "42e5",
+            "1e309",
+            "-",
+            "-0brick",
+            "12kámen",
+            "123456789ext",
+            "-12/brick",
+            "123.4.5",
+        ] {
+            for suffix in ["", " ", "\t", "\r\n", "]", "// tail"] {
+                let text = format!("{raw}{suffix}");
+                let mut lexer = Tokenizer::new(&text);
+                let (t, spelling) = lexer.next_with_text().unwrap().unwrap();
+                assert_eq!(spelling, raw);
+                assert_eq!((t.line, t.column), (1, 1));
+                match raw.parse::<f64>() {
+                    Ok(n) => {
+                        let Token::Number(x) = t.token else {
+                            panic!("{text}")
+                        };
+                        assert_eq!(n.to_bits(), x.to_bits());
+                    }
+                    Err(_) => assert_eq!(t.token, Token::Word(raw)),
+                }
+            }
+        }
+        let tokens = tokenize("-0001  2\n-3 word").unwrap();
+        assert_eq!((tokens[1].line, tokens[1].column), (1, 8));
+        assert_eq!((tokens[3].line, tokens[3].column), (2, 4));
     }
 }

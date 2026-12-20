@@ -278,13 +278,19 @@ fn brush_windings(brush: &Brush, settings: &Settings, merge_distance: f64) -> Br
     let mut faces = Vec::with_capacity(brush.faces.len());
     let mut is_origin = !brush.faces.is_empty();
     let mut scratch: Vec<Vec3> = Vec::new();
+    let mut winding = Vec::new();
 
     for (i, face) in brush.faces.iter().enumerate() {
         if !settings.is_origin(&face.texture) {
             is_origin = false;
         }
 
-        let mut winding = math::base_winding(&face.plane, math::DEFAULT_HYPERPLANE_SIZE);
+        math::base_winding_around_into(
+            &mut winding,
+            &face.plane,
+            face.plane.center(),
+            math::DEFAULT_HYPERPLANE_SIZE,
+        );
         for (j, other) in planes.iter().enumerate() {
             if i == j || face.plane.is_equivalent(other, 1e-6) {
                 continue;
@@ -328,7 +334,8 @@ fn brush_windings(brush: &Brush, settings: &Settings, merge_distance: f64) -> Br
             culled: false,
             internal_collision: false,
             plane: face.plane,
-            vertices: winding,
+            // Keep both clipping buffers and store only this face's final vertices.
+            vertices: winding.clone(),
             normals,
             texture: face.texture.clone(),
             uv: UvParams::from_face(face),
@@ -1580,15 +1587,9 @@ pub fn build_solid(
                 plane_sets.push(brush.faces.iter().map(|f| f.plane).collect());
             }
             let count = plane_sets.len();
-            let joined = if settings.merge_collision && count > 1 {
-                crate::merge::convex_groups(plane_sets, count)
-            } else {
-                plane_sets
-            };
-            geometry.merged_hulls = count.saturating_sub(joined.len());
-            for planes in joined {
+            let mut add_hull = |corners: Vec<Vec3>| {
                 let mut points: Vec<Vec3> = Vec::new();
-                for corner in crate::overlap::corners_of(&planes) {
+                for corner in corners {
                     let p = to_local(corner);
                     if !points.iter().any(|q| q.distance_squared(p) < 1e-12) {
                         points.push(p);
@@ -1596,6 +1597,17 @@ pub fn build_solid(
                 }
                 if points.len() >= 4 {
                     geometry.convex_hulls.push(points);
+                }
+            };
+            if settings.merge_collision && count > 1 {
+                geometry.merged_hulls = count;
+                for corners in crate::merge::convex_corners(plane_sets, count) {
+                    geometry.merged_hulls -= 1;
+                    add_hull(corners);
+                }
+            } else {
+                for planes in plane_sets {
+                    add_hull(crate::overlap::corners_of(&planes));
                 }
             }
         }

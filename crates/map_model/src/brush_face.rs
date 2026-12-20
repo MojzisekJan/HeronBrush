@@ -542,6 +542,19 @@ pub fn paint_triangles(
     polygon: &[Vec3d],
     paint: Option<FaceColor>,
 ) -> Vec<[Vec3d; 3]> {
+    let mut triangles = Vec::with_capacity(paint_triangle_capacity(polygon.len(), paint.as_ref()));
+    for_each_paint_triangle(face, polygon, paint, |triangle| triangles.push(triangle));
+    triangles
+}
+
+/// Streams the same triangles in fan and gradient band order directly to a mesh builder.
+/// Linear gradients keep two clipping buffers for the whole face.
+pub fn for_each_paint_triangle(
+    face: &BrushFace,
+    polygon: &[Vec3d],
+    paint: Option<FaceColor>,
+    mut emit: impl FnMut([Vec3d; 3]),
+) {
     if let Some(
         paint @ FaceColor::MultiGradient {
             stops,
@@ -552,8 +565,8 @@ pub fn paint_triangles(
     {
         let sampler = PaintOnFace::new(face, polygon, paint);
         let along = |p| sampler.position_at_uv(face.uv_coords(p));
-        let clip = |input: &[Vec3d], boundary: f32, above: bool| {
-            let mut out = Vec::new();
+        let clip = |input: &[Vec3d], boundary: f32, above: bool, out: &mut Vec<Vec3d>| {
+            out.clear();
             for i in 0..input.len() {
                 let a = input[i];
                 let b = input[(i + 1) % input.len()];
@@ -568,29 +581,33 @@ pub fn paint_triangles(
                     out.push(a + (b - a) * f64::from(da / (da - db)));
                 }
             }
-            out
         };
         // Placed ends may leave part of the face before the start or past the end; those
         // parts take the end colours, in bands of their own.
-        let mut boundaries = vec![-1e30, 0.0];
-        boundaries.extend(stops.as_slice().iter().map(|s| s.position));
-        boundaries.extend([1.0, 1e30]);
-        boundaries.dedup();
-        let mut triangles = Vec::new();
-        for band in boundaries.windows(2) {
-            let part = clip(&clip(polygon, band[0], true), band[1], false);
+        let mut lower = -1e30;
+        let mut clipped = Vec::new();
+        let mut part = Vec::new();
+        for upper in std::iter::once(0.0)
+            .chain(stops.as_slice().iter().map(|s| s.position))
+            .chain([1.0, 1e30])
+        {
+            if lower == upper {
+                continue;
+            }
+            clip(polygon, lower, true, &mut clipped);
+            clip(&clipped, upper, false, &mut part);
+            lower = upper;
             for i in 1..part.len().saturating_sub(1) {
-                triangles.push([part[0], part[i], part[i + 1]]);
+                emit([part[0], part[i], part[i + 1]]);
             }
         }
-        return triangles;
+        return;
     }
     let steps = if matches!(paint, Some(FaceColor::MultiGradient { radial: true, .. })) {
         RADIAL_STEPS
     } else {
         1
     };
-    let mut triangles = Vec::with_capacity(paint_triangle_capacity(polygon.len(), paint.as_ref()));
     for k in 1..polygon.len().saturating_sub(1) {
         let a = polygon[0];
         let b = polygon[k];
@@ -600,14 +617,13 @@ pub fn paint_triangles(
         };
         for i in 0..steps {
             for j in 0..steps - i {
-                triangles.push([point(i, j), point(i + 1, j), point(i, j + 1)]);
+                emit([point(i, j), point(i + 1, j), point(i, j + 1)]);
                 if i + j + 1 < steps {
-                    triangles.push([point(i + 1, j), point(i + 1, j + 1), point(i, j + 1)]);
+                    emit([point(i + 1, j), point(i + 1, j + 1), point(i, j + 1)]);
                 }
             }
         }
     }
-    triangles
 }
 
 /// A gradient worked out for one face, ready to give a colour to any point on it.
@@ -1179,6 +1195,18 @@ mod tests {
         )
         .expect("the three points define a plane");
         (face, polygon)
+    }
+
+    #[test]
+    fn streamed_fan_keeps_winding_and_ignores_short_polygons() {
+        let (face, p) = top_face();
+        let mut result = Vec::new();
+        for n in 0..3 {
+            for_each_paint_triangle(&face, &p[..n], None, |tri| result.push(tri));
+        }
+        assert!(result.is_empty());
+        for_each_paint_triangle(&face, &p, None, |tri| result.push(tri));
+        assert_eq!(result, [[p[0], p[1], p[2]], [p[0], p[2], p[3]]]);
     }
 
     fn three_stops() -> GradientStops {
