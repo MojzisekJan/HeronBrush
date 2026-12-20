@@ -34,6 +34,7 @@ def cross(a, b):
 
 
 PBR = {
+    "fur": "82 0 0",
     "oak": "74 0 0",
     "iron": "49 100 0",
     "gold": "36 100 0",
@@ -74,10 +75,27 @@ def point(p):
     return "( " + " ".join(f"{v / 8:g}" for v in p) + " )"
 
 
-def hull(m, pts):
+def hull(m, pts, *, cut=None):
     """Build outward supporting planes in integer eighths. Valve stores clockwise triples."""
     pts = sorted(set(tuple(round(v * 8) for v in p) for p in pts))
+
+    def face(a, b, c, normal):
+        uv = ["[ 0 1 0 0 ] [ 0 0 -1 0 ]", "[ 1 0 0 0 ] [ 0 0 -1 0 ]", "[ 1 0 0 0 ] [ 0 -1 0 0 ]"][
+            max(range(3), key=lambda j: abs(normal[j]))
+        ]
+        return (
+            f"{point(a)} {point(b)} {point(c)} __TB_empty {uv} 0 1 1 // heron_brush pbr {PBR[m[1]]}"
+        )
+
     faces = {}
+    if cut is not None:
+        # Clockwise plane points in eighths. Keep the negative half-space.
+        a, b, c = cut
+        normal = cross(sub(c, a), sub(b, a))
+        assert any(normal)
+        plane = dot(normal, a)
+        kept = [p for p in pts if dot(normal, p) < plane]
+        assert kept and any(dot(normal, p) > plane for p in pts)
     for a, b, c in combinations(pts, 3):
         n = cross(sub(b, a), sub(c, a))
         g = gcd(*n)
@@ -92,14 +110,13 @@ def hull(m, pts):
             n = tuple(-v for v in n)
             d = -d
             b, c = c, b
+        if cut is not None and not any(dot(n, p) == d for p in kept):
+            continue
         if n in faces:
             continue
-        uv = ["[ 0 1 0 0 ] [ 0 0 -1 0 ]", "[ 1 0 0 0 ] [ 0 0 -1 0 ]", "[ 1 0 0 0 ] [ 0 -1 0 0 ]"][
-            max(range(3), key=lambda j: abs(n[j]))
-        ]
-        faces[n] = (
-            f"{point(a)} {point(c)} {point(b)} __TB_empty {uv} 0 1 1 // heron_brush pbr {PBR[m[1]]}"
-        )
+        faces[n] = face(a, c, b, n)
+    if cut is not None:
+        faces[normal] = face(*cut, normal)
     assert len(faces) >= 4, pts
     id_ = base + len(body) + 1
     rgb = " ".join(map(str, bytes.fromhex(m[0])))
@@ -585,10 +602,84 @@ def tree_palm():
             hull(upper, crown + vein(24, 142 - i, 0, 1))
 
 
+def bridge():
+    """Segmental masonry arch with limestone voussoirs and cast-iron balustrades."""
+    from math import cos, sin, pi
+
+    ashlar = ("7c8788", "stone")
+    cornice = ("c7b9a2", "stone")
+    biscuit = ("d1bda0", "stone")
+    keystone = ("eab16c", "stone")
+    warm = ("eadcc2", "stone")
+    cap = ("986039", "oak")
+    deep = ("485b62", "stone")
+    for s in (-1, 1):
+        # The bank-side abutments share a stepped springer with the arch.
+        for m, a, b, y, h, H in [
+            (deep, 156, 205, 53, 0, 9),
+            (slate, 156, 205, 50, 9, 16),
+            (cornice, 156, 205, 52, 16, 20),
+            (ashlar, 176, 205, 45, 20, 106),
+            (slate, 176, 205, 45, 106, 114),
+        ]:
+            box(m, s * a, s * b, -y, y, h, H)
+        for t in (-1, 1):
+            # Two tapering relief pilasters face the water.
+            for m, h, H, a, b in [
+                (shade, 20, 30, 54, 54),
+                (cornice, 30, 34, 54, 51),
+                (stone, 34, 98, 51, 50),
+                (sand, 98, 104, 50, 54),
+                (cornice, 104, 114, 54, 54),
+            ]:
+                side(m, [(t * 45, h), (t * a, h), (t * b, H), (t * 45, H)], s * 178, s * 203)
+
+    # Exact shared cuts on both ellipses, with a projecting central keystone.
+    def course(radius, rise):
+        return [(radius * cos(i * pi / 17), 20 + rise * sin(i * pi / 17)) for i in range(18)]
+
+    inside = course(156, 69)
+    outside = course(176, 88)
+    for i, ((a, b), (c, d)) in enumerate(zip(pairwise(inside), pairwise(outside))):
+        y = 53 if i == 8 else (50 if i % 2 else 49)
+        m = keystone if i == 8 else [biscuit, warm][i % 2]
+        across(m, [a, b, d, c], -y, y)
+        across(ashlar, [c, d, (d[0], 114), (c[0], 114)], -45, 45)
+
+    box(deep, -205, 205, -51, 51, 114, 117)
+    for i in range(21):
+        a, b = [-205 + 410 * j / 21 for j in (i, i + 1)]
+        box([cedar, cap, ochre, cap][i % 4], a, b, -39, 39, 117, 121)
+    for s in (-1, 1):
+        y = s * 47
+        box(cornice, -205, 205, s * 39, s * 54, 117, 121)
+        box(shade, -191, 191, y - 5, y + 5, 121, 125)
+        box(teal, -191, 191, y - 3, y + 3, 125, 128)
+        box(iron, -191, 191, y - 3, y + 3, 146, 149)
+        box(patina, -191, 191, y - 4, y + 4, 149, 151)
+        # Diagonal braces terminate flush against the cast uprights.
+        for i in range(9):
+            x = -172 + i * 43
+            strip(teal, x - 19, 143, x, 128, 3, y - 1.5, y + 1.5)
+            strip(teal, x, 128, x + 19, 143, 3, y - 1.5, y + 1.5)
+            if i < 8:
+                box(iron, x + 19, x + 24, y - 2.5, y + 2.5, 128, 146)
+                box(gold, x + 19, x + 24, y - 3, y - 2.5, 134, 140)
+                box(gold, x + 19, x + 24, y + 2.5, y + 3, 134, 140)
+        for x in (-198, 198):
+            box(stone, x - 7, x + 7, y - 7, y + 7, 121, 138)
+            box(warm, x - 8, x + 8, y - 8, y + 8, 138, 141)
+            stack(iron, x, y, 141, 144, 7, 6)
+            stack(amber, x, y, 144, 154, 5, 6)
+            stack(teal, x, y, 154, 159, 9, 3)
+            stack(gold, x, y, 159, 160, 2.5)
+
+
 LIGHT = '// entity 1\n{\n"classname" "light"\n"origin" "12 0 92"\n"style" "0"\n"light_color" "255 220 164"\n"light_energy" "1.4"\n"light_indirect_energy" "1.0"\n"light_specular" "0.5"\n"omni_range" "4"\n"omni_attenuation" "1.0"\n"shadow_enabled" "0"\n"light_bake_mode" "2"\n"_color" "1 0.862745 0.643137"\n"light" "192"\n}\n'
 
 # Stable brush-ID namespaces, thumbnail width, and optional editor thumbnail.
 MODELS = {
+    "bridge": (bridge, 0x488FC80000000000, 1200, False),
     "bench": (bench, 0x1294820000000000, 900, False),
     "boat": (boat, 0x10F5B60000000000, 900, False),
     "fountain": (fountain, 0x9C827C0000000000, 1200, True),
@@ -601,8 +692,12 @@ MODELS = {
 
 def build(name):
     """Write geometry, cull occluded faces, and rebuild the library thumbnails."""
+    build_model(name, *MODELS[name])
+
+
+def build_model(name, generate, first_id, width, editor_thumb):
     global base
-    generate, base, width, editor_thumb = MODELS[name]
+    base = first_id
     body.clear()
     generate()
     path = ROOT / (name + ".map")

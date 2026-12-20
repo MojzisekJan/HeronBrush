@@ -152,7 +152,7 @@ def apply_file(path, write=True):
     path=Path(path).resolve()
     if path.parent!=ROOT or path.suffix!='.map' or path.stem not in PROFILES:return Counter()
     # These generators assign PBR per brush. Palette guessing loses the authored finishes.
-    if path.stem in ('bench', 'boat', 'street_lamp', 'house', 'fountain', 'tree_palm', 'stump'):
+    if path.stem in ('beaver', 'bridge', 'bench', 'boat', 'street_lamp', 'house', 'fountain', 'tree_palm', 'stump'):
         return Counter()
     original=path.read_text(); lines=original.splitlines(keepends=True)
     default,palette=PROFILES[path.stem]; counts=Counter()

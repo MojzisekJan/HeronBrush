@@ -82,31 +82,6 @@ def rod(a,b,r,c,sides=8):
     n=normal(sub(b,a));u=normal(cross(n,(0,0,1) if abs(n[2])<.9 else (0,1,0)));v=cross(n,u)
     hull([add(p,add(mul(u,r*math.cos(i*2*math.pi/sides)),mul(v,r*math.sin(i*2*math.pi/sides)))) for p in (a,b) for i in range(sides)],c)
 
-def bridge():
-    # A contiguous elliptical vault. Spandrels fill exactly to a level roadway.
-    n=18;spring=20;rx=138;rz=68;ox=156;oz=86;deck=114
-    for x0,x1 in ((-205,-156),(156,205)):
-        box(x0,-48,0,x1,48,deck,STONE)
-    for i in range(n):
-        a=i*math.pi/n;b=(i+1)*math.pi/n
-        inner=[(rx*math.cos(t),spring+rz*math.sin(t)) for t in (a,b)]
-        outer=[(ox*math.cos(t),spring+oz*math.sin(t)) for t in (a,b)]
-        prism(inner+outer,-48,48,[(191,193,177),(182,184,169)][i%2])
-        # Full-width mass above the arch, with no unsupported stair steps.
-        prism([*outer,(outer[0][0],deck),(outer[1][0],deck)],-48,48,STONE)
-    for i in range(20):
-        x=-205+i*20.5
-        box(x,-51,114,x+20.5,51,121,(196,196,179))
-    for y in (-51,41):
-        for i in range(10):
-            x=-205+i*41
-            box(x,y,121,x+41,y+10,145,(170,175,163))
-            box(x,y-2,145,x+41,y+12,151,(205,203,183))
-    for x in (-205,191):
-        for y in (-54,40):
-            box(x,y,121,x+14,y+14,155,(187,187,169))
-            box(x-2,y-2,155,x+16,y+16,160,CREAM)
-
 def bookshelf():
     box(-64,-17,0,64,19,7,TRIM)
     box(-59,-15,7,-52,17,174,WOOD);box(52,-15,7,59,17,174,WOOD)
@@ -250,6 +225,9 @@ def render(path,size=800):
     Image.fromarray(rgb).save(path)
 
 def build(name):
+    if name == 'bridge':
+        from waterfront_gen import build as build_waterfront
+        return build_waterfront(name)
     BRUSHES.clear();SOLIDS.clear()
     import sys
     import asset_polish

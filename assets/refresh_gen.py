@@ -104,22 +104,6 @@ def bookshelf(ed):
             for z in (base+4,base+height-5): box(ed,(x,2,z,x+10,3,z+1.5),BRASS,'paper')
             box(ed,(x+2,1.8,base+height/2-3,x+8,3,base+height/2+3),[221,208,167],'paper')
 
-def bridge(ed):
-    # Short masonry piers leave a real opening beneath the arch.
-    for x in (-38,330): box(ed,(x,0,0,x+92,96,66),[148,153,143],'stone')
-    for i in range(15):
-        angle=math.pi*(i+.5)/15
-        cx=192+145*math.cos(angle); cz=18+70*math.sin(angle)
-        box(ed,(cx-17,3,cz-10,cx+17,93,cz+10),STONE,'stone')
-        ed.call('rotate_selection',axis=[0,1,0],degrees=-math.degrees(math.atan2(-70*math.cos(angle),145*math.sin(angle))),center=[cx,48,cz])
-    # Deck follows the arch as broad shallow steps.
-    for i in range(19):
-        x=-36+i*24; z=66+23*math.sin(math.pi*i/18)
-        box(ed,(x,0,z,x+24,96,z+9),STONE,'stone')
-        for y in (0,86):
-            box(ed,(x+3,y,z+9,x+11,y+10,z+35),[161,168,156],'stone')
-            box(ed,(x,y-1,z+35,x+24,y+11,z+42),STONE,'stone')
-
 def details(ed,name):
     if name=='truck':
         # Cab faces -X; its original forward details faced into the load bed.
@@ -182,13 +166,14 @@ def main():
     from waterfront_gen import build as build_waterfront
     build_waterfront('bench')
     build_waterfront('boat')
-    simple={'crate':crate,'pillar':pillar,'lamp':lamp,'bookshelf':bookshelf,'bridge':bridge}
+    build_waterfront('bridge')
+    simple={'crate':crate,'pillar':pillar,'lamp':lamp,'bookshelf':bookshelf}
     for name in [*simple,'truck','locomotive','tram','airship','plane','windmill']:
         if name == 'windmill':
             from windmill_gen import build
             build()
             continue
-        if name in ('bridge','bookshelf','airship','plane','tram'):
+        if name in ('bookshelf','airship','plane','tram'):
             from redesign_gen import build
             build(name)
             continue

@@ -6,8 +6,7 @@ Run from the repo root after `cargo build -p heron-brush`:
     python3 assets/prefabs_gen.py
 
 Writes assets/bookshelf.map and assets/bridge.map (and a preview PNG for each).
-The dragon has its own script; the small starter prefabs (crate, pillar, bench,
-lamp) were hand-written.
+The bridge shares its generator with waterfront_gen.py.
 """
 
 import colorsys
@@ -150,57 +149,16 @@ def bookshelf(ed):
     ed.call("render_preview", path="assets/bookshelf_preview.png", size=700)
 
 
-# --- bridge ---------------------------------------------------------------
-
-def bridge(ed):
-    ed.call("new_map")
-
-    span = 384
-    width = 96
-    deck_z = 64
-    stone = [186, 180, 162]
-    stone_dark = [150, 144, 128]
-    rail = [174, 168, 150]
-
-    # Two abutments and a shallow arch of voussoir blocks under the deck.
-    box(ed, -40, 0, 0, 24, width, deck_z, stone_dark)
-    box(ed, span - 24, 0, 0, span + 40, width, deck_z, stone_dark)
-
-    blocks = 13
-    import math
-    for i in range(blocks):
-        f = i / (blocks - 1)
-        x = 24 + (span - 48) * f
-        rise = math.sin(math.pi * f) * 46
-        box(ed, x - (span - 48) / blocks / 2 - 2, 4, deck_z - 20 - rise,
-            x + (span - 48) / blocks / 2 + 2, width - 4, deck_z - rise * 0.15, stone)
-
-    # Deck.
-    box(ed, -30, 0, deck_z, span + 30, width, deck_z + 10, stone)
-    # Parapets down both sides, with gaps for balusters.
-    for y0, y1 in ((0, 10), (width - 10, width)):
-        x = -20
-        while x < span + 20:
-            box(ed, x, y0, deck_z + 10, x + 22, y1, deck_z + 34, rail)
-            x += 34
-    # A little wear: darker capstones every so often.
-    for x in range(0, span, 96):
-        box(ed, x, 0, deck_z + 8, x + 10, width, deck_z + 12, stone_dark)
-
-    ed.call("add_point_entity", classname="light", origin=[span / 2, width / 2, 260],
-            properties={"light": "400"})
-    ed.call("save", path="assets/bridge.map")
-    ed.call("render_preview", path="assets/bridge_preview.png", size=760)
-
-
 def main():
-    for build, name in ((bookshelf, "bookshelf"), (bridge, "bridge")):
-        ed = Editor()
-        try:
-            build(ed)
-            print(f"wrote assets/{name}.map")
-        finally:
-            ed.close()
+    from waterfront_gen import build
+
+    ed = Editor()
+    try:
+        bookshelf(ed)
+        print("wrote assets/bookshelf.map")
+    finally:
+        ed.close()
+    build("bridge")
 
 
 if __name__ == "__main__":
