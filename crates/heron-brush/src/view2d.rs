@@ -85,8 +85,50 @@ pub struct Pane2d {
 pub struct BaseCache {
     key: Option<u64>,
     meshes: Vec<std::sync::Arc<egui::Mesh>>,
+    /// Where a big mesh of edges is kept between frames, when egui draws with wgpu.
+    #[cfg(feature = "wgpu")]
+    gpu: Option<crate::kept_lines::KeptLines>,
+    /// Which of `meshes` is there. The list holds an empty one in its place.
+    #[cfg(feature = "wgpu")]
+    on_gpu: Option<usize>,
     /// How many times the picture was drawn afresh, for the tests.
     pub rebuilds: usize,
+}
+
+#[cfg(feature = "wgpu")]
+impl BaseCache {
+    /// Keeps the edges in `lines` instead of handing them to egui every frame.
+    pub fn keep_on(&mut self, lines: crate::kept_lines::KeptLines) {
+        self.gpu = Some(lines);
+        self.key = None;
+    }
+
+    /// Takes the kept mesh back into the list, for its buffers.
+    fn take_back(&mut self) {
+        if let (Some(gpu), Some(at)) = (&self.gpu, self.on_gpu.take()) {
+            let mesh = gpu.replace(egui::Mesh::default(), egui::Rect::NOTHING);
+            self.meshes[at] = std::sync::Arc::new(mesh);
+        }
+    }
+
+    /// Moves the biggest mesh to the GPU when it is worth it. Only the meshes at `lines`
+    /// are untextured.
+    fn keep_biggest(&mut self, lines: &[usize], clip: egui::Rect) {
+        let Some(gpu) = &self.gpu else {
+            return;
+        };
+        let vertices = |&at: &usize| self.meshes[at].vertices.len();
+        let Some(at) = lines.iter().copied().max_by_key(vertices) else {
+            return;
+        };
+        if vertices(&at) < crate::kept_lines::WORTH_KEEPING || !clip.is_positive() {
+            return;
+        }
+        if let Some(mesh) = std::sync::Arc::into_inner(std::mem::take(&mut self.meshes[at])) {
+            gpu.replace(mesh, clip);
+            self.on_gpu = Some(at);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -120,19 +162,31 @@ impl editor_core::view2d::BaseKeeper for KeepBase<'_> {
         }
         let key = h.finish();
         if self.cache.key != Some(key) {
+            #[cfg(feature = "wgpu")]
+            self.cache.take_back();
             let before = Capture::reusing(std::mem::take(&mut self.cache.meshes));
             let mut capture = EguiCanvas::capturing(self.painter, self.rect, before);
             draw(&mut capture);
-            self.cache.meshes = capture.into_capture().into_meshes(
-                self.painter.ctx(),
-                self.painter.clip_rect(),
-                ppp,
-            );
+            let clip = self.painter.clip_rect();
+            let (meshes, _lines) =
+                capture
+                    .into_capture()
+                    .into_meshes(self.painter.ctx(), clip, ppp);
+            self.cache.meshes = meshes;
+            #[cfg(feature = "wgpu")]
+            self.cache.keep_biggest(&_lines, clip);
             self.cache.key = Some(key);
             self.cache.rebuilds += 1;
         }
+        let shape = |(_at, mesh): (usize, &std::sync::Arc<egui::Mesh>)| {
+            #[cfg(feature = "wgpu")]
+            if let (Some(gpu), true) = (&self.cache.gpu, self.cache.on_gpu == Some(_at)) {
+                return gpu.shape();
+            }
+            egui::Shape::Mesh(mesh.clone())
+        };
         self.painter
-            .extend(self.cache.meshes.iter().cloned().map(egui::Shape::Mesh));
+            .extend(self.cache.meshes.iter().enumerate().map(shape));
     }
 }
 

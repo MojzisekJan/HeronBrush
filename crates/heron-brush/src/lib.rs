@@ -89,6 +89,8 @@ mod uv_panel;
 mod view2d;
 mod view3d;
 #[cfg(feature = "wgpu")]
+mod kept_lines;
+#[cfg(feature = "wgpu")]
 mod view3d_wgpu;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
@@ -621,11 +623,18 @@ impl App {
             menu_from_keys: false,
             palette: Default::default(),
         };
-        let flat = [
+        #[cfg_attr(not(feature = "wgpu"), allow(unused_mut))]
+        let mut flat = [
             Pane2d::new(&editor, ViewPlane::Top),
             Pane2d::new(&editor, ViewPlane::Front),
             Pane2d::new(&editor, ViewPlane::Side),
         ];
+        #[cfg(feature = "wgpu")]
+        if let Gpu::Wgpu(state) = &gpu {
+            for pane in &mut flat {
+                pane.base.keep_on(kept_lines::KeptLines::new(state));
+            }
+        }
         let window = Rc::new(RefCell::new(WindowState::default()));
         if cfg!(target_os = "ios") {
             window.borrow_mut().panes.maximised = Some(0);

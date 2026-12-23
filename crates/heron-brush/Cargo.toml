@@ -86,6 +86,7 @@ workspace = true
 
 [dev-dependencies]
 editor_core = { path = "../editor_core", features = ["test-support"] }
+pollster = "0.4"
 
 # Finder document-open events, delivered through NSApplicationDelegate.
 [target.'cfg(target_os = "macos")'.dependencies]

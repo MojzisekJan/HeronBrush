@@ -255,16 +255,17 @@ impl Capture {
     }
 
     /// Everything recorded, as meshes ready to paint in order: the shapes tessellated by
-    /// egui clipped to `clip`, the segments as they are.
+    /// egui clipped to `clip`, the segments as they are. Then which of the meshes are
+    /// segments, and so have no texture.
     pub fn into_meshes(
         self,
         ctx: &egui::Context,
         clip: Rect,
         pixels_per_point: f32,
-    ) -> Vec<std::sync::Arc<egui::Mesh>> {
+    ) -> (Vec<std::sync::Arc<egui::Mesh>>, Vec<usize>) {
         // Release the potentially large duplicate table before tessellating shapes.
         drop(self.run);
-        let mut out = Vec::new();
+        let (mut out, mut lines) = (Vec::new(), Vec::new());
         for layer in self.layers {
             match layer {
                 Captured::Shapes(shapes) => {
@@ -286,12 +287,13 @@ impl Capture {
                 }
                 Captured::Lines(mesh) => {
                     if !mesh.is_empty() {
+                        lines.push(out.len());
                         out.push(std::sync::Arc::new(mesh));
                     }
                 }
             }
         }
-        out
+        (out, lines)
     }
 }
 
@@ -1497,7 +1499,7 @@ mod streamed_segment_tests {
                     batch.push(Pos2::new(0.0, y), Pos2::new(9.0, y));
                 }
             }
-            capture.into_meshes(&ctx, clip, 1.0)
+            capture.into_meshes(&ctx, clip, 1.0).0
         };
         let small = draw(Capture::default(), 3);
         let large = draw(Capture::default(), 500);
@@ -1609,11 +1611,10 @@ mod streamed_segment_tests {
                                         }
                                         assert!(canvas.paths.is_empty());
                                         assert!(canvas.current.is_none());
-                                        meshes = canvas.into_capture().into_meshes(
-                                            &ctx,
-                                            rect,
-                                            ctx.pixels_per_point(),
-                                        );
+                                        meshes = canvas
+                                            .into_capture()
+                                            .into_meshes(&ctx, rect, ctx.pixels_per_point())
+                                            .0;
                                     },
                                 );
                                 output.textures_delta.clear();
