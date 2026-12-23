@@ -9,6 +9,7 @@
 //! Image-directory collections are loaded here; archive loading is handled by the document resource
 //! layer.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
@@ -397,33 +398,31 @@ pub fn linear_to_srgb(c: f32) -> u8 {
     (c * 255.0 + 0.5).clamp(0.0, 255.0) as u8
 }
 
-/// The image files of a folder by (directory, lower-case stem), sorted, for finding an
+/// The first image file of a folder by (directory, lower-case stem), for finding an
 /// albedo's companion normal map without searching every file for every material: that
 /// search was quadratic, a second for two thousand textures.
-type ByStem = HashMap<(PathBuf, String), Vec<PathBuf>>;
+type ByStem<'a> = HashMap<(&'a Path, Cow<'a, str>), &'a Path>;
 
-fn files_by_stem(paths: &[PathBuf]) -> ByStem {
-    let mut by_stem: ByStem = HashMap::new();
+fn files_by_stem(paths: &[PathBuf]) -> ByStem<'_> {
+    let mut by_stem = ByStem::with_capacity(paths.len());
     for path in paths {
         let (Some(parent), Some(stem)) = (path.parent(), path.file_stem()) else {
             continue;
         };
-        by_stem
-            .entry((parent.to_path_buf(), stem.to_string_lossy().to_lowercase()))
-            .or_default()
-            .push(path.clone());
-    }
-    for list in by_stem.values_mut() {
-        list.sort();
+        let stem = Cow::Owned(stem.to_string_lossy().to_lowercase());
+        let first = by_stem.entry((parent, stem)).or_insert(path);
+        if path.as_path() < *first {
+            *first = path;
+        }
     }
     by_stem
 }
 
-fn collection_normal_path(by_stem: &ByStem, albedo: &Path, stem: &str) -> Option<PathBuf> {
+/// `stem` is in lower case.
+fn collection_normal_path<'a>(by_stem: &ByStem<'a>, albedo: &Path, stem: &str) -> Option<&'a Path> {
     by_stem
-        .get(&(albedo.parent()?.to_path_buf(), stem.to_lowercase()))?
-        .first()
-        .cloned()
+        .get(&(albedo.parent()?, Cow::Borrowed(stem)))
+        .copied()
 }
 
 /// How a material's transparency is drawn.
@@ -978,6 +977,7 @@ impl MaterialCollection {
 
         let mut companions = std::collections::HashSet::new();
         let by_stem = files_by_stem(&paths);
+        let mut normal_stem = String::new();
         for material in &mut collection.materials {
             let stem = material
                 .path
@@ -990,19 +990,22 @@ impl MaterialCollection {
                 .find_map(|suffix| stem.strip_suffix(suffix))
                 .unwrap_or(&stem);
             for suffix in ["_normal_gl", "_normal", "_n", "_normal_dx"] {
-                let Some(path) =
-                    collection_normal_path(&by_stem, &material.path, &format!("{base}{suffix}"))
-                        .filter(|path| path != &material.path && !is_indexed(path))
+                normal_stem.clear();
+                normal_stem.push_str(base);
+                normal_stem.push_str(suffix);
+                let Some(path) = collection_normal_path(&by_stem, &material.path, &normal_stem)
+                    .filter(|path| *path != material.path && !is_indexed(path))
                 else {
                     continue;
                 };
-                let dimensions = headers.get(&path).copied().map(Ok).unwrap_or_else(|| {
-                    read_header(&path).map(|(width, height, _)| (width, height))
-                });
+                let dimensions =
+                    headers.get(path).copied().map(Ok).unwrap_or_else(|| {
+                        read_header(path).map(|(width, height, _)| (width, height))
+                    });
                 match dimensions {
                     Ok((width, height)) => {
                         material.normal_map = Some(NormalMap::lazy(
-                            path.clone(),
+                            path.to_owned(),
                             width,
                             height,
                             suffix == "_normal_dx",
@@ -1020,7 +1023,7 @@ impl MaterialCollection {
         // Paired data textures belong to their material, not to the albedo picker.
         collection
             .materials
-            .retain(|m| !companions.contains(&m.path));
+            .retain(|m| !companions.contains(m.path.as_path()));
         collection.by_name = collection
             .materials
             .iter()
