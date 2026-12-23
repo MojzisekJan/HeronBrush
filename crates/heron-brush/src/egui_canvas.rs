@@ -34,15 +34,47 @@ struct State {
 pub struct Capture {
     layers: Vec<Captured>,
     run: LineRun,
+    /// The meshes of the picture before, emptied, in its order. Drawn again after a small
+    /// change a picture has about the same layers, so each finds its buffers here.
+    spare: std::collections::VecDeque<egui::Mesh>,
 }
 
-/// Only the duplicate test rounds to half-pixels. Keep both style fields
-/// losslessly, including the original colour before hairline attenuation.
-type SegmentKey = ((i32, i32), (i32, i32), u64);
+/// The segments drawn so far in one colour and width. Only this test rounds to
+/// half-pixels.
+#[derive(Default)]
+struct Seen {
+    /// Both style fields losslessly, including the colour before hairline attenuation.
+    style: u64,
+    /// Ends that fit in 16 bits a coordinate, as all near the view do. A level has
+    /// hundreds of thousands of edges, and most of the time went on reaching this table.
+    near: rustc_hash::FxHashSet<u64>,
+    far: rustc_hash::FxHashSet<[i32; 4]>,
+}
+
+impl Seen {
+    /// Whether the segment is new. Which end comes first does not matter.
+    fn insert(&mut self, a: (i32, i32), b: (i32, i32)) -> bool {
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let ends = [a.0, a.1, b.0, b.1];
+        let near = ends.iter().try_fold(0u64, |key, &v| {
+            Some((key << 16) | u64::from(i16::try_from(v).ok()? as u16))
+        });
+        match near {
+            Some(key) => self.near.insert(key),
+            None => self.far.insert(ends),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.near.clear();
+        self.far.clear();
+    }
+}
 
 #[derive(Default)]
 struct LineRun {
-    seen: rustc_hash::FxHashSet<SegmentKey>,
+    /// One per style, of which a picture has a handful.
+    seen: Vec<Seen>,
     /// A fixed-size index into the current mesh. Adjacent edges of one brush
     /// often meet at a hairline's middle vertex. A collision just costs a miss.
     centers: [Option<std::num::NonZeroU32>; 32],
@@ -50,20 +82,23 @@ struct LineRun {
 
 struct LineBatch<'a> {
     mesh: &'a mut egui::Mesh,
-    run: &'a mut LineRun,
+    seen: &'a mut Seen,
+    centers: &'a mut [Option<std::num::NonZeroU32>; 32],
     ppp: f32,
     pixel: f32,
     core: f32,
     ink: Color32,
-    style: u64,
 }
 
 impl LineBatch<'_> {
     fn push(&mut self, from: Pos2, to: Pos2) {
-        let half = |v: f32| (v * self.ppp * 2.0).round() as i32;
+        let half = |v: f32| {
+            // `round` is a call into the maths library on processors without SSE4.
+            let halves = v * self.ppp * 2.0;
+            (halves + 0.5f32.copysign(halves)) as i32
+        };
         let (a, b) = ((half(from.x), half(from.y)), (half(to.x), half(to.y)));
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
-        if !self.run.seen.insert((a, b, self.style)) {
+        if !self.seen.insert(a, b) {
             return;
         }
 
@@ -116,7 +151,7 @@ impl LineBatch<'_> {
     fn hairline_end(&mut self, pos: Pos2, fade: egui::Vec2) -> [u32; 3] {
         let hash =
             pos.x.to_bits().wrapping_mul(0x9e37_79b9) ^ pos.y.to_bits().wrapping_mul(0x85eb_ca6b);
-        let slot = &mut self.run.centers[(hash >> 27) as usize];
+        let slot = &mut self.centers[(hash >> 27) as usize];
         let vertices = &mut self.mesh.vertices;
         let a = vertices.len() as u32;
         vertices.push(vertex(pos + fade, Color32::TRANSPARENT));
@@ -151,6 +186,7 @@ enum Captured {
 impl Capture {
     fn shapes(&mut self) -> &mut Vec<Shape> {
         if !matches!(self.layers.last(), Some(Captured::Shapes(_))) {
+            self.spare.pop_front();
             self.layers.push(Captured::Shapes(Vec::new()));
         }
         match self.layers.last_mut() {
@@ -161,8 +197,9 @@ impl Capture {
 
     fn lines(&mut self, ppp: f32, width: f32, color: Color32) -> LineBatch<'_> {
         if !matches!(self.layers.last(), Some(Captured::Lines(_))) {
-            self.layers.push(Captured::Lines(egui::Mesh::default()));
-            self.run.seen.clear();
+            let mesh = self.spare.pop_front().unwrap_or_default();
+            self.layers.push(Captured::Lines(mesh));
+            self.run.seen.iter_mut().for_each(Seen::clear);
             self.run.centers.fill(None);
         }
         let Some(Captured::Lines(mesh)) = self.layers.last_mut() else {
@@ -175,15 +212,45 @@ impl Capture {
         } else {
             ((width - pixel) / 2.0, color)
         };
+        let style =
+            (u64::from(u32::from_le_bytes(color.to_array())) << 32) | u64::from(width.to_bits());
+        let LineRun { seen, centers } = &mut self.run;
+        let at = seen.iter().position(|s| s.style == style);
+        let at = at.unwrap_or_else(|| {
+            seen.push(Seen {
+                style,
+                ..Default::default()
+            });
+            seen.len() - 1
+        });
         LineBatch {
             mesh,
-            run: &mut self.run,
+            seen: &mut seen[at],
+            centers,
             ppp,
             pixel,
             core,
             ink,
-            style: (u64::from(u32::from_le_bytes(color.to_array())) << 32)
-                | u64::from(width.to_bits()),
+        }
+    }
+
+    /// An empty capture that draws into the buffers of `before`, the picture it replaces.
+    pub fn reusing(before: Vec<std::sync::Arc<egui::Mesh>>) -> Self {
+        let emptied = |mesh: std::sync::Arc<egui::Mesh>| {
+            // Still shared only if a frame that showed it is not over.
+            let mut mesh = std::sync::Arc::into_inner(mesh).unwrap_or_default();
+            // Not the room a much larger picture needed.
+            let keep = 2 * mesh.vertices.len();
+            mesh.vertices.shrink_to(keep);
+            mesh.indices.shrink_to(2 * keep);
+            // `Mesh::clear` would give the vertex buffer back.
+            mesh.vertices.clear();
+            mesh.indices.clear();
+            mesh
+        };
+        Self {
+            spare: before.into_iter().map(emptied).collect(),
+            ..Default::default()
         }
     }
 
@@ -301,9 +368,9 @@ impl<'a> EguiCanvas<'a> {
 
     /// A canvas over `rect` that records what is drawn instead of painting it; see
     /// [`EguiCanvas::into_capture`].
-    pub fn capturing(painter: &'a egui::Painter, rect: Rect) -> Self {
+    pub fn capturing(painter: &'a egui::Painter, rect: Rect, into: Capture) -> Self {
         let mut canvas = Self::new(painter, rect);
-        canvas.capture = Some(std::cell::RefCell::new(Capture::default()));
+        canvas.capture = Some(std::cell::RefCell::new(into));
         canvas
     }
 
@@ -1386,13 +1453,13 @@ mod streamed_segment_tests {
             lines.push(b, a);
         }
         lines.push(b, Pos2::new(0.24, 0.0));
-        assert_eq!(lines.run.seen.len(), 1);
-        assert!(lines.run.seen.capacity() < 100);
+        assert_eq!(lines.seen.near.len(), 1);
+        assert!(lines.seen.near.capacity() < 100);
         assert_eq!(lines.mesh.vertices.len(), 6);
         assert_eq!(lines.mesh.indices.len(), 12);
         let mut lines = capture.lines(1.0, other_width, green);
         lines.push(a, b);
-        assert_eq!(lines.run.seen.len(), 2);
+        assert_eq!(lines.seen.near.len(), 1);
         assert_eq!(lines.mesh.vertices.len(), 14);
         assert_eq!(lines.mesh.indices.len(), 30);
         assert_eq!(lines.mesh.vertices[7].color, green);
@@ -1401,6 +1468,46 @@ mod streamed_segment_tests {
         lines.push(a, b);
         assert_eq!(lines.mesh.vertices.len(), 6);
         assert_eq!(lines.mesh.indices.len(), 12);
+    }
+
+    #[test]
+    fn far_and_near_segments_are_told_apart() {
+        let mut seen = Seen::default();
+        let ends = [-70_000, -32_769, -32_768, -1, 0, 1, 32_767, 32_768, 70_000];
+        let points: Vec<_> = ends.iter().flat_map(|&x| ends.map(|y| (x, y))).collect();
+        for (i, &a) in points.iter().enumerate() {
+            for &b in &points[i..] {
+                assert!(seen.insert(a, b), "{a:?} {b:?}");
+            }
+        }
+        for &a in &points {
+            assert!(points.iter().all(|&b| !seen.insert(a, b)));
+        }
+    }
+
+    #[test]
+    fn a_picture_drawn_into_old_buffers_is_the_same() {
+        let ctx = egui::Context::default();
+        let clip = Rect::from_min_size(Pos2::ZERO, egui::vec2(100.0, 100.0));
+        let draw = |mut capture: Capture, lines: usize| {
+            for (width, color) in [(1.0, Color32::BLACK), (2.0, Color32::RED)] {
+                let mut batch = capture.lines(1.0, width, color);
+                for i in 0..lines {
+                    let y = i as f32;
+                    batch.push(Pos2::new(0.0, y), Pos2::new(9.0, y));
+                }
+            }
+            capture.into_meshes(&ctx, clip, 1.0)
+        };
+        let small = draw(Capture::default(), 3);
+        let large = draw(Capture::default(), 500);
+        let kept = large[0].vertices.as_ptr();
+        let again = draw(Capture::reusing(large), 3);
+        assert_eq!(again[0].vertices.as_ptr(), kept);
+        assert_eq!(again, small);
+        // A picture still on screen is left alone.
+        let held = again.clone();
+        assert_eq!(draw(Capture::reusing(again), 3), held);
     }
 
     #[test]
@@ -1474,7 +1581,11 @@ mod streamed_segment_tests {
                                     },
                                     |ui| {
                                         let painter = ui.painter_at(rect);
-                                        let mut canvas = EguiCanvas::capturing(&painter, rect);
+                                        let mut canvas = EguiCanvas::capturing(
+                                            &painter,
+                                            rect,
+                                            Capture::default(),
+                                        );
                                         canvas.translate(3.5, -2.25);
                                         canvas.scale(0.8, 1.2);
                                         canvas.set_source_rgba(0.2, 0.4, 0.8, 0.6);

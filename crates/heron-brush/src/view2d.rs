@@ -9,7 +9,7 @@ use editor_core::view2d::{DragState, FlatView, Modifiers, SelectAndMove, Viewpor
 use eframe::egui;
 
 use crate::editor::Editor;
-use crate::egui_canvas::EguiCanvas;
+use crate::egui_canvas::{Capture, EguiCanvas};
 
 /// The modifier keys egui reports, as the core reads them. Command stands in for Control
 /// on macOS, where it is what the shortcuts use.
@@ -120,7 +120,8 @@ impl editor_core::view2d::BaseKeeper for KeepBase<'_> {
         }
         let key = h.finish();
         if self.cache.key != Some(key) {
-            let mut capture = EguiCanvas::capturing(self.painter, self.rect);
+            let before = Capture::reusing(std::mem::take(&mut self.cache.meshes));
+            let mut capture = EguiCanvas::capturing(self.painter, self.rect, before);
             draw(&mut capture);
             self.cache.meshes = capture.into_capture().into_meshes(
                 self.painter.ctx(),
