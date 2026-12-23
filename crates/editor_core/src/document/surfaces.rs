@@ -567,14 +567,19 @@ impl Document {
                 });
             }
             if !patch_only && filters.show_point_entities {
-                node::visit_point_entities(&self.tree.world, |id, entity, layer| {
-                    if !self.node_is_drawn(id, layer)
-                        || !self.entity_is_drawn_as_surface(entity, &filters)
-                    {
+                node::visit_entities(&self.tree.world, |id, entity, layer| {
+                    if entity.is_brush_entity() || !self.node_is_drawn(id, layer) {
                         return;
                     }
                     let locked = !self.layer_is_editable(layer);
+                    // An entity drawn before and not changed since needs no look at its
+                    // properties: there can be tens of thousands, on every step of a drag.
                     if !keep(cache, id, locked) {
+                        if entity.origin().is_none()
+                            || !self.entity_is_drawn_as_surface(entity, &filters)
+                        {
+                            return;
+                        }
                         let Some((triangles, shadowless)) =
                             self.entity_surface(id, entity, locked, &filters)
                         else {
