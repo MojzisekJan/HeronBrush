@@ -120,6 +120,12 @@ HERON_BENCH_COUNT=cpu HERON_BENCH_SIZES=10000 taskset -c 3 cargo test --release 
 
 Other suites:
 
+- **Drag to the GPU**: `cargo test --release -p render_wgpu --test headless
+  bench_drag_upload -- --ignored --nocapture` times the first upload and drags of 100 and
+  1,000 objects from the edit to the written buffers.
+- **Kept flat view**: `cargo test --release -p heron-brush perf_egui_kept -- --ignored
+  --nocapture` times whole frames of a flat view, GPU work included, with its edges kept
+  on the GPU and with them handed to egui.
 - **Renderer**: `cargo test --release -p render_wgpu --test headless bench_big_maps --
   --ignored --nocapture`; see the renderer doc for its variables.
 - **Export** (Criterion, on the bundled dragon map): `cargo bench --locked -p
