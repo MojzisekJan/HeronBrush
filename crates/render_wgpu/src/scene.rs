@@ -353,6 +353,9 @@ struct Staging {
     previous: Vec<Vertex>,
     indices: Vec<u32>,
     wire: Vec<u32>,
+    /// The indices of each draw of the chunk, and lists no draw has at the moment.
+    grouped: Vec<((Phase, bool, u32), Vec<u32>)>,
+    spare_lists: Vec<Vec<u32>>,
 }
 
 /// The retained scene.
@@ -1019,6 +1022,8 @@ impl RenderScene {
             previous,
             indices,
             wire,
+            grouped,
+            spare_lists,
             ..
         } = &mut staging;
         vertices.clear();
@@ -1031,8 +1036,6 @@ impl RenderScene {
         wire.reserve(index_count * 2);
         // Sort material-independent opaque prepass draws together. Imported face rules
         // need their own material slot even when they have no normal map.
-        let mut grouped: std::collections::BTreeMap<(Phase, bool, u32), Vec<u32>> =
-            std::collections::BTreeMap::new();
         let mut refractive = Vec::new();
         let phase_of = |(translucent, slot): (bool, u32)| {
             let imported_faces = self
@@ -1088,9 +1091,13 @@ impl RenderScene {
                         refractive.push((material, center, base, component));
                     }
                 } else {
-                    let out = grouped
-                        .entry((phase, prepass_material, material))
-                        .or_default();
+                    let key = (phase, prepass_material, material);
+                    let at = grouped.iter().position(|(k, _)| *k == key);
+                    let at = at.unwrap_or_else(|| {
+                        grouped.push((key, spare_lists.pop().unwrap_or_default()));
+                        grouped.len() - 1
+                    });
+                    let out = &mut grouped[at].1;
                     out.extend(indices.iter().map(|i| i + base));
                 }
                 for tri in indices.as_chunks::<3>().0 {
@@ -1099,18 +1106,21 @@ impl RenderScene {
                 }
             }
         }
-        let mut draws = Vec::new();
+        let chunk = self.chunks.get_mut(&key).expect("present");
+        let mut draws = std::mem::take(&mut chunk.draws);
+        draws.clear();
         let (mut opaque, mut plain) = (0..0, 0..0);
         // Slots are numbered in the order the materials arrived. Blended draws follow the
         // objects instead, since their order shows in the picture.
-        let mut grouped: Vec<_> = grouped.into_iter().collect();
-        grouped.sort_by_key(|((phase, ..), list)| {
-            let first = if *phase == Phase::Blended { list[0] } else { 0 };
-            (*phase, first)
+        grouped.sort_unstable_by_key(|(key, list)| {
+            let first = if key.0 == Phase::Blended { list[0] } else { 0 };
+            (key.0, first, *key)
         });
-        for ((phase, prepass_material, material), list) in grouped {
+        for ((phase, prepass_material, material), mut list) in grouped.drain(..) {
             let start = indices.len() as u32;
             indices.extend_from_slice(&list);
+            list.clear();
+            spare_lists.push(list);
             let end = indices.len() as u32;
             if phase == Phase::Opaque {
                 opaque = if opaque.is_empty() {
