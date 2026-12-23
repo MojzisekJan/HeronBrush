@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use geometry_math::bbox::Bbox3d;
 use map_model::node::{NodeId, World};
 
-use super::net::{Link, Role};
+use super::net::{Line, Link, Role};
 use super::wire::{WireEdit, WireMessage, WireWorld};
 use crate::history::Edit;
 
@@ -75,6 +75,12 @@ pub enum SessionEvent {
         position: geometry_math::vec::Vec3d,
         /// The way they look, unit length.
         direction: geometry_math::vec::Vec3d,
+    },
+    /// The host refused an edit this guest made, so the guest's map is not the shared one.
+    /// It needs the world again.
+    OutOfStep {
+        /// Who.
+        peer: u32,
     },
     /// A line came through that could not be understood; kept so the caller can log it.
     Undecodable(String),
@@ -149,6 +155,7 @@ struct PeerLink {
 /// from, which needs no packet sent -- a UDP socket is connectionless, so `connect`
 /// only picks the route. Falls back to naming the port alone, which still tells a
 /// person on the same machine what to type.
+#[cfg(not(target_arch = "wasm32"))]
 fn local_address() -> String {
     std::net::UdpSocket::bind("0.0.0.0:0")
         .and_then(|socket| {
@@ -212,6 +219,11 @@ pub struct Session {
     /// Set once `ConnectionLost` has been reported, so it is reported only once.
     lost: Cell<bool>,
     cameras: RefCell<HashMap<u32, WireMessage>>,
+    /// What each participant has selected, as they last said. Host only, for newcomers.
+    selections: RefCell<HashMap<u32, Vec<u64>>>,
+    /// The selection and the camera this editor sent last, so it repeats neither.
+    sent_selection: RefCell<Option<HashSet<NodeId>>>,
+    sent_camera: Cell<Option<([f64; 3], [f64; 3])>>,
     pending_edits: RefCell<VecDeque<(String, PendingEdit)>>,
 }
 
@@ -423,6 +435,9 @@ impl Session {
             colours: RefCell::new(HashMap::new()),
             lost: Cell::new(false),
             cameras: RefCell::new(HashMap::new()),
+            selections: RefCell::new(HashMap::new()),
+            sent_selection: RefCell::new(None),
+            sent_camera: Cell::new(None),
             pending_edits: RefCell::new(VecDeque::new()),
         }
     }
@@ -467,6 +482,15 @@ impl Session {
                 .to_json(),
             );
         }
+        for (peer, nodes) in self.selections.borrow().iter() {
+            link.send(
+                &WireMessage::Relayed {
+                    from: *peer,
+                    message: Box::new(WireMessage::Selection(nodes.clone())),
+                }
+                .to_json(),
+            );
+        }
         self.links.borrow_mut().push(PeerLink { id, link });
         id
     }
@@ -477,15 +501,16 @@ impl Session {
     }
 
     /// Sends one JSON line to every link.
-    fn broadcast(&self, json: &str) {
+    fn broadcast(&self, json: String) {
+        let line = Line::new(json);
         for peer in self.links.borrow().iter() {
-            peer.link.send(json);
+            peer.link.send_shared(&line);
         }
     }
 
     /// Tells the others the name to show for this editor.
     pub fn send_name(&self, name: &str) {
-        self.broadcast(&WireMessage::Hello(name.to_string()).to_json());
+        self.broadcast(WireMessage::Hello(name.to_string()).to_json());
     }
 
     /// Tells the others the colour to draw this editor's user in. The host keeps its
@@ -494,7 +519,7 @@ impl Session {
         if self.is_host() {
             self.colours.borrow_mut().insert(HOST_PEER, colour);
         }
-        self.broadcast(&WireMessage::Colour(colour).to_json());
+        self.broadcast(WireMessage::Colour(colour).to_json());
     }
 
     /// What a participant asked to be called, if they ever said.
@@ -529,7 +554,7 @@ impl Session {
         }
         let json = WireMessage::World(snapshot).to_json();
         if world_fits(&json) {
-            self.broadcast(&json);
+            self.broadcast(json);
         }
     }
 
@@ -565,7 +590,7 @@ impl Session {
     pub fn send_edit_in(&self, edit: &Edit, layers: &[Option<String>]) {
         let wire = WireEdit::from_edit_in(edit, layers);
         if self.is_host() {
-            self.broadcast(&WireMessage::Edit(wire).to_json());
+            self.broadcast(WireMessage::Edit(wire).to_json());
         } else {
             self.submit(PendingEdit::capture(edit, layers), wire);
         }
@@ -580,7 +605,7 @@ impl Session {
         self.pending_edits
             .borrow_mut()
             .push_back((id.clone(), pending));
-        self.broadcast(&WireMessage::TrackedEdit { id, edit }.to_json());
+        self.broadcast(WireMessage::TrackedEdit { id, edit }.to_json());
     }
 
     pub(crate) fn replay(&self, document: &mut crate::document::Document, pending: PendingEdit) {
@@ -606,26 +631,42 @@ impl Session {
             .collect()
     }
 
-    /// Tells the others what this editor has selected.
+    /// Tells the others what this editor has selected, if that has changed.
     pub fn send_selection(&self, ids: &HashSet<NodeId>) {
-        let nodes = ids.iter().map(|id| id.0).collect();
-        self.broadcast(&WireMessage::Selection(nodes).to_json());
+        let mut sent = self.sent_selection.borrow_mut();
+        if sent.as_ref() == Some(ids) {
+            return;
+        }
+        *sent = Some(ids.clone());
+        let nodes: Vec<u64> = ids.iter().map(|id| id.0).collect();
+        if self.is_host() {
+            self.selections
+                .borrow_mut()
+                .insert(HOST_PEER, nodes.clone());
+        }
+        self.broadcast(WireMessage::Selection(nodes).to_json());
     }
 
-    /// Tells the others where this editor's 3D camera stands and looks.
+    /// Tells the others where this editor's 3D camera stands and looks, if it has moved.
     pub fn send_camera(
         &self,
         position: geometry_math::vec::Vec3d,
         direction: geometry_math::vec::Vec3d,
     ) {
+        let position = [position.x(), position.y(), position.z()];
+        let direction = [direction.x(), direction.y(), direction.z()];
+        let now = Some((position, direction));
+        if self.sent_camera.replace(now) == now {
+            return;
+        }
         let message = WireMessage::Camera {
-            position: [position.x(), position.y(), position.z()],
-            direction: [direction.x(), direction.y(), direction.z()],
+            position,
+            direction,
         };
         if self.is_host() {
             self.cameras.borrow_mut().insert(HOST_PEER, message.clone());
         }
-        self.broadcast(&message.to_json());
+        self.broadcast(message.to_json());
     }
 
     /// Everything the others have sent since the last poll, in order. Does not block.
@@ -671,14 +712,17 @@ impl Session {
                                 events.get(index),
                                 None | Some(SessionEvent::Undecodable(_))
                             ) {
+                                if echo_edit {
+                                    events.push(SessionEvent::OutOfStep { peer: peer_link.id });
+                                }
                                 continue;
                             }
-                            if let Some(relayed) = relayed {
+                            if let Some(relayed) = relayed.map(Line::new) {
                                 for other in links
                                     .iter()
                                     .filter(|other| echo_edit || other.id != peer_link.id)
                                 {
-                                    other.link.send(&relayed);
+                                    other.link.send_shared(&relayed);
                                 }
                             }
                         }
@@ -707,10 +751,11 @@ impl Session {
             links.retain(|peer_link| !gone.contains(&peer_link.id));
             for peer in gone {
                 if self.role == Role::Host {
-                    let notice = WireMessage::Left { peer }.to_json();
+                    let notice = Line::new(WireMessage::Left { peer }.to_json());
                     for other in links.iter() {
-                        other.link.send(&notice);
+                        other.link.send_shared(&notice);
                     }
+                    self.selections.borrow_mut().remove(&peer);
                     self.cameras.borrow_mut().remove(&peer);
                     self.colours.borrow_mut().remove(&peer);
                     let name = self.names.borrow_mut().remove(&peer);
@@ -749,10 +794,10 @@ impl Session {
                 match edit.into_edit(bounds) {
                     Ok(edit) => {
                         let mut pending = self.pending_edits.borrow_mut();
-                        if pending.front().is_some_and(|(key, _)| key == &id) {
-                            pending.pop_front();
-                        } else {
-                            pending.retain(|(key, _)| key != &id);
+                        // The host answers in the order it was sent to, so an edit still
+                        // waiting ahead of this one was refused.
+                        if let Some(at) = pending.iter().position(|(key, _)| key == &id) {
+                            pending.drain(..=at);
                         }
                         events.push(SessionEvent::ApplyEdit(edit, targets));
                     }
@@ -760,6 +805,9 @@ impl Session {
                 }
             }
             WireMessage::Selection(nodes) => {
+                if self.is_host() {
+                    self.selections.borrow_mut().insert(from, nodes.clone());
+                }
                 events.push(SessionEvent::PeerSelection {
                     peer: from,
                     ids: nodes.into_iter().map(NodeId).collect(),

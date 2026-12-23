@@ -189,6 +189,7 @@ impl Collab {
         let mut applied = 0;
         let mut adopted = false;
         let mut left = false;
+        let mut out_of_step = std::collections::BTreeSet::new();
         for event in session.poll(&bounds) {
             match event {
                 SessionEvent::AdoptWorld(world) => {
@@ -223,6 +224,9 @@ impl Collab {
                     position,
                     direction,
                 } => document.set_peer_camera(peer, Some((position, direction))),
+                SessionEvent::OutOfStep { peer } => {
+                    out_of_step.insert(peer);
+                }
                 SessionEvent::Undecodable(line) => {
                     eprintln!("collab: could not read a message: {line}");
                 }
@@ -238,6 +242,10 @@ impl Collab {
                 }
                 SessionEvent::ConnectionLost => left = true,
             }
+        }
+        // Sent once every edit of this poll is in the tree, as the guests were told of them.
+        for peer in out_of_step {
+            session.send_world_to(peer, document.tree_world());
         }
         if left {
             self.outage_active = true;
@@ -330,6 +338,7 @@ fn set_up_for_game(document: &mut Document, map: Option<&std::path::Path>) -> Ve
 
 /// Runs the server until stdin closes, then exits.
 pub fn serve() -> ! {
+    crate::console::reserve_output();
     // The user's game, game path and mods, as the window reads them: a wad's palette and
     // the entity models come from the game's own files.
     crate::preferences::set_current(crate::preferences::Preferences::load(
@@ -1186,7 +1195,8 @@ pub(crate) fn call_tool(
             .into_iter()
             .map(|done| done.map_or_else(|why| why, |written| written.to_string()))
             .collect();
-            Ok(extensions::with_warnings(format!("saved {path}"), &exports))
+            let notes = [document.save_warnings(), &exports].concat();
+            Ok(extensions::with_warnings(format!("saved {path}"), &notes))
         }
         "export_map" => export_map(document, args),
         "export" => extensions::export(document, args, false),
@@ -1997,7 +2007,7 @@ fn build_tool_definitions() -> Vec<Value> {
                 "max": vec3_schema("the opposite corner"),
                 "material": { "type": "string" },
                 "axis": { "type": "string", "description": "x, y or z, for circular and stair shapes; the climb direction (x or y) of a wedge" },
-                "sides": { "type": "integer", "description": "sides on a circular shape" },
+                "sides": { "type": "integer", "minimum": 3, "maximum": 1024, "description": "sides on a circular shape" },
                 "accuracy": { "type": "integer", "minimum": 0, "maximum": 4, "description": "icosphere refinement" },
                 "brushes": { "type": "integer", "minimum": 20, "maximum": 320, "multipleOf": 4, "description": "hollow_sphere convex cell count; default 80" },
                 "ascending":{"type":"boolean"},
@@ -2672,7 +2682,8 @@ mod tests {
                    \tlight(integer) : \"Brightness\" : \"300\"\n\
                    ]\n\
                    @SolidClass = func_door : \"A sliding door\" []\n";
-        let path = std::env::temp_dir().join("heron-mcp-classes-test.fgd");
+        let path =
+            std::env::temp_dir().join(format!("heron-mcp-classes-test-{}.fgd", std::process::id()));
         std::fs::write(&path, fgd).expect("the test fgd is written");
         let loaded = call(
             &mut document,

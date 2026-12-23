@@ -40,9 +40,35 @@ pub const MAX_QUEUED_MESSAGES: usize = 256;
 /// The most bytes a link holds waiting, each way: one largest edit and the traffic
 /// around it.
 pub const MAX_QUEUED_BYTES: usize = 2 * MAX_EDIT_FRAME;
-/// Aggregate queued traffic across all sessions and transports in this process.
+/// The most a peer may send in one message before it has shown the session's token.
+const HANDSHAKE_FRAME: usize = 4 << 10;
+/// Aggregate queued traffic across all sessions and transports in this process. A line
+/// going out to several links is held, and counted, once.
 const MAX_TOTAL_QUEUED_BYTES: usize = 512 << 20;
 static TOTAL_QUEUED_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether everything waiting in this process still fits.
+fn total_fits() -> bool {
+    TOTAL_QUEUED_BYTES.load(Ordering::Relaxed) <= MAX_TOTAL_QUEUED_BYTES
+}
+
+/// One JSON line on its way out, shared by every link it goes to.
+pub struct Line(String);
+
+impl Line {
+    /// Takes `text`, which holds no line break.
+    pub fn new(text: String) -> Arc<Self> {
+        debug_assert!(!text.contains('\n'), "one line per message");
+        TOTAL_QUEUED_BYTES.fetch_add(text.len(), Ordering::Relaxed);
+        Arc::new(Self(text))
+    }
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        TOTAL_QUEUED_BYTES.fetch_sub(self.0.len(), Ordering::Relaxed);
+    }
+}
 
 /// The size a message may reach, by what it is, from how its JSON opens. Until the
 /// longest tag could be in, a frame might still be an edit.
@@ -112,6 +138,9 @@ fn edit_limit() -> usize {
 
 /// Why a frame was refused.
 fn too_large(limit: usize) -> String {
+    if limit == HANDSHAKE_FRAME {
+        return "sent too much before joining".into();
+    }
     format!("sent a message larger than {} MiB", limit >> 20)
 }
 
@@ -119,6 +148,15 @@ fn too_large(limit: usize) -> String {
 /// [`frame_limit`]: at most the limit and one read buffer is ever held. `Ok(None)` at
 /// the end of the stream.
 fn read_frame(reader: &mut impl BufRead, frame: &mut Vec<u8>) -> Result<Option<String>, String> {
+    read_frame_within(reader, frame, MAX_EDIT_FRAME)
+}
+
+/// [`read_frame`] for a peer that may send no more than `cap`, whatever the message is.
+fn read_frame_within(
+    reader: &mut impl BufRead,
+    frame: &mut Vec<u8>,
+    cap: usize,
+) -> Result<Option<String>, String> {
     frame.clear();
     loop {
         let available = match reader.fill_buf() {
@@ -133,12 +171,12 @@ fn read_frame(reader: &mut impl BufRead, frame: &mut Vec<u8>) -> Result<Option<S
             Some(at) => (at, true),
             None => (available.len(), false),
         };
-        if frame.len() + take > MAX_EDIT_FRAME {
-            return Err(too_large(MAX_EDIT_FRAME));
+        if frame.len() + take > cap {
+            return Err(too_large(cap));
         }
         frame.extend_from_slice(&available[..take]);
         reader.consume(take + usize::from(ends));
-        let limit = frame_limit(frame);
+        let limit = frame_limit(frame).min(cap);
         if frame.len() > limit {
             return Err(too_large(limit));
         }
@@ -163,23 +201,41 @@ impl Queue {
     fn push(&self, size: usize) -> bool {
         let messages = self.messages.fetch_add(1, Ordering::Relaxed) + 1;
         let bytes = self.bytes.fetch_add(size, Ordering::Relaxed) + size;
-        let total = TOTAL_QUEUED_BYTES.fetch_add(size, Ordering::Relaxed) + size;
-        messages <= MAX_QUEUED_MESSAGES
-            && bytes <= MAX_QUEUED_BYTES
-            && total <= MAX_TOTAL_QUEUED_BYTES
+        messages <= MAX_QUEUED_MESSAGES && bytes <= MAX_QUEUED_BYTES
     }
 
     /// Counts a message out.
     fn pop(&self, size: usize) {
         self.messages.fetch_sub(1, Ordering::Relaxed);
         self.bytes.fetch_sub(size, Ordering::Relaxed);
+    }
+}
+
+/// The queue of received lines. Each is held by this link alone, so what waits here also
+/// counts towards the whole process.
+#[derive(Default)]
+struct Incoming {
+    queue: Queue,
+}
+
+impl Incoming {
+    /// Counts a message in; `false` when that puts this queue or the process over a limit.
+    fn push(&self, size: usize) -> bool {
+        TOTAL_QUEUED_BYTES.fetch_add(size, Ordering::Relaxed);
+        self.queue.push(size) && total_fits()
+    }
+
+    /// Counts a message out.
+    fn pop(&self, size: usize) {
+        self.queue.pop(size);
         TOTAL_QUEUED_BYTES.fetch_sub(size, Ordering::Relaxed);
     }
 }
 
-impl Drop for Queue {
+impl Drop for Incoming {
     fn drop(&mut self) {
-        TOTAL_QUEUED_BYTES.fetch_sub(self.bytes.load(Ordering::Relaxed), Ordering::Relaxed);
+        let waiting = self.queue.bytes.load(Ordering::Relaxed);
+        TOTAL_QUEUED_BYTES.fetch_sub(waiting, Ordering::Relaxed);
     }
 }
 
@@ -188,7 +244,7 @@ impl Drop for Queue {
 struct Guard {
     closed: Arc<AtomicBool>,
     reason: Arc<Mutex<Option<String>>>,
-    incoming: Arc<Queue>,
+    incoming: Arc<Incoming>,
     outgoing: Arc<Queue>,
 }
 
@@ -221,7 +277,8 @@ impl Guard {
 
     /// Counts a line out for sending, unless the peer has fallen too far behind to take
     /// it, or it is larger than the other side accepts. `false` when it is not sent.
-    fn queue_out(&self, line: &str) -> bool {
+    fn queue_out(&self, line: &Line) -> bool {
+        let line = &line.0;
         let limit = frame_limit(line.as_bytes());
         if line.len() > limit {
             crate::complain!(
@@ -231,19 +288,28 @@ impl Guard {
             );
             return false;
         }
-        if !self.outgoing.push(line.len() + 1) {
-            self.outgoing.pop(line.len() + 1);
-            self.drop_peer(format!(
+        let fits = self.outgoing.push(line.len() + 1);
+        if fits && total_fits() {
+            return true;
+        }
+        self.outgoing.pop(line.len() + 1);
+        self.drop_peer(if fits {
+            format!(
+                "was too far behind: more than {} MiB waiting in all live sessions",
+                MAX_TOTAL_QUEUED_BYTES >> 20
+            )
+        } else {
+            format!(
                 "stopped taking messages: more than {MAX_QUEUED_MESSAGES} or {} MiB waiting",
                 MAX_QUEUED_BYTES >> 20
-            ));
-            return false;
-        }
-        true
+            )
+        });
+        false
     }
 }
 
 /// The ALPN the two editors agree to speak over iroh.
+#[cfg(feature = "iroh")]
 const ALPN: &[u8] = b"heron-brush/collab/1";
 
 /// Which end of the session this editor is.
@@ -270,22 +336,32 @@ enum Teardown {
     },
     /// Only built by the iroh transport, so it only exists where that is compiled.
     #[cfg(feature = "iroh")]
-    Iroh(tokio::sync::oneshot::Sender<()>),
+    Iroh(
+        #[expect(dead_code, reason = "dropping the sender ends the connection")]
+        tokio::sync::oneshot::Sender<()>,
+    ),
 }
+
+/// Puts a line in the queue to the other editor.
+#[cfg(not(target_arch = "wasm32"))]
+type SendLine = Box<dyn Fn(&Arc<Line>) + Send>;
+/// The browser has one thread, and its socket cannot leave it.
+#[cfg(target_arch = "wasm32")]
+type SendLine = Box<dyn Fn(&Arc<Line>)>;
 
 /// A live link to the other editor.
 pub struct Link {
     role: Role,
     /// The other editor's messages, as JSON lines, oldest first.
     pub inbox: Receiver<String>,
-    #[cfg(not(target_arch = "wasm32"))]
-    send_line: Box<dyn Fn(&str) + Send>,
-    /// The browser has one thread, and its socket cannot leave it.
-    #[cfg(target_arch = "wasm32")]
-    send_line: Box<dyn Fn(&str)>,
+    send_line: SendLine,
     peer: String,
     guard: Guard,
     teardown: std::cell::Cell<Option<Teardown>>,
+    /// Lets the reader of an accepted connection go on past the handshake. Dropping it
+    /// with the link stops a reader that still waits.
+    #[cfg(not(target_arch = "wasm32"))]
+    admission: Option<Sender<()>>,
 }
 
 impl Drop for Teardown {
@@ -324,6 +400,8 @@ impl Link {
     /// Wraps a connection a caller already accepted, for a host that keeps its listener
     /// open across rejoins rather than binding afresh for each. A connection that opens
     /// with an HTTP `GET` is a browser asking for a WebSocket, and is answered as one.
+    ///
+    /// Only one short message is read until [`Link::authenticate`] accepts the peer.
     pub fn from_accepted(stream: TcpStream) -> std::io::Result<Link> {
         let peer = stream
             .peer_addr()
@@ -371,7 +449,10 @@ impl Link {
             }
         }
         stream.set_nonblocking(false)?;
-        Self::from_tcp(Role::Host, stream, peer)
+        #[cfg(not(target_arch = "wasm32"))]
+        return Self::over_tcp(Role::Host, stream, peer, true);
+        #[cfg(target_arch = "wasm32")]
+        Self::over_tcp(Role::Host, stream, peer, false)
     }
 
     /// A browser's WebSocket on an accepted connection: the handshake, then one thread
@@ -386,10 +467,10 @@ impl Link {
         use tungstenite::Message;
         let teardown = stream.try_clone()?;
         // The library refuses a larger message before holding it; the per-kind limit
-        // is checked on what it hands over.
+        // is checked on what it hands over. It takes larger ones once the peer is in.
         let config = tungstenite::protocol::WebSocketConfig::default()
-            .max_message_size(Some(MAX_EDIT_FRAME))
-            .max_frame_size(Some(MAX_EDIT_FRAME));
+            .max_message_size(Some(HANDSHAKE_FRAME))
+            .max_frame_size(Some(HANDSHAKE_FRAME));
         let origins = std::env::var("HERON_COLLAB_ALLOWED_ORIGINS").unwrap_or_default();
         // Tungstenite fixes this callback's error type to an HTTP response.
         #[expect(
@@ -450,12 +531,14 @@ impl Link {
         socket.get_ref().set_nodelay(true).ok();
         let guard = Guard::default();
         let (in_tx, in_rx) = mpsc::channel::<String>();
-        let (out_tx, out_rx) = mpsc::channel::<String>();
+        let (out_tx, out_rx) = mpsc::channel::<Arc<Line>>();
+        let (admission, admitted) = mpsc::channel::<()>();
         std::thread::Builder::new()
             .name(format!("collab-websocket {peer}"))
             .spawn({
                 let guard = guard.clone();
                 move || {
+                    let mut admitted = Some(admitted);
                     'link: loop {
                         if guard.closed.load(Ordering::Relaxed) {
                             break;
@@ -471,6 +554,15 @@ impl Link {
                                     if !guard.deliver(&in_tx, line.to_string()) {
                                         break 'link;
                                     }
+                                    if let Some(wait) = admitted.take() {
+                                        if wait.recv().is_err() {
+                                            break 'link;
+                                        }
+                                        socket.set_config(|config| {
+                                            config.max_message_size = Some(MAX_EDIT_FRAME);
+                                            config.max_frame_size = Some(MAX_EDIT_FRAME);
+                                        });
+                                    }
                                 }
                             }
                             Ok(Message::Close(_)) => break,
@@ -481,14 +573,18 @@ impl Link {
                                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                                 ) => {}
                             Err(tungstenite::Error::Capacity(_)) => {
-                                guard.drop_peer(too_large(MAX_EDIT_FRAME));
+                                guard.drop_peer(too_large(if admitted.is_some() {
+                                    HANDSHAKE_FRAME
+                                } else {
+                                    MAX_EDIT_FRAME
+                                }));
                                 break;
                             }
                             Err(_) => break,
                         }
                         while let Ok(line) = out_rx.try_recv() {
-                            guard.outgoing.pop(line.len() + 1);
-                            if socket.send(Message::text(line)).is_err() {
+                            guard.outgoing.pop(line.0.len() + 1);
+                            if socket.send(Message::text(line.0.as_str())).is_err() {
                                 break 'link;
                             }
                         }
@@ -501,14 +597,15 @@ impl Link {
             role: Role::Host,
             inbox: in_rx,
             send_line: Box::new(move |line| {
-                if sender.queue_out(line) && out_tx.send(line.to_string()).is_err() {
-                    sender.outgoing.pop(line.len() + 1);
+                if sender.queue_out(line) && out_tx.send(Arc::clone(line)).is_err() {
+                    sender.outgoing.pop(line.0.len() + 1);
                     sender.closed.store(true, Ordering::Relaxed);
                 }
             }),
             peer,
             guard,
             teardown: std::cell::Cell::new(Some(Teardown::Tcp(teardown))),
+            admission: Some(admission),
         })
     }
 
@@ -524,7 +621,7 @@ impl Link {
             web_sys::WebSocket::new(url).map_err(|e| std::io::Error::other(format!("{e:?}")))?;
         let guard = Guard::default();
         let (in_tx, in_rx) = mpsc::channel::<String>();
-        let waiting: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let waiting: Rc<RefCell<Vec<Arc<Line>>>> = Rc::new(RefCell::new(Vec::new()));
 
         let on_message = Closure::<dyn FnMut(web_sys::MessageEvent)>::new({
             let (guard, socket) = (guard.clone(), socket.clone());
@@ -550,9 +647,9 @@ impl Link {
             let (socket, waiting, limits) = (socket.clone(), Rc::clone(&waiting), guard.clone());
             move || {
                 for line in waiting.borrow_mut().drain(..) {
-                    limits.outgoing.pop(line.len() + 1);
+                    limits.outgoing.pop(line.0.len() + 1);
                     if !limits.closed.load(Ordering::Relaxed)
-                        && socket.send_with_str(&line).is_err()
+                        && socket.send_with_str(&line.0).is_err()
                     {
                         limits.drop_peer("could not send queued message".into());
                         let _ = socket.close();
@@ -578,13 +675,13 @@ impl Link {
                     return;
                 }
                 if sender.ready_state() == web_sys::WebSocket::CONNECTING {
-                    waiting.borrow_mut().push(line.to_string());
+                    waiting.borrow_mut().push(Arc::clone(line));
                     return;
                 }
                 // The browser owns its send buffer once send_with_str returns.
-                limits.outgoing.pop(line.len() + 1);
+                limits.outgoing.pop(line.0.len() + 1);
                 if sender.ready_state() != web_sys::WebSocket::OPEN
-                    || sender.send_with_str(line).is_err()
+                    || sender.send_with_str(&line.0).is_err()
                 {
                     limits.drop_peer("could not send message".into());
                     let _ = sender.close();
@@ -612,14 +709,34 @@ impl Link {
     }
 
     pub(super) fn from_tcp(role: Role, stream: TcpStream, peer: String) -> std::io::Result<Link> {
+        Self::over_tcp(role, stream, peer, false)
+    }
+
+    /// The link over `stream`. With `guarded`, its reader stops after the first message
+    /// until [`Link::authenticate`] accepts it.
+    fn over_tcp(
+        role: Role,
+        stream: TcpStream,
+        peer: String,
+        guarded: bool,
+    ) -> std::io::Result<Link> {
         stream.set_nodelay(true).ok();
         let read_half = stream.try_clone()?;
-        let mut write_half = stream.try_clone()?;
+        let write_half = stream.try_clone()?;
         let shut = stream.try_clone()?;
         // Own cancellation before starting the reader, even if the second spawn fails.
         let teardown = Teardown::Tcp(stream);
 
         let guard = Guard::default();
+
+        let (admission, mut admitted) = if guarded {
+            let (tx, rx) = mpsc::channel::<()>();
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+        #[cfg(target_arch = "wasm32")]
+        drop(admission);
 
         let (in_tx, in_rx) = mpsc::channel::<String>();
         std::thread::Builder::new()
@@ -632,10 +749,17 @@ impl Link {
                     let mut reader = BufReader::new(read_half);
                     let mut frame = Vec::new();
                     loop {
-                        match read_frame(&mut reader, &mut frame) {
+                        let read = if admitted.is_some() {
+                            read_frame_within(&mut reader, &mut frame, HANDSHAKE_FRAME)
+                        } else {
+                            read_frame(&mut reader, &mut frame)
+                        };
+                        match read {
                             Ok(Some(line)) if line.is_empty() => {}
                             Ok(Some(line)) => {
-                                if !guard.deliver(&in_tx, line) {
+                                if !guard.deliver(&in_tx, line)
+                                    || admitted.take().is_some_and(|wait| wait.recv().is_err())
+                                {
                                     break;
                                 }
                             }
@@ -651,20 +775,23 @@ impl Link {
                 }
             })?;
 
-        let (out_tx, out_rx) = mpsc::channel::<String>();
+        let (out_tx, out_rx) = mpsc::channel::<Arc<Line>>();
         std::thread::Builder::new()
             .name(format!("collab-write {peer}"))
             .spawn({
                 let guard = guard.clone();
                 move || {
-                    while let Ok(mut message) = out_rx.recv() {
-                        message.push('\n');
-                        let size = message.len();
-                        let written = write_half.write_all(message.as_bytes());
-                        guard.outgoing.pop(size);
+                    // Keeps a short line and its end in one packet.
+                    let mut writer = std::io::BufWriter::new(write_half);
+                    while let Ok(line) = out_rx.recv() {
+                        let written = writer
+                            .write_all(line.0.as_bytes())
+                            .and_then(|()| writer.write_all(b"\n"))
+                            .and_then(|()| writer.flush());
+                        guard.outgoing.pop(line.0.len() + 1);
                         if written.is_err() {
                             guard.closed.store(true, Ordering::Relaxed);
-                            let _ = write_half.shutdown(std::net::Shutdown::Both);
+                            let _ = writer.get_ref().shutdown(std::net::Shutdown::Both);
                             break;
                         }
                     }
@@ -677,8 +804,8 @@ impl Link {
             inbox: in_rx,
             send_line: Box::new(move |line| {
                 if sender.queue_out(line) {
-                    if out_tx.send(line.to_string()).is_err() {
-                        sender.outgoing.pop(line.len() + 1);
+                    if out_tx.send(Arc::clone(line)).is_err() {
+                        sender.outgoing.pop(line.0.len() + 1);
                         sender.closed.store(true, Ordering::Relaxed);
                     }
                 } else if sender.closed.load(Ordering::Relaxed) {
@@ -688,6 +815,8 @@ impl Link {
             peer,
             guard,
             teardown: std::cell::Cell::new(Some(teardown)),
+            #[cfg(not(target_arch = "wasm32"))]
+            admission,
         })
     }
 
@@ -701,7 +830,11 @@ impl Link {
                 self.guard.incoming.pop(line.len());
                 // Compare the serialized wire frame, not a JSON value with a string.
                 let expected = serde_json::json!({"Authenticate": token}).to_string();
-                line == expected
+                let accepted = line == expected;
+                if let Some(admission) = self.admission.as_ref().filter(|_| accepted) {
+                    let _ = admission.send(());
+                }
+                accepted
             }
             Err(_) => false,
         }
@@ -735,8 +868,12 @@ impl Link {
     /// Sends one JSON line to the other editor. Silent if the link has dropped; the next
     /// empty `drain` with `is_closed` is how the caller notices.
     pub fn send(&self, json_line: &str) {
-        debug_assert!(!json_line.contains('\n'), "one line per message");
-        (self.send_line)(json_line);
+        self.send_shared(&Line::new(json_line.to_string()));
+    }
+
+    /// [`Link::send`] for a line that goes to several links, which hold it together.
+    pub fn send_shared(&self, line: &Arc<Line>) {
+        (self.send_line)(line);
     }
 
     /// Every line waiting in the inbox right now, without blocking.
@@ -786,6 +923,8 @@ impl Link {
             peer: "test".into(),
             guard,
             teardown: std::cell::Cell::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            admission: None,
         }
     }
 }
@@ -990,7 +1129,6 @@ mod over_the_internet {
         // The side that opened the stream primes it with a blank line, since QUIC does not
         // let the other side `accept_bi` until the first byte arrives. The reader skips it.
         if role == Role::Guest {
-            use tokio::io::AsyncWriteExt;
             if send.write_all(b"\n").await.is_err() {
                 return link_tx
                     .send(Err(io_err("the link closed before it opened")))
@@ -1042,14 +1180,15 @@ mod over_the_internet {
             reader_guard.closed.store(true, Ordering::Relaxed);
         });
 
-        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Arc<Line>>();
         let writer_guard = guard.clone();
         let writer = tokio::spawn(async move {
-            use tokio::io::AsyncWriteExt;
-            while let Some(mut message) = out_rx.recv().await {
-                message.push('\n');
-                let written = send.write_all(message.as_bytes()).await;
-                writer_guard.outgoing.pop(message.len());
+            while let Some(line) = out_rx.recv().await {
+                let mut written = send.write_all(line.0.as_bytes()).await;
+                if written.is_ok() {
+                    written = send.write_all(b"\n").await;
+                }
+                writer_guard.outgoing.pop(line.0.len() + 1);
                 if written.is_err() || writer_guard.closed.load(Ordering::Relaxed) {
                     break;
                 }
@@ -1063,14 +1202,15 @@ mod over_the_internet {
             role,
             inbox: in_rx,
             send_line: Box::new(move |line| {
-                if sender.queue_out(line) && out_tx.send(line.to_string()).is_err() {
-                    sender.outgoing.pop(line.len() + 1);
+                if sender.queue_out(line) && out_tx.send(Arc::clone(line)).is_err() {
+                    sender.outgoing.pop(line.0.len() + 1);
                     sender.closed.store(true, Ordering::Relaxed);
                 }
             }),
             peer,
             guard,
             teardown: std::cell::Cell::new(Some(Teardown::Iroh(teardown_tx))),
+            admission: None,
         };
         if link_tx.send(Ok(link)).is_err() {
             return Err(()); // the caller gave up before the link was ready
@@ -1103,8 +1243,66 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         drop(rx);
         assert!(!guard.deliver(&tx, "gone".into()));
-        assert_eq!(guard.incoming.bytes.load(Ordering::Relaxed), 0);
-        assert_eq!(guard.incoming.messages.load(Ordering::Relaxed), 0);
+        assert_eq!(guard.incoming.queue.bytes.load(Ordering::Relaxed), 0);
+        assert_eq!(guard.incoming.queue.messages.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_line_shared_by_many_links_is_held_and_counted_once() {
+        // Five copies of this one would be more than the whole process may queue.
+        let line = Line::new(String::from_utf8(frame("Edit", 120 << 20)).unwrap());
+        let guards: Vec<Guard> = std::iter::repeat_with(Guard::default).take(5).collect();
+        for guard in &guards {
+            assert!(guard.queue_out(&line));
+            assert!(guard.reason.lock().unwrap().is_none());
+        }
+        // Each link still answers for its own backlog.
+        assert!(guards[0].queue_out(&line));
+        assert!(!guards[0].queue_out(&line));
+    }
+
+    /// A connection as the host's listener takes it, and the socket at its other end.
+    fn accepted() -> (Link, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        // The listener looks at the first bytes to tell the two protocols apart.
+        client.write_all(b"{\"").unwrap();
+        let link = Link::from_accepted(listener.accept().unwrap().0).unwrap();
+        (link, client)
+    }
+
+    #[test]
+    fn a_peer_without_the_token_cannot_fill_memory() {
+        let (host, mut client) = accepted();
+        client.write_all(b"Edit\":\"").unwrap();
+        // Written until the host hangs up, which it does long before an edit's limit.
+        let mut sent = 0;
+        while sent < 32 << 20 && client.write_all(&[b'x'; 65536]).is_ok() {
+            sent += 65536;
+        }
+        assert!(sent < 32 << 20);
+        assert!(!host.authenticate("token"));
+        assert_eq!(
+            host.close_reason().as_deref(),
+            Some("sent too much before joining")
+        );
+    }
+
+    #[test]
+    fn messages_behind_the_token_wait_for_admission_and_may_be_large() {
+        let (host, mut client) = accepted();
+        client.write_all(b"Authenticate\":\"token\"}\n").unwrap();
+        let large = frame("Selection", 1 << 20);
+        let sent = large.clone();
+        let writer = std::thread::spawn(move || {
+            client.write_all(&sent).unwrap();
+            client.write_all(b"\n").unwrap();
+            client
+        });
+        assert!(host.authenticate("token"));
+        let received = recv_within(&host, Duration::from_secs(5)).unwrap();
+        assert!(received.as_bytes() == large);
+        drop(writer.join().unwrap());
     }
 
     #[test]

@@ -51,7 +51,7 @@ pub enum Kind {
 macro_rules! say {
     ($($argument:tt)*) => {{
         let line = format!($($argument)*);
-        println!("{line}");
+        $crate::console::to_terminal($crate::console::Kind::Said, &line);
         $crate::console::record_said(line);
     }};
 }
@@ -61,9 +61,39 @@ macro_rules! say {
 macro_rules! complain {
     ($($argument:tt)*) => {{
         let line = format!($($argument)*);
-        eprintln!("{line}");
+        $crate::console::to_terminal($crate::console::Kind::Complaint, &line);
         $crate::console::record_complaint(line);
     }};
+}
+
+/// Whether standard output carries a protocol rather than text for a person.
+static OUTPUT_RESERVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sends what `say!` prints to standard error from now on. For a server that answers on
+/// standard output, where any other line would break the protocol.
+pub fn reserve_output() {
+    OUTPUT_RESERVED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Prints a line, if there is a terminal to print it on. A closed one is no error: the
+/// line is kept here either way. Called by `say!` and `complain!`.
+pub fn to_terminal(kind: Kind, line: &str) {
+    // The test harness only captures the macros.
+    #[cfg(test)]
+    match kind {
+        Kind::Said => println!("{line}"),
+        Kind::Complaint => eprintln!("{line}"),
+    }
+    #[cfg(not(test))]
+    {
+        use std::io::Write;
+        let _ = if kind == Kind::Said && !OUTPUT_RESERVED.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            writeln!(std::io::stdout(), "{line}")
+        } else {
+            writeln!(std::io::stderr(), "{line}")
+        };
+    }
 }
 
 /// Keeps a line that something happened. Called by `say!`.
@@ -113,6 +143,21 @@ fn record(kind: Kind, line: String) {
 /// Every line kept so far, oldest first.
 pub fn lines() -> Vec<(Kind, String)> {
     LOG.with(|log| log.borrow().lines.iter().cloned().collect())
+}
+
+/// Takes the complaints out of this thread's log, oldest first. A worker hands them to
+/// the thread that has a pane to show them in.
+pub(crate) fn take_complaints() -> Vec<String> {
+    LOG.with(|log| {
+        let mut log = log.borrow_mut();
+        let (complaints, rest) = std::mem::take(&mut log.lines)
+            .into_iter()
+            .partition(|(kind, _)| *kind == Kind::Complaint);
+        log.lines = rest;
+        VecDeque::into_iter(complaints)
+            .map(|(_, line)| line)
+            .collect()
+    })
 }
 
 /// The most recent messages, newest first, for export error reports.

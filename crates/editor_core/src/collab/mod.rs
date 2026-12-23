@@ -11,10 +11,6 @@
 //! Guests retain unacknowledged edits for replay after adopting a reconnect snapshot.
 //! GUI reconnect is automatic; a headless MCP guest explicitly joins again.
 
-// `wire`'s per-type `to_json` / `from_json` and a couple of re-exports are exercised only
-// by the tests; `Session` on the live path goes through `WireMessage`.
-#![allow(dead_code, unused_imports)]
-
 pub mod net;
 pub mod session;
 pub mod wire;

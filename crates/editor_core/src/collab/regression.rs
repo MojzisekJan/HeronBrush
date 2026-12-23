@@ -473,3 +473,82 @@ fn a_select_all_move_of_the_largest_demo_map_goes_through() {
     assert!(world_size <= crate::collab::net::MAX_WORLD_FRAME);
     assert!(edit_size <= crate::collab::net::MAX_EDIT_FRAME);
 }
+
+#[test]
+fn an_unchanged_selection_is_sent_once_and_still_reaches_late_joiners() {
+    let (host, first) = pair();
+    let bounds = Document::new(WorldBounds::default()).world_bounds();
+    let own: HashSet<NodeId> = [NodeId(1)].into();
+    let theirs: HashSet<NodeId> = [NodeId(2), NodeId(3)].into();
+    let received = |session: &Session| {
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            for event in session.poll(&bounds) {
+                if let SessionEvent::PeerSelection { peer, ids } = event {
+                    seen.push((peer, ids));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        seen
+    };
+    for _ in 0..20 {
+        host.send_selection(&own);
+        first.send_selection(&theirs);
+    }
+    assert_eq!(received(&host), [(1, theirs.clone())]);
+    assert_eq!(received(&first), [(HOST_PEER, own.clone())]);
+    let (joined, second) = pair();
+    host.add_peer(joined);
+    let mut seen = received(&second);
+    seen.sort_by_key(|(peer, _)| *peer);
+    assert_eq!(seen, [(HOST_PEER, own), (1, theirs)]);
+    first.send_selection(&HashSet::new());
+    assert_eq!(received(&host), [(1, HashSet::new())]);
+    assert_eq!(received(&second), [(1, HashSet::new())]);
+}
+
+#[test]
+fn a_refused_edit_names_the_guest_and_the_host_world_brings_it_back() {
+    let (host, guest) = pair();
+    let guest = Rc::new(guest);
+    let mut h = Document::new(WorldBounds::default());
+    let mut g = Document::new(WorldBounds::default());
+    g.adopt_world(h.tree_world().clone());
+    g.set_on_edit(Rc::new({
+        let guest = guest.clone();
+        move |edit, _: &[Option<String>]| {
+            let Edit::Added { layer, nodes } = edit else {
+                panic!("a brush is added");
+            };
+            // The same node twice is not an edit the host can apply.
+            let nodes = nodes.iter().chain(nodes).cloned().collect();
+            guest.send_edit(&Edit::Added {
+                layer: *layer,
+                nodes,
+            });
+        }
+    }));
+    add(&mut g);
+    g.clear_on_edit();
+    let mut refused = Vec::new();
+    for _ in 0..80 {
+        for event in host.poll(&h.world_bounds()) {
+            if let SessionEvent::OutOfStep { peer } = event {
+                refused.push(peer);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(refused, [1]);
+    host.send_world_to(1, h.tree_world());
+    pump(&mut [(&host, &mut h), (&guest, &mut g)]);
+    assert_eq!(h.to_map_text(), g.to_map_text());
+    // The next edit the host takes settles the refused one before it.
+    guest.send_edit(&Edit::Added {
+        layer: 0,
+        nodes: vec![],
+    });
+    pump(&mut [(&host, &mut h), (&guest, &mut g)]);
+    assert!(guest.take_unacknowledged().is_empty());
+}

@@ -64,6 +64,26 @@ pub struct Server {
     clients: Arc<Mutex<Vec<std::sync::Weak<TcpStream>>>>,
     worker: Option<thread::JoinHandle<()>>,
 }
+/// The next connection, or `None` once `stop` is set.
+///
+/// An error is about one client that went away or about descriptors that ran out for a
+/// while, so the listener waits and goes on.
+fn next_client<T>(
+    stop: &AtomicBool,
+    mut accept: impl FnMut() -> std::io::Result<(TcpStream, T)>,
+) -> Option<TcpStream> {
+    while !stop.load(Ordering::Acquire) {
+        match accept() {
+            Ok((stream, _)) => return Some(stream),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    None
+}
+
 impl Server {
     /// Private invitation, copied explicitly by the user. Never log this value.
     pub fn connection_string(&self) -> String {
@@ -85,15 +105,7 @@ impl Server {
         let worker = thread::Builder::new()
             .name("mcp-live".into())
             .spawn(move || {
-                while !stop.load(Ordering::Acquire) {
-                    let stream = match listener.accept() {
-                        Ok((stream, _)) => stream,
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(20));
-                            continue;
-                        }
-                        Err(_) => break,
-                    };
+                while let Some(stream) = next_client(&stop, || listener.accept()) {
                     {
                         let mut clients = connections.lock().unwrap();
                         clients.retain(|client: &std::sync::Weak<TcpStream>| {
@@ -103,7 +115,9 @@ impl Server {
                             continue;
                         }
                     }
-                    if stream.set_read_timeout(Some(AUTH_TIMEOUT)).is_err()
+                    // macOS and Windows hand the listener's non-blocking mode down.
+                    if stream.set_nonblocking(false).is_err()
+                        || stream.set_read_timeout(Some(AUTH_TIMEOUT)).is_err()
                         || stream
                             .set_write_timeout(Some(Duration::from_secs(5)))
                             .is_err()
@@ -202,6 +216,24 @@ impl Drop for Server {
 mod tests {
     use super::*;
     use std::io::Read;
+    #[test]
+    fn a_failed_accept_does_not_end_the_listener() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut errors = vec![
+            std::io::Error::other("too many open files"),
+            std::io::ErrorKind::ConnectionAborted.into(),
+        ];
+        let accepted = next_client(&stop, || match errors.pop() {
+            Some(error) => Err(error),
+            None => listener.accept(),
+        });
+        assert!(accepted.is_some());
+        stop.store(true, Ordering::Release);
+        assert!(next_client(&stop, || listener.accept()).is_none());
+    }
+
     #[test]
     fn client_limit_rejects_excess_connections() {
         let server = Server::start().unwrap();
