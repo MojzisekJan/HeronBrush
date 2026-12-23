@@ -193,25 +193,24 @@ pub fn arc_points(
     angle1: f64,
     angle2: f64,
     positive: bool,
-) -> Vec<(f64, f64)> {
+) -> impl ExactSizeIterator<Item = (f64, f64)> {
     let tau = std::f64::consts::TAU;
     let mut sweep = angle2 - angle1;
-    if ![xc, yc, radius, sweep].into_iter().all(f64::is_finite) {
-        return Vec::new();
-    }
+    let finite = [xc, yc, radius, sweep].into_iter().all(f64::is_finite);
     // Adding a turn to a very large angle can leave it unchanged forever.
-    if positive && sweep < 0.0 {
+    if !finite {
+        sweep = 0.0;
+    } else if positive && sweep < 0.0 {
         sweep = sweep.rem_euclid(tau);
     } else if !positive && sweep > 0.0 {
         sweep = -(-sweep).rem_euclid(tau);
     }
     let count = arc_segments(radius, sweep);
-    (0..=count)
-        .map(|i| {
-            let t = angle1 + sweep * (i as f64 / count as f64);
-            (xc + radius * t.cos(), yc + radius * t.sin())
-        })
-        .collect()
+    let points = if finite { count + 1 } else { 0 };
+    (0..points).map(move |i| {
+        let t = angle1 + sweep * (i as f64 / count as f64);
+        (xc + radius * t.cos(), yc + radius * t.sin())
+    })
 }
 
 /// A CPU canvas over a `tiny-skia` pixmap, for pictures made without a window: entity
@@ -306,7 +305,7 @@ impl Raster {
         // Points are mapped here and the path is kept in device space, so the transform
         // at the time of each call is the one that applies, as in Cairo.
         let points = arc_points(xc, yc, radius, a1, a2, positive);
-        if points.is_empty() {
+        if points.len() == 0 {
             return;
         }
         for (i, (x, y)) in points.into_iter().enumerate() {
@@ -593,9 +592,9 @@ mod tests {
 
     #[test]
     fn arcs_wrap_in_constant_time_and_reject_nonfinite_angles() {
-        assert!(arc_points(0., 0., 3., 0., f64::INFINITY, false).is_empty());
+        assert!(arc_points(0., 0., 3., 0., f64::INFINITY, false).len() == 0);
         assert!(arc_points(0., 0., 3., 1e30, -1e30, true).len() <= 257);
-        let arc = arc_points(0., 0., 3., 0., std::f64::consts::FRAC_PI_2, false);
+        let arc: Vec<_> = arc_points(0., 0., 3., 0., std::f64::consts::FRAC_PI_2, false).collect();
         assert!(arc[1].1 < 0.);
         assert!((arc.last().unwrap().1 - 3.).abs() < 1e-8);
     }

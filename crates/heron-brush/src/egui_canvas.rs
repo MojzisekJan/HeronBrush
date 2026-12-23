@@ -20,7 +20,7 @@ struct State {
     width: f64,
     /// The dash lengths and offset, in user units at the time they were set, as Cairo
     /// keeps them.
-    dash: Option<(Vec<f64>, f64)>,
+    dash: Option<(smallvec::SmallVec<[f64; 4]>, f64)>,
     cap: LineCap,
     join: LineJoin,
     fill_rule: FillRule,
@@ -323,6 +323,9 @@ pub struct EguiCanvas<'a> {
     /// The sub-paths, each with whether it is closed.
     paths: Vec<(Points, bool)>,
     current: Option<(f64, f64)>,
+    /// The shapes and dashes of the stroke being drawn, kept for the next one.
+    strokes: Vec<Shape>,
+    dashes: Vec<Points>,
 }
 
 impl<'a> EguiCanvas<'a> {
@@ -348,6 +351,8 @@ impl<'a> EguiCanvas<'a> {
             stack: Vec::new(),
             paths: Vec::new(),
             current: None,
+            strokes: Vec::new(),
+            dashes: Vec::new(),
         }
     }
 
@@ -384,7 +389,7 @@ impl<'a> EguiCanvas<'a> {
     }
 
     /// Paints `shapes`, or records them when capturing.
-    fn emit(&self, shapes: Vec<Shape>) {
+    fn emit(&self, shapes: impl Iterator<Item = Shape>) {
         match &self.capture {
             Some(capture) => capture.borrow_mut().shapes().extend(shapes),
             None => self.painter().extend(shapes),
@@ -451,12 +456,19 @@ impl<'a> EguiCanvas<'a> {
 
     fn arc_to(&mut self, xc: f64, yc: f64, radius: f64, a1: f64, a2: f64, positive: bool) {
         let points = editor_core::canvas::arc_points(xc, yc, radius, a1, a2, positive);
-        for (i, (x, y)) in points.into_iter().enumerate() {
+        let count = points.len();
+        for (i, (x, y)) in points.enumerate() {
             if i == 0 && self.current.is_none() {
                 self.paths.push((sub_path(self.map(x, y)), false));
                 self.current = Some((x, y));
             } else {
                 self.push_point(x, y);
+            }
+            if i == 0 {
+                if let Some((path, _)) = self.paths.last_mut() {
+                    // One more for closing it.
+                    path.reserve(count);
+                }
             }
         }
     }
@@ -464,13 +476,14 @@ impl<'a> EguiCanvas<'a> {
     /// Strokes `paths`, adding the shapes to the painter in one go: a flat view strokes
     /// tens of thousands of edges, and adding them one at a time took the context's lock
     /// for each.
-    fn stroke_paths(&self, paths: impl ExactSizeIterator<Item = (Points, bool)>) {
+    fn stroke_paths(&mut self, paths: impl Iterator<Item = (Points, bool)>) {
         let scale = self.mean_scale();
         let dash = self.state.dash.as_ref().map(|(pattern, offset)| {
-            let pattern: Vec<f32> = pattern.iter().map(|d| (d * scale) as f32).collect();
+            let pattern: Pattern = pattern.iter().map(|d| (d * scale) as f32).collect();
             (pattern, (offset * scale) as f32)
         });
-        let mut out = Vec::with_capacity(paths.len());
+        let mut out = std::mem::take(&mut self.strokes);
+        let mut pieces = std::mem::take(&mut self.dashes);
         for (mut points, closed) in paths {
             if points.len() < 2 {
                 continue;
@@ -480,7 +493,8 @@ impl<'a> EguiCanvas<'a> {
                     if closed {
                         points.push(points[0]);
                     }
-                    for piece in dash_polyline(&points, pattern, *offset) {
+                    dash_polyline(&points, pattern, *offset, &mut pieces);
+                    for piece in pieces.drain(..) {
                         self.stroke_polyline(&mut out, piece, false);
                     }
                 }
@@ -488,8 +502,10 @@ impl<'a> EguiCanvas<'a> {
             }
         }
         if !out.is_empty() {
-            self.emit(out);
+            self.emit(out.drain(..));
         }
+        self.strokes = out;
+        self.dashes = pieces;
     }
 
     fn painter(&self) -> egui::Painter {
@@ -574,7 +590,10 @@ impl<'a> EguiCanvas<'a> {
 
 /// The points of a sub-path. The lines, dashes and boxes the flat views draw by the
 /// thousand in every frame fit without an allocation.
-type Points = smallvec::SmallVec<[Pos2; 4]>;
+type Points = smallvec::SmallVec<[Pos2; 5]>;
+
+/// The lengths of a dash pattern.
+type Pattern = smallvec::SmallVec<[f32; 8]>;
 
 /// A new sub-path starting at `p`.
 fn sub_path(p: Pos2) -> Points {
@@ -658,12 +677,8 @@ impl Canvas for EguiCanvas<'_> {
         let usable = !dashes.is_empty()
             && dashes.iter().all(|d| *d >= 0.0 && d.is_finite())
             && dashes.iter().any(|d| *d > 0.0);
-        self.state.dash = usable.then(|| {
-            (
-                dashes.to_vec(),
-                if offset.is_finite() { offset } else { 0.0 },
-            )
-        });
+        self.state.dash =
+            usable.then(|| (dashes.into(), if offset.is_finite() { offset } else { 0.0 }));
     }
     fn set_line_cap(&mut self, cap: LineCap) {
         self.state.cap = cap;
@@ -675,7 +690,9 @@ impl Canvas for EguiCanvas<'_> {
         self.state.fill_rule = rule;
     }
     fn stroke_preserve(&mut self) {
-        self.stroke_paths(self.paths.iter().cloned());
+        let paths = std::mem::take(&mut self.paths);
+        self.stroke_paths(paths.iter().cloned());
+        self.paths = paths;
     }
     fn stroke_segments(
         &mut self,
@@ -702,8 +719,9 @@ impl Canvas for EguiCanvas<'_> {
     }
     fn stroke(&mut self) {
         // The path is not kept, so it is handed over rather than copied.
-        let paths = std::mem::take(&mut self.paths);
-        self.stroke_paths(paths.into_iter());
+        let mut paths = std::mem::take(&mut self.paths);
+        self.stroke_paths(paths.drain(..));
+        self.paths = paths;
         self.new_path();
     }
     fn fill_preserve(&mut self) {
@@ -897,7 +915,7 @@ impl Canvas for EguiCanvas<'_> {
 /// Where to stamp halo copies of text for an outline reaching `reach` pixels: sixteen
 /// directions on the full radius, and eight on half of it when the band is wide enough to
 /// show a gap.
-fn halo_offsets(reach: f32) -> Vec<egui::Vec2> {
+fn halo_offsets(reach: f32) -> smallvec::SmallVec<[egui::Vec2; 24]> {
     let reach = reach.max(0.5);
     let ring = |radius: f32, count: usize| {
         (0..count).map(move |i| {
@@ -905,7 +923,7 @@ fn halo_offsets(reach: f32) -> Vec<egui::Vec2> {
             egui::vec2(angle.cos(), angle.sin()) * radius
         })
     };
-    let mut offsets: Vec<egui::Vec2> = ring(reach, 16).collect();
+    let mut offsets: smallvec::SmallVec<[egui::Vec2; 24]> = ring(reach, 16).collect();
     if reach > 1.0 {
         offsets.extend(ring(reach / 2.0, 8));
     }
@@ -914,15 +932,23 @@ fn halo_offsets(reach: f32) -> Vec<egui::Vec2> {
 
 /// Cuts a polyline into the pieces a dash pattern keeps on, Cairo's way: the pattern
 /// repeats (an odd-length one is read twice, on and off swapping), and starts `offset`
-/// into itself.
-pub(crate) fn dash_polyline(points: &[Pos2], pattern: &[f32], offset: f32) -> Vec<Points> {
-    let mut pattern: Vec<f32> = pattern.iter().map(|d| d.max(0.0)).collect();
+/// into itself. The pieces go in `pieces`, cleared first.
+pub(crate) fn dash_polyline(
+    points: &[Pos2],
+    pattern: &[f32],
+    offset: f32,
+    pieces: &mut Vec<Points>,
+) {
+    pieces.clear();
+    let mut pattern: Pattern = pattern.iter().map(|d| d.max(0.0)).collect();
     if pattern.len() % 2 == 1 {
-        pattern.extend_from_within(..);
+        let once = pattern.clone();
+        pattern.extend(once);
     }
     let period: f32 = pattern.iter().sum();
     if pattern.is_empty() || !period.is_finite() || period <= 1e-4 || points.len() < 2 {
-        return vec![points.into()];
+        pieces.push(points.into());
+        return;
     }
     // Where in the pattern the line starts.
     let mut index = 0;
@@ -938,7 +964,6 @@ pub(crate) fn dash_polyline(points: &[Pos2], pattern: &[f32], offset: f32) -> Ve
             skip = 0.0;
         }
     }
-    let mut pieces = Vec::new();
     let mut piece = Points::new();
     let on = |index: usize| index.is_multiple_of(2);
     if on(index) {
@@ -950,10 +975,13 @@ pub(crate) fn dash_polyline(points: &[Pos2], pattern: &[f32], offset: f32) -> Ve
         // Very large projected coordinates can make subtracting a dash
         // smaller than one ULP a no-op. Bound the work on a single path.
         if !length.is_finite() {
-            return Vec::new();
+            pieces.clear();
+            return;
         }
         if length / period * pattern.len() as f32 > 65_536.0 {
-            return vec![points.into()];
+            pieces.clear();
+            pieces.push(points.into());
+            return;
         }
         while length > 0.0 {
             if left > length {
@@ -975,7 +1003,9 @@ pub(crate) fn dash_polyline(points: &[Pos2], pattern: &[f32], offset: f32) -> Ve
                     piece.push(at);
                 }
                 if left > 0.0 && length - left == length || pieces.len() >= 65_536 {
-                    return vec![points.into()];
+                    pieces.clear();
+                    pieces.push(points.into());
+                    return;
                 }
                 length -= left;
                 from = at;
@@ -987,7 +1017,6 @@ pub(crate) fn dash_polyline(points: &[Pos2], pattern: &[f32], offset: f32) -> Ve
     if on(index) && piece.len() >= 2 {
         pieces.push(piece);
     }
-    pieces
 }
 
 /// A mesh covering what `rings` enclose under `rule`, built from the trapezoids between
@@ -1144,6 +1173,13 @@ fn is_convex(points: &[Pos2]) -> bool {
 mod tests {
     use super::*;
 
+    fn dashed(points: &[Pos2], pattern: &[f32], offset: f32) -> Vec<Points> {
+        // What an earlier line left behind does not matter.
+        let mut pieces = vec![Points::new()];
+        dash_polyline(points, pattern, offset, &mut pieces);
+        pieces
+    }
+
     #[test]
     fn affine_texture_mesh_maps_all_four_clip_corners_after_rotation_and_shear() {
         let ctx = egui::Context::default();
@@ -1298,13 +1334,13 @@ mod tests {
     #[test]
     fn dashes_use_the_whole_pattern_and_the_offset() {
         let line = [Pos2::new(0.0, 0.0), Pos2::new(20.0, 0.0)];
-        let pieces = dash_polyline(&line, &[4.0, 2.0, 1.0, 3.0], 0.0);
+        let pieces = dashed(&line, &[4.0, 2.0, 1.0, 3.0], 0.0);
         let spans: Vec<(f32, f32)> = pieces.iter().map(|p| (p[0].x, p[p.len() - 1].x)).collect();
         assert_eq!(
             spans,
             vec![(0.0, 4.0), (6.0, 7.0), (10.0, 14.0), (16.0, 17.0)]
         );
-        let shifted = dash_polyline(&line, &[4.0, 2.0], 3.0);
+        let shifted = dashed(&line, &[4.0, 2.0], 3.0);
         assert_eq!(
             (shifted[0][0].x, shifted[0][1].x),
             (0.0, 1.0),
@@ -1312,7 +1348,7 @@ mod tests {
         );
         assert_eq!(shifted[1][0].x, 3.0);
         // An odd pattern repeats with on and off swapped.
-        let odd = dash_polyline(&line, &[3.0], 0.0);
+        let odd = dashed(&line, &[3.0], 0.0);
         assert_eq!(odd.len(), 4);
         assert_eq!((odd[1][0].x, odd[1][1].x), (6.0, 9.0));
     }
@@ -1324,7 +1360,7 @@ mod tests {
             Pos2::new(3.0, 0.0),
             Pos2::new(3.0, 3.0),
         ];
-        let pieces = dash_polyline(&corner, &[5.0, 1.0], 0.0);
+        let pieces = dashed(&corner, &[5.0, 1.0], 0.0);
         assert_eq!(
             pieces[0][..],
             [
@@ -1349,7 +1385,7 @@ mod tests {
     fn extreme_projected_lines_do_not_expand_into_millions_of_dashes() {
         let points = [Pos2::ZERO, Pos2::new(1.0e12, 0.0)];
         assert_eq!(
-            dash_polyline(&points, &[1., 2.], 0.),
+            dashed(&points, &[1., 2.], 0.),
             vec![Points::from(&points[..])]
         );
     }
