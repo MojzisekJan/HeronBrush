@@ -36,9 +36,14 @@ impl TextureSizes {
     }
 
     pub fn get(&self, texture: &str) -> Vec2 {
+        let lowercase = || {
+            // Without a capital the name just looked up is already the lowercase one.
+            let differs = texture.bytes().any(|b| b.is_ascii_uppercase());
+            differs.then(|| self.sizes.get(&texture.to_ascii_lowercase()))?
+        };
         self.sizes
             .get(texture)
-            .or_else(|| self.sizes.get(&texture.to_ascii_lowercase()))
+            .or_else(lowercase)
             .copied()
             .unwrap_or(self.fallback)
     }
@@ -124,7 +129,7 @@ pub struct SolidGeometry {
 
 /// A face polygon after clipping.
 #[derive(Debug, Clone)]
-struct FaceWinding {
+struct FaceWinding<'a> {
     /// Set when an opposing face of another brush covers this one exactly, so
     /// it sits inside the solid and can never be seen.
     culled: bool,
@@ -134,7 +139,7 @@ struct FaceWinding {
     plane: Plane,
     vertices: Vec<Vec3>,
     normals: Vec<Vec3>,
-    texture: String,
+    texture: &'a str,
     uv: UvParams,
 }
 
@@ -173,8 +178,8 @@ impl UvParams {
 }
 
 #[derive(Debug, Clone)]
-struct BrushWinding {
-    faces: Vec<FaceWinding>,
+struct BrushWinding<'a> {
+    faces: Vec<FaceWinding<'a>>,
     /// Set when a face never got closed in, so the brush is not a solid.
     unbounded: bool,
     /// True when every face uses the origin texture. Such brushes only mark a
@@ -281,7 +286,11 @@ pub(crate) fn runs_off_open_brush(planes: &[Plane], points: &[Vec3]) -> bool {
 }
 
 /// Clips every face of a brush against the others.
-fn brush_windings(brush: &Brush, settings: &Settings, merge_distance: f64) -> BrushWinding {
+fn brush_windings<'a>(
+    brush: &'a Brush,
+    settings: &Settings,
+    merge_distance: f64,
+) -> BrushWinding<'a> {
     let planes: Vec<Plane> = brush.planes();
     let mut closed = bounded_along_axes(&planes);
     let mut checked_edges = false;
@@ -332,7 +341,7 @@ fn brush_windings(brush: &Brush, settings: &Settings, merge_distance: f64) -> Br
                 plane: face.plane,
                 vertices: Vec::new(),
                 normals: Vec::new(),
-                texture: face.texture.clone(),
+                texture: &face.texture,
                 uv: UvParams::from_face(face),
             });
             continue;
@@ -347,7 +356,7 @@ fn brush_windings(brush: &Brush, settings: &Settings, merge_distance: f64) -> Br
             // Keep both clipping buffers and store only this face's final vertices.
             vertices: winding.clone(),
             normals,
-            texture: face.texture.clone(),
+            texture: &face.texture,
             uv: UvParams::from_face(face),
         });
     }
@@ -395,11 +404,7 @@ fn merge_coplanar_faces(brushes: &mut [BrushWinding], settings: &Settings) -> us
     for (bi, fi) in live.iter().copied() {
         let face = &brushes[bi].faces[fi];
         groups
-            .entry((
-                face.texture.as_str(),
-                plane_key(&face.plane),
-                uv_key(&face.uv),
-            ))
+            .entry((face.texture, plane_key(&face.plane), uv_key(&face.uv)))
             .or_default()
             .push((bi, fi));
     }
@@ -855,13 +860,28 @@ fn bernstein_slope(i: usize, t: f64) -> f64 {
     }
 }
 
+/// The buffers of [`triangles_of`].
+#[derive(Default)]
+struct Cut {
+    left: Vec<usize>,
+    triangles: Vec<[usize; 3]>,
+}
+
 /// Triangles for one convex face, as index triples into its own corners.
 ///
 /// Not a fan: welding leaves vertices in the middle of straight edges, and a
 /// fan spans them, which puts back the long edge and makes an empty triangle.
-fn triangles_of(points: &[Vec3]) -> Vec<[usize; 3]> {
-    let mut left: Vec<usize> = (0..points.len()).collect();
-    let mut out: Vec<[usize; 3]> = Vec::with_capacity(points.len().saturating_sub(2));
+///
+/// The result is `cut.triangles`: a level has one of these lists per face, and `cut`
+/// lets them share two buffers.
+fn triangles_of<'a>(points: &[Vec3], cut: &'a mut Cut) -> &'a [[usize; 3]] {
+    let Cut {
+        left,
+        triangles: out,
+    } = cut;
+    left.clear();
+    left.extend(0..points.len());
+    out.clear();
     while left.len() > 3 {
         let mut turning = None;
         for i in 0..left.len() {
@@ -1417,6 +1437,7 @@ pub fn build_solid(
         .unwrap_or(0.0);
     // One brush's windings have nothing to do with any other's. Small entities
     // stay on one core, where a thread pool costs more than it saves.
+    let mut cut = Cut::default();
     let mut brushes: Vec<BrushWinding> = if entity.brushes.len() >= 64 {
         entity
             .brushes
@@ -1547,13 +1568,11 @@ pub fn build_solid(
                     continue;
                 }
                 let size = textures.get(&face.texture);
-                let surface = surfaces
-                    .entry(face.texture.as_str())
-                    .or_insert_with(|| Surface {
-                        texture: face.texture.clone(),
-                        vertices: Vec::new(),
-                        indices: Vec::new(),
-                    });
+                let surface = surfaces.entry(face.texture).or_insert_with(|| Surface {
+                    texture: face.texture.to_string(),
+                    vertices: Vec::new(),
+                    indices: Vec::new(),
+                });
 
                 let base = surface.vertices.len() as u32;
                 for (i, v) in face.vertices.iter().enumerate() {
@@ -1563,7 +1582,7 @@ pub fn build_solid(
                         uv: face_uv(*v, &face.plane, &face.uv, size),
                     });
                 }
-                for [a, b, c] in triangles_of(&face.vertices) {
+                for &[a, b, c] in triangles_of(&face.vertices, &mut cut) {
                     surface.indices.extend_from_slice(&[
                         base + a as u32,
                         base + b as u32,
@@ -1699,12 +1718,12 @@ pub fn build_solid(
                     if face.culled
                         || face.internal_collision
                         || face.vertices.len() < 3
-                        || (settings.is_skip(&face.texture)
+                        || (settings.is_skip(face.texture)
                             && face.texture != crate::settings::EXPORT_HIDDEN_TEXTURE)
                     {
                         continue;
                     }
-                    for [a, b, c] in triangles_of(&face.vertices) {
+                    for &[a, b, c] in triangles_of(&face.vertices, &mut cut) {
                         geometry.concave_triangles.push(to_local(face.vertices[a]));
                         geometry.concave_triangles.push(to_local(face.vertices[b]));
                         geometry.concave_triangles.push(to_local(face.vertices[c]));
@@ -3138,7 +3157,8 @@ concrete
             .map(|(x, y)| Vec3::new(x, y, 0.));
         for _ in 0..2 {
             for _ in 0..points.len() {
-                let tris = triangles_of(&points);
+                let mut cut = Cut::default();
+                let tris = triangles_of(&points, &mut cut);
                 assert_eq!(tris.len(), points.len() - 2);
                 for i in 0..points.len() {
                     let j = (i + 1) % points.len();

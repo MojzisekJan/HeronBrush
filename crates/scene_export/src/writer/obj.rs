@@ -5,7 +5,7 @@
 //! measured from the bottom; the importer undoes both.
 
 use crate::geometry::{Mesh, Surface};
-use crate::scene::format_float;
+use crate::scene::push_float;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -78,9 +78,10 @@ impl Stream {
             return *id;
         }
         self.count += 1;
-        let _ = write!(self.text, "{prefix}");
+        self.text.push_str(prefix);
         for v in values {
-            let _ = write!(self.text, " {}", format_float(*v));
+            self.text.push(' ');
+            push_float(&mut self.text, *v);
         }
         self.text.push('\n');
         self.keys.insert(key, self.count);

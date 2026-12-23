@@ -59,23 +59,23 @@ pub fn push_float(out: &mut String, v: f64) {
     }
 }
 
-pub fn format_float(v: f64) -> String {
-    if !v.is_finite() {
-        return if v.is_nan() {
-            "nan".into()
-        } else if v > 0.0 {
-            "inf".into()
-        } else {
-            "-inf".into()
-        };
+#[cfg(test)]
+fn format_float(v: f64) -> String {
+    let mut out = String::new();
+    push_float(&mut out, v);
+    out
+}
+
+/// Appends `prefix`, the numbers with commas between them and a closing bracket.
+fn push_floats(out: &mut String, prefix: &str, values: &[f64]) {
+    out.push_str(prefix);
+    for (i, v) in values.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        push_float(out, *v);
     }
-    let rounded = (v * 1e6).round() / 1e6;
-    let v = if rounded == 0.0 { 0.0 } else { rounded };
-    let mut s = format!("{v}");
-    if !s.contains('.') && !s.contains('e') && !s.contains("inf") && !s.contains("nan") {
-        s.push_str(".0");
-    }
-    s
+    out.push(')');
 }
 
 pub fn escape_string(s: &str) -> String {
@@ -105,45 +105,20 @@ impl GdValue {
             GdValue::Int(v) => {
                 let _ = write!(out, "{v}");
             }
-            GdValue::Float(v) => out.push_str(&format_float(*v)),
+            GdValue::Float(v) => push_float(out, *v),
             GdValue::Str(v) => {
                 let _ = write!(out, "\"{}\"", escape_string(v));
             }
-            GdValue::Vec2(v) => {
-                let _ = write!(out, "Vector2({}, {})", format_float(v.x), format_float(v.y));
-            }
-            GdValue::Vec3(v) => {
-                let _ = write!(
-                    out,
-                    "Vector3({}, {}, {})",
-                    format_float(v.x),
-                    format_float(v.y),
-                    format_float(v.z)
-                );
-            }
-            GdValue::Color(r, g, b, a) => {
-                let _ = write!(
-                    out,
-                    "Color({}, {}, {}, {})",
-                    format_float(*r),
-                    format_float(*g),
-                    format_float(*b),
-                    format_float(*a)
-                );
-            }
+            GdValue::Vec2(v) => push_floats(out, "Vector2(", &[v.x, v.y]),
+            GdValue::Vec3(v) => push_floats(out, "Vector3(", &[v.x, v.y, v.z]),
+            GdValue::Color(r, g, b, a) => push_floats(out, "Color(", &[*r, *g, *b, *a]),
             GdValue::Transform3D(basis, origin) => {
                 out.push_str("Transform3D(");
                 for v in basis {
-                    out.push_str(&format_float(*v));
+                    push_float(out, *v);
                     out.push_str(", ");
                 }
-                let _ = write!(
-                    out,
-                    "{}, {}, {})",
-                    format_float(origin.x),
-                    format_float(origin.y),
-                    format_float(origin.z)
-                );
+                push_floats(out, "", &[origin.x, origin.y, origin.z]);
             }
             GdValue::PackedVec3(points) => {
                 out.push_str("PackedVector3Array(");

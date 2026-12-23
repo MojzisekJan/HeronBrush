@@ -517,13 +517,51 @@ pub fn build_with_collision(
     options: &BuildOptions,
     collision: bool,
 ) -> BuildResult {
+    build_from(
+        map,
+        Cow::Borrowed(&map.entities),
+        classes,
+        settings,
+        options,
+        collision,
+    )
+}
+
+/// [`build_with_collision`] for a map read only to be exported. It uses up the brushes
+/// and models of the map instead of copying them.
+pub fn build_owned(
+    mut map: MapFile,
+    classes: &IndexMap<String, EntityClass>,
+    settings: &Settings,
+    options: &BuildOptions,
+    collision: bool,
+) -> BuildResult {
+    let entities = std::mem::take(&mut map.entities);
+    build_from(
+        &map,
+        Cow::Owned(entities),
+        classes,
+        settings,
+        options,
+        collision,
+    )
+}
+
+fn build_from(
+    map: &MapFile,
+    source: Cow<'_, [Entity]>,
+    classes: &IndexMap<String, EntityClass>,
+    settings: &Settings,
+    options: &BuildOptions,
+    collision: bool,
+) -> BuildResult {
     let Prepared {
         entities,
         mut recipes,
         library,
         mut warnings,
         mut stats,
-    } = prepare(map, Cow::Borrowed(&map.entities), classes, settings);
+    } = prepare(map, source, classes, settings);
 
     if !collision {
         for recipe in &mut recipes {

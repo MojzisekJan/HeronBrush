@@ -658,21 +658,6 @@ fn build(
 
     match options.target {
         Target::Godot => {
-            let mut built = builder::build_with_collision(
-                &map,
-                &classes,
-                &settings,
-                &BuildOptions {
-                    scene_name: options.name.clone(),
-                    mesh_dir: options.name.clone(),
-                },
-                options.collision,
-            );
-            crate::godot_animation::attach(
-                &mut built.scene,
-                settings.scale_factor,
-                &mut built.warnings,
-            );
             // The sky reads only worldspawn, which the scene builder does not keep as a
             // level entity, so it is handed over on its own.
             let mut world = scene_export::level::Entity {
@@ -692,6 +677,21 @@ fn build(
                     );
                 }
             }
+            let mut built = builder::build_owned(
+                map,
+                &classes,
+                &settings,
+                &BuildOptions {
+                    scene_name: options.name.clone(),
+                    mesh_dir: options.name.clone(),
+                },
+                options.collision,
+            );
+            crate::godot_animation::attach(
+                &mut built.scene,
+                settings.scale_factor,
+                &mut built.warnings,
+            );
             let sky = map_sky(
                 document,
                 &scene_export::level::Level {
