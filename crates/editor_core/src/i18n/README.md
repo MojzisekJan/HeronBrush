@@ -54,9 +54,9 @@ pub(super) const TABLE: &[(&str, &str)] = &[
    It also lists strings a table has that nothing asks for any more (remove them) and
    counted nouns still in English.
 2. Translate, keeping:
-   - every `{}` placeholder, exactly as many as the English has (the tests check the
-     count); move them where your language wants the value, but keep several in the
-     English order, since the values fill them from left to right;
+   - every `{}` placeholder, exactly as many as the English has (the tests check them);
+     move them where your language wants the value. Several `{}` take the values in the
+     English order. To use another order, number all of them from zero: `"{1}: {0}"`;
    - key names and shortcuts (`Ctrl`, `Shift`, `Alt`, `Tab`, `F2`, `Ctrl+Z` …), command
      line flags (anything starting `--`), file extensions and formats (`.map`, `.glb`, `.obj`,
      `.tscn`), program and engine names (Quake, Godot, Blender) and symbols

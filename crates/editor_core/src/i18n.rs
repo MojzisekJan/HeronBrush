@@ -221,7 +221,8 @@ macro_rules! language {
     };
 }
 
-/// Every language the editor speaks, English first, in the order the chooser lists them.
+/// Every language the editor speaks, in the order of [`Language`], which is also the order
+/// the chooser lists them in.
 pub const LANGUAGES: &[LanguageInfo] = &[
     language!(English, "en", "english", "English", ["en"], en, complete: true),
     language!(Czech, "cs", "czech", "Čeština", ["cs"], cs, complete: true),
@@ -277,10 +278,8 @@ impl Language {
     /// The language's line in [`LANGUAGES`]; English's for [`Language::System`], which
     /// has none.
     pub fn info(self) -> &'static LanguageInfo {
-        LANGUAGES
-            .iter()
-            .find(|info| info.language == self)
-            .unwrap_or(&LANGUAGES[0])
+        // The table lists the languages in the order of the enum, which System opens.
+        &LANGUAGES[(self as usize).saturating_sub(1)]
     }
 
     /// The language with this [`LanguageInfo::code`], or `"system"`.
@@ -362,6 +361,25 @@ impl Language {
             .map_or(Language::English, |(language, _)| language)
     }
 
+    /// The language for a desktop that says `variable` in its environment and `platform`
+    /// in its system settings.
+    ///
+    /// `LC_ALL`, `LC_MESSAGES`, then `LANG`, which is the order gettext reads them in, and
+    /// the system settings where none is set. A language still being translated is passed
+    /// over -- `zh_TW` reads Simplified Chinese until Traditional is complete -- and
+    /// anything else is English, since English is what the source is written in.
+    fn following(
+        variable: impl Fn(&str) -> Option<String>,
+        platform: impl FnOnce() -> Option<String>,
+    ) -> Self {
+        let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .into_iter()
+            .find_map(|name| variable(name).filter(|value| !value.is_empty()))
+            .or_else(platform)
+            .unwrap_or_default();
+        Self::from_locale_among(&locale, true)
+    }
+
     /// The language to actually speak: what the desktop asks for, when that is what was
     /// chosen. Never [`Language::System`].
     pub fn resolved(self) -> Language {
@@ -371,15 +389,7 @@ impl Language {
                 // still take effect immediately via the named branch.
                 static SYSTEM: std::sync::OnceLock<Language> = std::sync::OnceLock::new();
                 *SYSTEM.get_or_init(|| {
-                    // `LC_ALL`, `LC_MESSAGES`, then `LANG`, which is the order gettext reads
-                    // them in. A language still being translated is passed over -- `zh_TW`
-                    // reads Simplified Chinese until Traditional is complete -- and anything
-                    // else is English, since English is what the source is written in.
-                    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
-                        .iter()
-                        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
-                        .unwrap_or_default();
-                    Self::from_locale_among(&locale, true)
+                    Self::following(|name| std::env::var(name).ok(), crate::system_locale::read)
                 })
             }
             named => named,
@@ -420,8 +430,11 @@ pub fn tr_ctx(context: &'static str, text: &'static str) -> &'static str {
     look_up(speaking().table, &format!("{context}{CONTEXT}{text}")).unwrap_or(text)
 }
 
+/// English to the translation, sorted by the English.
+type Table = &'static [(&'static str, &'static str)];
+
 /// The translation of `text` in `table`, if it has one.
-fn look_up(table: &'static [(&'static str, &'static str)], text: &str) -> Option<&'static str> {
+fn look_up(table: Table, text: &str) -> Option<&'static str> {
     // Every catalog is sorted and unique, enforced by the catalog tests.
     table
         .binary_search_by(|(key, _)| key.cmp(&text))
@@ -431,13 +444,21 @@ fn look_up(table: &'static [(&'static str, &'static str)], text: &str) -> Option
 
 /// The text in the language in force, or the English it was written in.
 pub fn tr(text: &'static str) -> &'static str {
-    look_up(speaking().table, text).unwrap_or_else(|| without_context(text))
+    tr_in(speaking().table, text)
+}
+
+fn tr_in(table: Table, text: &'static str) -> &'static str {
+    look_up(table, text).unwrap_or_else(|| without_context(text))
 }
 
 /// [`tr`] for text that arrives at run time, such as an error message the core wrote
 /// with a [`translation_key`]. Text the tables do not know is returned as it is.
 pub fn tr_text(text: &str) -> String {
-    look_up(speaking().table, text)
+    tr_text_in(speaking().table, text)
+}
+
+fn tr_text_in(table: Table, text: &str) -> String {
+    look_up(table, text)
         .unwrap_or_else(|| {
             // Dynamic errors can contain arbitrary input. Only strip context
             // from a known key. The complete catalogs share cs::TABLE's keys.
@@ -470,23 +491,46 @@ pub fn counted(count: usize, noun: &str) -> String {
     format!("{count} {form}")
 }
 
-/// A translated pattern with its `{}` filled in, left to right.
+/// A translated pattern with its placeholders filled in.
 ///
 /// The pattern is a string in the tables like `"{} to paint"`, so the translation can put
-/// the number where its own language wants it.
+/// the number where its own language wants it. Each `{}` takes the next value. A
+/// translation that needs several in another order numbers them all from zero instead, as
+/// in `"{1}: {0}"`.
 pub fn fill(pattern: &'static str, values: &[&str]) -> String {
-    let mut rest = tr(pattern);
+    fill_in(tr(pattern), values)
+}
+
+fn fill_in(pattern: &str, values: &[&str]) -> String {
+    let mut rest = pattern;
     let mut out = String::with_capacity(rest.len());
-    for value in values {
-        let Some((prefix, remaining)) = rest.split_once("{}") else {
-            break;
-        };
+    let mut next = 0;
+    while let Some(start) = rest.find('{') {
+        let (prefix, tail) = rest.split_at(start);
         out.push_str(prefix);
-        out.push_str(value);
-        rest = remaining;
+        let value = placeholder(tail).and_then(|(number, length)| {
+            let index = number.unwrap_or(next);
+            next += usize::from(number.is_none());
+            Some((values.get(index)?, length))
+        });
+        // A brace that opens no placeholder, or one there is no value for, stays.
+        let (text, length) = value.map_or(("{", 1), |(value, length)| (*value, length));
+        out.push_str(text);
+        rest = &tail[length..];
     }
     out.push_str(rest);
     out
+}
+
+/// The placeholder `text` opens with: its number, `None` for `{}`, and its length.
+fn placeholder(text: &str) -> Option<(Option<usize>, usize)> {
+    let (inside, _) = text.strip_prefix('{')?.split_once('}')?;
+    if inside.is_empty() {
+        return Some((None, 2));
+    }
+    let digits = inside.bytes().all(|byte| byte.is_ascii_digit());
+    let number = digits.then(|| inside.parse().ok())??;
+    Some((Some(number), inside.len() + 2))
 }
 
 /// Every string the editor's source asks to have translated, in the core and both
@@ -852,16 +896,75 @@ mod tests {
 
     #[test]
     fn an_incomplete_language_falls_back_to_english_string_by_string() {
-        let Some(unfinished) = LANGUAGES
-            .iter()
-            .find(|info| !info.complete && info.table.is_empty())
-        else {
-            return;
-        };
-        preferences::edit(|p| p.language = unfinished.language);
-        assert_eq!(tr("Save"), "Save");
-        assert_eq!(tr_text("Save"), "Save");
-        preferences::edit(|p| p.language = Language::English);
+        const TABLE: Table = &[("Open", "Otevřít"), ("scheme|Dark", "Tmavé")];
+        assert_eq!(tr_in(TABLE, "Open"), "Otevřít");
+        assert_eq!(tr_in(TABLE, "Save"), "Save");
+        assert_eq!(tr_in(TABLE, "scheme|Dark"), "Tmavé");
+        assert_eq!(tr_in(TABLE, "scheme|Light"), "Light");
+        assert_eq!(tr_text_in(TABLE, "Open"), "Otevřít");
+        assert_eq!(tr_text_in(TABLE, "Save"), "Save");
+        assert_eq!(tr_text_in(TABLE, "colour scheme|Light"), "Light");
+        // Text from outside keeps a bar that belongs to no key.
+        assert_eq!(tr_text_in(TABLE, "a|b"), "a|b");
+    }
+
+    /// Whether `translation` takes the values of `key`: as many `{}`, or numbers that name
+    /// each value once.
+    fn same_placeholders(key: &str, translation: &str) -> bool {
+        let wanted = key.matches("{}").count();
+        let mut numbers: Vec<Option<usize>> = translation
+            .match_indices('{')
+            .filter_map(|(at, _)| placeholder(&translation[at..]))
+            .map(|(number, _)| number)
+            .collect();
+        numbers.sort_unstable();
+        numbers == vec![None; wanted] || numbers == (0..wanted).map(Some).collect::<Vec<_>>()
+    }
+
+    #[test]
+    fn a_translation_can_number_its_placeholders() {
+        let values = ["7", "stone"];
+        assert_eq!(
+            fill_in("Selected {} with {}", &values),
+            "Selected 7 with stone"
+        );
+        assert_eq!(fill_in("{1}: {0} selected", &values), "stone: 7 selected");
+        // Values are not patterns, and what names no value is kept.
+        assert_eq!(fill_in("{} and {}", &["{}", "{0}"]), "{} and {0}");
+        assert_eq!(fill_in("{} of {} {x} {", &["1"]), "1 of {} {x} {");
+        let key = "Selected {} with {}";
+        assert!(same_placeholders(key, "{} {}"));
+        assert!(same_placeholders(key, "{1} {0}"));
+        for wrong in ["{}", "{0} {}", "{0} {0}", "{1} {2}", "{} {} {}"] {
+            assert!(!same_placeholders(key, wrong), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn the_system_settings_speak_where_the_environment_does_not() {
+        let none = |_: &str| None;
+        let tag = |tag: &'static str| move || Some(tag.to_owned());
+        assert_eq!(Language::following(none, tag("cs-CZ")), Language::Czech);
+        assert_eq!(
+            Language::following(none, tag("zh-Hant-TW")),
+            Language::ChineseTraditional
+        );
+        assert_eq!(Language::following(none, || None), Language::English);
+        // Named in the environment, English included, it is not asked for again.
+        let named =
+            |value: &'static str| move |name: &str| (name == "LANG").then(|| value.to_owned());
+        assert_eq!(
+            Language::following(named("de_DE.UTF-8"), tag("cs-CZ")),
+            Language::German
+        );
+        assert_eq!(
+            Language::following(named("C"), tag("cs-CZ")),
+            Language::English
+        );
+        assert_eq!(
+            Language::following(named(""), tag("cs-CZ")),
+            Language::Czech
+        );
     }
 
     #[test]
@@ -881,9 +984,8 @@ mod tests {
                 );
             }
             for (key, translation) in info.table {
-                assert_eq!(
-                    key.matches("{}").count(),
-                    translation.matches("{}").count(),
+                assert!(
+                    same_placeholders(key, translation),
                     "placeholder mismatch in {language}: {key}"
                 );
             }
@@ -945,6 +1047,62 @@ mod tests {
                     info.code
                 );
             }
+        }
+    }
+
+    #[test]
+    fn no_more_strings_are_left_in_english() {
+        // How many entries of each table say the same as the English: product names and
+        // loanwords, and strings still waiting for a translation. Lower a number when its
+        // table gets better. A new string needs a translation, not a higher number.
+        let same_as_english = [
+            ("bg", 230),
+            ("cs", 28),
+            ("da", 271),
+            ("de", 264),
+            ("el", 235),
+            ("es", 240),
+            ("fi", 233),
+            ("fr", 260),
+            ("hr", 238),
+            ("hu", 234),
+            ("id", 255),
+            ("it", 241),
+            ("ja", 367),
+            ("ko", 230),
+            ("lt", 232),
+            ("nb", 247),
+            ("nl", 260),
+            ("pl", 236),
+            ("pt-BR", 250),
+            ("ro", 249),
+            ("ru", 231),
+            ("sk", 241),
+            ("sl", 234),
+            ("sv", 250),
+            ("tr", 232),
+            ("uk", 231),
+            ("vi", 239),
+            ("zh", 229),
+            ("zh-TW", 229),
+        ];
+        assert_eq!(same_as_english.len(), translations().count());
+        for info in translations() {
+            let (_, limit) = same_as_english
+                .into_iter()
+                .find(|(code, _)| *code == info.code)
+                .expect("every language has a limit");
+            let same: Vec<_> = info
+                .table
+                .iter()
+                .filter_map(|(english, translated)| (english == translated).then_some(english))
+                .collect();
+            assert!(
+                same.len() <= limit,
+                "{} has {} strings in English, more than {limit}: {same:?}",
+                info.code,
+                same.len()
+            );
         }
     }
 
