@@ -162,8 +162,9 @@ fn bench_document_lifetime() {
                         let mut triangles = 0;
                         for &id in cache.order() {
                             let surface = cache.get(id).unwrap();
-                            allocated += surface.triangles.capacity();
-                            triangles += surface.triangles.len();
+                            let (len, capacity) = surface.len_and_capacity();
+                            allocated += capacity;
+                            triangles += len;
                         }
                         eprintln!("COUNTER triangle_slots {allocated}");
                         eprintln!("COUNTER drawn_triangles {triangles}");

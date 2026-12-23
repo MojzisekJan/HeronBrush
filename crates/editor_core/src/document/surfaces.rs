@@ -43,11 +43,34 @@ struct FaceRun {
     painted: bool,
 }
 
+/// A node's triangles, `selected` flags included.
+#[derive(Debug, Clone, PartialEq)]
+enum Triangles {
+    Own(Vec<Triangle>),
+    Light(light_marker::Symbol),
+}
+
+impl Triangles {
+    fn len(&self) -> usize {
+        match self {
+            Self::Own(triangles) => triangles.len(),
+            Self::Light(_) => light_marker::Symbol::len(),
+        }
+    }
+
+    #[cfg(test)]
+    fn capacity(&self) -> usize {
+        match self {
+            Self::Own(triangles) => triangles.capacity(),
+            Self::Light(_) => 0,
+        }
+    }
+}
+
 /// One node's part of the preview.
 #[derive(Debug, Clone)]
 pub struct NodeSurface {
-    /// The node's triangles, `selected` flags included.
-    pub triangles: Vec<Triangle>,
+    triangles: Triangles,
     /// For a brush, which face each run of triangles came from.
     faces: Vec<FaceRun>,
     /// Changes whenever the triangles change for any reason but the selection, so a
@@ -60,6 +83,22 @@ pub struct NodeSurface {
     pub shadowless: bool,
     /// The walk that last found the node drawn; older ones are dropped after a walk.
     walk: u64,
+}
+
+impl NodeSurface {
+    /// How many triangles there are, and how many the surface has room for.
+    #[cfg(test)]
+    pub(super) fn len_and_capacity(&self) -> (usize, usize) {
+        (self.triangles.len(), self.triangles.capacity())
+    }
+
+    /// The node's triangles, `selected` flags included.
+    pub fn triangles(&self) -> std::borrow::Cow<'_, [Triangle]> {
+        match &self.triangles {
+            Triangles::Own(triangles) => triangles.into(),
+            Triangles::Light(symbol) => symbol.triangles().collect::<Vec<_>>().into(),
+        }
+    }
 }
 
 /// Which surfaces an edit made wrong.
@@ -174,7 +213,10 @@ impl SurfaceCache {
         for id in &self.order {
             let surface = &self.nodes[id];
             let start = mesh.triangles.len();
-            mesh.triangles.extend_from_slice(&surface.triangles);
+            match &surface.triangles {
+                Triangles::Own(triangles) => mesh.triangles.extend_from_slice(triangles),
+                Triangles::Light(symbol) => mesh.triangles.extend(symbol.triangles()),
+            }
             if let Some(owners) = &mut owners {
                 if surface.faces.is_empty() {
                     owners.push((start..mesh.triangles.len(), *id, None));
@@ -216,8 +258,15 @@ fn patch_selection(
     faces: &HashSet<FaceRef>,
 ) {
     let selected = selection.contains(&id);
+    let triangles = match &mut surface.triangles {
+        Triangles::Own(triangles) => triangles,
+        Triangles::Light(symbol) => {
+            symbol.selected = selected;
+            return;
+        }
+    };
     if surface.faces.is_empty() {
-        for triangle in &mut surface.triangles {
+        for triangle in triangles {
             triangle.selected = selected;
         }
         return;
@@ -229,7 +278,7 @@ fn patch_selection(
                 face: run.face as usize,
             }))
             && !run.painted;
-        for triangle in &mut surface.triangles[run.range.start as usize..run.range.end as usize] {
+        for triangle in &mut triangles[run.range.start as usize..run.range.end as usize] {
             triangle.selected = on;
         }
     }
@@ -461,8 +510,13 @@ impl Document {
                 surface.walk = walk;
                 if surface.locked != locked {
                     surface.locked = locked;
-                    for triangle in &mut surface.triangles {
-                        triangle.locked = locked;
+                    match &mut surface.triangles {
+                        Triangles::Own(triangles) => {
+                            for triangle in triangles {
+                                triangle.locked = locked;
+                            }
+                        }
+                        Triangles::Light(symbol) => symbol.locked = locked,
                     }
                     surface.stamp = stamp;
                     cache.stamp = stamp;
@@ -507,7 +561,7 @@ impl Document {
                     let locked = !self.layer_is_editable(layer);
                     if !keep(cache, id, locked) {
                         let (triangles, faces) = self.patch_surface(id, patch, locked, &filters);
-                        commit(cache, id, locked, triangles, faces);
+                        commit(cache, id, locked, Triangles::Own(triangles), faces);
                     }
                     order.push(id);
                 });
@@ -521,12 +575,12 @@ impl Document {
                     }
                     let locked = !self.layer_is_editable(layer);
                     if !keep(cache, id, locked) {
-                        let Some((triangles, faces, shadowless)) =
+                        let Some((triangles, shadowless)) =
                             self.entity_surface(id, entity, locked, &filters)
                         else {
                             return;
                         };
-                        commit(cache, id, locked, triangles, faces);
+                        commit(cache, id, locked, triangles, Vec::new());
                         if let Some(surface) = cache.nodes.get_mut(&id) {
                             surface.shadowless = shadowless;
                         }
@@ -616,7 +670,10 @@ impl Document {
                             - cache.nodes[&id].triangles.len()
                             + triangles.len();
                     }
-                    *buffers = commit(cache, id, locked, triangles, faces);
+                    let left = commit(cache, id, locked, Triangles::Own(triangles), faces);
+                    if let (Triangles::Own(triangles), faces) = left {
+                        *buffers = (triangles, faces);
+                    }
                 }
             }
 
@@ -772,14 +829,13 @@ impl Document {
         entity: &EntityNode,
         locked: bool,
         filters: &ViewFilters,
-    ) -> Option<(Vec<Triangle>, Vec<FaceRun>, bool)> {
+    ) -> Option<(Triangles, bool)> {
         let entity_box = self.entity_box_of(id, entity)?;
         let color = entity_box.color.map(|channel| f32::from(channel) / 255.0);
         let model = filters
             .show_point_entity_models
             .then(|| self.model_of_entity(entity))
             .flatten();
-        let mut shadowless = false;
         let triangles = match model {
             Some((model, material, scale)) => model_triangles(
                 &model,
@@ -789,24 +845,31 @@ impl Document {
                 entity_box.selected,
                 locked,
             ),
-            None => filters
-                .show_point_entity_models
-                .then(|| {
-                    light_marker::triangles(entity, &entity_box.bounds, entity_box.selected, locked)
-                })
-                .flatten()
-                .inspect(|_| shadowless = true)
-                .unwrap_or_else(|| {
-                    box_triangles(
-                        &entity_box.bounds,
-                        color,
-                        ENTITY_BOX_ALPHA,
-                        entity_box.selected,
-                        locked,
-                    )
-                }),
+            None => {
+                let symbol = filters
+                    .show_point_entity_models
+                    .then(|| {
+                        light_marker::Symbol::new(
+                            entity,
+                            &entity_box.bounds,
+                            entity_box.selected,
+                            locked,
+                        )
+                    })
+                    .flatten();
+                if let Some(symbol) = symbol {
+                    return Some((Triangles::Light(symbol), true));
+                }
+                box_triangles(
+                    &entity_box.bounds,
+                    color,
+                    ENTITY_BOX_ALPHA,
+                    entity_box.selected,
+                    locked,
+                )
+            }
         };
-        Some((triangles, Vec::new(), shadowless))
+        Some((Triangles::Own(triangles), false))
     }
 }
 
@@ -837,9 +900,9 @@ fn commit(
     cache: &mut SurfaceCache,
     id: NodeId,
     locked: bool,
-    triangles: Vec<Triangle>,
+    triangles: Triangles,
     faces: Vec<FaceRun>,
-) -> (Vec<Triangle>, Vec<FaceRun>) {
+) -> (Triangles, Vec<FaceRun>) {
     let walk = cache.walk;
     cache.rebuilt += 1;
     match cache.nodes.get_mut(&id) {
@@ -866,7 +929,7 @@ fn commit(
                 },
             );
             cache.note(id);
-            Default::default()
+            (Triangles::Own(Vec::new()), Vec::new())
         }
     }
 }

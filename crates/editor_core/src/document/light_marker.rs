@@ -15,41 +15,65 @@ struct Part {
     emission: u16,
 }
 
-pub(super) fn triangles(
-    entity: &EntityNode,
-    bounds: &Bbox3d,
-    selected: bool,
-    locked: bool,
-) -> Option<Vec<Triangle>> {
-    if entity.classname()? != "light" {
-        return None;
+/// One light's symbol. Its triangles take about 100 KB, so a map of thousands of lights
+/// keeps this instead and makes them when they are drawn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Symbol {
+    center: Vec3d,
+    scale: f64,
+    color: [f32; 3],
+    pub(super) selected: bool,
+    pub(super) locked: bool,
+}
+
+/// Every light has the same shape.
+static SHAPE: std::sync::LazyLock<Vec<Part>> = std::sync::LazyLock::new(shape);
+
+impl Symbol {
+    pub(super) fn new(
+        entity: &EntityNode,
+        bounds: &Bbox3d,
+        selected: bool,
+        locked: bool,
+    ) -> Option<Self> {
+        if entity.classname()? != "light" {
+            return None;
+        }
+        let size = bounds.size();
+        Some(Self {
+            center: bounds.center(),
+            scale: (size.x().min(size.y()).min(size.z()) / 16.0).clamp(0.001, 1.0),
+            color: super::scene_lights::marker_color(entity),
+            selected,
+            locked,
+        })
     }
-    // Every light has the same symbol, and a drag asks for it again on each step.
-    static SHAPE: std::sync::LazyLock<Vec<Part>> = std::sync::LazyLock::new(shape);
-    let size = bounds.size();
-    let scale = (size.x().min(size.y()).min(size.z()) / 16.0).clamp(0.001, 1.0);
-    let center = bounds.center();
-    let color = super::scene_lights::marker_color(entity);
-    let triangle = |part: &Part| Triangle {
-        corner_normals: None,
-        positions: part.positions.map(|p| center + p * scale),
-        normal: part.normal,
-        uv: [Vec2f::zero(); 3],
-        material: None,
-        color: part.color.unwrap_or(color),
-        alpha: 1.0,
-        corner_colors: None,
-        selected,
-        painted: false,
-        locked,
-        surface_material: Some(SurfaceMaterial {
-            roughness: 38,
-            metallic: 0,
-            emission: part.emission,
-            ..Default::default()
-        }),
-    };
-    Some(SHAPE.iter().map(triangle).collect())
+
+    pub(super) fn len() -> usize {
+        SHAPE.len()
+    }
+
+    pub(super) fn triangles(&self) -> impl Iterator<Item = Triangle> + '_ {
+        SHAPE.iter().map(|part| Triangle {
+            corner_normals: None,
+            positions: part.positions.map(|p| self.center + p * self.scale),
+            normal: part.normal,
+            uv: [Vec2f::zero(); 3],
+            material: None,
+            color: part.color.unwrap_or(self.color),
+            alpha: 1.0,
+            corner_colors: None,
+            selected: self.selected,
+            painted: false,
+            locked: self.locked,
+            surface_material: Some(SurfaceMaterial {
+                roughness: 38,
+                metallic: 0,
+                emission: part.emission,
+                ..Default::default()
+            }),
+        })
+    }
 }
 
 fn shape() -> Vec<Part> {

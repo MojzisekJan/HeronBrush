@@ -344,7 +344,8 @@ impl SceneTracker {
                         let Some(surface) = surfaces.get(*id) else {
                             continue;
                         };
-                        triangles.clone_from(&surface.triangles);
+                        triangles.clear();
+                        triangles.extend_from_slice(&surface.triangles());
                         crate::motion_preview::pose(&mut triangles, motion, time, scrubbed);
                         let state = ObjectState {
                             selected: selection.contains(id),
@@ -421,7 +422,8 @@ impl SceneTracker {
             hidden: false,
             shadowless: surface.shadowless,
         };
-        let flags = hash_flags(&surface.triangles, state.selected);
+        let triangles = surface.triangles();
+        let flags = hash_flags(&triangles, state.selected);
         match self.objects.get_mut(&key) {
             Some(sent) if sent.stamp == surface.stamp && sent.flags == flags => {
                 if sent.state != state {
@@ -439,9 +441,9 @@ impl SceneTracker {
                         state,
                     },
                 );
-                sink.upsert(key, &surface.triangles, state);
+                sink.upsert(key, &triangles, state);
                 self.stats.upserted += 1;
-                self.stats.triangles += surface.triangles.len();
+                self.stats.triangles += triangles.len();
             }
         }
     }
