@@ -284,12 +284,13 @@ fn matches_tool(texture: &str, pattern: &str) -> bool {
     if pattern.is_empty() {
         return false;
     }
-    if texture.eq_ignore_ascii_case(pattern) {
-        return true;
-    }
-    let texture = texture.rsplit('/').next().unwrap_or(texture);
-    let pattern = pattern.rsplit('/').next().unwrap_or(pattern);
-    texture.eq_ignore_ascii_case(pattern)
+    let name = pattern.rsplit('/').next().unwrap_or(pattern).as_bytes();
+    // Asked several times for every face, so only the end of the name is looked at.
+    let Some(folder) = texture.len().checked_sub(name.len()) else {
+        return false;
+    };
+    let (folder, file) = texture.as_bytes().split_at(folder);
+    file.eq_ignore_ascii_case(name) && folder.last().is_none_or(|b| *b == b'/')
 }
 
 #[cfg(test)]
@@ -305,6 +306,29 @@ mod tests {
         assert!(s.is_clip("special/tb/clip"));
         assert!(s.is_skip("tools/skip"));
         assert!(s.is_origin("tools/origin"));
+    }
+
+    #[test]
+    fn a_tool_name_must_match_the_whole_file_name() {
+        for (texture, pattern, expected) in [
+            ("tools/clip", "special/clip", true),
+            ("Tools/Clip", "*clip*", true),
+            ("paperclip", "clip", false),
+            ("clip/stone", "clip", false),
+            ("lip", "clip", false),
+            ("dvě/clip", "clip", true),
+            ("ěclip", "clip", false),
+            ("", "clip", false),
+            ("clip", "***", false),
+            ("a/clip", "a/clip/", false),
+            ("a/clip/", "a/clip/", true),
+        ] {
+            assert_eq!(
+                matches_tool(texture, pattern),
+                expected,
+                "{texture} {pattern}"
+            );
+        }
     }
 
     #[test]

@@ -49,14 +49,50 @@ pub fn push_float(out: &mut String, v: f64) {
         });
         return;
     }
-    let rounded = (v * 1e6).round() / 1e6;
-    let v = if rounded == 0.0 { 0.0 } else { rounded };
+    let millionths = (v * 1e6).round();
+    if millionths.abs() < 1e15 {
+        // Up to 15 digits an `f64` prints as the decimal it was made from, so the digits
+        // of the whole number are the ones the formatter would find.
+        push_millionths(out, millionths as i64);
+        return;
+    }
+    let v = millionths / 1e6;
     let start = out.len();
     let _ = write!(out, "{v}");
     let written = &out[start..];
     if !written.contains('.') && !written.contains('e') {
         out.push_str(".0");
     }
+}
+
+fn push_millionths(out: &mut String, value: i64) {
+    if value < 0 {
+        out.push('-');
+    }
+    let value = value.unsigned_abs();
+    let (mut whole, mut fraction) = (value / 1_000_000, value % 1_000_000);
+    // Nine digits before the point, the point, and six after it.
+    let mut text = [b'0'; 16];
+    for digit in text[10..].iter_mut().rev() {
+        *digit = b'0' + (fraction % 10) as u8;
+        fraction /= 10;
+    }
+    text[9] = b'.';
+    let mut start = 9;
+    loop {
+        start -= 1;
+        text[start] = b'0' + (whole % 10) as u8;
+        whole /= 10;
+        if whole == 0 {
+            break;
+        }
+    }
+    // One digit stays behind the point even when it is a zero.
+    let mut end = text.len();
+    while end > 11 && text[end - 1] == b'0' {
+        end -= 1;
+    }
+    out.extend(text[start..end].iter().map(|&b| char::from(b)));
 }
 
 #[cfg(test)]
@@ -370,6 +406,44 @@ mod tests {
         assert_eq!(format_float(-0.0), "0.0");
         assert_eq!(format_float(0.5), "0.5");
         assert_eq!(format_float(1.0 / 3.0), "0.333333");
+    }
+
+    #[test]
+    fn floats_read_as_the_standard_formatter_writes_them() {
+        let expected = |v: f64| {
+            let rounded = (v * 1e6).round() / 1e6;
+            let text = format!("{}", if rounded == 0.0 { 0.0 } else { rounded });
+            if text.contains('.') {
+                text
+            } else {
+                text + ".0"
+            }
+        };
+        let mut state = 11u64;
+        for _ in 0..200_000 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let size = 10f64.powi((state >> 40) as i32 % 20 - 8);
+            let v = ((state >> 12) as f64 / (1u64 << 51) as f64 - 1.0) * size;
+            assert_eq!(format_float(v), expected(v), "{v:e}");
+        }
+        for v in [
+            0.0,
+            -0.0,
+            4e-7,
+            5e-7,
+            -4e-7,
+            0.1,
+            99.999_999_6,
+            999_999_999.999_999,
+            1e9,
+            -1e9,
+            1e15,
+            1e300,
+        ] {
+            assert_eq!(format_float(v), expected(v), "{v:e}");
+        }
     }
 
     #[test]
