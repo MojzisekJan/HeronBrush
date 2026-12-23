@@ -27,6 +27,7 @@ mod heron_lights;
 mod heron_sky;
 
 use bevy::{
+    camera::Exposure,
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
     image::{
         ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler,
@@ -121,7 +122,7 @@ fn main() -> AppExit {
         .insert_resource(args)
         .add_plugins((heron_entities::HeronEntityPlugin, heron_lights::HeronLightPlugin))
         .add_plugins(heron_water_render::HeronWaterPlugin)
-        .add_systems(Update, prepare_water_surfaces)
+        .add_systems(Update, (prepare_water_surfaces, fit_lights_to_sky))
         .add_plugins(heron_animation::HeronAnimationFixedPlugin)
         .add_systems(FixedPreUpdate, attach_animations.before(heron_animation::HeronAnimationSet))
         .add_systems(Startup, (spawn_level, heron_entities::configure_entities).chain())
@@ -284,7 +285,6 @@ struct Readout;
 fn spawn_level(
     mut commands: Commands,
     level: Res<level::Level>,
-    sky: Res<Sky>,
     mesh_dir: Res<MeshDir>,
     args: Res<Args>,
     assets: Res<AssetServer>,
@@ -302,7 +302,7 @@ fn spawn_level(
         let image = texture.image.as_ref().map(|path| load_image(&assets, path, texture.clamp, true));
         let mut painted = material(image.clone());
         // A brush texture's normal map; the GLB primitives carry the tangents.
-        if let Some((_, path)) = texture.maps.iter().find(|(slot, _)| slot == "normal_texture") {
+        if let Some(path) = texture.normal_map() {
             painted.normal_map_texture = Some(load_image(&assets, path, false, false));
         }
         if let Some([roughness, metallic, emission]) = texture.surface {
@@ -336,7 +336,7 @@ fn spawn_level(
         let placement = entity.transform.to_transform();
         let data=heron_entities::HeronEntityData::from_json(&serde_json::to_value(entity).expect("level entity serializes")).expect("validated level entity");
 
-        // The exported sky brings the editor's own sun.
+        // The mapper's own sun. `spawn_camera` adds the sky's when there is none.
         if entity.classname == "light_sun" {
             commands.spawn((
                 Name::new(entity.name.clone()),
@@ -384,7 +384,11 @@ fn spawn_level(
             // Water is a volume the player swims in, and a viewer should be
             // able to see the bottom of it. This is the one place the demo
             // reads a classname and decides something.
-            let water=entity.properties.get("_heron_water").and_then(level::Value::as_str).and_then(|json|heron_water::HeronWater::from_json(json).ok());
+            let water=entity.properties.get("_heron_water").and_then(level::Value::as_str).and_then(|json| {
+                heron_water::HeronWater::from_json(json)
+                    .map_err(|why| warn!("{}: water: {why}", entity.name))
+                    .ok()
+            });
             let underwater=water.as_ref().is_some_and(|w|w.0.surface_material);
             let mut root=commands
                 .spawn((
@@ -566,6 +570,33 @@ fn sun(entity: &level::Entity) -> DirectionalLight {
         illuminance: entity.float("light_energy", 1.0) * light_consts::lux::FULL_DAYLIGHT,
         shadow_maps_enabled: entity.float("shadow_enabled", 1.0) != 0.0,
         ..default()
+    }
+}
+
+/// The entity lights are set for Bevy's default exposure. An exported sky brings a
+/// camera exposure of its own, so under one they are scaled to look the same.
+fn fit_lights_to_sky(
+    sky: Res<Sky>,
+    cameras: Query<&Exposure, With<Camera3d>>,
+    mut suns: Query<&mut DirectionalLight, (Added<DirectionalLight>, With<SourceEntity>)>,
+    mut points: Query<&mut PointLight, (Added<PointLight>, With<SourceEntity>)>,
+    mut spots: Query<&mut SpotLight, (Added<SpotLight>, With<SourceEntity>)>,
+) {
+    if sky.0.is_none() {
+        return;
+    }
+    let Some(camera) = cameras.iter().next() else {
+        return;
+    };
+    let scale = Exposure::default().exposure() / camera.exposure();
+    for mut light in &mut suns {
+        light.illuminance *= scale;
+    }
+    for mut light in &mut points {
+        light.intensity *= scale;
+    }
+    for mut light in &mut spots {
+        light.intensity *= scale;
     }
 }
 
@@ -799,7 +830,10 @@ fn attach_animations(mut commands:Commands,level:Res<level::Level>,roots:Query<(
         let e=&level.entities[source.0];
         commands.entity(entity).insert(heron_animation::HeronAnimationName(e.name.clone()));
         if let Some(data)=e.properties.get("_heron_trigger").and_then(level::Value::as_str) {
-            if let Ok(trigger)=heron_animation::HeronAnimationTrigger::from_json(data){commands.entity(entity).insert(trigger);}
+            match heron_animation::HeronAnimationTrigger::from_json(data) {
+                Ok(trigger)=>{commands.entity(entity).insert(trigger);},
+                Err(why)=>warn!("{}: trigger: {why}", e.name),
+            }
         }
         if let Some(data)=level.entities[source.0].properties.get("_heron_animation").and_then(level::Value::as_str) {
             match heron_animation::HeronAnimation::from_json(data) {
@@ -897,6 +931,29 @@ fn water_surface_preparation_preserves_the_sensor_mesh() {
     app.update();
     assert_eq!(app.world().get::<Mesh3d>(visual).unwrap().0.id(), animated);
     assert_eq!(app.world().get::<Mesh3d>(sensor).unwrap().0.id(), handle.id());
+}
+
+#[test]
+fn entity_lights_are_scaled_once_to_the_exposure_of_the_sky() {
+    let sky = heron_sky::HeronSky::from_json(&serde_json::json!({
+        "cubemap": "sky.ktx2", "to_sun": [0, 1, 0], "sun_color": [1, 1, 1],
+        "sun_intensity": 3.2, "ambient_intensity": 1.0, "exposure": 1.0
+    }))
+    .unwrap();
+    let mut app = App::new();
+    app.insert_resource(Sky(Some(sky)))
+        .add_systems(Update, fit_lights_to_sky);
+    let exposure = Exposure { ev100: 0.0 };
+    let scale = Exposure::default().exposure() / exposure.exposure();
+    app.world_mut().spawn((Camera3d::default(), exposure));
+    let sun = |illuminance| DirectionalLight { illuminance, ..default() };
+    let entity_sun = app.world_mut().spawn((SourceEntity(0), sun(16000.0))).id();
+    let sky_sun = app.world_mut().spawn(sun(3.2)).id();
+    app.update();
+    app.update();
+    let read = |id| app.world().get::<DirectionalLight>(id).unwrap().illuminance;
+    assert!((read(entity_sun) - 16000.0 * scale).abs() < 1e-3);
+    assert_eq!(read(sky_sun), 3.2);
 }
 
 /// The feature lab's GLBs through Bevy's own glTF loader, without a window or GPU.

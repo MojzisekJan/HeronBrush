@@ -300,6 +300,10 @@ up to 2x with machine load; use them as orders of magnitude, not as targets.
 | 500 linked copies: edit one brush in one copy, then sync | 6.3 |
 | 5,000 groups: Map tab frame | 0.37 |
 
+The subtraction row was measured with brushes of the map as cutters. They stand apart, so
+there was little or nothing to cut. The benchmark now cuts with boxes that reach into
+their neighbours and has not been measured again.
+
 Materials load from image headers: 2,000 / 10,000 textures take 55 / 148 ms with peak
 RSS 57 / 73 MB, and the material browser's first frame 9 / 16 ms. Pixels are decoded on
 demand; 200 newly visible textures take about 50–70 ms on eight threads. In the app, orbiting the camera with three flat views and the 3D view costs

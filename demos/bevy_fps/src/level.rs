@@ -57,6 +57,16 @@ pub struct Texture {
     pub clamp: bool,
 }
 
+impl Texture {
+    /// The normal map, when one was found beside the albedo image.
+    pub fn normal_map(&self) -> Option<&str> {
+        self.maps
+            .iter()
+            .find(|(slot, _)| slot == "normal")
+            .map(|(_, path)| path.as_str())
+    }
+}
+
 #[derive(Serialize,Deserialize)]
 pub struct Entity {
     pub name: String,
@@ -219,6 +229,17 @@ mod tests {
         let flag: Value = serde_json::from_str(r#"{"type":"bool","value":false}"#).unwrap();
         assert_eq!(flag.as_f32(), Some(0.0));
         assert_eq!(Value::Bool(true).as_f32(), Some(1.0));
+    }
+
+    #[test]
+    fn the_normal_map_is_found_under_the_slot_the_exporter_writes() {
+        // One entry of `textures` as scene_export's `level_textures` writes it.
+        let texture: Texture = serde_json::from_str(
+            r#"{"name":"a","image":"textures/a.png","size":[64.0,64.0],
+                "maps":[["roughness","textures/a_roughness.png"],["normal","textures/a_normal.png"]]}"#,
+        )
+        .unwrap();
+        assert_eq!(texture.normal_map(), Some("textures/a_normal.png"));
     }
 
     #[test]

@@ -11,6 +11,21 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
+`cargo test --workspace` builds the default features for the machine it runs on. A change
+to code behind a feature or a target needs that variant checked as well:
+
+```sh
+cargo check -p heron-brush --features iroh                 # internet collaboration
+cargo check -p heron-brush --no-default-features           # the OpenGL 3D view
+cargo check -p heron-brush-web --target wasm32-unknown-unknown
+python3 scripts/check_portable_core.py                     # the portable crates on Android
+python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+node --test scripts/tests/*.test.mjs
+```
+
+The source tree holds no CI configuration, so nothing runs these on its own. The workflows
+under `.github/workflows` that other pages name are not part of it.
+
 The optional `iroh` feature enables internet collaboration; collaboration on a local
 network works without it.
 
