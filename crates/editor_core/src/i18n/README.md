@@ -67,6 +67,8 @@ pub(super) const TABLE: &[(&str, &str)] = &[
    Blender's and Godot's localisations are good references — and keep mapper jargon the
    community keeps in English (many keep "brush", "patch", "UV").
 4. Translate the seventeen `NOUNS` and remove their `// TODO translate` marks.
+   After changing Chinese, Japanese or Korean, run `scripts/subset_web_cjk_fonts.py`, so
+   the web build's fonts have the new characters.
 5. When nothing is missing, set `complete: true` on the language's line in `LANGUAGES`
    (`../i18n.rs`). Until then it is hidden from the language choosers and not chosen
    for the desktop's locale, though it can be tried by writing `ui/Language=<stored
