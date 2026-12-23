@@ -1396,6 +1396,24 @@ pub fn visit_brushes_mut<'a>(world: &'a mut World, mut visit: impl FnMut(NodeId,
     }
 }
 
+/// [`visit_patches`] for changing them, without their layers.
+pub fn visit_patches_mut(world: &mut World, mut visit: impl FnMut(NodeId, &mut Patch)) {
+    fn walk(nodes: &mut [Node], visit: &mut impl FnMut(NodeId, &mut Patch)) {
+        for node in nodes {
+            match &mut node.kind {
+                NodeKind::Patch(patch) => visit(node.id, patch),
+                NodeKind::Group(group) => walk(&mut group.children, visit),
+                NodeKind::Entity(entity) => walk(&mut entity.children, visit),
+                NodeKind::Layer(nested) => walk(&mut nested.children, visit),
+                NodeKind::Brush(_) => {}
+            }
+        }
+    }
+    for layer in &mut world.layers {
+        walk(&mut layer.children, &mut visit);
+    }
+}
+
 /// [`visit_entities`] for changing them, without their layers.
 pub fn visit_entities_mut(world: &mut World, mut visit: impl FnMut(NodeId, &mut EntityNode)) {
     fn walk(nodes: &mut [Node], visit: &mut impl FnMut(NodeId, &mut EntityNode)) {

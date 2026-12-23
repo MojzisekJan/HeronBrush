@@ -156,9 +156,44 @@ fn place_group(group: &mut node::Group, matrix: &Mat4x4d) -> bool {
             .as_deref()
             .and_then(super::parse_transformation)
             .unwrap_or_else(Mat4x4d::identity);
-        group.transformation = Some(super::write_transformation(&(*matrix * old)));
+        let text = group.transformation.get_or_insert_default();
+        super::write_transformation_into(&(*matrix * old), text);
     }
     linked
+}
+
+/// [`place_group`] for a group and every group in it.
+fn place_groups_under(node: &mut Node, matrix: &Mat4x4d) {
+    if let NodeKind::Group(group) = &mut node.kind {
+        place_group(group, matrix);
+        for child in &mut group.children {
+            place_groups_under(child, matrix);
+        }
+    }
+}
+
+/// [`place_groups_under`] for the groups [`Document::selected_group_placements`] gives.
+fn place_selected_groups(
+    nodes: &mut [Node],
+    open: Option<NodeId>,
+    selection: &HashSet<NodeId>,
+    matrix: &Mat4x4d,
+) {
+    for node in nodes {
+        if is_placed_whole(node, open, selection) {
+            place_groups_under(node, matrix);
+        } else if let NodeKind::Group(group) = &mut node.kind {
+            place_selected_groups(&mut group.children, open, selection, matrix);
+        }
+    }
+}
+
+/// Whether a node is a closed group with a placement of its own, selected with all it holds.
+fn is_placed_whole(node: &Node, open: Option<NodeId>, selection: &HashSet<NodeId>) -> bool {
+    matches!(&node.kind, NodeKind::Group(group)
+        if group.linked_group_id.is_some() || group.transformation.is_some())
+        && !open.is_some_and(|open| super::groups::contains_node(node, open))
+        && super::groups::wholly_selected(node, selection)
 }
 
 impl Document {
@@ -235,14 +270,13 @@ impl Document {
         true
     }
 
-    /// One step of a drag of brushes and entities, made in the buffers they already have.
+    /// One step of a drag of the selection, made in the buffers its nodes already have.
     /// The open transaction keeps them as they were, so nothing is recorded here; the
     /// first step of a drag copies the brushes away from it and the later ones allocate
     /// nothing for them.
     ///
     /// Returns `false`, having changed nothing, when the general way has to do it: outside
-    /// a transaction, with a linked group or a patch in the selection, or when something
-    /// would leave the world.
+    /// a transaction, or when something would leave the world.
     fn drag_in_place(
         &mut self,
         transform: &Mat4x4d,
@@ -257,7 +291,7 @@ impl Document {
             None => 256,
         };
 
-        if self.transaction.is_none() || !self.selected_group_placements().is_empty() {
+        if self.transaction.is_none() {
             return false;
         }
         let (mut found, mut refused) = (0, false);
@@ -289,19 +323,43 @@ impl Document {
                 None => refused = true,
             }
         });
+        let mut patches = 0;
+        node::visit_patches(&self.tree.world, |id, patch, _| {
+            if !refused && self.selection.contains(&id) {
+                patches += 1;
+                refused = !patch.control_points.iter().all(|point| {
+                    let moved = *transform * point.position;
+                    moved.v.iter().all(|n| n.is_finite()) && self.world_bounds.contains_point(moved)
+                });
+            }
+        });
         if refused
-            || (found == 0 && entities.is_empty())
-            || found + selected_entities != self.selection.len()
+            || (found + patches == 0 && entities.is_empty())
+            || found + patches + selected_entities != self.selection.len()
         {
             return false;
         }
 
         let staleness = self.edge_staleness();
         let lock = self.alignment_lock();
-        let brushes_only = entities.is_empty();
+        let brushes_only = entities.is_empty() && patches == 0;
         let (selection, materials) = (&self.selection, &self.materials);
         let surfaces = self.surface_cache.get_mut();
-        if !brushes_only {
+        // The placement of a group is only written down with it, nothing draws it.
+        for layer in &mut self.tree.world.layers {
+            place_selected_groups(&mut layer.children, self.open_group, selection, transform);
+        }
+        if patches > 0 {
+            node::visit_patches_mut(&mut self.tree.world, |id, patch| {
+                if selection.contains(&id) {
+                    for point in &mut patch.control_points {
+                        point.position = *transform * point.position;
+                    }
+                    surfaces.mark_dirty([id]);
+                }
+            });
+        }
+        if !entities.is_empty() {
             // Both walks meet the entities in the same order.
             let mut entities = entities.into_iter().peekable();
             node::visit_entities_mut(&mut self.tree.world, |id, entity| {
@@ -421,19 +479,11 @@ impl Document {
     /// Update placement metadata for closed linked instances before their geometry.
     /// Editing the contents of an open group intentionally keeps its placement fixed.
     fn transformed_group_placements(&self, matrix: &Mat4x4d) -> Vec<(Node, Node)> {
-        fn update(node: &mut Node, matrix: &Mat4x4d) {
-            if let NodeKind::Group(group) = &mut node.kind {
-                place_group(group, matrix);
-                for child in &mut group.children {
-                    update(child, matrix);
-                }
-            }
-        }
         self.selected_group_placements()
             .into_iter()
             .map(|node| {
                 let mut after = node.clone();
-                update(&mut after, matrix);
+                place_groups_under(&mut after, matrix);
                 (node.clone(), after)
             })
             .collect()
@@ -446,13 +496,7 @@ impl Document {
                 let NodeKind::Group(group) = &node.kind else {
                     continue;
                 };
-                let closed = !document
-                    .open_group
-                    .is_some_and(|open| super::groups::contains_node(node, open));
-                if closed
-                    && (group.linked_group_id.is_some() || group.transformation.is_some())
-                    && super::groups::wholly_selected(node, &document.selection)
-                {
+                if is_placed_whole(node, document.open_group, &document.selection) {
                     out.push(node);
                 } else {
                     walk(&group.children, document, out);

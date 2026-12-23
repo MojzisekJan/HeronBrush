@@ -1,4 +1,4 @@
-//! A step of a drag that only moves, turns or scales brushes works in the buffers they
+//! A step of a drag that only moves, turns or scales brushes, groups or patches works in the buffers they
 //! already have. This binary counts allocations, so its tests take turns.
 
 #![allow(missing_docs)]
@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use editor_core::document::Document;
 use editor_core::world::WorldBounds;
 use geometry_math::vec::Vec3d;
+use map_model::node;
 
 struct Counting;
 
@@ -39,13 +40,53 @@ const BRUSHES: usize = 40;
 
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn document(entities: bool) -> Document {
+/// What a test map has beside its brushes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum With {
+    Nothing,
+    /// The last eight brushes in four doors, and point entities.
+    Entities,
+    /// The last eight brushes in two linked groups of two and a group of four, and patches.
+    GroupsAndPatches,
+}
+
+fn document(with: With) -> Document {
+    let entities = with == With::Entities;
+    let groups = with == With::GroupsAndPatches;
     let mut text =
         String::from("// Game: Generic\n// Format: Valve\n{\n\"classname\" \"worldspawn\"\n");
     for i in 0..BRUSHES {
-        // The last eight are four doors of two brushes.
         if entities && i >= BRUSHES - 8 && i % 2 == 0 {
             text += "}\n{\n\"classname\" \"func_door\"\n\"angle\" \"90\"\n";
+        }
+        if groups && [BRUSHES - 8, BRUSHES - 6, BRUSHES - 4].contains(&i) {
+            if i == BRUSHES - 8 {
+                for x in [0, 128] {
+                    text += &format!(
+                        "{{\npatchDef2\n{{\nwall\n( 3 3 0 0 0 )\n(\n\
+                         ( ( {x} 0 64 0 0 ) ( {x} 32 80 0 1 ) ( {x} 64 64 0 2 ) )\n\
+                         ( ( {} 0 64 1 0 ) ( {} 32 80 1 1 ) ( {} 64 64 1 2 ) )\n\
+                         ( ( {} 0 64 2 0 ) ( {} 32 80 2 1 ) ( {} 64 64 2 2 ) )\n)\n}}\n}}\n",
+                        x + 32,
+                        x + 32,
+                        x + 32,
+                        x + 64,
+                        x + 64,
+                        x + 64
+                    );
+                }
+            }
+            text += &format!(
+                "}}\n{{\n\"classname\" \"func_group\"\n\"_tb_type\" \"_tb_group\"\n\
+                 \"_tb_name\" \"group\"\n\"_tb_id\" \"{i}\"\n"
+            );
+            if i < BRUSHES - 4 {
+                let along = (i + 8 - BRUSHES) * 96;
+                text += &format!(
+                    "\"_tb_linked_group_id\" \"pair\"\n\
+                     \"_tb_transformation\" \"1 0 0 {along} 0 1 0 0 0 0 1 0 0 0 0 1\"\n"
+                );
+            }
         }
         let (x, y) = ((i % 8 * 96) as i32, (i / 8 * 96) as i32);
         let (a, b, c) = (x + 64, y + 48, 32);
@@ -70,13 +111,15 @@ fn document(entities: bool) -> Document {
             );
         }
     }
-    let path =
-        std::env::temp_dir().join(format!("heron-drag-{}-{entities}.map", std::process::id()));
+    let path = std::env::temp_dir().join(format!("heron-drag-{}-{with:?}.map", std::process::id()));
     std::fs::write(&path, text).unwrap();
     let mut document = Document::open(&path, WorldBounds::new(8192.0)).unwrap();
     std::fs::remove_file(&path).unwrap();
     document.select_all();
     assert_eq!(document.selectable_brushes().len(), BRUSHES);
+    let expected = if groups { (3, 2) } else { (0, 0) };
+    let patches = node::patches_by_layer(document.tree_world()).len();
+    assert_eq!((document.groups().len(), patches), expected);
     document
 }
 
@@ -122,8 +165,11 @@ const STEPS: [(&str, bool, Step); 4] = [
 #[test]
 fn later_steps_of_a_brush_drag_allocate_nothing() {
     let _turn = ONE_AT_A_TIME.lock().unwrap();
-    for (name, from_the_start, step) in STEPS {
-        let mut dragged = document(false);
+    let kinds = [With::Nothing, With::GroupsAndPatches];
+    for (with, (name, from_the_start, step)) in
+        kinds.into_iter().flat_map(|with| STEPS.map(|s| (with, s)))
+    {
+        let mut dragged = document(with);
         let original = (faces(&dragged), corners(&dragged));
         dragged.begin_transaction();
         let mut counted = 0;
@@ -138,11 +184,11 @@ fn later_steps_of_a_brush_drag_allocate_nothing() {
                 counted += CALLS.load(Relaxed) - before;
             }
         }
-        assert_eq!(counted, 0, "{name}");
+        assert_eq!(counted, 0, "{name}, {with:?}");
         assert!(dragged.commit_transaction());
 
         // The general way, outside a transaction, gives the same brushes.
-        let mut direct = document(false);
+        let mut direct = document(with);
         if from_the_start {
             assert!(step(&mut direct, 12.0));
         } else {
@@ -172,10 +218,13 @@ fn later_steps_of_a_brush_drag_allocate_nothing() {
 }
 
 #[test]
-fn a_drag_of_brushes_doors_and_lights_matches_one_edit() {
+fn a_drag_of_anything_matches_one_edit() {
     let _turn = ONE_AT_A_TIME.lock().unwrap();
-    for (name, from_the_start, step) in STEPS {
-        let mut dragged = document(true);
+    let kinds = [With::Entities, With::GroupsAndPatches];
+    for (with, (name, from_the_start, step)) in
+        kinds.into_iter().flat_map(|with| STEPS.map(|s| (with, s)))
+    {
+        let mut dragged = document(with);
         let original = text(&dragged);
         dragged.begin_transaction();
         for n in 1..=5 {
@@ -187,7 +236,7 @@ fn a_drag_of_brushes_doors_and_lights_matches_one_edit() {
         }
         assert!(dragged.commit_transaction());
 
-        let mut direct = document(true);
+        let mut direct = document(with);
         if from_the_start {
             assert!(step(&mut direct, 5.0));
         } else {

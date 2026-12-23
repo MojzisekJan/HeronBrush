@@ -1057,15 +1057,47 @@ fn put_back_nodes(
                     }
                     changed(now.id, false);
                 }
-                entity.children.len() == original.children.len()
-                    && entity
-                        .children
-                        .iter_mut()
-                        .zip(&original.children)
-                        .all(|(now, was)| now.id == was.id && restore(now, was, changed))
+                restore_all(&mut entity.children, &original.children, changed)
+            }
+            (NodeKind::Group(group), NodeKind::Group(original)) => {
+                group.id.clone_from(&original.id);
+                group.name.clone_from(&original.name);
+                group.linked_group_id.clone_from(&original.linked_group_id);
+                match (&mut group.transformation, &original.transformation) {
+                    (Some(own), Some(was)) => own.clone_from(was),
+                    (own, was) => own.clone_from(was),
+                }
+                restore_all(&mut group.children, &original.children, changed)
+            }
+            (NodeKind::Patch(patch), NodeKind::Patch(original)) => {
+                let map_model::io::map_reader::Patch {
+                    material_name,
+                    rows,
+                    columns,
+                    control_points,
+                    id,
+                    line,
+                    subdivisions,
+                    parameters,
+                } = original;
+                patch.material_name.clone_from(material_name);
+                patch.control_points.clone_from(control_points);
+                (patch.rows, patch.columns) = (*rows, *columns);
+                (patch.id, patch.line) = (*id, *line);
+                (patch.subdivisions, patch.parameters) = (*subdivisions, *parameters);
+                changed(now.id, false);
+                true
             }
             _ => false,
         }
+    }
+
+    fn restore_all(now: &mut [Node], was: &[Node], changed: &mut impl FnMut(NodeId, bool)) -> bool {
+        now.len() == was.len()
+            && now
+                .iter_mut()
+                .zip(was)
+                .all(|(now, was)| now.id == was.id && restore(now, was, changed))
     }
 
     fn walk(

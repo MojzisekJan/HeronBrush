@@ -1140,12 +1140,12 @@ fn identity_transformation() -> String {
 
 /// Reads `_tb_transformation`'s sixteen row-major numbers back into a matrix.
 fn parse_transformation(text: &str) -> Option<Mat4x4d> {
-    let n: Vec<f64> = text
-        .split_whitespace()
-        .map(str::parse)
-        .collect::<Result<_, _>>()
-        .ok()?;
-    if n.len() != 16 {
+    let mut n = [0.0; 16];
+    let mut words = text.split_whitespace();
+    for number in &mut n {
+        *number = words.next()?.parse().ok()?;
+    }
+    if words.next().is_some() {
         return None;
     }
     Some(Mat4x4d::from_rows([
@@ -1158,10 +1158,20 @@ fn parse_transformation(text: &str) -> Option<Mat4x4d> {
 
 /// Writes the row-major matrix used by `_tb_transformation`.
 fn write_transformation(matrix: &Mat4x4d) -> String {
-    (0..4)
-        .flat_map(|row| (0..4).map(move |column| matrix.v[column].v[row].to_string()))
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut text = String::new();
+    write_transformation_into(matrix, &mut text);
+    text
+}
+
+fn write_transformation_into(matrix: &Mat4x4d, text: &mut String) {
+    use std::fmt::Write;
+    text.clear();
+    for row in 0..4 {
+        for column in &matrix.v {
+            let space = if text.is_empty() { "" } else { " " };
+            write!(text, "{space}{}", column.v[row]).expect("writing to a string");
+        }
+    }
 }
 
 /// Transforms a node and everything under it by an affine matrix. Returns false, with
