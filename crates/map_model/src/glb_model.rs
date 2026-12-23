@@ -5,6 +5,7 @@ use geometry_math::{
     vec::{Vec2f, Vec3d},
 };
 use serde_json::Value;
+use std::rc::Rc;
 use std::sync::Arc;
 type Matrix = [f64; 16];
 fn identity() -> Matrix {
@@ -226,7 +227,81 @@ fn image_index(root: &Value, info: &Value) -> Result<Option<usize>, String> {
     index(&texture["source"]).map(Some)
 }
 
-fn decode_image(root: &Value, bin: &[u8], source: usize) -> Result<Skin, String> {
+/// Limits the memory of all decoded images of one file, including tinted copies.
+const MAX_IMAGE_BYTES: usize = 1 << 30;
+
+/// The embedded images of one file. A decoded image is immutable and shared by every
+/// material and texture slot that refers to it.
+struct Images<'a> {
+    root: &'a Value,
+    bin: &'a [u8],
+    shared: rustc_hash::FxHashMap<usize, Arc<Skin>>,
+    bytes_left: usize,
+}
+
+impl Images<'_> {
+    fn reserve(&mut self, width: u32, height: u32) -> Result<(), String> {
+        self.bytes_left = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .and_then(|bytes| self.bytes_left.checked_sub(bytes))
+            .ok_or("GLB images exceed the decoded size limit")?;
+        Ok(())
+    }
+
+    fn decode(&mut self, source: usize) -> Result<Skin, String> {
+        let data = image_bytes(self.root, self.bin, source)?;
+        let (width, height) = image_reader(data)?
+            .into_dimensions()
+            .map_err(|e| e.to_string())?;
+        self.reserve(width, height)?;
+        let decoded = image_reader(data)?
+            .decode()
+            .map_err(|e| e.to_string())?
+            .into_rgba8();
+        Ok(Skin {
+            width: decoded.width(),
+            height: decoded.height(),
+            pixels: decoded.into_raw(),
+        })
+    }
+
+    fn get(&mut self, source: usize) -> Result<Arc<Skin>, String> {
+        if let Some(image) = self.shared.get(&source) {
+            return Ok(Arc::clone(image));
+        }
+        let image = Arc::new(self.decode(source)?);
+        self.shared.insert(source, Arc::clone(&image));
+        Ok(image)
+    }
+
+    fn texture(&mut self, info: &Value) -> Result<Option<Arc<Skin>>, String> {
+        image_index(self.root, info)?
+            .map(|source| self.get(source))
+            .transpose()
+    }
+
+    /// A copy of an image multiplied by a material's base colour.
+    fn tinted(&mut self, source: usize, color: [f64; 4]) -> Result<Skin, String> {
+        let mut image = match self.shared.get(&source).cloned() {
+            Some(image) => {
+                self.reserve(image.width, image.height)?;
+                (*image).clone()
+            }
+            None => self.decode(source)?,
+        };
+        tint(&mut image.pixels, color);
+        Ok(image)
+    }
+}
+
+fn image_reader(data: &[u8]) -> Result<image::ImageReader<std::io::Cursor<&[u8]>>, String> {
+    image::ImageReader::new(std::io::Cursor::new(data))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())
+}
+
+fn image_bytes<'a>(root: &Value, bin: &'a [u8], source: usize) -> Result<&'a [u8], String> {
     let image = at(root, "images", source)?;
     if !image["uri"].is_null() {
         return Err("GLB textures must be embedded".into());
@@ -237,17 +312,8 @@ fn decode_image(root: &Value, bin: &[u8], source: usize) -> Result<Skin, String>
     }
     let start = view["byteOffset"].as_u64().unwrap_or(0) as usize;
     let len = index(&view["byteLength"])?;
-    let data = bin
-        .get(start..start.checked_add(len).ok_or("GLB offset overflow")?)
-        .ok_or("GLB image is out of bounds")?;
-    let decoded = image::load_from_memory(data)
-        .map_err(|e| e.to_string())?
-        .into_rgba8();
-    Ok(Skin {
-        width: decoded.width(),
-        height: decoded.height(),
-        pixels: decoded.into_raw(),
-    })
+    bin.get(start..start.checked_add(len).ok_or("GLB offset overflow")?)
+        .ok_or_else(|| "GLB image is out of bounds".into())
 }
 fn factor(value: &Value, default: f32, bounded: bool) -> Result<f32, String> {
     if value.is_null() {
@@ -275,6 +341,97 @@ fn tint_srgb(byte: u8, factor: f64) -> u8 {
         1.055 * linear.powf(1. / 2.4) - 0.055
     };
     (s.clamp(0., 1.) * 255.).round() as u8
+}
+/// Multiplies RGBA pixels by a linear colour.
+fn tint(pixels: &mut [u8], color: [f64; 4]) {
+    let color = color.map(|c| c.clamp(0., 1.));
+    // A byte has 256 values, so one table per channel replaces the powers of every pixel.
+    let tables: [[u8; 256]; 4] = std::array::from_fn(|channel| {
+        std::array::from_fn(|byte| {
+            if channel < 3 {
+                tint_srgb(byte as u8, color[channel])
+            } else {
+                (byte as f64 * color[channel]).round() as u8
+            }
+        })
+    });
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        for (value, table) in pixel.iter_mut().zip(&tables) {
+            *value = table[usize::from(*value)];
+        }
+    }
+}
+
+/// Limits the elements decoded from all accessors of one file. Accessors may overlap, so
+/// the size of the file does not bound them.
+const MAX_ELEMENTS: usize = 24_000_000;
+/// Limits the primitives visited, once for each node that shows them.
+const MAX_PRIMITIVES: usize = 1_000_000;
+
+/// The decoded accessors of one file, shared by the primitives and nodes that use them.
+struct Accessors<'a> {
+    root: &'a Value,
+    bin: &'a [u8],
+    vec3: rustc_hash::FxHashMap<usize, Rc<Vec<[f64; 3]>>>,
+    vec2: rustc_hash::FxHashMap<usize, Rc<Vec<[f64; 2]>>>,
+    indices: rustc_hash::FxHashMap<usize, Rc<Vec<usize>>>,
+    elements_left: usize,
+}
+
+impl<'a> Accessors<'a> {
+    fn new(root: &'a Value, bin: &'a [u8]) -> Self {
+        Self {
+            root,
+            bin,
+            vec3: Default::default(),
+            vec2: Default::default(),
+            indices: Default::default(),
+            elements_left: MAX_ELEMENTS,
+        }
+    }
+
+    fn decode<const N: usize>(&mut self, n: usize) -> Result<Vec<[f64; N]>, String> {
+        let count = index(&at(self.root, "accessors", n)?["count"])?;
+        self.elements_left = self
+            .elements_left
+            .checked_sub(count)
+            .ok_or("GLB accessors exceed the total element limit")?;
+        accessor(self.root, self.bin, n)
+    }
+
+    fn vec3(&mut self, n: usize) -> Result<Rc<Vec<[f64; 3]>>, String> {
+        if let Some(known) = self.vec3.get(&n) {
+            return Ok(Rc::clone(known));
+        }
+        let rows = Rc::new(self.decode(n)?);
+        self.vec3.insert(n, Rc::clone(&rows));
+        Ok(rows)
+    }
+
+    fn vec2(&mut self, n: usize) -> Result<Rc<Vec<[f64; 2]>>, String> {
+        if let Some(known) = self.vec2.get(&n) {
+            return Ok(Rc::clone(known));
+        }
+        let rows = Rc::new(self.decode(n)?);
+        self.vec2.insert(n, Rc::clone(&rows));
+        Ok(rows)
+    }
+
+    fn indices(&mut self, n: usize) -> Result<Rc<Vec<usize>>, String> {
+        if let Some(known) = self.indices.get(&n) {
+            return Ok(Rc::clone(known));
+        }
+        let a = at(self.root, "accessors", n)?;
+        if !matches!(a["componentType"].as_u64(), Some(5121 | 5123 | 5125))
+            || a["normalized"].as_bool() == Some(true)
+        {
+            return Err("Invalid GLB index component type".into());
+        }
+        let rows = self.decode::<1>(n)?;
+        let rows = Rc::new(rows.iter().map(|row| row[0] as usize).collect::<Vec<_>>());
+        self.indices.insert(n, Rc::clone(&rows));
+        Ok(rows)
+    }
 }
 
 /// Reads the active static scene, applying node transforms and embedded base-colour texture.
@@ -333,10 +490,11 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
         triangles: Vec<ModelTriangle>,
         materials: Vec<Option<usize>>,
         material_indices: rustc_hash::FxHashMap<Option<usize>, usize>,
+        primitives: usize,
     }
     fn visit(
         root: &Value,
-        bin: &[u8],
+        accessors: &mut Accessors,
         n: usize,
         parent: Matrix,
         path: &mut Vec<usize>,
@@ -368,18 +526,20 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
                 {
                     return Err("GLB import requires static triangle primitives".into());
                 }
+                output.primitives += 1;
+                if output.primitives > MAX_PRIMITIVES {
+                    return Err("Excessive GLB primitives".into());
+                }
                 let mat = primitive["material"].as_u64().map(|n| n as usize);
                 let material_index = *output.material_indices.entry(mat).or_insert_with(|| {
                     output.materials.push(mat);
                     output.materials.len() - 1
                 });
-                let positions =
-                    accessor::<3>(root, bin, index(&primitive["attributes"]["POSITION"])?)?;
+                let positions = accessors.vec3(index(&primitive["attributes"]["POSITION"])?)?;
                 let uv = if primitive["attributes"]["TEXCOORD_0"].is_null() {
                     None
                 } else {
-                    let uv =
-                        accessor::<2>(root, bin, index(&primitive["attributes"]["TEXCOORD_0"])?)?;
+                    let uv = accessors.vec2(index(&primitive["attributes"]["TEXCOORD_0"])?)?;
                     if uv.len() != positions.len() {
                         return Err("GLB vertex and UV counts differ".into());
                     }
@@ -388,26 +548,16 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
                 let normals = if primitive["attributes"]["NORMAL"].is_null() {
                     None
                 } else {
-                    let normals =
-                        accessor::<3>(root, bin, index(&primitive["attributes"]["NORMAL"])?)?;
+                    let normals = accessors.vec3(index(&primitive["attributes"]["NORMAL"])?)?;
                     if normals.len() != positions.len() {
                         return Err("GLB vertex and normal counts differ".into());
                     }
                     Some(normals)
                 };
                 let indices = if primitive["indices"].is_null() {
-                    (0..positions.len()).collect::<Vec<_>>()
+                    Rc::new((0..positions.len()).collect::<Vec<_>>())
                 } else {
-                    let a = at(root, "accessors", index(&primitive["indices"])?)?;
-                    if !matches!(a["componentType"].as_u64(), Some(5121 | 5123 | 5125))
-                        || a["normalized"].as_bool() == Some(true)
-                    {
-                        return Err("Invalid GLB index component type".into());
-                    }
-                    accessor::<1>(root, bin, index(&primitive["indices"])?)?
-                        .iter()
-                        .map(|row| row[0] as usize)
-                        .collect()
+                    accessors.indices(index(&primitive["indices"])?)?
                 };
                 if indices.len() % 3 != 0 || output.triangles.len() + indices.len() / 3 > 1_000_000
                 {
@@ -444,7 +594,15 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
         }
         if let Some(children) = node["children"].as_array() {
             for child in children {
-                visit(root, bin, index(child)?, matrix, path, visited, output)?
+                visit(
+                    root,
+                    accessors,
+                    index(child)?,
+                    matrix,
+                    path,
+                    visited,
+                    output,
+                )?
             }
         }
         path.pop();
@@ -453,10 +611,11 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
     let mut output = MeshData::default();
     let mut visited = std::collections::HashSet::new();
     let mut path = Vec::new();
+    let mut accessors = Accessors::new(&root, bin);
     for node in nodes {
         visit(
             &root,
-            bin,
+            &mut accessors,
             index(node)?,
             identity(),
             &mut path,
@@ -464,6 +623,7 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
             &mut output,
         )?
     }
+    drop(accessors);
     let MeshData {
         mut triangles,
         materials,
@@ -481,26 +641,20 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
     }
     let mut skins = Vec::with_capacity(materials.len());
     let mut pbr_materials = Vec::with_capacity(materials.len());
-    // Auxiliary maps are immutable. Share them within this file, even when
-    // different texture slots refer to the same embedded image.
-    let mut images = std::collections::HashMap::<usize, Arc<Skin>>::new();
-    let mut auxiliary = |info: &Value| -> Result<Option<Arc<Skin>>, String> {
-        let Some(source) = image_index(&root, info)? else {
-            return Ok(None);
-        };
-        if let Some(image) = images.get(&source) {
-            return Ok(Some(Arc::clone(image)));
-        }
-        let image = Arc::new(decode_image(&root, bin, source)?);
-        images.insert(source, Arc::clone(&image));
-        Ok(Some(image))
+    let mut images = Images {
+        root: &root,
+        bin,
+        shared: Default::default(),
+        bytes_left: MAX_IMAGE_BYTES,
     };
+    let mut tinted = rustc_hash::FxHashMap::<(usize, [u64; 4]), Arc<Skin>>::default();
     for material in materials {
-        let mut skin = Skin {
+        let mut skin: Arc<Skin> = Skin {
             width: 1,
             height: 1,
             pixels: vec![255; 4],
-        };
+        }
+        .into();
         let mut imported = crate::model_pbr::ModelPbr::default();
         if let Some(n) = material {
             let mat = at(&root, "materials", n)?;
@@ -522,9 +676,18 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
             };
             let pbr = &mat["pbrMetallicRoughness"];
             let color = array(&pbr["baseColorFactor"], [1.; 4])?;
-            // The material's tint is baked into the base pixels below.
-            if let Some(source) = image_index(&root, &pbr["baseColorTexture"])? {
-                skin = decode_image(&root, bin, source)?;
+            // The material's tint is baked into the base pixels.
+            match image_index(&root, &pbr["baseColorTexture"])? {
+                Some(source) if color == [1.; 4] => skin = images.get(source)?,
+                Some(source) => {
+                    let key = (source, color.map(f64::to_bits));
+                    skin = match tinted.get(&key) {
+                        Some(known) => Arc::clone(known),
+                        None => Arc::new(images.tinted(source, color)?),
+                    };
+                    tinted.insert(key, Arc::clone(&skin));
+                }
+                None => tint(&mut Arc::make_mut(&mut skin).pixels, color),
             }
             imported.roughness = factor(&pbr["roughnessFactor"], 1., true)?;
             imported.metallic = factor(&pbr["metallicFactor"], 1., true)?;
@@ -560,8 +723,8 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
                 return Err("Invalid GLB sheen color factor".into());
             }
             imported.sheen_roughness = factor(&sheen["sheenRoughnessFactor"], 0.0, true)?;
-            imported.sheen_color_texture = auxiliary(&sheen["sheenColorTexture"])?;
-            imported.sheen_roughness_texture = auxiliary(&sheen["sheenRoughnessTexture"])?;
+            imported.sheen_color_texture = images.texture(&sheen["sheenColorTexture"])?;
+            imported.sheen_roughness_texture = images.texture(&sheen["sheenRoughnessTexture"])?;
             imported.transmission = factor(
                 &extensions["KHR_materials_transmission"]["transmissionFactor"],
                 0.0,
@@ -590,19 +753,10 @@ pub fn read(bytes: &[u8]) -> Result<EntityModel, String> {
                 return Err("Invalid emissive strength".into());
             }
             imported.emissive_factor = imported.emissive_factor.map(|v| v * emissive_strength);
-            imported.normal = auxiliary(&mat["normalTexture"])?;
-            imported.metallic_roughness = auxiliary(&pbr["metallicRoughnessTexture"])?;
-            imported.occlusion = auxiliary(&mat["occlusionTexture"])?;
-            imported.emissive = auxiliary(&mat["emissiveTexture"])?;
-            for pixel in skin.pixels.as_chunks_mut::<4>().0 {
-                for i in 0..4 {
-                    pixel[i] = if i < 3 {
-                        tint_srgb(pixel[i], color[i].clamp(0., 1.))
-                    } else {
-                        (pixel[i] as f64 * color[i].clamp(0., 1.)).round() as u8
-                    }
-                }
-            }
+            imported.normal = images.texture(&mat["normalTexture"])?;
+            imported.metallic_roughness = images.texture(&pbr["metallicRoughnessTexture"])?;
+            imported.occlusion = images.texture(&mat["occlusionTexture"])?;
+            imported.emissive = images.texture(&mat["emissiveTexture"])?;
         }
         skins.push(skin);
         pbr_materials.push(imported);
@@ -900,6 +1054,76 @@ mod tests {
         let mut singular = identity();
         singular[0] = 0.0;
         assert!(transform_normal(singular, &[1.0, 0.0, 0.0]).is_err());
+    }
+
+    #[test]
+    fn tint_tables_match_the_colour_formula_and_a_unit_factor_changes_nothing() {
+        let color = [0.2, 0.5, 1.0, 0.3];
+        let bytes: Vec<u8> = (0..=255).flat_map(|b| [b; 4]).collect();
+        let mut tinted = bytes.clone();
+        tint(&mut tinted, color);
+        for (b, after) in tinted.chunks(4).enumerate() {
+            let rgb = [0, 1, 2].map(|i| tint_srgb(b as u8, color[i]));
+            assert_eq!(after[..3], rgb);
+            assert_eq!(after[3], (b as f64 * 0.3).round() as u8);
+        }
+        let mut unit = bytes.clone();
+        tint(&mut unit, [1.; 4]);
+        assert_eq!(unit, bytes);
+    }
+
+    #[test]
+    fn materials_with_the_same_image_and_tint_share_its_pixels() {
+        let bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/editor-checks/fixtures/material_modes.glb"
+        ));
+        let length = u32at(bytes, 12).unwrap() as usize;
+        let mut root: Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+        let texture = root["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"].clone();
+        assert!(texture.is_object());
+        for n in 0..4 {
+            let pbr = &mut root["materials"][n]["pbrMetallicRoughness"];
+            pbr["baseColorTexture"] = texture.clone();
+            let factor = if n < 2 { 1.0 } else { 0.5 };
+            pbr["baseColorFactor"] = serde_json::json!([factor, 1, 1, 1]);
+        }
+        let model = read(&encode(root, bytes[28 + length..].to_vec())).unwrap();
+        assert!(Arc::ptr_eq(&model.skin, &model.extra_skins[0]));
+        assert!(Arc::ptr_eq(&model.extra_skins[1], &model.extra_skins[2]));
+        assert_ne!(model.skin.pixels, model.extra_skins[1].pixels);
+    }
+
+    #[test]
+    fn decoded_images_and_accessors_have_a_total_limit() {
+        let bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/editor-checks/fixtures/material_modes.glb"
+        ));
+        let length = u32at(bytes, 12).unwrap() as usize;
+        let root: Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+        let mut images = Images {
+            root: &root,
+            bin: &bytes[28 + length..],
+            shared: Default::default(),
+            bytes_left: MAX_IMAGE_BYTES,
+        };
+        let size = images.decode(0).unwrap().pixels.len();
+        images.bytes_left = 2 * size;
+        images.get(0).unwrap();
+        images.get(0).unwrap();
+        images.tinted(0, [0.5; 4]).unwrap();
+        assert!(images.tinted(0, [0.5; 4]).is_err());
+        assert!(images.decode(0).is_err());
+
+        let root = serde_json::json!({"bufferViews":[{"buffer":0,"byteLength":24}],
+            "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":2},
+                {"bufferView":0,"componentType":5126,"type":"VEC3","count":1}]});
+        let mut accessors = Accessors::new(&root, &[0; 24]);
+        accessors.elements_left = 2;
+        let first = accessors.vec3(0).unwrap();
+        assert!(Rc::ptr_eq(&first, &accessors.vec3(0).unwrap()));
+        assert!(accessors.vec3(1).is_err());
     }
 
     #[test]

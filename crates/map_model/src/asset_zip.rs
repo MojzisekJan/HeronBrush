@@ -39,12 +39,20 @@ impl Data {
 
 struct Entry {
     name: String,
+    /// The name as stored, when it is not UTF-8 and `name` had to replace some of it.
+    raw_name: Option<Box<[u8]>>,
     method: u16,
     flags: u16,
     crc: u32,
     packed: usize,
     size: usize,
     local: usize,
+}
+
+impl Entry {
+    fn name_bytes(&self) -> &[u8] {
+        self.raw_name.as_deref().unwrap_or(self.name.as_bytes())
+    }
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
@@ -137,8 +145,11 @@ impl Zip {
             if u16_at(bytes, at + 34) != Some(0) {
                 return Err("multi-disk ZIP entry is unsupported".into());
             }
+            let stored = &bytes[at + 46..at + 46 + n];
+            let name = String::from_utf8_lossy(stored);
             entries.push(Entry {
-                name: String::from_utf8_lossy(&bytes[at + 46..at + 46 + n]).into_owned(),
+                raw_name: (name.as_bytes() != stored).then(|| stored.into()),
+                name: name.into_owned(),
                 flags: u16_at(bytes, at + 8).unwrap(),
                 method: u16_at(bytes, at + 10).unwrap(),
                 crc: u32_at(bytes, at + 16).unwrap(),
@@ -161,7 +172,8 @@ impl Zip {
     pub(super) fn names(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().map(|e| e.name.as_str())
     }
-    pub(super) fn read(&self, index: usize) -> Result<Vec<u8>, String> {
+    /// The entry, once its directory record is known to be one this reader can read.
+    fn supported(&self, index: usize) -> Result<&Entry, String> {
         let entry = self.entries.get(index).ok_or("missing ZIP entry")?;
         if entry.flags & 1 != 0 {
             return Err("encrypted ZIP entry is unsupported".into());
@@ -175,16 +187,67 @@ impl Zip {
                 entry.method
             ));
         }
-        let at = entry.local;
-        if at.checked_add(30).is_none_or(|end| end > self.directory) {
+        if entry
+            .local
+            .checked_add(30)
+            .is_none_or(|end| end > self.directory)
+        {
             return Err("invalid ZIP local header".into());
         }
+        Ok(entry)
+    }
+
+    /// The first `length` bytes of a member. A member no longer than that is read and
+    /// checked whole; of a longer one only the start is read and inflated.
+    pub(super) fn read_prefix(&self, index: usize, length: usize) -> Result<Vec<u8>, String> {
+        let entry = self.supported(index)?;
+        if entry.size <= length {
+            return self.read(index);
+        }
+        let (name, at) = (entry.name_bytes(), entry.local);
+        let header = self.data.range(at, 30)?;
+        if u32_at(&header, 0) != Some(0x0403_4b50)
+            || u16_at(&header, 8) != Some(entry.method)
+            || u16_at(&header, 6) != Some(entry.flags)
+            || u16_at(&header, 26) != Some(name.len() as u16)
+        {
+            return Err("ZIP headers disagree".into());
+        }
+        let extra = u16_at(&header, 28).unwrap() as usize;
+        let prefix = name.len() + extra;
+        // Deflate hardly ever makes data longer than the code tables of its blocks are.
+        let packed = entry.packed.min(length + length / 64 + 1024);
+        if (at + 30 + prefix)
+            .checked_add(entry.packed)
+            .is_none_or(|end| end > self.directory)
+        {
+            return Err("truncated ZIP entry".into());
+        }
+        let body = self.data.range(at + 30, prefix + packed)?;
+        if &body[..name.len()] != name {
+            return Err("ZIP local name differs from directory".into());
+        }
+        let mut result = vec![0; length];
+        let mut packed = &body[prefix..];
+        if entry.method == 0 {
+            packed.read_exact(&mut result)
+        } else {
+            flate2::read::DeflateDecoder::new(packed).read_exact(&mut result)
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(result)
+    }
+
+    pub(super) fn read(&self, index: usize) -> Result<Vec<u8>, String> {
+        let entry = self.supported(index)?;
+        let at = entry.local;
         // For small members without local extra fields the directory already
         // tells us the exact range. Read it once, but still verify every local
         // field before interpreting the payload. Limit speculative reads for
         // entries with different local headers or large bodies.
         const TINY_MEMBER: usize = 8 << 10;
-        let predicted = 30 + entry.name.len() + entry.packed;
+        let name = entry.name_bytes();
+        let predicted = 30 + name.len() + entry.packed;
         let first = if predicted <= TINY_MEMBER && predicted <= self.directory - at {
             predicted
         } else {
@@ -203,7 +266,7 @@ impl Zip {
             .checked_add(30 + n + extra)
             .filter(|&end| end <= self.directory)
             .ok_or("invalid ZIP data offset")?;
-        if n != entry.name.len() {
+        if n != name.len() {
             return Err("ZIP local name differs from directory".into());
         }
         let end = start
@@ -217,7 +280,7 @@ impl Zip {
             drop(header);
             (self.data.range(at + 30, end - (at + 30))?, 0)
         };
-        if &body[name_at..name_at + n] != entry.name.as_bytes() {
+        if &body[name_at..name_at + n] != name {
             return Err("ZIP local name differs from directory".into());
         }
         let prefix = name_at + n + extra;
@@ -285,6 +348,56 @@ mod tests {
         assert_eq!(file.read(1).unwrap(), large);
         drop(file);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_prefix_is_the_start_of_the_member() {
+        let noise: Vec<u8> = (0..40_000_u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+            .collect();
+        let path = fixture("prefix", b"");
+        for payload in [noise, vec![7; 40_000]] {
+            for deflate in [false, true] {
+                let mut bytes =
+                    super::super::tests::zip(&[("a", b"x"), ("item", &payload)], deflate);
+                std::fs::write(&path, &bytes).unwrap();
+                for zip in [
+                    Zip::parse(bytes.clone()).unwrap(),
+                    Zip::open(&path).unwrap(),
+                ] {
+                    for length in [0, 1, 100, 32_768, 39_999, 40_000, 50_000] {
+                        let expected = &payload[..length.min(payload.len())];
+                        assert_eq!(zip.read_prefix(1, length).unwrap(), expected);
+                    }
+                    assert!(zip.read_prefix(2, 1).is_err());
+                }
+                let local = u32_at(&bytes, bytes.len() - 22 - 4 - 4).map(|at| at as usize);
+                bytes[local.unwrap() + 30] ^= 1;
+                assert!(Zip::parse(bytes).unwrap().read_prefix(1, 100).is_err());
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_member_whose_name_is_not_utf8_can_be_read() {
+        for deflate in [false, true] {
+            let mut bytes = super::super::tests::zip(&[("caf_.tga", b"payload")], deflate);
+            let mut names = 0;
+            for at in 0..bytes.len() - 8 {
+                if &bytes[at..at + 8] == b"caf_.tga" {
+                    bytes[at + 3] = 0xe9;
+                    names += 1;
+                }
+            }
+            assert_eq!(names, 2);
+            let archive = Zip::parse(bytes.clone()).unwrap();
+            assert_eq!(archive.names().collect::<Vec<_>>(), ["caf\u{fffd}.tga"]);
+            assert_eq!(archive.read(0).unwrap(), b"payload");
+            // The local name must still be the same bytes.
+            bytes[30 + 3] = 0xe8;
+            assert!(Zip::parse(bytes).unwrap().read(0).is_err());
+        }
     }
 
     #[test]

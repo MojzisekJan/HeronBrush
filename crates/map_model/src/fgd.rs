@@ -639,9 +639,12 @@ impl Parser {
             return Err(self.error("expected a property name"));
         }
 
+        let mut line = self.line;
         self.skip_trivia();
         let type_name = if self.peek() == Some('(') {
-            self.read_parenthesized()?.trim().to_ascii_lowercase()
+            let name = self.read_parenthesized()?.trim().to_ascii_lowercase();
+            line = self.line;
+            name
         } else {
             "string".to_string()
         };
@@ -654,11 +657,21 @@ impl Parser {
             long_description: None,
         };
 
-        // `readonly` and similar markers sit between the type and the colon.
+        // `readonly` and similar markers sit between the type and the colon. When no field
+        // follows, the next word is the key of the next property: it stands on a line of
+        // its own, or has a type.
         self.skip_trivia();
         while self.peek().is_some_and(|c| c.is_alphabetic()) {
-            self.read_word();
+            let start = (self.position, self.line);
+            let marker = self.read_word();
+            let end_line = self.line;
             self.skip_trivia();
+            let known = matches!(marker.to_ascii_lowercase().as_str(), "readonly" | "report");
+            if self.peek() == Some('(') || (start.1 != line && !known) {
+                (self.position, self.line) = start;
+                break;
+            }
+            line = end_line;
         }
 
         // Up to three colon-separated fields: name, default, help.
@@ -754,7 +767,12 @@ impl Parser {
                 _ => {}
             }
 
+            let start = self.position;
             let value = self.read_value()?;
+            if self.position == start {
+                // Nothing was read, so another turn would find the same character again.
+                return Err(self.error("expected a value or `]` in the option list"));
+            }
             let mut description = String::new();
             let mut third = None;
 
@@ -769,6 +787,14 @@ impl Parser {
                     self.advance();
                     self.skip_trivia();
                     third = Some(self.read_value()?);
+
+                    // Some files put a help text after the default. The editor has no
+                    // place for it, but it belongs to this entry, not to one of its own.
+                    self.skip_trivia();
+                    if self.peek() == Some(':') {
+                        self.advance();
+                        self.read_value()?;
+                    }
                 }
             }
 
@@ -913,14 +939,16 @@ impl Parser {
         }
     }
 
-    /// Skips a directive this reader does not handle, to the end of its line or its
-    /// bracketed body.
+    /// Skips a directive this reader does not handle, to the end of its line or of its
+    /// bracketed body, which may start on a later line.
     fn skip_directive(&mut self) {
         while let Some(c) = self.peek() {
             match c {
                 '\n' => {
-                    self.advance();
-                    return;
+                    self.skip_trivia();
+                    if self.peek() != Some('[') {
+                        return;
+                    }
                 }
                 '[' => {
                     let mut depth = 0usize;

@@ -119,6 +119,12 @@ impl Pak {
         }
     }
 
+    /// The first `length` bytes of a file, or all of a shorter one.
+    pub(crate) fn read_prefix(&self, index: usize, length: usize) -> Option<Vec<u8>> {
+        let bytes = self.read_index(index)?;
+        Some(bytes[..bytes.len().min(length)].to_vec())
+    }
+
     /// One file's contents, by the name the game knows it as.
     ///
     /// The comparison ignores case and takes `\` for `/`, since a pak written on one
@@ -353,6 +359,18 @@ impl FilePak {
             None => Ok(bytes),
             Some(_) => expand(&bytes, entry.length),
         }
+    }
+
+    /// The first `length` bytes of a member, or all of a shorter one. Only that much is
+    /// read when the member is stored plain.
+    pub(crate) fn read_prefix(&self, index: usize, length: usize) -> Result<Vec<u8>, String> {
+        let entry = self.entries.get(index).ok_or("missing PAK entry")?;
+        if entry.stored.is_none() {
+            return self.file.read(entry.offset, entry.length.min(length));
+        }
+        let mut bytes = self.read_index(index)?;
+        bytes.truncate(length);
+        Ok(bytes)
     }
 }
 

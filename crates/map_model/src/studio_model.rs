@@ -14,6 +14,7 @@
 use crate::entity_model::{EntityModel, ModelTriangle, Skin};
 use geometry_math::bbox::Bbox3d;
 use geometry_math::vec::{Vec2f, Vec3d};
+use std::sync::Arc;
 
 const HEADER_SIZE: usize = 244;
 const BONE_SIZE: usize = 112;
@@ -22,9 +23,16 @@ const MESH_SIZE: usize = 20;
 const TEXTURE_SIZE: usize = 80;
 /// `STUDIO_NF_MASKED`: the last palette entry is a hole.
 const MASKED: i32 = 0x40;
-/// More than any shipped model has, and few enough that a corrupt count cannot ask for
-/// gigabytes.
+/// More than any shipped model has in one table.
 const LIMIT: usize = 1 << 16;
+/// A vertex names its bone with one byte.
+const MAX_BONES: usize = 256;
+/// Limits the decoded size of all textures. Records may share one pixel block, so the size
+/// of the file does not bound it.
+const MAX_TEXTURE_BYTES: usize = 256 << 20;
+/// Limits the vertices, meshes and triangle corners read in total. Records may share these
+/// tables too.
+const MAX_ELEMENTS: usize = 4_000_000;
 
 /// Whether the bytes are a Half-Life studio model rather than a Quake one.
 pub fn is_studio_model(bytes: &[u8]) -> bool {
@@ -99,6 +107,7 @@ pub fn read_variant(
     };
 
     let mut triangles = Vec::new();
+    let mut elements_left = MAX_ELEMENTS;
     let body_parts = file.count(204)?;
     let body_part_at = file.offset(208)?;
     for part in 0..body_parts {
@@ -108,7 +117,15 @@ pub fn read_variant(
         }
         // The first model of the part: what a body value of 0 shows.
         let model = file.offset(at + 72)?;
-        read_model(&file, model, &bones, &skin_table, &skins, &mut triangles)?;
+        read_model(
+            &file,
+            model,
+            &bones,
+            &skin_table,
+            &skins,
+            &mut triangles,
+            &mut elements_left,
+        )?;
     }
 
     let mut bounds: Option<Bbox3d> = None;
@@ -120,14 +137,16 @@ pub fn read_variant(
     }
     let bounds = bounds.ok_or("the studio model has no triangles")?;
 
-    let grey = || Skin {
-        width: 1,
-        height: 1,
-        pixels: vec![160, 160, 160, 255],
+    let grey = || {
+        Arc::new(Skin {
+            width: 1,
+            height: 1,
+            pixels: vec![160, 160, 160, 255],
+        })
     };
     let mut skins = skins.into_iter();
     let skin = skins.next().unwrap_or_else(grey);
-    let extra_skins: Vec<Skin> = skins.collect();
+    let extra_skins: Vec<Arc<Skin>> = skins.collect();
     // A triangle whose texture is missing falls back on the first skin.
     for triangle in &mut triangles {
         if triangle.material > extra_skins.len() {
@@ -149,6 +168,9 @@ type Transform = [[f64; 4]; 3];
 /// Plays the requested frame of sequence 0 and places bones in model space.
 fn place_bones(file: &File, frame_index: usize) -> Result<Vec<Transform>, String> {
     let count = file.count(140)?;
+    if count > MAX_BONES {
+        return Err("a studio model has too many bones".into());
+    }
     let bone_at = file.offset(144)?;
     // Sequence 0's animation, when it is in this file. A sequence in another group is
     // in a `<name>01.mdl`, which is not read; the bones then keep their rest values.
@@ -286,8 +308,9 @@ fn read_model(
     at: usize,
     bones: &[Transform],
     skin_table: &[usize],
-    skins: &[Skin],
+    skins: &[Arc<Skin>],
     triangles: &mut Vec<ModelTriangle>,
+    elements_left: &mut usize,
 ) -> Result<(), String> {
     let meshes = file.count(at + 72)?;
     let mesh_at = file.offset(at + 76)?;
@@ -295,6 +318,7 @@ fn read_model(
     let bone_of_at = file.offset(at + 84)?;
     let vertex_at = file.offset(at + 88)?;
 
+    spend(elements_left, vertex_count + meshes)?;
     let mut vertices = Vec::with_capacity(vertex_count);
     for vertex in 0..vertex_count {
         let bone = file.byte(bone_of_at + vertex)? as usize;
@@ -307,7 +331,11 @@ fn read_model(
             f64::from(file.float(at + 4)?),
             f64::from(file.float(at + 8)?),
         );
-        vertices.push(apply(transform, local));
+        let placed = apply(transform, local);
+        if !placed.v.iter().all(|v| v.is_finite()) {
+            return Err("a studio model vertex is not a number".into());
+        }
+        vertices.push(placed);
     }
 
     for mesh in 0..meshes {
@@ -319,8 +347,23 @@ fn read_model(
             .get(texture)
             .map(|skin| (skin.width as f32, skin.height as f32));
         let material = if size.is_some() { texture } else { 0 };
-        read_commands(file, commands, &vertices, material, triangles)?;
+        read_commands(
+            file,
+            commands,
+            &vertices,
+            material,
+            triangles,
+            elements_left,
+        )?;
     }
+    Ok(())
+}
+
+/// Takes `count` from what is left of [`MAX_ELEMENTS`].
+fn spend(elements_left: &mut usize, count: usize) -> Result<(), String> {
+    *elements_left = elements_left
+        .checked_sub(count)
+        .ok_or("the studio model has too many vertices or triangles")?;
     Ok(())
 }
 
@@ -333,6 +376,7 @@ fn read_commands(
     vertices: &[Vec3d],
     material: usize,
     triangles: &mut Vec<ModelTriangle>,
+    elements_left: &mut usize,
 ) -> Result<(), String> {
     for _ in 0..LIMIT {
         let count = file.short(at)?;
@@ -342,6 +386,7 @@ fn read_commands(
         }
         let fan = count < 0;
         let corners = usize::from(count.unsigned_abs());
+        spend(elements_left, corners)?;
         let mut list = Vec::with_capacity(corners);
         for _ in 0..corners {
             let vertex = file.short(at)?;
@@ -374,19 +419,29 @@ fn read_commands(
 }
 
 /// Every texture in the file, as RGBA, each coloured by the palette that follows it.
-fn read_textures(file: &File) -> Result<Vec<Skin>, String> {
+fn read_textures(file: &File) -> Result<Vec<Arc<Skin>>, String> {
     let count = file.count(180)?;
     let at = file.offset(184)?;
-    let mut skins = Vec::with_capacity(count);
+    // Check every size before the first texture is decoded.
+    let mut sizes = Vec::with_capacity(count);
+    let mut bytes_left = MAX_TEXTURE_BYTES;
     for texture in 0..count {
         let header = at + texture * TEXTURE_SIZE;
-        let flags = file.int(header + 64)?;
         let width = file.count(header + 68)?;
         let height = file.count(header + 72)?;
-        let pixels_at = file.offset(header + 76)?;
         if width == 0 || height == 0 || width > 4096 || height > 4096 {
             return Err("a studio model texture has an impossible size".into());
         }
+        bytes_left = bytes_left
+            .checked_sub(width * height * 4)
+            .ok_or("the studio model textures exceed 256 MiB")?;
+        sizes.push((width, height));
+    }
+    let mut skins = Vec::with_capacity(count);
+    for (texture, (width, height)) in sizes.into_iter().enumerate() {
+        let header = at + texture * TEXTURE_SIZE;
+        let flags = file.int(header + 64)?;
+        let pixels_at = file.offset(header + 76)?;
         let indices = file.slice(pixels_at, width * height)?;
         let palette = file.slice(pixels_at + width * height, 768)?;
         let masked = flags & MASKED != 0;
@@ -396,11 +451,11 @@ fn read_textures(file: &File) -> Result<Vec<Skin>, String> {
             let alpha = if masked && *index == 255 { 0 } else { 255 };
             pixels.extend_from_slice(&[palette[i], palette[i + 1], palette[i + 2], alpha]);
         }
-        skins.push(Skin {
+        skins.push(Arc::new(Skin {
             width: width as u32,
             height: height as u32,
             pixels,
-        });
+        }));
     }
     Ok(skins)
 }
@@ -722,5 +777,56 @@ mod tests {
             put_int(&mut bad, field, -7);
             assert!(read(&bad, &mut || None).is_err(), "field {field}");
         }
+    }
+
+    #[test]
+    fn a_vertex_that_is_not_a_number_is_an_error() {
+        let mut b = model(true);
+        let part = File { bytes: &b }.offset(208).unwrap();
+        let model_at = File { bytes: &b }.offset(part + 72).unwrap();
+        let vertices = File { bytes: &b }.offset(model_at + 88).unwrap();
+        put_float(&mut b, vertices, f32::NAN);
+        assert!(read(&b, &mut || None).unwrap_err().contains("vertex"));
+    }
+
+    #[test]
+    fn records_sharing_one_block_are_limited_in_total() {
+        // 65 textures of 1024 by 1024 over one block of pixels.
+        let mut b = model(true);
+        let pixels = b.len();
+        b.resize(pixels + 1024 * 1024 + 768, 0);
+        let headers = b.len();
+        b.resize(headers + 65 * TEXTURE_SIZE, 0);
+        for n in 0..65 {
+            let header = headers + n * TEXTURE_SIZE;
+            put_int(&mut b, header + 68, 1024);
+            put_int(&mut b, header + 72, 1024);
+            put_int(&mut b, header + 76, pixels as i32);
+        }
+        put_int(&mut b, 184, headers as i32);
+        put_int(&mut b, 180, 65);
+        let error = read(&b, &mut || None).unwrap_err();
+        assert!(error.contains("256 MiB"), "{error}");
+        put_int(&mut b, 180, 1);
+        assert!(read(&b, &mut || None).is_ok());
+
+        // Meshes that share one long command list.
+        let mut b = model(true);
+        let part = File { bytes: &b }.offset(208).unwrap();
+        let model_at = File { bytes: &b }.offset(part + 72).unwrap();
+        let commands = b.len();
+        b.extend(i16::MAX.to_le_bytes());
+        b.resize(b.len() + i16::MAX as usize * 8 + 2, 0);
+        let meshes = b.len();
+        b.resize(meshes + 200 * MESH_SIZE, 0);
+        for n in 0..200 {
+            put_int(&mut b, meshes + n * MESH_SIZE + 4, commands as i32);
+        }
+        put_int(&mut b, model_at + 76, meshes as i32);
+        put_int(&mut b, model_at + 72, 200);
+        let error = read(&b, &mut || None).unwrap_err();
+        assert!(error.contains("too many"), "{error}");
+        put_int(&mut b, model_at + 72, 1);
+        assert!(read(&b, &mut || None).is_ok());
     }
 }

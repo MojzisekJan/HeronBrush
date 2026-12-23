@@ -501,30 +501,23 @@ impl Material {
 
     /// A lazy material backed by a resolved loose or archived resource.
     pub fn asset(name: String, asset: crate::asset_fs::AssetFile) -> Result<Self, MaterialError> {
-        Self::asset_with_palette(name, asset, None)
+        let head = AssetHead::read(&asset).map_err(|message| MaterialError::Decode {
+            path: asset.display_path(),
+            message,
+        })?;
+        Self::asset_with_palette(name, asset, head, None)
     }
 
     fn asset_with_palette(
         name: String,
         asset: crate::asset_fs::AssetFile,
+        head: AssetHead,
         palette: Option<Arc<[u8; 768]>>,
     ) -> Result<Self, MaterialError> {
         let path = asset.display_path();
-        let (width, height, alpha) =
-            asset_header(&asset).map_err(|message| MaterialError::Decode {
-                path: path.clone(),
-                message,
-            })?;
-        let mut surface_defaults = None;
         let pixels = if is_wal(Path::new(&asset.name)) {
-            let header = if asset.is_archived() {
-                asset.read().ok()
-            } else {
-                header_bytes(&asset.origin, crate::wal::HEADER_BYTES)
-            };
-            surface_defaults = header.as_deref().and_then(crate::wal::surface_defaults);
             // Daikatana's carry their own palette.
-            let palette = if header.as_deref().is_some_and(crate::wal::is_daikatana) {
+            let palette = if head.own_palette {
                 None
             } else {
                 Some(palette.ok_or_else(|| MaterialError::Decode {
@@ -534,27 +527,21 @@ impl Material {
             };
             Pixels::indexed(Source::Asset(asset), palette)
         } else if is_m8(Path::new(&asset.name)) {
-            let header = if asset.is_archived() {
-                asset.read().ok()
-            } else {
-                header_bytes(&asset.origin, crate::m8::HEADER_LEN)
-            };
-            surface_defaults = header.and_then(|bytes| crate::m8::surface_defaults(&bytes));
             Pixels::asset(asset, true)
         } else {
-            Pixels::asset(asset, !alpha && !name.starts_with('{'))
+            Pixels::asset(asset, !head.alpha && !name.starts_with('{'))
         };
         Ok(Material {
             name,
             path,
-            width,
-            height,
+            width: head.width,
+            height: head.height,
             pixels,
             archive_entry: false,
             surface_parms: Vec::new(),
             normal_map: None,
             model_pbr: None,
-            surface_defaults,
+            surface_defaults: head.surface_defaults,
         })
     }
 
@@ -773,20 +760,36 @@ impl MaterialCollection {
                 images.insert(key, asset.clone());
             }
         }
+        // Every header that could be read, by asset name: a normal map is looked at for its
+        // material and on its own, and shaders show images that are materials themselves.
+        let mut heads = HashMap::<String, AssetHead>::new();
+        let mut read_head = |asset: &crate::asset_fs::AssetFile| match heads.get(&asset.name) {
+            Some(head) => Ok(*head),
+            None => AssetHead::read(asset).inspect(|head| {
+                heads.insert(asset.name.clone(), *head);
+            }),
+        };
+        let material_of =
+            |name: String, asset: &crate::asset_fs::AssetFile, head: Result<AssetHead, String>| {
+                let head = head.map_err(|message| MaterialError::Decode {
+                    path: asset.display_path(),
+                    message,
+                })?;
+                Material::asset_with_palette(name, asset.clone(), head, palette.clone())
+            };
         let mut companions = std::collections::HashSet::new();
         for (stem, asset) in &images {
             let name = Path::new(&asset.name[prefix.len()..])
                 .with_extension("")
                 .to_string_lossy()
                 .to_string();
-            let mut material =
-                match Material::asset_with_palette(name, asset.clone(), palette.clone()) {
-                    Ok(material) => material,
-                    Err(error) => {
-                        collection.warnings.push(error.to_string());
-                        continue;
-                    }
-                };
+            let mut material = match material_of(name, asset, read_head(asset)) {
+                Ok(material) => material,
+                Err(error) => {
+                    collection.warnings.push(error.to_string());
+                    continue;
+                }
+            };
             let base = ["_albedo", "_basecolor", "_diffuse"]
                 .iter()
                 .find_map(|suffix| stem.strip_suffix(suffix))
@@ -798,12 +801,12 @@ impl MaterialCollection {
                 else {
                     continue;
                 };
-                match asset_header(normal) {
-                    Ok((width, height, _)) => {
+                match read_head(normal) {
+                    Ok(head) => {
                         material.normal_map = Some(NormalMap {
                             path: normal.display_path(),
-                            width,
-                            height,
+                            width: head.width,
+                            height: head.height,
                             pixels: Pixels::asset(normal.clone(), true),
                             flip_y: suffix == "_normal_dx",
                         });
@@ -870,11 +873,7 @@ impl MaterialCollection {
                     );
                     for path in candidates {
                         if let Some(asset) = fs.resolve(&path) {
-                            match Material::asset_with_palette(
-                                name.clone(),
-                                asset.clone(),
-                                palette.clone(),
-                            ) {
+                            match material_of(name.clone(), asset, read_head(asset)) {
                                 Ok(mut found) => {
                                     found.normal_map = normals.get(&found.path).cloned();
                                     found.surface_parms = shader.surface_parms.clone();
@@ -1107,13 +1106,28 @@ impl MaterialCollection {
     /// The index rather than the material, for the renderer, which groups its geometry by
     /// material and needs something cheap to sort by.
     pub fn index_of(&self, name: &str) -> Option<usize> {
-        self.by_name.get(name).copied().or_else(|| {
-            let name = name.to_lowercase();
-            self.by_name.get(&name).copied().or_else(|| {
-                name.strip_prefix("textures/")
-                    .and_then(|name| self.by_name.get(name).copied())
-            })
-        })
+        if let Some(index) = self.by_name.get(name) {
+            return Some(*index);
+        }
+        // Faces ask for their materials on every rebuild, so an ordinary name is put in
+        // lower case without an allocation.
+        let mut buffer = [0; 128];
+        let owned;
+        let name = match buffer.get_mut(..name.len()) {
+            Some(buffer) if name.is_ascii() => {
+                buffer.copy_from_slice(name.as_bytes());
+                buffer.make_ascii_lowercase();
+                std::str::from_utf8(buffer).expect("ASCII")
+            }
+            _ => {
+                owned = name.to_lowercase();
+                &owned
+            }
+        };
+        self.by_name
+            .get(name)
+            .or_else(|| self.by_name.get(name.strip_prefix("textures/")?))
+            .copied()
     }
 
     /// Returns the material a face's name refers to.
@@ -1373,23 +1387,80 @@ fn read_header(path: &Path) -> Result<(u32, u32, bool), String> {
     Ok((width, height, decoder.color_type().has_alpha()))
 }
 
-fn asset_header(asset: &crate::asset_fs::AssetFile) -> Result<(u32, u32, bool), String> {
+/// What the first bytes of an image asset say about it.
+#[derive(Clone, Copy)]
+struct AssetHead {
+    width: u32,
+    height: u32,
+    alpha: bool,
+    surface_defaults: Option<crate::uv::SurfaceAttributes>,
+    /// Whether a `.wal` brings its own palette, as Daikatana's do.
+    own_palette: bool,
+}
+
+impl AssetHead {
+    /// How much of an archived image is read for its header. An image whose header is
+    /// longer, for instance through an embedded colour profile, is read whole.
+    const PREFIX: usize = 32 << 10;
+
+    fn read(asset: &crate::asset_fs::AssetFile) -> Result<Self, String> {
+        let name = Path::new(&asset.name);
+        let (wal, m8) = (is_wal(name), is_m8(name));
+        let (head, (width, height, alpha)) = if asset.is_archived() {
+            let prefix = asset.read_archived_prefix(Self::PREFIX);
+            let parsed = prefix.and_then(|bytes| {
+                let header = image_header(name, &bytes)?;
+                Ok((bytes, header))
+            });
+            match parsed {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    let bytes = asset.read()?;
+                    let header = image_header(name, &bytes)?;
+                    (bytes, header)
+                }
+            }
+        } else {
+            let header = read_header(&asset.origin)?;
+            let length = match (wal, m8) {
+                (true, _) => crate::wal::HEADER_BYTES,
+                (_, true) => crate::m8::HEADER_LEN,
+                _ => 0,
+            };
+            let bytes = (length > 0).then(|| header_bytes(&asset.origin, length));
+            (bytes.flatten().unwrap_or_default(), header)
+        };
+        Ok(Self {
+            width,
+            height,
+            alpha,
+            surface_defaults: if wal {
+                crate::wal::surface_defaults(&head)
+            } else if m8 {
+                crate::m8::surface_defaults(&head)
+            } else {
+                None
+            },
+            own_palette: wal && crate::wal::is_daikatana(&head),
+        })
+    }
+}
+
+/// The size of an image in memory and whether it has an alpha channel. The bytes need not
+/// go on past the header.
+fn image_header(name: &Path, bytes: &[u8]) -> Result<(u32, u32, bool), String> {
     use image::ImageDecoder;
-    if !asset.is_archived() {
-        return read_header(&asset.origin);
+    if is_pcx(name) {
+        return pcx_header(bytes);
     }
-    let bytes = asset.read()?;
-    if is_pcx(Path::new(&asset.name)) {
-        return pcx_header(&bytes);
+    if is_wal(name) {
+        return crate::wal::header(bytes).map(|(w, h, _)| (w, h, true));
     }
-    if is_wal(Path::new(&asset.name)) {
-        return crate::wal::header(&bytes).map(|(w, h, _)| (w, h, true));
-    }
-    if is_m8(Path::new(&asset.name)) {
-        return crate::m8::header(&bytes).map(|(w, h, _)| (w, h, false));
+    if is_m8(name) {
+        return crate::m8::header(bytes).map(|(w, h, _)| (w, h, false));
     }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
-    if let Ok(format) = image::ImageFormat::from_path(&asset.name) {
+    if let Ok(format) = image::ImageFormat::from_path(name) {
         reader.set_format(format);
     }
     let decoder = reader
@@ -2240,6 +2311,100 @@ mod pcx_material_tests {
             &[9, 8, 7, 255]
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn large_archived_images_have_the_same_header_as_loose_ones() {
+        let noise = |i: u32| (i.wrapping_mul(2_654_435_761) >> 24) as u8;
+        let rgba = image::RgbaImage::from_fn(150, 90, |x, y| {
+            let i = y * 150 + x;
+            image::Rgba([noise(i), noise(i + 7), noise(i + 13), noise(i + 29)])
+        });
+        let rgb = image::DynamicImage::ImageRgba8(rgba.clone()).to_rgb8();
+        let mut files = Vec::new();
+        for format in [image::ImageFormat::Png, image::ImageFormat::Tga] {
+            let extension = format.extensions_str()[0];
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            rgba.write_to(&mut bytes, format).unwrap();
+            files.push((
+                format!("textures/alpha_{extension}.{extension}"),
+                bytes.into_inner(),
+            ));
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            rgb.write_to(&mut bytes, format).unwrap();
+            files.push((
+                format!("textures/solid_{extension}.{extension}"),
+                bytes.into_inner(),
+            ));
+        }
+        // A PNG whose header goes on for longer than the part that is read first.
+        let mut long = files[0].1.clone();
+        let mut chunk = b"tEXt".to_vec();
+        chunk.extend(b"Comment\0");
+        chunk.extend(vec![b'a'; 2 * AssetHead::PREFIX]);
+        let checksum = crc32fast::hash(&chunk);
+        let mut whole = (chunk.len() as u32 - 4).to_be_bytes().to_vec();
+        whole.extend(chunk);
+        whole.extend(checksum.to_be_bytes());
+        long.splice(33..33, whole);
+        files.push(("textures/long.png".into(), long));
+
+        let (loose, packed) = (root("loose-headers"), root("packed-headers"));
+        let mut pak = b"PACK".to_vec();
+        let mut directory = Vec::new();
+        pak.extend([0; 8]);
+        for (name, bytes) in &files {
+            assert!(bytes.len() > AssetHead::PREFIX, "{name}");
+            std::fs::write(loose.join(name), bytes).unwrap();
+            let mut entry = [0; 64];
+            entry[..name.len()].copy_from_slice(name.as_bytes());
+            entry[56..60].copy_from_slice(&(pak.len() as u32).to_le_bytes());
+            entry[60..].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+            directory.extend(entry);
+            pak.extend(bytes);
+        }
+        let at = pak.len() as u32;
+        pak[4..8].copy_from_slice(&at.to_le_bytes());
+        pak[8..12].copy_from_slice(&(directory.len() as u32).to_le_bytes());
+        pak.extend(directory);
+        std::fs::write(packed.join("pak0.pak"), pak).unwrap();
+        let load = |root: &PathBuf| {
+            let assets = crate::asset_fs::AssetFileSystem::mount(std::slice::from_ref(root));
+            MaterialCollection::load_assets(&assets, "textures")
+        };
+        let (a, b) = (load(&loose), load(&packed));
+        assert!(b.warnings().is_empty(), "{:?}", b.warnings());
+        assert_eq!((a.len(), b.len()), (files.len(), files.len()));
+        for (a, b) in a.materials().iter().zip(b.materials()) {
+            assert_eq!((&a.name, a.size()), (&b.name, b.size()));
+            assert_eq!(a.alpha_known(), b.alpha_known(), "{}", a.name);
+            assert_eq!(a.alpha_known(), a.name.starts_with("solid"));
+            assert_eq!(a.pixels(), b.pixels());
+        }
+        std::fs::remove_dir_all(loose).unwrap();
+        std::fs::remove_dir_all(packed).unwrap();
+    }
+
+    #[test]
+    fn a_material_is_found_by_any_spelling_of_its_name() {
+        let mut collection = MaterialCollection::default();
+        let long = format!("Base/{}", "Wall".repeat(60));
+        for name in ["Base/Wall", "Base/\u{17d}e\u{10f}", &long] {
+            let index = collection.len();
+            collection.insert(Material::rgba(name.into(), "x".into(), 1, 1, vec![0; 4]));
+            for asked in [
+                name.to_string(),
+                name.to_lowercase(),
+                name.to_uppercase(),
+                format!("textures/{name}"),
+                format!("Textures/{}", name.to_uppercase()),
+            ] {
+                assert_eq!(collection.index_of(&asked), Some(index), "{asked}");
+            }
+        }
+        for missing in ["", "textures/", "wall", "TEXTURES/textures/base/wall"] {
+            assert_eq!(collection.index_of(missing), None, "{missing}");
+        }
     }
 
     #[test]

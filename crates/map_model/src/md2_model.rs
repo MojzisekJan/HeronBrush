@@ -173,7 +173,7 @@ pub fn read_variant(
     }
     Ok(EntityModel {
         triangles,
-        skin,
+        skin: skin.into(),
         extra_skins: vec![],
         pbr: vec![],
         bounds: bounds.ok_or_else(bad)?,

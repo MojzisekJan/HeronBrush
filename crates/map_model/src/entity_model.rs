@@ -8,6 +8,8 @@
 //! texture coordinate per vertex, the triangles as indices, and then the frames, whose
 //! vertices are bytes scaled and shifted by the header.
 
+use std::sync::Arc;
+
 use geometry_math::bbox::Bbox3d;
 use geometry_math::vec::{Vec2f, Vec3d};
 
@@ -17,9 +19,10 @@ pub struct EntityModel {
     /// The triangles, in the model's own space, with the selected frame's vertices.
     pub triangles: Vec<ModelTriangle>,
     /// The primary material skin, as RGBA.
-    pub skin: Skin,
-    /// Additional material skins; triangle material zero uses `skin`.
-    pub extra_skins: Vec<Skin>,
+    pub skin: Arc<Skin>,
+    /// Additional material skins; triangle material zero uses `skin`. Materials with the
+    /// same image share one skin.
+    pub extra_skins: Vec<Arc<Skin>>,
     /// glTF PBR materials in skin order; empty for legacy formats.
     pub pbr: Vec<crate::model_pbr::ModelPbr>,
     /// The box the model fills, which is what a flat view draws and what a click hits.
@@ -33,7 +36,9 @@ impl EntityModel {
     }
     /// Skins in triangle material order.
     pub fn skins(&self) -> impl Iterator<Item = &Skin> {
-        std::iter::once(&self.skin).chain(self.extra_skins.iter())
+        std::iter::once(&self.skin)
+            .chain(&self.extra_skins)
+            .map(|skin| &**skin)
     }
     /// Skin selected by a validated triangle material index.
     pub fn skin_at(&self, material: usize) -> &Skin {
@@ -90,6 +95,8 @@ pub enum ModelError {
     Version(i32),
     /// The file ends before what its header says is in it.
     Truncated,
+    /// The scale or the offset of the vertices is infinite or not a number.
+    NotFinite,
 }
 
 impl std::fmt::Display for ModelError {
@@ -98,6 +105,7 @@ impl std::fmt::Display for ModelError {
             ModelError::NotAModel => write!(out, "not a Quake model"),
             ModelError::Version(version) => write!(out, "model version {version} is not read here"),
             ModelError::Truncated => write!(out, "the model ends early"),
+            ModelError::NotFinite => write!(out, "the model scale or offset is not finite"),
         }
     }
 }
@@ -130,6 +138,9 @@ pub fn read_variant(
 
     let scale = at.vector()?;
     let translate = at.vector()?;
+    if !scale.v.iter().chain(&translate.v).all(|v| v.is_finite()) {
+        return Err(ModelError::NotFinite);
+    }
     let _bounding_radius = at.float()?;
     let _eye_position = at.vector()?;
     let skins = at.int()?.max(0) as usize;
@@ -266,7 +277,7 @@ pub fn read_variant(
         triangles: out,
         extra_skins: vec![],
         pbr: vec![],
-        skin: colour(first_skin, skin_width, skin_height, palette),
+        skin: colour(first_skin, skin_width, skin_height, palette).into(),
         bounds: bounds.unwrap_or_else(|| Bbox3d::new(Vec3d::zero(), Vec3d::zero())),
     })
 }
@@ -432,6 +443,15 @@ mod tests {
         bytes[68..72].copy_from_slice(&1_i32.to_le_bytes());
         let result = std::panic::catch_unwind(|| read(&bytes, None));
         assert_eq!(result.ok(), Some(Err(ModelError::Truncated)));
+
+        // A scale or an offset that is not a number.
+        for at in [8, 20] {
+            for value in [f32::NAN, f32::INFINITY] {
+                let mut bytes = one_triangle();
+                bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                assert_eq!(read(&bytes, None), Err(ModelError::NotFinite));
+            }
+        }
 
         // Vertex and triangle counts the file cannot hold.
         let mut bytes = one_triangle();

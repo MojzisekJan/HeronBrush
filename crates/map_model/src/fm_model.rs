@@ -109,11 +109,12 @@ pub fn read_variant(
     {
         return Err(bad());
     }
+    // Divide the length: a product of a corrupt count can wrap on a 32-bit target.
     let coordinates = chunk("st coord")
-        .filter(|data| data.len() >= st_count * 4)
+        .filter(|data| data.len() / 4 >= st_count)
         .ok_or_else(bad)?;
     let faces = chunk("tris")
-        .filter(|data| data.len() >= tri_count * 12)
+        .filter(|data| data.len() / 12 >= tri_count)
         .ok_or_else(bad)?;
     let frame_index = if frame_index < frames { frame_index } else { 0 };
     let skin_index = if skin_index < skins { skin_index } else { 0 };
@@ -181,7 +182,7 @@ pub fn read_variant(
     }
     Ok(EntityModel {
         triangles,
-        skin,
+        skin: skin.into(),
         extra_skins: vec![],
         pbr: vec![],
         bounds: bounds.ok_or_else(bad)?,

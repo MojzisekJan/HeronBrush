@@ -440,6 +440,59 @@ fn file_level_directives_are_skipped_with_a_warning() {
 }
 
 #[test]
+fn a_directive_body_on_the_next_line_is_skipped() {
+    let source = r#"
+@MaterialExclusion
+[
+    "debug"
+    "engine"
+]
+@AutoVisGroup = "Brushes"
+// The groups.
+[
+    "Triggers" [ "trigger_once" ]
+]
+@PointClass = thing : "T" []
+"#;
+    let definitions = read_fgd(source).expect("it parses");
+    assert_eq!(definitions.all().len(), 1);
+    assert!(definitions.find("thing").is_some());
+    assert_eq!(definitions.warnings.len(), 2, "{:?}", definitions.warnings);
+}
+
+#[test]
+fn a_property_without_fields_leaves_the_next_key_alone() {
+    let source = r#"@PointClass = thing : "T" [
+    target(target_destination)
+    killtarget(target_destination)
+    delay
+    message : "Message"
+    speed(integer) readonly : "Speed" : 5
+    height(integer)
+        readonly : "Height" a(string) b(string)
+]"#;
+    let definitions = read_fgd(source).expect("it parses");
+    let keys: Vec<_> = definitions.all()[0]
+        .properties
+        .iter()
+        .map(|p| (p.key.as_str(), p.short_description.as_str()))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            ("target", ""),
+            ("killtarget", ""),
+            ("delay", ""),
+            ("message", "Message"),
+            ("speed", "Speed"),
+            ("height", "Height"),
+            ("a", ""),
+            ("b", ""),
+        ]
+    );
+}
+
+#[test]
 fn an_include_pulls_in_another_files_classes() {
     use map_model::fgd::read_fgd_file;
 
@@ -706,4 +759,58 @@ fn unsupported_flags_cannot_alias_the_highest_positive_bit() {
         assert_eq!(flags.last().unwrap().value, 1i64 << 62);
         assert!(definitions.warnings.iter().any(|w| w.contains("62")));
     }
+}
+
+/// A separator the format does not have used to be read as an empty entry over and over,
+/// so the list never ended and grew until memory ran out.
+#[test]
+fn a_stray_character_in_an_option_list_is_an_error() {
+    let fgd = |list: &str| {
+        format!("@PointClass = light : \"Light\" [ style(choices) : \"Style\" : 0 = [ {list} ] ]")
+    };
+    for list in [
+        "0 : \"Normal\", 1 : \"Flicker\"",
+        "0 : \"Normal\" ; 1 : \"Flicker\"",
+        "( 0 : \"Normal\" )",
+        "0 : , 1 : \"Flicker\"",
+    ] {
+        assert!(read_fgd(&fgd(list)).is_err(), "{list}");
+    }
+    // Without the separators the same list reads, and so does an empty quoted value.
+    read_fgd(&fgd("0 : \"Normal\" 1 : \"Flicker\"")).unwrap();
+    read_fgd(&fgd("\"\" : \"None\"")).unwrap();
+}
+
+/// Quake's own definitions write a flag's help text after its default. It used to come
+/// out as another flag, with no value and the help text for a name.
+#[test]
+fn a_help_text_after_the_default_is_not_another_flag() {
+    let file = read_fgd(
+        r#"@PointClass = monster : "Monster"
+[
+    spawnflags(flags) =
+    [
+        1 : "Crucified" : 0 : "Becomes a prop."
+        2 : "Ambush" : 1 : "Does not wake up."
+        4 : "Plain"
+    ]
+]"#,
+    )
+    .unwrap();
+    let class = file.placeable().next().unwrap();
+    let PropertyType::Flags(flags) = &class.property("spawnflags").unwrap().kind else {
+        panic!("not flags")
+    };
+    let read: Vec<_> = flags
+        .iter()
+        .map(|f| (f.value, f.description.as_str(), f.set_by_default))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (1, "Crucified", false),
+            (2, "Ambush", true),
+            (4, "Plain", false)
+        ]
+    );
 }

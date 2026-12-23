@@ -75,6 +75,22 @@ impl AssetFile {
             },
         }
     }
+    /// The first `length` bytes of an archived file, or all of a shorter one, without
+    /// reading or inflating the rest where the archive allows it. A checksum cannot be
+    /// verified on a part.
+    pub(crate) fn read_archived_prefix(&self, length: usize) -> Result<Vec<u8>, String> {
+        let Source::Archive(archive, index) = &self.source else {
+            return self.read();
+        };
+        match archive.as_ref() {
+            Archive::Pak(pak) => pak
+                .read_prefix(*index, length)
+                .ok_or_else(|| "missing PAK entry".into()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Archive::PakFile(pak) => pak.read_prefix(*index, length),
+            Archive::Zip(zip) => zip.read_prefix(*index, length),
+        }
+    }
     /// Provenance for diagnostics and texture cache keys. Not an extractable disk path.
     pub fn display_path(&self) -> PathBuf {
         match self.source {

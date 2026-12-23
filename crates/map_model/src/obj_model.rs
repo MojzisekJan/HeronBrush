@@ -237,7 +237,7 @@ pub fn read(
     }
     let mut skins: Vec<_> = skins
         .into_iter()
-        .map(|s| s.unwrap_or_else(plain_skin))
+        .map(|s| std::sync::Arc::new(s.unwrap_or_else(plain_skin)))
         .collect();
     for triangle in &mut triangles {
         let skin = &skins[triangle.material];
@@ -266,7 +266,7 @@ fn unit_normal(n: Vec3d) -> Option<Vec3d> {
 
 /// One index of an OBJ face corner, which counts from one, or from the end when negative.
 /// An empty field, as in `f 1//1`, is nothing.
-fn index(field: &str, len: usize) -> Option<usize> {
+pub(crate) fn index(field: &str, len: usize) -> Option<usize> {
     let value = field.trim().parse::<i64>().ok()?;
     let at = if value > 0 {
         usize::try_from(value - 1).ok()?
@@ -421,7 +421,7 @@ f 1/1 2/2 3/3 4/4
         assert_eq!(model.bounds.min, Vec3d::zero());
         assert_eq!(model.bounds.max, Vec3d::new(16.0, 16.0, 0.0));
         // With no material named, the model wears the plain skin.
-        assert_eq!(model.skin, plain_skin());
+        assert_eq!(*model.skin, plain_skin());
     }
 
     #[test]

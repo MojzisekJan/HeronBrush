@@ -278,7 +278,9 @@ fn parse_face_color(comment: &str) -> Option<FaceColor> {
 
     let base = match kind {
         "color" => FaceColor::solid(rgb()?),
-        "gradient" => FaceColor::gradient(rgb()?, rgb()?, number()?),
+        "gradient" => {
+            FaceColor::gradient(rgb()?, rgb()?, number().filter(|angle| angle.is_finite())?)
+        }
         _ => return None,
     };
     // One more number on the line is the alpha; none means the face is opaque.

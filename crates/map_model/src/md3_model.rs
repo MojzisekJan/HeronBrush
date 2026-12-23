@@ -231,7 +231,7 @@ pub fn read_variant(
                 material,
             });
         }
-        skins.push(skin);
+        skins.push(skin.into());
         at = at.checked_add(length).ok_or("invalid MD3 surface length")?;
     }
     let skin = skins.remove(0);

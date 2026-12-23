@@ -50,6 +50,10 @@ impl std::error::Error for EntError {}
 /// The key the spawnflags are written under, `EntityPropertyKeys::Spawnflags`.
 const SPAWNFLAGS: &str = "spawnflags";
 
+/// How deep elements may nest. A definition needs three levels, and dropping the tree
+/// recurses once per level.
+const MAX_DEPTH: usize = 64;
+
 /// One node of the parsed document.
 #[derive(Debug)]
 enum Node {
@@ -204,8 +208,14 @@ fn parse_document(source: &str) -> Result<Option<Element>, EntError> {
         })?;
         match event {
             Event::Start(start) => {
-                let element = element_from(&start, line_of(reader.buffer_position()))?;
-                stack.push(element);
+                let line = line_of(reader.buffer_position());
+                if stack.len() > MAX_DEPTH {
+                    return Err(EntError {
+                        message: format!("elements nest deeper than {MAX_DEPTH} levels"),
+                        line,
+                    });
+                }
+                stack.push(element_from(&start, line)?);
             }
             Event::Empty(start) => {
                 let element = element_from(&start, line_of(reader.buffer_position()))?;
@@ -950,16 +960,12 @@ Target this entity with a misc_model.
         );
     }
 
-    /// Reads a full Quake 3 `entities.ent` when `HERON_QUAKE3_ENT` names one; skipped
-    /// otherwise, since the file is not part of this repository.
+    /// The file is not part of this repository.
     #[test]
+    #[ignore = "set HERON_QUAKE3_ENT to a Quake 3 entities.ent"]
     fn a_full_quake_3_file_reads_whole() {
-        let Some(path) = std::env::var_os("HERON_QUAKE3_ENT") else {
-            return;
-        };
-        let Ok(source) = std::fs::read_to_string(&path) else {
-            return;
-        };
+        let path = std::env::var_os("HERON_QUAKE3_ENT").expect("HERON_QUAKE3_ENT is not set");
+        let source = std::fs::read_to_string(&path).expect("HERON_QUAKE3_ENT cannot be read");
         let definitions = read_ent(&source).unwrap();
         // The file has 86 classes, most of them the Q3Map2 compiler's.
         assert!(
@@ -981,6 +987,17 @@ Target this entity with a misc_model.
             .filter(|d| d.model.is_some())
             .count();
         assert!(with_models > 20, "{with_models} classes name a model");
+    }
+
+    #[test]
+    fn elements_nested_too_deeply_are_an_error() {
+        // The document itself takes no level.
+        let nested = |depth: usize| "<a>".repeat(depth) + &"</a>".repeat(depth);
+        assert!(read_ent(&nested(64)).is_ok());
+        for depth in [65, 200_000] {
+            let error = read_ent(&nested(depth)).unwrap_err();
+            assert!(error.message.contains("64 levels"), "{error}");
+        }
     }
 
     #[test]
