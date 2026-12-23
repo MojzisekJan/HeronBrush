@@ -24,6 +24,9 @@ use geometry_math::util::Axis;
 use geometry_math::vec::Vec3d;
 use map_model::node::NodeId;
 
+#[global_allocator]
+static ALLOCATOR: bench::CountingAllocator = bench::CountingAllocator;
+
 fn runs() -> usize {
     std::env::var("HERON_BENCH_RUNS")
         .ok()

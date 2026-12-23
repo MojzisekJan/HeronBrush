@@ -13,6 +13,9 @@ use eframe::egui;
 
 use crate::editor::Editor;
 
+#[global_allocator]
+static ALLOCATOR: bench::CountingAllocator = bench::CountingAllocator;
+
 fn sizes() -> Vec<usize> {
     std::env::var("HERON_BENCH_SIZES")
         .ok()
@@ -220,6 +223,7 @@ fn perf_egui_flat_view_frames() {
                     }
                 ),
                 runs: times,
+                ..Default::default()
             });
         }
     }

@@ -23,6 +23,9 @@ use editor_core::world::WorldBounds;
 use geometry_math::bbox::Bbox3d;
 use geometry_math::vec::Vec3d;
 
+#[global_allocator]
+static ALLOCATOR: bench::CountingAllocator = bench::CountingAllocator;
+
 fn sizes() -> Vec<usize> {
     std::env::var("HERON_BENCH_SIZES")
         .ok()

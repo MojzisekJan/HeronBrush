@@ -99,6 +99,24 @@ HERON_BENCH_TEXTURES=5000 cargo test --release -p editor_core --features test-su
 | `HERON_BENCH_ONLY` | run only benchmarks whose name contains this (for attaching a profiler) |
 | `HERON_BENCH_DIR` | where temporary maps and textures go (default: the system temp directory) |
 | `HERON_BENCH_KEEP` | keep the temporary data |
+| `HERON_BENCH_COUNT` | `allocations` or `cpu`: extra columns in the tables, see below |
+
+`HERON_BENCH_COUNT=allocations` counts the heap allocations of each run, the bytes they
+requested and the peak above the start of the run. The counts hardly change between
+runs, so they are worth comparing even on a busy machine. The times are not: counting
+slows them.
+
+`HERON_BENCH_COUNT=cpu` (Linux, `kernel.perf_event_paranoid` at most 2) reads the CPU
+counters: instructions, instructions per cycle, branch misses, and cache misses per
+thousand instructions. On AMD Zen a cache miss is a request that missed L2. Setup is
+left out, unlike in a `perf stat` of the whole process. Run one test per process, since
+only threads started after the counters are included, and pin it with `taskset`:
+
+```sh
+HERON_BENCH_COUNT=cpu HERON_BENCH_SIZES=10000 taskset -c 3 cargo test --release \
+    -p editor_core --features test-support --test perf -- --ignored --nocapture \
+    --exact perf_scene_build_and_views
+```
 
 Other suites:
 

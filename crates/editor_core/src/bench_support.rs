@@ -18,6 +18,10 @@ use map_model::shapes::{create_arch, create_cuboid, create_cylinder, CircleShape
 
 use crate::document::{Document, SelectionSnapshot};
 
+mod counters;
+pub use counters::CountingAllocator;
+use counters::{Counting, Counts, Mode};
+
 /// A small, fast, deterministic generator (xorshift64*).
 #[derive(Clone)]
 pub struct Rng(u64);
@@ -605,6 +609,7 @@ pub struct Scratch(pub PathBuf);
 impl Scratch {
     /// A fresh `heron-bench-<name>` directory.
     pub fn new(name: &str) -> Self {
+        counters::prepare();
         let root = std::env::var_os("HERON_BENCH_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
@@ -633,11 +638,14 @@ impl Drop for Scratch {
 }
 
 /// The timings of one benchmark.
+#[derive(Default)]
 pub struct Stats {
     /// What was measured.
     pub name: String,
     /// Each run, sorted.
     pub runs: Vec<Duration>,
+    /// With `HERON_BENCH_COUNT`, the median of each column over the runs.
+    pub counts: Vec<f64>,
 }
 
 impl Stats {
@@ -664,21 +672,33 @@ pub fn measure<S, T>(
     if std::env::var("HERON_BENCH_ONLY").is_ok_and(|only| !name.contains(&only)) {
         return Stats {
             name: name.to_string(),
-            runs: Vec::new(),
+            ..Default::default()
         };
     }
     let mut times = Vec::with_capacity(runs);
+    let mut counted: Vec<Counts> = Vec::new();
     for _ in 0..runs.max(1) {
         let input = setup();
+        let counting = Mode::current().map(Counting::start);
         let start = Instant::now();
         let output = body(input);
         times.push(start.elapsed());
+        counted.extend(counting.map(Counting::stop));
         drop(std::hint::black_box(output));
     }
     times.sort();
+    let columns = Mode::current().map_or(0, |mode| mode.columns().len());
+    let counts = (0..columns)
+        .map(|column| {
+            let mut values: Vec<f64> = counted.iter().map(|run| run[column]).collect();
+            values.sort_by(f64::total_cmp);
+            values[values.len() / 2]
+        })
+        .collect();
     let stats = Stats {
         name: name.to_string(),
         runs: times,
+        counts,
     };
     eprintln!(
         "  {:<58} median {:>10.3} ms   p95 {:>10.3} ms   (n={})",
@@ -715,16 +735,23 @@ pub fn ms(d: Duration) -> f64 {
 /// Prints the results as a Markdown table.
 pub fn print_table(title: &str, rows: &[Stats]) {
     println!("\n### {title}\n");
-    println!("| benchmark | median ms | p95 ms | n |");
-    println!("|---|---:|---:|---:|");
+    let columns = Mode::current().map_or(&[][..], Mode::columns);
+    let mut header = "| benchmark | median ms | p95 ms | n |".to_string();
+    header.extend(columns.iter().map(|column| format!(" {column} |")));
+    println!(
+        "{header}\n|---|---:|---:|---:|{}",
+        "---:|".repeat(columns.len())
+    );
     for row in rows.iter().filter(|row| !row.runs.is_empty()) {
-        println!(
+        let mut line = format!(
             "| {} | {:.3} | {:.3} | {} |",
             row.name,
             ms(row.median()),
             ms(row.p95()),
             row.runs.len()
         );
+        line.extend(row.counts.iter().map(|count| format!(" {count:.2} |")));
+        println!("{line}");
     }
 }
 
