@@ -515,6 +515,9 @@ macro_rules! preferences {
         }
 
         impl Preferences {
+            /// Every key this build stores a preference under.
+            const KEYS: &'static [&'static str] = &[$($key),*];
+
             /// Writes the store out, one `key=value` line per preference.
             fn write(&self) -> String {
                 let mut out = String::new();
@@ -526,8 +529,8 @@ macro_rules! preferences {
 
             /// Applies one line of the store.
             ///
-            /// A key this build does not know is ignored, so a file written by a later
-            /// version keeps what it holds rather than being rejected.
+            /// A key this build does not know is passed over here and kept by
+            /// [`Self::save`], so a file written by a later version loses nothing.
             fn set(&mut self, key: &str, value: &str) {
                 match key {
                     $($key => {
@@ -921,6 +924,10 @@ preferences! {
     default_metalness: f32 = 0.0, "render/Default metalness";
 }
 
+/// The stores that are there but could not be read.
+static UNREAD: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
 impl Preferences {
     /// Reads the store, falling back to the defaults for anything it does not hold.
     ///
@@ -929,9 +936,24 @@ impl Preferences {
     /// either way.
     pub fn load(path: &Path) -> Self {
         let mut preferences = Self::default();
-        let Ok(text) = crate::files::read_to_string(path) else {
-            return preferences;
+        // One damaged character must cost one value, not the whole store.
+        let text = match crate::files::read(path) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    crate::complain!(
+                        "{}",
+                        crate::i18n::fill(
+                            "Could not read {}: {}",
+                            &[&path.display().to_string(), &error.to_string()]
+                        )
+                    );
+                    UNREAD.lock().unwrap().insert(path.to_path_buf());
+                }
+                return preferences;
+            }
         };
+        UNREAD.lock().unwrap().remove(path);
         // A store written before there was a version is version one.
         let mut version = 1;
         for line in text.lines() {
@@ -1000,13 +1022,46 @@ impl Preferences {
     }
 
     /// Writes the store, making the directory it goes in if it is not there.
+    ///
+    /// Lines of the file there whose keys this build does not know stay in it, and so does
+    /// a later version's number: both belong to a newer build sharing the profile.
+    ///
+    /// Refuses when the store exists and [`Self::load`] could not read it: the defaults
+    /// it gave instead would replace everything the user has set.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if UNREAD.lock().unwrap().contains(path) {
+            return Err(std::io::Error::other(crate::i18n::fill(
+                "Could not read {}: {}",
+                &[&path.display().to_string(), "the file was kept as it is"],
+            )));
+        }
         if let Some(directory) = path.parent() {
             crate::files::create_dir_all(directory)?;
         }
-        crate::files::write_atomic(
+        let existing = match crate::files::read(path) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error),
+        };
+        let mut version = STORE_VERSION;
+        let mut unknown = String::new();
+        for line in existing.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let key = key.trim();
+            if key == STORE_VERSION_KEY {
+                version = version.max(value.trim().parse().unwrap_or(0));
+            } else if !key.starts_with('#')
+                && !Self::KEYS.contains(&key.strip_prefix("json/").unwrap_or(key))
+            {
+                unknown.push_str(line);
+                unknown.push('\n');
+            }
+        }
+        crate::files::write_atomic_private(
             path,
-            format!("{STORE_VERSION_KEY}={STORE_VERSION}\n{}", self.write()),
+            format!("{STORE_VERSION_KEY}={version}\n{}{unknown}", self.write()),
         )
     }
 
@@ -1166,6 +1221,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_damaged_store_loses_one_value_and_an_unreadable_one_is_not_replaced() {
+        let path = std::env::temp_dir().join(format!("heron-prefs-bad-{}", std::process::id()));
+        std::fs::write(
+            &path,
+            b"store/Version=4\nrender/Sun elevation=12\nui/Asset library=/a\xff\n",
+        )
+        .unwrap();
+        assert_eq!(Preferences::load(&path).sun_elevation, 12.0);
+        std::fs::remove_file(&path).unwrap();
+
+        // A folder in its place fails to read on every system, as a permission would.
+        std::fs::create_dir(&path).unwrap();
+        let defaults = Preferences::load(&path);
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, "store/Version=4\nrender/Sun elevation=12\n").unwrap();
+        assert!(defaults.save(&path).is_err());
+        // Once it has been read, saving works again.
+        let read = Preferences::load(&path);
+        assert_eq!(read.sun_elevation, 12.0);
+        read.save(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(Preferences::load(&path), Preferences::default());
+        defaults.save(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn saving_keeps_what_a_later_version_wrote() {
+        let path = std::env::temp_dir().join(format!("heron-prefs-later-{}", std::process::id()));
+        let later = "future/Knob=a = b\njson/future/Text=\"two\\nlines\"\n";
+        std::fs::write(
+            &path,
+            format!("store/Version=9\nrender/Sun elevation=12\n{later}"),
+        )
+        .unwrap();
+        let mut preferences = Preferences::load(&path);
+        preferences.sun_elevation = 20.0;
+        for _ in 0..2 {
+            preferences.save(&path).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.starts_with("store/Version=9\n"));
+            assert!(text.ends_with(later), "{text}");
+            assert_eq!(text.matches("render/Sun elevation=").count(), 1);
+            assert_eq!(Preferences::load(&path), preferences);
+        }
+        // An older store gets this build's number.
+        std::fs::write(&path, "store/Version=2\n").unwrap();
+        preferences.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(text.starts_with(&format!("store/Version={STORE_VERSION}\n")));
+    }
+
+    #[test]
     fn a_version_three_store_gets_the_blue_sky_and_the_bundled_assets_back() {
         let path = std::env::temp_dir().join(format!("heron-prefs-v3-{}", std::process::id()));
         std::fs::write(
@@ -1257,7 +1366,8 @@ mod tests {
 
     #[test]
     fn a_store_that_is_not_there_gives_the_defaults() {
-        let path = std::env::temp_dir().join("heron-preferences-missing");
+        let path =
+            std::env::temp_dir().join(format!("heron-preferences-missing-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         assert_eq!(Preferences::load(&path), Preferences::default());
     }
@@ -1314,14 +1424,18 @@ mod tests {
             ..Default::default()
         };
 
-        let path = std::env::temp_dir().join("heron-preferences-roundtrip");
+        let path = std::env::temp_dir().join(format!(
+            "heron-preferences-roundtrip-{}",
+            std::process::id()
+        ));
         written.save(&path).expect("it saves");
         assert_eq!(Preferences::load(&path), written);
     }
 
     #[test]
     fn a_line_that_does_not_parse_leaves_that_preference_alone() {
-        let path = std::env::temp_dir().join("heron-preferences-broken");
+        let path =
+            std::env::temp_dir().join(format!("heron-preferences-broken-{}", std::process::id()));
         std::fs::write(
             &path,
             "# a comment\n\

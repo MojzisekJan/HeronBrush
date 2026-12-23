@@ -39,7 +39,7 @@ pub struct Autosaver {
 #[cfg(not(target_arch = "wasm32"))]
 struct BackupWriter {
     revision: (u64, u64),
-    handle: std::thread::JoinHandle<std::io::Result<PathBuf>>,
+    handle: std::thread::JoinHandle<std::io::Result<Backup>>,
 }
 
 fn revision(doc: &Document) -> (u64, u64) {
@@ -106,10 +106,14 @@ impl Autosaver {
     fn complete(
         &mut self,
         revision: (u64, u64),
-        result: std::io::Result<PathBuf>,
+        result: std::io::Result<Backup>,
     ) -> Option<PathBuf> {
         match result {
-            Ok(path) => {
+            Ok(Backup { path, rotation }) => {
+                // The copy is on disk, so this is no reason to write another one.
+                if let Some(error) = rotation {
+                    crate::complain!("{}", fill("Autosave failed: {}", &[&error.to_string()]));
+                }
                 self.retry_after = None;
                 self.last_save = Instant::now();
                 self.saved_revision = revision;
@@ -205,8 +209,16 @@ fn backup_dir(map_path: &Path) -> PathBuf {
         .join("autosave")
 }
 
+/// A backup that was written.
+#[derive(Debug)]
+struct Backup {
+    path: PathBuf,
+    /// Why the older backups could not be deleted or renumbered, if they could not.
+    rotation: Option<std::io::Error>,
+}
+
 /// Writes one backup and rotates the folder around it.
-fn autosave(document: &Document, map_path: &Path, max_backups: usize) -> std::io::Result<PathBuf> {
+fn autosave(document: &Document, map_path: &Path, max_backups: usize) -> std::io::Result<Backup> {
     autosave_with(map_path, max_backups, |path| document.save_copy_to(path))
 }
 
@@ -214,7 +226,7 @@ fn autosave_with(
     map_path: &Path,
     max_backups: usize,
     write: impl FnOnce(&Path) -> std::io::Result<()>,
-) -> std::io::Result<PathBuf> {
+) -> std::io::Result<Backup> {
     let dir = backup_dir(map_path);
     crate::files::create_dir_all(&dir)?;
 
@@ -233,7 +245,7 @@ fn autosave_with(
             .create(true)
             .truncate(false)
             .open(dir.join(format!(".{basename}.lock")))?;
-        file.try_lock().map_err(std::io::Error::from)?;
+        crate::files::try_lock_briefly(&file).map_err(std::io::Error::from)?;
         file
     };
     let mut backups = collect_backups(&dir, basename)?;
@@ -250,12 +262,16 @@ fn autosave_with(
     // Preserve every known-good backup until the replacement is fully written.
     write(&path)?;
     backups.push(path);
-    thin_backups(&mut backups, max_backups.max(1))?;
-    clean_backups(&dir, basename, &mut backups)?;
-    Ok(backups
-        .last()
-        .expect("at least the new backup remains")
-        .clone())
+    let rotation = thin_backups(&mut backups, max_backups.max(1))
+        .and_then(|()| clean_backups(&dir, basename, &mut backups))
+        .err();
+    Ok(Backup {
+        path: backups
+            .last()
+            .expect("at least the new backup remains")
+            .clone(),
+        rotation,
+    })
 }
 
 /// The name of the `index`th backup: `<basename>.<index>.map`.
@@ -308,10 +324,12 @@ fn thin_backups(backups: &mut Vec<PathBuf>, max_backups: usize) -> std::io::Resu
         return Ok(());
     }
     let surplus = backups.len() - max_backups;
+    // One that cannot be deleted does not keep the rest.
+    let mut result = Ok(());
     for path in backups.drain(..surplus) {
-        crate::files::remove_file(&path)?;
+        result = result.and(crate::files::remove_file(&path));
     }
-    Ok(())
+    result
 }
 
 /// Renumbers the remaining backups so they run `1..=n` with no gaps.
@@ -383,7 +401,7 @@ pub mod recovery {
             return Ok(());
         }
         crate::files::create_dir_all(dir)?;
-        crate::files::write_atomic(&marker, token)?;
+        crate::files::write_atomic_private(&marker, token)?;
         for path in crate::files::read_dir(dir).unwrap_or_default() {
             let Some(other) = path
                 .file_name()
@@ -665,8 +683,8 @@ pub mod recovery {
                     // A previous attempt at registration may have failed. Never
                     // publish recovery metadata without a live instance marker.
                     register(&dir)?;
-                    crate::files::write_atomic(&copy, snapshot())?;
-                    crate::files::write_atomic(&meta_file, meta)
+                    crate::files::write_atomic_private(&copy, snapshot())?;
+                    crate::files::write_atomic_private(&meta_file, meta)
                 }),
             ));
             Some(map_file)
@@ -867,7 +885,8 @@ mod tests {
                 fs::write(path, format!("copy {n}"))
             })
             .unwrap();
-            assert_eq!(fs::read_to_string(path).unwrap(), format!("copy {n}"));
+            assert!(path.rotation.is_none());
+            assert_eq!(fs::read_to_string(path.path).unwrap(), format!("copy {n}"));
             saver.retry_after = None;
         }
         let path = saver.trigger(&doc).unwrap();
@@ -954,8 +973,40 @@ mod tests {
         assert_eq!(restored.brush_count(), 2);
     }
 
+    #[test]
+    fn a_backup_that_cannot_be_deleted_does_not_make_the_new_one_fail() {
+        let dir = scratch("stuck-rotation");
+        let backups = dir.join("autosave");
+        let (mut document, mut saver) = saved_document(&dir, 2);
+        for number in 1..=3 {
+            add_cube(&mut document, 0.0, 8.0 * f64::from(number));
+            saver.trigger(&document).unwrap();
+        }
+        // The second copy is deleted, the first is stuck: deleting a folder that holds
+        // something fails on every system.
+        let result = autosave_with(&dir.join("test.map"), 1, |path| {
+            fs::remove_file(backups.join("test.1.map")).unwrap();
+            fs::create_dir_all(backups.join("test.1.map/stuck")).unwrap();
+            fs::write(path, b"new")
+        })
+        .unwrap();
+        assert!(result.rotation.is_some());
+        assert_eq!(fs::read(&result.path).unwrap(), b"new");
+        assert!(!backups.join("test.2.map").exists());
+
+        // The document counts as backed up, so the next poll writes nothing.
+        let mut saver = Autosaver::with(&document, Duration::ZERO, 1);
+        add_cube(&mut document, 0.0, 64.0);
+        let now = revision(&document);
+        assert!(saver.complete(now, Ok(result)).is_some());
+        assert_eq!(saver.saved_revision, now);
+        assert!(saver.retry_after.is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("heron-autosave-{name}"));
+        let dir =
+            std::env::temp_dir().join(format!("heron-autosave-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("a scratch dir");
         dir

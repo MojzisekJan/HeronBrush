@@ -384,6 +384,20 @@ pub fn user_games_directory() -> PathBuf {
     crate::preferences::config_dir().join("games")
 }
 
+/// The games that can be offered, in the order the folders are searched. Each is read as it
+/// is asked for, and of two with one name the first counts.
+fn offered() -> impl Iterator<Item = Game> {
+    search_paths()
+        .into_iter()
+        .filter_map(|search| crate::files::read_dir(&search).ok())
+        .flatten()
+        .map(|entry| entry.join("GameConfig.cfg"))
+        .filter(|config| crate::files::is_file(config))
+        .filter_map(|config| read(&config).ok())
+        // Heron Brush is our general-purpose profile; do not offer the upstream duplicate.
+        .filter(|game| game.name != "Generic")
+}
+
 /// Every game found, sorted by name.
 ///
 /// A config that cannot be read is left out rather than reported: the list is what the
@@ -391,25 +405,9 @@ pub fn user_games_directory() -> PathBuf {
 /// game is asked for by name.
 pub fn all() -> Vec<Game> {
     let mut found: Vec<Game> = Vec::new();
-    for search in search_paths() {
-        let Ok(entries) = crate::files::read_dir(&search) else {
-            continue;
-        };
-        for entry in entries {
-            let config = entry.join("GameConfig.cfg");
-            if !crate::files::is_file(&config) {
-                continue;
-            }
-            let Ok(game) = read(&config) else {
-                continue;
-            };
-            // Heron Brush is our general-purpose profile; do not offer the upstream duplicate.
-            if game.name == "Generic" {
-                continue;
-            }
-            if !found.iter().any(|already| already.name == game.name) {
-                found.push(game);
-            }
+    for game in offered() {
+        if !found.iter().any(|already| already.name == game.name) {
+            found.push(game);
         }
     }
     found.sort_by(|one, other| {
@@ -543,7 +541,7 @@ pub fn current() -> Option<Game> {
     if wanted.is_empty() {
         return None;
     }
-    all().into_iter().find(|game| game.name == wanted)
+    offered().find(|game| game.name == wanted)
 }
 
 #[cfg(test)]
@@ -579,12 +577,25 @@ mod tests {
 "#;
 
     fn written(name: &str) -> PathBuf {
-        let directory = std::env::temp_dir().join(format!("heron-games-{name}"));
+        let directory =
+            std::env::temp_dir().join(format!("heron-games-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).expect("the directory is made");
         let config = directory.join("GameConfig.cfg");
         std::fs::write(&config, CONFIG).expect("the config is written");
         config
+    }
+
+    #[test]
+    fn the_current_game_is_the_one_the_list_offers() {
+        for game in all() {
+            preferences::edit(|p| p.game = game.name.clone());
+            assert_eq!(current().map(|g| g.directory), Some(game.directory));
+        }
+        for missing in ["", "Generic", "no such game"] {
+            preferences::edit(|p| p.game = missing.to_owned());
+            assert!(current().is_none(), "{missing:?}");
+        }
     }
 
     #[test]
@@ -665,7 +676,8 @@ mod tests {
         let own = neverball.directory.join("assets");
         assert!(own.join("__tb_info_player_start.obj").is_file());
         assert_eq!(neverball.asset_roots(Path::new(""), ""), vec![own.clone()]);
-        let install = std::env::temp_dir().join("heron-neverball-data");
+        let install =
+            std::env::temp_dir().join(format!("heron-neverball-data-{}", std::process::id()));
         assert_eq!(
             neverball.asset_roots(&install, ""),
             vec![own, install.clone()]
@@ -695,7 +707,7 @@ mod tests {
     fn game_roots_follow_the_profile_then_explicit_mod_order() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gamedata");
         let quake = read(&root.join("Quake/GameConfig.cfg")).unwrap();
-        let install = std::env::temp_dir().join("heron-game-roots");
+        let install = std::env::temp_dir().join(format!("heron-game-roots-{}", std::process::id()));
         assert_eq!(
             quake.asset_roots(&install, "mod_a; mod_b;mod_a"),
             vec![

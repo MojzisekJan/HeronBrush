@@ -67,7 +67,9 @@ fn forget_in(store: &Path, path: &Path) {
 /// Moves `path` to the front of the list and writes it back.
 ///
 /// `RecentDocuments::updatePath` then `insertPath`: the path is normalised, any earlier
-/// copy of it removed, it goes on the front, and the list is capped.
+/// copy of it removed, it goes on the front, and the list is capped. A map that is not
+/// there now, as on a drive that is not connected, keeps its place without taking one from
+/// the maps that are.
 pub fn record(path: &Path) {
     record_in(&default_path(), path);
 }
@@ -92,11 +94,31 @@ pub(crate) fn normalized(path: &Path) -> PathBuf {
 }
 
 fn record_in(store: &Path, path: &Path) {
+    let text = match crate::files::read(store) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // Writing now would replace a list that is still there.
+        Err(_) => return,
+    };
     let canonical = normalized(path);
-    let mut paths = load_from(store);
-    paths.retain(|existing| existing != &canonical);
-    paths.insert(0, canonical);
-    paths.truncate(MAX);
+    let (mut present, mut absent) = (1, 0);
+    let mut paths = vec![canonical.clone()];
+    paths.extend(
+        text.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(PathBuf::from)
+            .filter(|existing| *existing != canonical)
+            .filter(|existing| {
+                let kept = if crate::files::is_file(existing) {
+                    &mut present
+                } else {
+                    &mut absent
+                };
+                *kept += 1;
+                *kept <= MAX
+            }),
+    );
 
     if let Some(directory) = store.parent() {
         let _ = crate::files::create_dir_all(directory);
@@ -114,7 +136,7 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("heron-recent-{name}"));
+        let dir = std::env::temp_dir().join(format!("heron-recent-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a scratch directory");
         dir
@@ -161,6 +183,46 @@ mod tests {
         std::fs::remove_file(&map).unwrap();
 
         assert!(load_from(&store).is_empty());
+    }
+
+    #[test]
+    fn maps_on_a_drive_that_is_away_stay_in_the_list() {
+        let dir = scratch("away");
+        let store = dir.join("recent-documents");
+        let drive = dir.join("drive");
+        std::fs::create_dir_all(&drive).unwrap();
+        for name in ["one.map", "two.map"] {
+            std::fs::write(drive.join(name), "").unwrap();
+            record_in(&store, &drive.join(name));
+        }
+        let away = dir.join("away");
+        std::fs::rename(&drive, &away).unwrap();
+        for i in 0..MAX {
+            let map = dir.join(format!("local{i}.map"));
+            std::fs::write(&map, "").unwrap();
+            record_in(&store, &map);
+        }
+        // The maps that are not there take no place from the ones that are.
+        assert_eq!(load_from(&store).len(), MAX);
+        for i in 1..MAX {
+            forget_in(&store, &dir.join(format!("local{i}.map")));
+        }
+        std::fs::rename(&away, &drive).unwrap();
+        let names: Vec<_> = load_from(&store)
+            .iter()
+            .map(|path| path.file_name().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, ["local0.map", "two.map", "one.map"]);
+        // Nor do lost maps gather without end.
+        for i in 0..3 * MAX {
+            let map = dir.join(format!("lost{i}.map"));
+            std::fs::write(&map, "").unwrap();
+            record_in(&store, &map);
+            std::fs::remove_file(&map).unwrap();
+        }
+        let lines = std::fs::read_to_string(&store).unwrap().lines().count();
+        assert!(lines <= 2 * MAX, "{lines}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

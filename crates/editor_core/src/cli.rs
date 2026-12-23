@@ -116,25 +116,35 @@ pub fn run(command: &Command, program: &str, version: &str) -> Option<i32> {
 pub fn render_preview(args: &[String], program: &str) -> i32 {
     let (input, output, size) = match args {
         [input, output] => (input, output, 512),
-        [input, output, size] => match size.parse() {
-            Ok(size) => (input, output, size),
-            Err(_) => {
-                eprintln!("heron-brush preview: {size} is not a size");
-                return 2;
+        [input, output, size] => {
+            let sizes = crate::assets::PREVIEW_SIZES;
+            match size.parse().ok().filter(|size| sizes.contains(size)) {
+                Some(size) => (input, output, size),
+                None => {
+                    eprintln!(
+                        "heron-brush preview: {size} is not a size from {} to {} pixels",
+                        sizes.start(),
+                        sizes.end()
+                    );
+                    return 2;
+                }
             }
-        },
+        }
         _ => {
             eprintln!("usage: {program} --render-preview <in.map> <out.png> [size]");
             return 2;
         }
     };
-    if let Err(error) = std::fs::read_to_string(input) {
-        eprintln!("heron-brush preview: cannot read {input}: {error}");
-        return 2;
-    }
-    let Some(surface) = crate::assets::preview_file(std::path::Path::new(input), size) else {
-        eprintln!("heron-brush preview: {input} has no brushes to draw");
-        return 1;
+    let surface = match crate::assets::preview_file(std::path::Path::new(input), size) {
+        Ok(Some(surface)) => surface,
+        Ok(None) => {
+            eprintln!("heron-brush preview: {input} has no brushes to draw");
+            return 1;
+        }
+        Err(error) => {
+            eprintln!("heron-brush preview: cannot open {input}: {error}");
+            return 2;
+        }
     };
     match surface.save_png(std::path::Path::new(output)) {
         Ok(()) => {
@@ -284,9 +294,14 @@ pub fn run_script(args: &[String], program: &str) -> i32 {
                     return 2;
                 }
             },
-            plugin_manifest::SettingValue::Check(_) => {
-                plugin_manifest::SettingValue::Check(matches!(value, "true" | "yes" | "1" | "on"))
-            }
+            plugin_manifest::SettingValue::Check(_) => match value.to_ascii_lowercase().as_str() {
+                "true" | "yes" | "1" | "on" => plugin_manifest::SettingValue::Check(true),
+                "false" | "no" | "0" | "off" => plugin_manifest::SettingValue::Check(false),
+                _ => {
+                    eprintln!("heron-brush script: {key} needs true or false, got {value}");
+                    return 2;
+                }
+            },
             plugin_manifest::SettingValue::Text(_) => {
                 plugin_manifest::SettingValue::Text(value.to_string())
             }
@@ -391,7 +406,10 @@ pub fn obj_to_map(args: &[String], program: &str) -> i32 {
         geometry_math::bbox::Bbox3d::from_scalars(-bounds.half_extent(), bounds.half_extent());
     let (brushes, report) = map_model::obj_to_brushes::brushes_from_obj(&text, &world, &options);
     if brushes.is_empty() {
-        eprintln!("{source}: no brushes came out of it");
+        eprintln!(
+            "{source}: {}",
+            report.problem.unwrap_or("no brushes came out of it")
+        );
         return 1;
     }
     let mut document = Document::new(bounds);
@@ -469,6 +487,54 @@ mod tests {
         };
         assert_eq!(open.fgd, Some(PathBuf::from("q.fgd")));
         assert_eq!(open.materials, None);
+    }
+
+    #[test]
+    fn a_preview_tells_a_bad_size_and_a_bad_map_from_an_empty_one() {
+        let dir = std::env::temp_dir().join(format!("heron-cli-preview-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let map = format!("{}/../../assets/crate.map", env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(path("broken.map"), "{ \"classname").unwrap();
+        std::fs::write(path("empty.map"), "{\n\"classname\" \"worldspawn\"\n}\n").unwrap();
+        let out = path("out.png");
+        let preview = |map: &str, size: &str| render_preview(&args(&[map, &out, size]), "heron");
+        for size in ["15", "2049", "4096", "-1", "big"] {
+            assert_eq!(preview(&map, size), 2, "{size}");
+        }
+        assert_eq!(preview(&path("broken.map"), "64"), 2);
+        assert_eq!(preview(&path("missing.map"), "64"), 2);
+        assert_eq!(preview(&path("empty.map"), "64"), 1);
+        assert_eq!(preview(&map, "64"), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_yes_or_no_setting_refuses_any_other_word() {
+        let dir = std::env::temp_dir().join(format!("heron-cli-check-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        std::fs::write(
+            path("plugin.toml"),
+            "name = \"Check\"\n[[setting]]\nkey = \"on\"\nlabel = \"On\"\nkind = \"check\"\n",
+        )
+        .unwrap();
+        std::fs::write(path("main.rhai"), "if setting(\"on\") { throw \"on\"; }").unwrap();
+        let map = format!("{}/../../assets/crate.map", env!("CARGO_MANIFEST_DIR"));
+        let script = |over: &str| {
+            let out = path("out.map");
+            run_script(
+                &args(&[&path("main.rhai"), &map, "--output", &out, over]),
+                "heron",
+            )
+        };
+        assert_eq!(script("on=True"), 1);
+        assert_eq!(script("on=yes"), 1);
+        assert_eq!(script("on=OFF"), 0);
+        assert_eq!(script("on=0"), 0);
+        assert_eq!(script("on=ture"), 2);
+        assert_eq!(script("on="), 2);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

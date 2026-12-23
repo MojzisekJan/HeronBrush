@@ -232,7 +232,7 @@ fn draw(faces: &[Face], size: usize, rows_per_band: usize, mut emit: impl FnMut(
 }
 
 pub(super) fn render(map_text: &str, size: i32) -> Option<super::Rgba> {
-    if !(16..=2048).contains(&size) {
+    if !super::PREVIEW_SIZES.contains(&size) {
         return None;
     }
     let map = map_model::io::map_reader::read_map(map_text, None).ok()?;
@@ -242,13 +242,20 @@ pub(super) fn render(map_text: &str, size: i32) -> Option<super::Rgba> {
 }
 
 /// Resolve map-relative folders and packages just as opening the map does.
-pub(super) fn render_file(path: &std::path::Path, size: i32) -> Option<super::Rgba> {
-    if !(16..=2048).contains(&size) {
-        return None;
+pub(super) fn render_file(
+    path: &std::path::Path,
+    size: i32,
+) -> Result<Option<super::Rgba>, String> {
+    if !super::PREVIEW_SIZES.contains(&size) {
+        return Err(format!("{size} is not a preview size"));
     }
-    let document =
-        crate::document::Document::open(path, crate::world::WorldBounds::default()).ok()?;
-    render_world(document.tree_world(), size, Some(document.materials()))
+    let document = crate::document::Document::open(path, crate::world::WorldBounds::default())
+        .map_err(|error| error.to_string())?;
+    Ok(render_world(
+        document.tree_world(),
+        size,
+        Some(document.materials()),
+    ))
 }
 
 fn render_world(
@@ -392,7 +399,7 @@ mod tests {
             FaceColor::solid(Rgb::new(220, 40, 20)).with_alpha(128),
         ));
         doc.save_as(&path).unwrap();
-        let image = render_file(&path, 96).unwrap();
+        let image = render_file(&path, 96).unwrap().unwrap();
         std::fs::remove_dir_all(root).unwrap();
         let mut count = 0;
         for &[r, g, b, a] in image.pixels.as_chunks::<4>().0 {
@@ -501,7 +508,7 @@ mod tests {
         assert!(std::fs::read_to_string(&path)
             .unwrap()
             .contains("../textures"));
-        let pixels = std::thread::spawn(move || render_file(&path, 96).unwrap().pixels)
+        let pixels = std::thread::spawn(move || render_file(&path, 96).unwrap().unwrap().pixels)
             .join()
             .unwrap();
         assert!(pixels

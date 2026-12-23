@@ -53,14 +53,21 @@ pub enum Step {
         workdir: String,
     },
 }
+/// The largest profile file read or written.
+const MAX_STORE_BYTES: u64 = 1024 * 1024;
+
 impl Store {
     pub fn load(path: &Path) -> Result<Self, String> {
+        // Looked at before reading: a wrong file at this path can be of any size.
+        if std::fs::metadata(path).is_ok_and(|file| file.len() > MAX_STORE_BYTES) {
+            return Err("Build profiles exceed 1 MiB".into());
+        }
         let text = match crate::files::read_to_string(path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e.to_string()),
         };
-        if text.len() > 1024 * 1024 {
+        if text.len() as u64 > MAX_STORE_BYTES {
             return Err("Build profiles exceed 1 MiB".into());
         }
         let store: Self = serde_json::from_str(&text).map_err(|e| e.to_string())?;
@@ -89,7 +96,7 @@ impl Store {
         // Never silently replace a corrupt/newer store after discovery failed.
         Self::load(path)?;
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        if bytes.len() > 1024 * 1024 {
+        if bytes.len() as u64 > MAX_STORE_BYTES {
             return Err("Build profiles exceed 1 MiB".into());
         }
         std::fs::create_dir_all(path.parent().ok_or("Missing profile directory")?)
@@ -150,7 +157,7 @@ pub mod runner {
     use super::*;
     use crate::{
         document::{Document, MaterialSource},
-        export::{Contents, Options},
+        export::Options,
         world::WorldBounds,
     };
     use std::{
@@ -451,42 +458,30 @@ pub mod runner {
                     let destination = resolve(destination, &workdir, &vars)?;
                     std::fs::create_dir_all(destination.parent().ok_or("Missing copy directory")?)
                         .map_err(|e| e.to_string())?;
-                    let pending = destination.with_extension("heron-copy-pending");
-                    let mut created = false;
-                    let copied = (|| -> Result<(), String> {
-                        let mut input = std::fs::File::open(&source)
-                            .map_err(|e| format!("{}: {e}", source.display()))?;
-                        let mut output = std::fs::OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .open(&pending)
-                            .map_err(|e| e.to_string())?;
-                        created = true;
-                        let mut bytes = [0; 65536];
-                        loop {
-                            check(cancel)?;
-                            let size = input.read(&mut bytes).map_err(|e| e.to_string())?;
-                            if size == 0 {
-                                break;
+                    let mut input = std::fs::File::open(&source)
+                        .map_err(|e| format!("{}: {e}", source.display()))?;
+                    crate::files::replace_with(
+                        &destination,
+                        crate::files::Durability::Synced,
+                        |output| {
+                            let stopped = || check(cancel).map_err(std::io::Error::other);
+                            let mut bytes = [0; 65536];
+                            loop {
+                                stopped()?;
+                                let size = input.read(&mut bytes)?;
+                                if size == 0 {
+                                    break;
+                                }
+                                std::io::Write::write_all(output, &bytes[..size])?;
                             }
-                            use std::io::Write;
-                            output
-                                .write_all(&bytes[..size])
-                                .map_err(|e| e.to_string())?;
-                        }
-                        output.sync_all().map_err(|e| e.to_string())?;
-                        std::fs::set_permissions(
-                            &pending,
-                            input.metadata().map_err(|e| e.to_string())?.permissions(),
-                        )
-                        .map_err(|e| e.to_string())?;
-                        check(cancel)?;
-                        std::fs::rename(&pending, &destination).map_err(|e| e.to_string())
-                    })();
-                    if copied.is_err() && created {
-                        let _ = std::fs::remove_file(&pending);
-                    }
-                    copied?;
+                            output.set_permissions(input.metadata()?.permissions())?;
+                            stopped()
+                        },
+                    )
+                    .map_err(|e| match check(cancel) {
+                        Err(stopped) => stopped,
+                        Ok(()) => format!("{}: {e}", destination.display()),
+                    })?;
                 }
                 Step::ExportTarget { engine, directory } => {
                     let selected = target(engine)?;
@@ -518,14 +513,15 @@ pub mod runner {
                         &options,
                     )
                     .map_err(|e| e.to_string())?;
-                    for (file, contents) in files {
-                        check(cancel)?;
-                        let bytes = match &contents {
-                            Contents::Text(text) => text.as_bytes(),
-                            Contents::Bytes(bytes) => bytes.as_slice(),
-                        };
-                        write(&file, bytes)?;
-                    }
+                    let batch: Vec<_> = files
+                        .iter()
+                        .map(|(file, contents)| (file.clone(), contents.as_bytes()))
+                        .collect();
+                    // All of it or none: stopping part way would leave a level whose
+                    // files come from two different exports.
+                    check(cancel)?;
+                    crate::files::write_batch_atomic(&destination, &batch)
+                        .map_err(|e| format!("{}: {e}", destination.display()))?;
                     for warning in report.warnings {
                         let _ = send.send(Event::Log(warning));
                     }
@@ -616,6 +612,17 @@ pub mod runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_oversized_store_is_refused_without_being_read() {
+        let path = std::env::temp_dir().join(format!("heron-profile-size-{}", std::process::id()));
+        // Windows reserves the whole length on the disk, so this stays modest.
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(1 << 26).unwrap();
+        let error = Store::load(&path).unwrap_err();
+        std::fs::remove_file(&path).unwrap();
+        assert!(error.contains("1 MiB"), "{error}");
+    }
+
     #[test]
     fn invalid_profiles_are_preserved_and_variables_are_literal() {
         let root =
@@ -709,6 +716,8 @@ mod tests {
                 },
             ],
         };
+        // The staging file of a copy that was killed does not stop the next one.
+        std::fs::write(root.join("copied.heron-copy-pending"), "half").unwrap();
         let job = runner::Job::start(runner::Snapshot::capture(&doc).unwrap(), profile);
         let (done, log) = result(&job);
         done.unwrap();

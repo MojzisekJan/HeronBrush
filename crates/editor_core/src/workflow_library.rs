@@ -43,6 +43,52 @@ thread_local! {
     static CACHE: std::cell::RefCell<Cache> = Default::default();
 }
 impl Library {
+    /// Reads the stored library, leaving out only the entries that do not read.
+    fn parse(text: &str) -> Self {
+        fn entries<T: serde::de::DeserializeOwned>(
+            value: &mut serde_json::Value,
+            section: &str,
+            damaged: &mut Vec<String>,
+        ) -> BTreeMap<String, T> {
+            let Some(serde_json::Value::Object(section)) = value.get_mut(section).map(|s| s.take())
+            else {
+                return BTreeMap::new();
+            };
+            let mut read = BTreeMap::new();
+            for (name, entry) in section {
+                match serde_json::from_value(entry) {
+                    Ok(entry) => {
+                        read.insert(name, entry);
+                    }
+                    Err(error) => damaged.push(format!("{name}: {error}")),
+                }
+            }
+            read
+        }
+        if text.trim().is_empty() {
+            return Self::default();
+        }
+        let mut damaged = Vec::new();
+        let library = match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(mut value) => Self {
+                projects: entries(&mut value, "projects", &mut damaged),
+                pins: entries(&mut value, "pins", &mut damaged),
+                surfaces: entries(&mut value, "surfaces", &mut damaged),
+            },
+            Err(error) => {
+                damaged.push(error.to_string());
+                Self::default()
+            }
+        };
+        for error in damaged {
+            crate::complain!(
+                "{}",
+                crate::i18n::fill("Could not read {}: {}", &["workflow library", &error])
+            );
+        }
+        library
+    }
+
     // All panels on the UI thread share a single parse. Only compare the
     // serialized library when preferences changed, never on a steady frame.
     fn cached<T>(read: impl FnOnce(&Rc<Self>, u64) -> T) -> T {
@@ -52,8 +98,7 @@ impl Library {
                 let mut cache = cache.borrow_mut();
                 crate::preferences::pref(|p| {
                     if cache.json != p.workflow_library {
-                        cache.library =
-                            Rc::new(serde_json::from_str(&p.workflow_library).unwrap_or_default());
+                        cache.library = Rc::new(Self::parse(&p.workflow_library));
                         cache.json.clone_from(&p.workflow_library);
                         cache.revision = cache.revision.wrapping_add(1);
                     }
@@ -84,8 +129,18 @@ impl Library {
     pub fn edit(change: impl FnOnce(&mut Self)) {
         let mut library = Self::read();
         change(&mut library);
-        let Ok(json) = serde_json::to_string(&library) else {
-            return;
+        let json = match serde_json::to_string(&library) {
+            Ok(json) => json,
+            Err(error) => {
+                crate::complain!(
+                    "{}",
+                    crate::i18n::fill(
+                        "Could not save {}: {}",
+                        &["workflow library", &error.to_string()]
+                    )
+                );
+                return;
+            }
         };
         crate::preferences::edit(|p| p.workflow_library = json);
     }
@@ -311,6 +366,26 @@ mod tests {
             l,
             serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap()
         );
+    }
+
+    #[test]
+    fn one_damaged_entry_does_not_cost_the_others() {
+        let _guard = PreferencesGuard::new();
+        let stored = r#"{"projects":{"/game":{"materials":["wall"],"assets":[]}},
+            "pins":{"light":["_color"],"door":7},
+            "surfaces":{"old":{"paint":{"shape":"unknown"}}}}"#;
+        crate::preferences::edit(|p| p.workflow_library = stored.into());
+        Library::edit(|l| {
+            l.pins
+                .entry("light".into())
+                .or_default()
+                .insert("style".into());
+        });
+        let l = Library::read();
+        assert!(l.projects["/game"].materials.contains("wall"));
+        assert_eq!(l.pins["light"].len(), 2);
+        assert!(!l.pins.contains_key("door"));
+        assert!(l.surfaces.is_empty());
     }
 
     #[test]

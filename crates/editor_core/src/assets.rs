@@ -19,6 +19,9 @@ use crate::i18n::{counted, fill};
 #[path = "assets_preview.rs"]
 mod preview_depth;
 
+/// The sizes a preview can be drawn at, in pixels along a side.
+pub const PREVIEW_SIZES: std::ops::RangeInclusive<i32> = 16..=2048;
+
 /// How large a prefab thumbnail is drawn, in pixels.
 pub const THUMBNAIL: i32 = 84;
 
@@ -60,6 +63,10 @@ impl Rgba {
 
 /// Encodes straight-alpha RGBA pixels as a PNG file's bytes.
 pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    // The encoder panics on a buffer of another size.
+    if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+        return Err(format!("{width}x{height} pixels need another buffer size"));
+    }
     let mut bytes = Vec::new();
     image::ImageEncoder::write_image(
         image::codecs::png::PngEncoder::new(&mut bytes),
@@ -164,7 +171,7 @@ pub fn thumbnail_sized(prefab: &Path, size: i32) -> Option<Rgba> {
 /// last changed (and those of any image beside it), so a library or a list of recent
 /// maps opens with the thumbnails it showed last time instead of drawing every preview
 /// again -- a preview of a big map takes a large fraction of a second. A changed file
-/// gets a new key; stale entries are simply never read again.
+/// gets a new entry, which replaces the one of the same path and size.
 pub fn thumbnail_cached(prefab: &Path, cache: &Path) -> Option<Rgba> {
     thumbnail_cached_sized(prefab, cache, THUMBNAIL)
 }
@@ -172,8 +179,13 @@ pub fn thumbnail_cached(prefab: &Path, cache: &Path) -> Option<Rgba> {
 /// [`thumbnail_cached`] at `size` pixels square, kept apart from the other sizes.
 pub fn thumbnail_cached_sized(prefab: &Path, cache: &Path, size: i32) -> Option<Rgba> {
     use std::hash::{Hash, Hasher};
+    // The path and size, then what the files looked like: entries that agree on the first
+    // part are versions of one thumbnail.
+    let mut which = std::collections::hash_map::DefaultHasher::new();
+    size.hash(&mut which);
+    prefab.hash(&mut which);
+    let which = format!("{:016x}-", which.finish());
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    size.hash(&mut h);
     for file in std::iter::once(prefab.to_path_buf()).chain(thumbnail_candidates(prefab)) {
         file.hash(&mut h);
         if let Ok(meta) = fs::metadata(&file) {
@@ -181,7 +193,7 @@ pub fn thumbnail_cached_sized(prefab: &Path, cache: &Path, size: i32) -> Option<
             meta.modified().ok().hash(&mut h);
         }
     }
-    let entry = cache.join(format!("{:016x}.png", h.finish()));
+    let entry = cache.join(format!("{which}{:016x}.png", h.finish()));
     if let Ok(image) = image::open(&entry) {
         let image = image.to_rgba8();
         return Some(Rgba {
@@ -194,10 +206,33 @@ pub fn thumbnail_cached_sized(prefab: &Path, cache: &Path, size: i32) -> Option<
     if fs::create_dir_all(cache).is_ok() {
         if let Ok(bytes) = encode_png(made.width, made.height, &made.pixels) {
             // Readers in this process can render the same thumbnail concurrently.
-            let _ = crate::files::write_atomic(&entry, bytes);
+            if crate::files::write_atomic(&entry, bytes).is_ok() {
+                remove_replaced_thumbnails(cache, &entry, &which);
+            }
         }
     }
     Some(made)
+}
+
+/// Deletes the thumbnails `entry` replaces: older versions named `which`, and the entries
+/// of earlier builds, whose names say nothing about the path and which nothing reads.
+fn remove_replaced_thumbnails(cache: &Path, entry: &Path, which: &str) {
+    let Ok(entries) = fs::read_dir(cache) else {
+        return;
+    };
+    for path in entries.flatten().map(|found| found.path()) {
+        let Some(stem) = path
+            .extension()
+            .filter(|extension| *extension == "png")
+            .and_then(|_| path.file_stem()?.to_str())
+        else {
+            continue;
+        };
+        let nameless = stem.len() == 16 && stem.bytes().all(|b| b.is_ascii_hexdigit());
+        if path != entry && (nameless || stem.starts_with(which)) {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 /// Where [`thumbnail_cached`] keeps the editor's thumbnails.
@@ -216,7 +251,10 @@ pub fn preview(map_text: &str, size: i32) -> Option<Rgba> {
 }
 
 /// A scene preview with map-relative material sources resolved.
-pub fn preview_file(path: &Path, size: i32) -> Option<Rgba> {
+///
+/// `None` when the map has nothing to draw, and an error when it cannot be opened or
+/// `size` is outside [`PREVIEW_SIZES`].
+pub fn preview_file(path: &Path, size: i32) -> Result<Option<Rgba>, String> {
     preview_depth::render_file(path, size)
 }
 
@@ -287,5 +325,45 @@ fn load_folder_materials(document: &mut Document, folder: &Path) {
 pub fn load_library_materials(document: &mut Document) {
     for folder in folders() {
         load_folder_materials(document, &folder);
+    }
+}
+
+#[cfg(test)]
+mod thumbnail_tests {
+    use super::*;
+
+    #[test]
+    fn a_changed_map_replaces_its_thumbnail_and_leaves_the_others() {
+        let root = std::env::temp_dir().join(format!("heron-thumbnails-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let cache = root.join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let crate_map = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/crate.map");
+        let text = fs::read_to_string(crate_map).unwrap();
+        let (one, other) = (root.join("one.map"), root.join("other.map"));
+        fs::write(&one, &text).unwrap();
+        fs::write(&other, &text).unwrap();
+        // An entry of an earlier build, and files that are not thumbnails.
+        fs::write(cache.join("0123456789abcdef.png"), "old").unwrap();
+        fs::write(cache.join("mine.png"), "kept").unwrap();
+        let count = || fs::read_dir(&cache).unwrap().count();
+        thumbnail_cached_sized(&one, &cache, 32).unwrap();
+        thumbnail_cached_sized(&one, &cache, 48).unwrap();
+        thumbnail_cached_sized(&other, &cache, 32).unwrap();
+        assert_eq!(count(), 4);
+        for version in 1..4 {
+            fs::write(&one, format!("{text}{}", "\n".repeat(version))).unwrap();
+            thumbnail_cached_sized(&one, &cache, 32).unwrap();
+            assert_eq!(count(), 4, "version {version}");
+        }
+        assert!(cache.join("mine.png").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_buffer_of_the_wrong_size_is_an_error() {
+        assert!(encode_png(2, 2, &[0; 16]).is_ok());
+        assert!(encode_png(2, 2, &[0; 15]).is_err());
+        assert!(encode_png(0, 2, &[]).is_err());
     }
 }

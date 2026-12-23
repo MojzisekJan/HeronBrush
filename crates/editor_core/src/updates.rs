@@ -183,6 +183,43 @@ pub fn install(
         .map_err(|e| e.to_string())?;
     install_stream(response, artifact, target, cancel, progress)
 }
+/// What the extension of a download in progress starts with.
+const PENDING: &str = "update-pending";
+
+/// Deletes downloads beside `target` that no running editor can still be writing.
+fn remove_abandoned_downloads(target: &Path) {
+    let (Some(folder), Some(stem)) = (target.parent(), target.file_stem()) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ours = path.file_stem() == Some(stem)
+            && path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.starts_with(PENDING));
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let old = entry
+            .metadata()
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+            .and_then(|metadata| metadata.modified().ok()?.elapsed().ok())
+            .is_some_and(|age| age > day);
+        if ours && old {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Copies a file with its permissions, all of it on the disk on return.
+fn copy_synced(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::copy(from, to)?;
+    std::fs::File::open(to)?.sync_all()
+}
+
 fn install_stream(
     mut input: impl Read,
     artifact: &Artifact,
@@ -194,7 +231,15 @@ fn install_stream(
     if !old.is_file() {
         return Err("The running application is not a replaceable file".into());
     }
-    let pending = target.with_extension("update-pending");
+    remove_abandoned_downloads(target);
+    static ATTEMPT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    // A name of its own for every attempt: a download left by a killed editor must not
+    // block the next one, and two editors must not write into the same file.
+    let pending = target.with_extension(format!(
+        "{PENDING}-{}-{}",
+        std::process::id(),
+        ATTEMPT.fetch_add(1, Ordering::Relaxed)
+    ));
     let backup = target.with_extension("update-backup");
     // Arm the guard only after exclusive creation. Closing the output first also
     // permits cleanup on platforms that do not unlink an open file.
@@ -211,7 +256,7 @@ fn install_stream(
         .write(true)
         .create_new(true)
         .open(&pending)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("{}: {e}", pending.display()))?;
     guard.0 = Some(&pending);
     let mut hash = Sha256::new();
     let mut count = 0;
@@ -266,20 +311,30 @@ fn install_stream(
     if cancel.load(Ordering::Relaxed) {
         return Err("Update stopped".into());
     }
-    if backup.exists() {
-        std::fs::remove_file(&backup).map_err(|e| e.to_string())?;
+    match std::fs::remove_file(&backup) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(error.to_string());
+        }
+        _ => {}
     }
-    std::fs::rename(target, &backup).map_err(|e| e.to_string())?;
-    if let Err(error) = std::fs::rename(&pending, target) {
-        std::fs::rename(&backup, target).map_err(|rollback| {
-            format!(
-                "Install failed: {error}; restore failed: {rollback}. Backup: {}",
-                backup.display()
-            )
-        })?;
-        return Err(error.to_string());
+    // The backup is a second name for the same file, so the application keeps its own until
+    // the rename below replaces it in one step.
+    if std::fs::hard_link(target, &backup).is_err() {
+        if let Err(error) = copy_synced(target, &backup) {
+            let _ = std::fs::remove_file(&backup);
+            return Err(error.to_string());
+        }
     }
+    std::fs::rename(&pending, target).map_err(|error| {
+        let _ = std::fs::remove_file(&backup);
+        error.to_string()
+    })?;
     guard.0 = None;
+    // The new names are on the disk once their folder is. The update itself is done.
+    #[cfg(unix)]
+    if let Some(folder) = target.parent().and_then(|p| std::fs::File::open(p).ok()) {
+        let _ = folder.sync_all();
+    }
     Ok(())
 }
 #[cfg(test)]
@@ -352,6 +407,97 @@ mod tests {
     }
     #[cfg(target_os = "linux")]
     #[test]
+    fn only_a_whole_and_trusted_asset_is_offered_for_installation() {
+        let repo = "team/project";
+        let url = format!("https://github.com/{repo}/releases/download/v2.0.0/app");
+        let digest = format!("sha256:{}", "AB".repeat(32));
+        let artifact = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut asset = serde_json::json!({
+                "name": asset_name(),
+                "browser_download_url": url,
+                "size": 20,
+                "digest": digest,
+            });
+            change(&mut asset);
+            let bytes = serde_json::to_vec(&serde_json::json!([{
+                "tag_name": "v2.0.0",
+                "html_url": format!("https://github.com/{repo}/releases/tag/v2.0.0"),
+                "assets": [asset],
+            }]))
+            .unwrap();
+            match parse_release_list(&bytes, repo, "1.0.0", false).unwrap() {
+                Check::Available(release) => release.artifact,
+                _ => panic!("a newer release is available"),
+            }
+        };
+        let found = artifact(&|_| {}).expect("a valid asset");
+        assert_eq!(
+            (found.url.as_str(), found.size, found.sha256),
+            (url.as_str(), 20, "ab".repeat(32))
+        );
+        let largest = 512 * 1024 * 1024u64;
+        assert!(artifact(&|a| a["size"] = largest.into()).is_some());
+        for (field, value) in [
+            ("name", "heron-brush-linux".into()),
+            (
+                "browser_download_url",
+                "https://example.org/team/project/releases/download/v2.0.0/app".into(),
+            ),
+            (
+                "browser_download_url",
+                "https://github.com/team/other/releases/download/v2.0.0/app".into(),
+            ),
+            ("size", 19.into()),
+            ("size", (largest + 1).into()),
+            ("digest", serde_json::Value::Null),
+            ("digest", format!("sha1:{}", "ab".repeat(32)).into()),
+            ("digest", format!("sha256:{}", "a".repeat(63)).into()),
+            ("digest", format!("sha256:{}", "g".repeat(64)).into()),
+        ] {
+            let refused = artifact(&|a| a[field] = value.clone());
+            assert!(refused.is_none(), "{field} {value}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_swap_leaves_the_application_in_place() {
+        let dir = std::env::temp_dir().join(format!("heron-update-swap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("heron-brush");
+        std::fs::write(&target, b"original").unwrap();
+        // A folder where the backup goes stops the update just before the swap.
+        let backup = target.with_extension("update-backup");
+        std::fs::create_dir(&backup).unwrap();
+        let bytes = payload();
+        let install = || {
+            install_stream(
+                bytes.as_slice(),
+                &artifact(&bytes),
+                &target,
+                &AtomicBool::new(false),
+                |_, _| {},
+            )
+        };
+        assert!(install().is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        std::fs::remove_dir(&backup).unwrap();
+        // The backup is the file that was running, not a copy written over it.
+        let running = std::fs::File::open(&target).unwrap();
+        install().unwrap();
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            std::fs::metadata(&backup).unwrap().ino(),
+            running.metadata().unwrap().ino()
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        copy_synced(&target, &backup).unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), bytes);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn bad_digest_and_cancel_preserve_original_and_verified_install_keeps_backup() {
         let dir = std::env::temp_dir().join(format!("heron-update-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -390,19 +536,24 @@ mod tests {
             );
         });
         assert!(unwind.is_err());
-        assert!(!pending.exists());
+        let downloads = || {
+            std::fs::read_dir(target.parent().unwrap())
+                .unwrap()
+                .filter(|entry| {
+                    let name = entry.as_ref().unwrap().file_name();
+                    name.to_string_lossy().contains(PENDING)
+                })
+                .count()
+        };
+        assert_eq!(downloads(), 0);
         assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        // A download another editor may be writing is left alone, an old one is not.
         std::fs::write(&pending, b"another operation").unwrap();
-        assert!(install_stream(
-            bytes.as_slice(),
-            &good,
-            &target,
-            &AtomicBool::new(false),
-            |_, _| {}
-        )
-        .is_err());
-        assert_eq!(std::fs::read(&pending).unwrap(), b"another operation");
-        std::fs::remove_file(&pending).unwrap();
+        let abandoned = target.with_extension("update-pending-1-0");
+        std::fs::File::create(&abandoned)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(200_000))
+            .unwrap();
         let mut wrong_arch = bytes.clone();
         wrong_arch[18..20].copy_from_slice(&0_u16.to_le_bytes());
         assert!(install_stream(
@@ -427,6 +578,8 @@ mod tests {
             std::fs::read(target.with_extension("update-backup")).unwrap(),
             b"original"
         );
+        assert_eq!(std::fs::read(&pending).unwrap(), b"another operation");
+        assert_eq!(downloads(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
