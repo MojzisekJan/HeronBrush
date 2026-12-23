@@ -555,18 +555,17 @@ impl Brush {
     /// `BrushFace::transform` uses the face's centre when there is geometry to take one
     /// from, and a point on its plane otherwise.
     fn face_invariant(&self, index: usize) -> Vec3d {
-        match self.face_polygon(index) {
-            Some(polygon) if !polygon.is_empty() => {
-                polygon
-                    .iter()
-                    .fold(Vec3d::zero(), |sum, point| sum + *point)
-                    / polygon.len() as f64
-            }
-            _ => {
-                let plane = self.faces[index].plane;
-                plane.normal * plane.distance
-            }
-        }
+        let Some(face) = self.geometry_face_of(index) else {
+            let plane = self.faces[index].plane;
+            return plane.normal * plane.distance;
+        };
+        let (sum, corners) = self
+            .geometry
+            .iter_face_positions(face)
+            .fold((Vec3d::zero(), 0usize), |(sum, n), point| {
+                (sum + point, n + 1)
+            });
+        sum / corners as f64
     }
 
     /// Returns this brush moved by the given delta.

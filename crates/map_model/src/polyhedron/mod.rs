@@ -46,6 +46,8 @@ pub use build::BuildError;
 pub use clip::{ClipError, ClipResult, FromPlanes};
 pub use hull::HullError;
 
+use std::sync::Arc;
+
 use geometry_math::bbox::Bbox;
 use geometry_math::plane::Plane;
 use geometry_math::scalar::Float;
@@ -139,8 +141,10 @@ pub struct Face<T> {
 #[derive(Debug, Clone)]
 pub struct Polyhedron<T> {
     vertices: Vec<Vertex<T>>,
-    half_edges: Vec<HalfEdge>,
-    edges: Vec<Edge>,
+    // How the corners are joined never changes once the solid is built, so a solid moved
+    // or turned, and every step of a drag is one, shares these with the one it came from.
+    half_edges: Arc<[HalfEdge]>,
+    edges: Arc<[Edge]>,
     faces: Vec<Face<T>>,
     bounds: Bbox<T, 3>,
 }

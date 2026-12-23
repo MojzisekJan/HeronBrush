@@ -684,7 +684,7 @@ pub struct MaterialCollection {
     /// Where the collection was read from, which is what the names are relative to.
     root: PathBuf,
     materials: Vec<Material>,
-    by_name: HashMap<String, usize>,
+    by_name: rustc_hash::FxHashMap<String, usize>,
     /// Files that looked like images and were not, reported rather than swallowed.
     warnings: Vec<String>,
 }

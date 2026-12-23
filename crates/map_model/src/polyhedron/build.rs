@@ -324,8 +324,8 @@ impl<T: Float> Builder<T> {
 
         Ok(Polyhedron {
             vertices,
-            half_edges,
-            edges,
+            half_edges: half_edges.into(),
+            edges: edges.into(),
             faces,
             bounds,
         })
@@ -360,7 +360,7 @@ mod tests {
             assert_eq!(v.leaving, reference.leaving);
         }
         assert_eq!(mesh.edge_count(), expected.edge_count());
-        for (e, reference) in mesh.edges.iter().zip(&expected.edges) {
+        for (e, reference) in mesh.edges.iter().zip(expected.edges()) {
             assert_eq!((e.first, e.second), (reference.first, reference.second));
         }
         faces.pop();
