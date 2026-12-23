@@ -25,7 +25,7 @@ pub enum ClipResult<T> {
     Clipped {
         /// The clipped polyhedron.
         polyhedron: Polyhedron<T>,
-        /// The face created where the plane cut through.
+        /// The face created where the plane cut through. It is always the last face.
         new_face: FaceId,
     },
     /// The whole polyhedron is already behind the plane, so nothing changed.
@@ -151,27 +151,44 @@ impl<T: Float> Polyhedron<T> {
     ///
     /// Vertices within `epsilon` of the plane count as being on it.
     pub fn clip(&self, plane: &Plane<T, 3>, epsilon: T) -> Result<ClipResult<T>, ClipError> {
+        self.clip_with_sources(plane, epsilon)
+            .map(|(result, _)| result)
+    }
+
+    /// As [`Polyhedron::clip`], also telling which face of this polyhedron each face of a
+    /// clipped one came from, in order. The new face came from none and is not listed.
+    pub(crate) fn clip_with_sources(
+        &self,
+        plane: &Plane<T, 3>,
+        epsilon: T,
+    ) -> Result<(ClipResult<T>, Vec<FaceId>), ClipError> {
         if let Some(trivial) = self.side_of(plane, epsilon) {
-            return Ok(trivial);
+            return Ok((trivial, Vec::new()));
         }
 
         // Clip each existing face, keeping the part behind the plane. Where a face is cut,
         // the two points it was cut at become an edge of the new face.
-        let mut faces: Vec<Vec<Vector<T, 3>>> = Vec::with_capacity(self.faces.len() + 1);
+        let mut faces: Vec<Vec<Vector<T, 3>>> = Vec::with_capacity(self.faces.len());
+        let mut sources = Vec::with_capacity(self.faces.len());
         let mut cut_points: Vec<Vector<T, 3>> = Vec::new();
 
+        // Every face has to agree on which side a shared vertex is, or the pieces do not
+        // meet. The polygon clipper decides that with a tolerance of its own, narrower than
+        // `epsilon`.
+        let on_plane = T::from_f64(intersection::CLIP_EPSILON);
         let mut positions = Vec::new();
         for index in 0..self.faces.len() {
             self.face_positions_into(FaceId::from_index(index), &mut positions);
-            let clipped = clip_polygon(plane, &positions, epsilon);
+            let clipped = clip_polygon(plane, &positions, on_plane);
 
             if clipped.len() >= 3 {
                 for point in &clipped {
-                    if plane.point_status(*point, epsilon) == PlaneStatus::Inside {
+                    if plane.point_status(*point, on_plane) == PlaneStatus::Inside {
                         push_distinct(&mut cut_points, *point, epsilon);
                     }
                 }
                 faces.push(clipped);
+                sources.push(FaceId::from_index(index));
             }
         }
 
@@ -186,14 +203,17 @@ impl<T: Float> Polyhedron<T> {
         // the plane's normal to make a face of them. The new face looks along the plane's
         // normal, away from the part we kept.
         wind_around(&mut cut_points, plane);
-        faces.push(cut_points);
-        let new_face_index = faces.len() - 1;
-
-        let polyhedron = Polyhedron::from_faces(&faces, epsilon).map_err(ClipError::Degenerate)?;
-        Ok(ClipResult::Clipped {
-            polyhedron,
-            new_face: FaceId::from_index(new_face_index),
-        })
+        let (polyhedron, kept) =
+            Polyhedron::from_cut(&faces, &cut_points, epsilon).map_err(ClipError::Degenerate)?;
+        let sources: Vec<_> = kept.into_iter().map(|index| sources[index]).collect();
+        let new_face = FaceId::from_index(sources.len());
+        Ok((
+            ClipResult::Clipped {
+                polyhedron,
+                new_face,
+            },
+            sources,
+        ))
     }
 
     /// Builds a polyhedron by clipping the given box with each of the given planes.
@@ -219,6 +239,8 @@ impl<T: Float> Polyhedron<T> {
         let mut redundant = Vec::new();
         // The clip passes' working buffer, traded through every cut below.
         let mut scratch: Vec<Vector<T, 3>> = Vec::new();
+        // Buffers of faces that were cut away, for the faces the next cuts add.
+        let mut spare: Vec<Vec<Vector<T, 3>>> = Vec::new();
 
         for (index, plane) in planes.iter().enumerate() {
             // The trivial cases first: the plane entirely behind every vertex cuts
@@ -247,10 +269,12 @@ impl<T: Float> Polyhedron<T> {
             // buffer, and a face that is cut trades buffers with `scratch` -- so the
             // pass allocates nothing per polygon. This loop is where `build_tree`
             // spends its time, one cut per face per plane per brush.
-            let mut cut_points: Vec<Vector<T, 3>> = Vec::new();
+            let mut cut_points = spare.pop().unwrap_or_default();
+            cut_points.clear();
             faces.retain_mut(|polygon| {
                 clip_polygon_in_place(plane, polygon, &mut scratch, epsilon);
                 if polygon.len() < 3 {
+                    spare.push(std::mem::take(polygon));
                     return false;
                 }
                 for point in polygon.iter() {

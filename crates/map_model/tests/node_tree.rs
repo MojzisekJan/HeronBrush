@@ -852,6 +852,44 @@ fn consuming_tree_keeps_worldspawn_selection_and_warning_order() {
 }
 
 #[test]
+fn a_large_map_built_on_all_cores_keeps_file_order_ids_and_warnings() {
+    use map_model::io::map_writer::write_map;
+    use map_model::map_format::MapFormat;
+    use map_model::node::{build_tree_owned, flatten_tree};
+    let mut source = String::new();
+    for entity in 0..5 {
+        let class = if entity == 0 {
+            "worldspawn"
+        } else {
+            "func_wall"
+        };
+        source += &format!("{{ \"classname\" \"{class}\"\n");
+        for i in 0..40 {
+            source += &cube(entity * 1000 + i * 20, entity * 1000 + i * 20 + 8 + i % 7);
+        }
+        source += "}\n";
+    }
+    let mut map = read_map(&source, None).unwrap();
+    for (e, entity) in map.entities.iter_mut().enumerate() {
+        entity.id = Some(e as u64 + 1);
+        for (i, brush) in entity.brushes.iter_mut().enumerate() {
+            brush.id = Some((e * 100 + i) as u64 + 1000);
+            if i % 13 == 5 {
+                brush.faces.clear();
+            }
+        }
+    }
+    let borrowed = build_tree(&map, &world_bounds());
+    let owned = build_tree_owned(map, &world_bounds());
+    assert_eq!(borrowed.warnings.len(), 15);
+    assert_eq!(borrowed.warnings, owned.warnings);
+    assert_eq!(
+        write_map(&flatten_tree(&borrowed.world, MapFormat::LOSSLESS, None)),
+        write_map(&flatten_tree(&owned.world, MapFormat::LOSSLESS, None))
+    );
+}
+
+#[test]
 fn deferred_uv_resolution_preserves_nested_nodes_and_missing_materials() {
     use geometry_math::vec::Vec2f;
     use map_model::{map_format::MapFormat, node};

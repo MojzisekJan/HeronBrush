@@ -593,6 +593,54 @@ fn convex_hull_works_off_the_xy_plane() {
     assert_eq!(hull.len(), 4);
 }
 
+#[test]
+fn convex_hull_starts_at_the_lowest_point_and_runs_counterclockwise() {
+    let hull = convex_hull(&[
+        Vec3d::new(0.0, 0.0, 0.0),
+        Vec3d::new(0.0, 2.0, 0.0),
+        Vec3d::new(2.0, 2.0, 0.0),
+        Vec3d::new(2.0, 0.0, 0.0),
+    ]);
+    assert_eq!(
+        hull,
+        [
+            Vec3d::new(2.0, 0.0, 0.0),
+            Vec3d::new(2.0, 2.0, 0.0),
+            Vec3d::new(0.0, 2.0, 0.0),
+            Vec3d::new(0.0, 0.0, 0.0),
+        ]
+    );
+}
+
+#[test]
+fn convex_hull_accepts_non_finite_and_nearly_colinear_points() {
+    let mut points: Vec<Vec3d> = (0..64)
+        .map(|i| Vec3d::new(f64::from(i * 37 % 64), f64::from(i * 11 % 64), 0.0))
+        .collect();
+    for i in (0..points.len()).step_by(3) {
+        points[i][1] = f64::NAN;
+    }
+    assert!(convex_hull(&points).is_empty());
+
+    // A fan whose neighbours differ by a rounding error, closed by one far corner.
+    let mut points: Vec<Vec3d> = (1..200)
+        .map(|i| {
+            let x = f64::from(i * 73 % 199) * 0.1;
+            Vec3d::new(x, x * 0.3, 0.0)
+        })
+        .collect();
+    let corner = Vec3d::new(0.0, 50.0, 0.0);
+    points.push(corner);
+    let hull = convex_hull(&points);
+    for extreme in [Vec3d::zero(), Vec3d::new(19.8, 19.8 * 0.3, 0.0), corner] {
+        let nearest = hull
+            .iter()
+            .map(|p| vec::length(*p - extreme))
+            .fold(f64::INFINITY, f64::min);
+        assert!(nearest < 0.2, "{extreme:?} is missing from {hull:?}");
+    }
+}
+
 /* ========== a plane and a box together ========== */
 
 #[test]

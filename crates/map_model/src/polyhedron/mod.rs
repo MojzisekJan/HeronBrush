@@ -39,6 +39,7 @@
 mod build;
 mod clip;
 mod hull;
+mod near;
 mod query;
 
 pub use build::BuildError;

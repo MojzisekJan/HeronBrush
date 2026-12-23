@@ -807,6 +807,11 @@ pub enum WrapStyle {
 fn project_axes(u_axis: Vec3d, v_axis: Vec3d, new_normal: Vec3d) -> UvCoordSystem {
     let u = vec::normalize(u_axis);
     let v = vec::normalize(v_axis);
+    let front = vec::length(vec::cross(u, v));
+    if !front.is_finite() || front <= f64::ALMOST_ZERO {
+        // Zero or parallel axes span no plane, so there is no cube to turn.
+        return UvCoordSystem::Parallel { u_axis, v_axis };
+    }
     let quarter_turn = |axis: Vec3d, degrees: f64| {
         geometry_math::quat::Quatd::from_axis_angle(axis, scalar::to_radians(degrees))
     };

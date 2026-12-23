@@ -14,7 +14,7 @@ use geometry_math::vec::{self, Vec2f, Vec3d};
 use std::sync::Arc;
 
 use crate::brush_face::BrushFace;
-use crate::polyhedron::{ClipError, FaceId, FromPlanes, HullError, Polyhedron};
+use crate::polyhedron::{ClipError, ClipResult, FaceId, FromPlanes, HullError, Polyhedron};
 use crate::uv::{UvAttributes, UvCoordSystem};
 
 /// A convex solid, with a material on each of its faces.
@@ -657,17 +657,32 @@ impl Brush {
     /// The face the cut creates takes its material from whichever existing face points
     /// most nearly the same way, which is what a clip should look like: the new surface
     /// matches what it was cut out of.
+    ///
+    /// A cut that cannot be resolved leaves the brush alone. Use [`Brush::try_clip`] where
+    /// that has to be told from a plane that does not touch the brush.
     pub fn clip(&self, plane: &Plane3d) -> ClipOutcome {
-        match self.geometry.clip(plane, f64::ALMOST_ZERO) {
-            Ok(crate::polyhedron::ClipResult::Unchanged) => ClipOutcome::Unchanged,
-            Ok(crate::polyhedron::ClipResult::Empty) => ClipOutcome::Empty,
-            Ok(crate::polyhedron::ClipResult::Clipped { polyhedron, .. }) => {
-                ClipOutcome::Clipped(self.rebuilt_with(polyhedron))
+        self.try_clip(plane).unwrap_or(ClipOutcome::Unchanged)
+    }
+
+    /// As [`Brush::clip`], but a cut too close to an existing vertex or edge to resolve is
+    /// an error.
+    pub fn try_clip(&self, plane: &Plane3d) -> Result<ClipOutcome, ClipError> {
+        let (result, sources) = self.geometry.clip_with_sources(plane, f64::ALMOST_ZERO)?;
+        Ok(match result {
+            ClipResult::Unchanged => ClipOutcome::Unchanged,
+            ClipResult::Empty => ClipOutcome::Empty,
+            ClipResult::Clipped { polyhedron, .. } => {
+                // What is left of a face keeps its own attributes. Only the face of the
+                // cut has to look for the most similar one.
+                let source_of = |index: usize, plane: &Plane3d| match sources.get(index) {
+                    Some(face) => self.face_of_geometry[face.index()],
+                    None => self.best_matching_face_index(plane),
+                };
+                ClipOutcome::Clipped(
+                    self.rebuilt_from(polyhedron, source_of, &[], |_| NO_MATERIAL_SIZE),
+                )
             }
-            // A cut too close to an existing vertex or edge to resolve leaves the brush
-            // alone, which is what the caller wants: nothing happened.
-            Err(_) => ClipOutcome::Unchanged,
-        }
+        })
     }
 
     /// Returns this brush's face planes.
@@ -979,7 +994,7 @@ impl Brush {
             .filter(|position| {
                 !polygon
                     .iter()
-                    .any(|corner| vec::squared_distance(*corner, *position) <= epsilon)
+                    .any(|corner| vec::squared_distance(*corner, *position) <= epsilon * epsilon)
             })
             .collect();
         points.extend(moved.iter().map(|corner| *corner + normal * depth));
@@ -1383,11 +1398,24 @@ impl Brush {
         moved: &[(Vec3d, Vec3d)],
         material_size: impl Fn(&str) -> Vec2f,
     ) -> Self {
+        let source_of = |_, plane: &Plane3d| self.best_matching_face_index(plane);
+        self.rebuilt_from(geometry, source_of, moved, material_size)
+    }
+
+    /// As [`Self::rebuilt_with_uv_lock`], with `source_of` choosing the face of this brush
+    /// that each face of the geometry, given by its index and plane, takes after.
+    fn rebuilt_from(
+        &self,
+        geometry: Polyhedron<f64>,
+        source_of: impl Fn(usize, &Plane3d) -> usize,
+        moved: &[(Vec3d, Vec3d)],
+        material_size: impl Fn(&str) -> Vec2f,
+    ) -> Self {
         let mut faces = Vec::with_capacity(geometry.face_count());
         for index in 0..geometry.face_count() {
             let face_id = FaceId(index as u32);
             let plane = geometry.face_plane(face_id);
-            let source_index = self.best_matching_face_index(&plane);
+            let source_index = source_of(index, &plane);
             let source = &self.faces[source_index];
             let positions = geometry.face_positions(face_id);
 
@@ -1558,7 +1586,9 @@ impl Brush {
         for corner in polygon {
             let to = moved
                 .iter()
-                .find(|(from, _)| vec::squared_distance(*from, corner) <= f64::ALMOST_ZERO)
+                .find(|(from, _)| {
+                    vec::squared_distance(*from, corner) <= f64::ALMOST_ZERO * f64::ALMOST_ZERO
+                })
                 .map_or(corner, |(_, to)| *to);
             if vec::is_equal(&to, &corner, f64::ALMOST_ZERO) {
                 unmoved.push(corner);

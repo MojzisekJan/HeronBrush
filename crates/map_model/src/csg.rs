@@ -6,13 +6,15 @@
 //! place.
 
 use geometry_math::plane::Plane3d;
+use geometry_math::scalar::Float;
 
 use crate::brush::{Brush, ClipOutcome};
 
 /// Subtracts `tool` from `target`, returning the pieces of `target` that lie outside it.
 ///
 /// Returns the target unchanged as a single piece if the two do not overlap, and nothing
-/// at all if the tool swallows the target whole.
+/// at all if the tool swallows the target whole. Where a cut passes too close to a vertex
+/// or an edge to resolve, what is left of the target stays whole.
 ///
 /// The pieces do not overlap one another: each is the part of what is left over that lies
 /// in front of one of the tool's faces, so every point of the target outside the tool
@@ -31,18 +33,28 @@ fn subtract_into(mut remainder: Brush, tool: &Brush, pieces: &mut Vec<Brush>) {
         return;
     }
     for plane in tool.geometry().faces().iter().map(|face| face.plane) {
-        // The part of the remainder in front of this face is outside the tool for good.
-        if let ClipOutcome::Clipped(piece) = remainder.clip(&flip(&plane)) {
-            pieces.push(piece);
-        }
-
-        // Carry on with the part behind this face, which may still be inside the tool.
-        match remainder.clip(&plane) {
-            ClipOutcome::Clipped(behind) => remainder = behind,
+        match remainder.try_clip(&plane) {
+            Ok(ClipOutcome::Clipped(behind)) => {
+                // The part in front of this face is outside the tool for good. The part
+                // behind it may still be inside the tool, so carry on with that.
+                match remainder.try_clip(&flip(&plane)) {
+                    Ok(ClipOutcome::Clipped(piece)) => pieces.push(piece),
+                    // A slice thinner than the tolerance is no brush of its own.
+                    _ if remainder.volume() - behind.volume()
+                        <= remainder.geometry().surface_area() * f64::ALMOST_ZERO => {}
+                    _ => {
+                        pieces.push(remainder);
+                        return;
+                    }
+                }
+                remainder = behind;
+            }
             // Everything is already behind this face; nothing to take off.
-            ClipOutcome::Unchanged => {}
+            Ok(ClipOutcome::Unchanged) => {}
             // Everything is in front of it, so the whole remainder is outside the tool.
-            ClipOutcome::Empty => {
+            // A cut that cannot be resolved also keeps it whole: leaving some of the tool
+            // uncut is better than losing a part of the target.
+            Ok(ClipOutcome::Empty) | Err(_) => {
                 pieces.push(remainder);
                 return;
             }

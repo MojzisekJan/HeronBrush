@@ -179,13 +179,17 @@ fn key_entities(map: &MapFile) -> Vec<(EntityKey, usize)> {
     let mut counts: HashMap<Candidate, usize> = HashMap::new();
     // Match the tree builder: only the first worldspawn owns the world key.
     let mut saw_worldspawn = false;
+    // Copying an entity in a text editor copies its id too. Only the first one owns the
+    // id. The rest are matched like entities without one, so every key stays unique.
+    let mut node_ids = HashSet::new();
+    let mut tb_ids = HashSet::new();
     for (index, entity) in map.entities.iter().enumerate() {
         let key = if !saw_worldspawn && entity.classname() == Some("worldspawn") {
             saw_worldspawn = true;
             EntityKey::Worldspawn
-        } else if let Some(id) = entity.id {
+        } else if let Some(id) = entity.id.filter(|id| node_ids.insert(*id)) {
             EntityKey::NodeId(id)
-        } else if let Some(id) = tb_id(entity) {
+        } else if let Some(id) = tb_id(entity).filter(|id| tb_ids.insert(*id)) {
             EntityKey::TbId(id.to_string())
         } else {
             let classname = entity.classname().unwrap_or("").to_string();
@@ -277,14 +281,7 @@ pub fn merge(base: &MapFile, ours: &MapFile, theirs: &MapFile) -> MergeOutput {
         }
     }
 
-    // Preserve first-match behavior for malformed duplicate identities.
-    let index = |keys: &[(EntityKey, usize)]| {
-        let mut map = HashMap::new();
-        for (key, i) in keys {
-            map.entry(key.clone()).or_insert(*i);
-        }
-        map
-    };
+    let index = |keys: &[(EntityKey, usize)]| -> HashMap<_, _> { keys.iter().cloned().collect() };
     let (bi, oi, ti) = (index(&base_keys), index(&ours_keys), index(&theirs_keys));
     let mut entities = Vec::new();
     for key in &order {
@@ -1028,15 +1025,35 @@ fn merge_brushes<'a>(
     let ours_by_id = where_by_id(&ours_pool);
     let theirs_by_id = where_by_id(&theirs_pool);
 
+    // Another editor drops the ids. When neither side has any, the content is all there is
+    // to go by and every brush is left to the pass below.
+    let any_ids = !(ours_by_id.is_empty() && theirs_by_id.is_empty());
+    let ours_lacks_ids = ours_pool.iter().any(|brush| brush.id.is_none());
+    let theirs_lacks_ids = theirs_pool.iter().any(|brush| brush.id.is_none());
+
     for (at, b) in base.iter().enumerate() {
-        let Some(id) = b.id else {
+        let Some(id) = b.id.filter(|_| any_ids) else {
             continue;
         };
-        let ours_at = ours_by_id.get(&id).copied().filter(|at| !ours_taken[*at]);
+        // A side that lost the id but left the brush as it was still has it.
+        let ours_at = ours_by_id
+            .get(&id)
+            .copied()
+            .filter(|at| !ours_taken[*at])
+            .or_else(|| {
+                ours_lacks_ids
+                    .then(|| find_equal(&ours_pool, &ours_taken, &ours_index, b))
+                    .flatten()
+            });
         let theirs_at = theirs_by_id
             .get(&id)
             .copied()
-            .filter(|at| !theirs_taken[*at]);
+            .filter(|at| !theirs_taken[*at])
+            .or_else(|| {
+                theirs_lacks_ids
+                    .then(|| find_equal(&theirs_pool, &theirs_taken, &theirs_index, b))
+                    .flatten()
+            });
         base_handled[at] = true;
         match (ours_at, theirs_at) {
             (Some(oi), Some(ti)) => {
@@ -1085,16 +1102,28 @@ fn merge_brushes<'a>(
         }
     }
 
-    /// Takes the first brush of the pool equal to `needle`, if it is still there. An
-    /// equal brush shares every plane, so the index has it among the candidates.
+    /// The first brush of the pool equal to `needle` that is still there. Two different ids
+    /// are two brushes, whatever their content. An equal brush shares every plane, so the
+    /// index has it among the candidates.
+    fn find_equal(
+        pool: &[&Brush],
+        taken: &[bool],
+        index: &PlaneIndex,
+        needle: &Brush,
+    ) -> Option<usize> {
+        index
+            .candidates(needle)
+            .into_iter()
+            .map(|(at, _)| at)
+            .find(|&at| !taken[at] && pool[at].id.zip(needle.id).is_none() && pool[at] == needle)
+    }
+
     fn take_equal(pool: &[&Brush], taken: &mut [bool], index: &PlaneIndex, needle: &Brush) -> bool {
-        for (at, _) in index.candidates(needle) {
-            if !taken[at] && pool[at] == needle {
-                taken[at] = true;
-                return true;
-            }
+        let found = find_equal(pool, taken, index, needle);
+        if let Some(at) = found {
+            taken[at] = true;
         }
-        false
+        found.is_some()
     }
 
     let mut removed_by_both: Vec<&'a Brush> = Vec::new();

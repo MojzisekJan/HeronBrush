@@ -49,6 +49,9 @@ pub enum Corners {
     Setback,
 }
 
+/// How many planes one fillet may cut a brush with, over all its edges and corners.
+const MAX_PLANES: usize = 4096;
+
 /// How much larger than the edges' radius a [`Corners::Setback`] corner's ball is.
 pub const SETBACK: f64 = 2.0;
 
@@ -97,6 +100,11 @@ pub enum FilletError {
         /// Requested segment count.
         given: usize,
     },
+    /// The edges and corners together need too many planes for an interactive fillet.
+    TooManyPlanes {
+        /// Planes needed.
+        given: usize,
+    },
     /// No segment was requested.
     TooFewFaces {
         /// How many were asked for.
@@ -133,6 +141,12 @@ impl std::fmt::Display for FilletError {
             }
             FilletError::TooManyFaces { given } => {
                 write!(f, "a fillet supports at most 64 faces, not {given}")
+            }
+            FilletError::TooManyPlanes { given } => {
+                write!(
+                    f,
+                    "these edges and corners need {given} faces, more than the {MAX_PLANES} supported; use fewer faces or edges"
+                )
             }
             FilletError::TooFewFaces { given } => {
                 write!(f, "a fillet takes at least one face, not {given}")
@@ -233,6 +247,11 @@ pub fn fillet_edges(
         ));
     }
 
+    if planes.len() > MAX_PLANES {
+        return Err(FilletError::TooManyPlanes {
+            given: planes.len(),
+        });
+    }
     let mut rounded = brush.clone();
     for plane in &planes {
         match rounded.clip(plane) {
@@ -648,6 +667,35 @@ mod tests {
     /// The top edge of the cube running along Y at x = size.
     fn top_edge(size: f64) -> (Vec3d, Vec3d) {
         (Vec3d::new(size, 0.0, size), Vec3d::new(size, size, size))
+    }
+
+    #[test]
+    fn a_fillet_with_too_many_planes_is_refused_before_it_is_cut() {
+        let brush = cube(64.0);
+        let mut edges = Vec::new();
+        for corner in brush.vertex_positions() {
+            for axis in 0..3 {
+                if corner[axis].abs() < 1e-6 {
+                    let mut other = corner;
+                    other[axis] = 64.0;
+                    edges.push((corner, other));
+                }
+            }
+        }
+        assert_eq!(edges.len(), 12);
+        let fillet = |faces| Fillet {
+            radius: 12.0,
+            faces,
+            corners: Corners::Rounded,
+            ..Default::default()
+        };
+        let error = fillet_edges(&brush, &edges, &fillet(64)).unwrap_err();
+        assert!(
+            matches!(error, FilletError::TooManyPlanes { given } if given > MAX_PLANES),
+            "{error:?}"
+        );
+        let rounded = fillet_edges(&brush, &edges, &fillet(2)).unwrap();
+        assert!(rounded.volume() < brush.volume());
     }
 
     #[test]

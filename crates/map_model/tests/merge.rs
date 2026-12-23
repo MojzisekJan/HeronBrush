@@ -849,3 +849,83 @@ fn anonymous_patch_multiplicity_and_property_order_survive_merge() {
         ]
     );
 }
+
+/// An entity block copied in a text editor keeps the id of the one it was copied from.
+/// The second one used to vanish from the merge, brushes and all, without a conflict.
+#[test]
+fn entities_that_share_an_id_all_survive() {
+    for tag in ["// heron_brush id a1\n", ""] {
+        let id = if tag.is_empty() {
+            "\"_tb_id\" \"7\"\n"
+        } else {
+            ""
+        };
+        let entity = |name: &str, brush: &str| {
+            format!(
+                "{tag}{{\n\"classname\" \"func_wall\"\n{id}\"targetname\" \"{name}\"\n{brush}}}\n"
+            )
+        };
+        let first = entity("first", BRUSH_A);
+        let copy = entity("copy", BRUSH_B);
+        let world = world("", "");
+        let one = m(&doc(&[&world, &first]));
+        let two = m(&doc(&[&world, &first, &copy]));
+        let names = |out: &map_model::merge::MergeOutput| {
+            let mut names: Vec<_> = out.map.entities[1..]
+                .iter()
+                .map(|e| (prop(e, "targetname").unwrap().to_owned(), e.brushes.len()))
+                .collect();
+            names.sort();
+            names
+        };
+        let both = vec![("copy".to_owned(), 1), ("first".to_owned(), 1)];
+        // Copied on either side, or already there in the common ancestor.
+        for (base, ours, theirs) in [(&one, &two, &one), (&one, &one, &two), (&two, &two, &two)] {
+            let out = merge(base, ours, theirs);
+            assert_eq!(names(&out), both, "tag {tag:?}");
+            assert!(out.conflicts.is_empty(), "{:?}", out.conflicts);
+        }
+        // Deleting the copy again is still a deletion.
+        assert_eq!(
+            names(&merge(&two, &one, &two)),
+            vec![("first".to_owned(), 1)]
+        );
+    }
+}
+
+#[test]
+fn a_side_that_lost_the_ids_still_has_the_brushes_it_did_not_change() {
+    let edited = BRUSH_B.replace("metal", "gold");
+    let plain = |a: &str, b: &str| world("", &format!("{a}{b}"));
+    let base = m(&doc(&[&with_ids(BRUSH_A, BRUSH_B)]));
+    let materials = |map: &MapFile| {
+        let mut names: Vec<String> = merged_world(map)
+            .brushes
+            .iter()
+            .map(|brush| brush.faces[0].material_name.to_string())
+            .collect();
+        names.sort();
+        names
+    };
+    for (ours, theirs) in [
+        (plain(BRUSH_A, BRUSH_B), with_ids(BRUSH_A, &edited)),
+        (with_ids(BRUSH_A, &edited), plain(BRUSH_A, BRUSH_B)),
+        (plain(BRUSH_A, &edited), with_ids(BRUSH_A, BRUSH_B)),
+        (with_ids(BRUSH_A, BRUSH_B), plain(BRUSH_A, &edited)),
+        (plain(BRUSH_A, &edited), plain(BRUSH_A, BRUSH_B)),
+        (plain(BRUSH_A, BRUSH_B), plain(BRUSH_A, &edited)),
+        (plain(BRUSH_A, &edited), plain(BRUSH_A, &edited)),
+    ] {
+        let out = merge(&base, &m(&doc(&[&ours])), &m(&doc(&[&theirs])));
+        assert!(out.conflicts.is_empty(), "{:?}", out.conflicts);
+        assert_eq!(materials(&out.map), ["gold", "stone"], "{ours}{theirs}");
+    }
+    // Removing a brush still works with the ids gone on one side.
+    let out = merge(
+        &base,
+        &m(&doc(&[&world("", BRUSH_A)])),
+        &m(&doc(&[&with_ids(BRUSH_A, BRUSH_B)])),
+    );
+    assert!(out.conflicts.is_empty(), "{:?}", out.conflicts);
+    assert_eq!(materials(&out.map), ["stone"]);
+}

@@ -18,6 +18,7 @@ use geometry_math::plane::{self, Plane3d};
 use geometry_math::scalar::Float;
 use geometry_math::vec::{self, Vec3d};
 
+use super::near::NearPoints;
 use super::{BuildError, Polyhedron};
 
 /// Why a convex hull could not be built.
@@ -88,11 +89,10 @@ impl Polyhedron<f64> {
 /// Removes points that duplicate an earlier one within `epsilon`.
 fn distinct_points(points: &[Vec3d], epsilon: f64) -> Vec<Vec3d> {
     let mut result: Vec<Vec3d> = Vec::with_capacity(points.len());
+    let mut near = NearPoints::default();
     for point in points {
-        let duplicate = result
-            .iter()
-            .any(|kept| vec::squared_distance(*kept, *point) <= epsilon * epsilon);
-        if !duplicate {
+        let known = near.first(result.len(), |index| result[index], *point, epsilon);
+        if known.is_none() {
             result.push(*point);
         }
     }

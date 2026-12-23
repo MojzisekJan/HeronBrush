@@ -255,3 +255,33 @@ fn outer_fillet_wraps_texture_across_its_segment_strip() {
     )
     .is_err());
 }
+
+#[test]
+fn a_bevel_keeps_a_vertex_close_to_a_corner_of_the_face() {
+    use geometry_math::bbox::Bbox3d;
+    use geometry_math::vec::Vec3d;
+    // A box whose top corner at x = 0 has a second vertex 0.02 units below it.
+    let mut points = Vec::new();
+    for x in [0.0, 64.0] {
+        for y in [0.0, 64.0] {
+            points.push(Vec3d::new(x, y, 0.0));
+            points.push(Vec3d::new(x, y, 64.0));
+        }
+    }
+    let low = Vec3d::new(-0.01, 0.0, 63.98);
+    points.push(low);
+    let geometry = map_model::polyhedron::Polyhedron::from_points(&points, 0.001).unwrap();
+    let brush = map_model::brush::Brush::from_polyhedron(geometry, "stone");
+    let top = (0..brush.faces().len())
+        .find(|face| brush.faces()[*face].normal().z() > 0.999)
+        .unwrap();
+    let bevelled = brush.bevel_face(top, 8.0, 0.0).unwrap();
+    assert!(bevelled
+        .vertex_positions()
+        .iter()
+        .any(|p| geometry_math::vec::squared_distance(*p, low) < 1e-9));
+    assert_eq!(bevelled.bounds(), {
+        let max = Vec3d::fill(64.0);
+        Bbox3d::new(Vec3d::new(-0.01, 0.0, 0.0), max)
+    });
+}

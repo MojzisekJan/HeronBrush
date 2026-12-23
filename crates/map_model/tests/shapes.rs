@@ -417,6 +417,38 @@ fn stairs_can_descend_instead() {
 /* ========== errors ========== */
 
 #[test]
+fn a_shape_with_too_many_sides_is_refused_before_it_is_built() {
+    let refused = |shape| {
+        matches!(
+            shapes::create_cylinder(&world_bounds(), &bounds(), shape, Axis::Z, "stone"),
+            Err(ShapeError::InvalidParameter(_))
+        )
+    };
+    for sides in [1025, 50_000, 1_000_000_000, usize::MAX] {
+        assert!(refused(edge_aligned(sides)), "{sides}");
+        assert!(refused(CircleShape::VertexAligned { num_sides: sides }));
+    }
+    for precision in [7, 63, 64, usize::MAX] {
+        assert!(refused(CircleShape::Scalable { precision }), "{precision}");
+    }
+    assert!(!refused(edge_aligned(96)));
+
+    let sphere = |shape, rings| {
+        shapes::create_uv_sphere(&world_bounds(), &bounds(), shape, rings, Axis::Z, "stone")
+    };
+    for (shape, rings) in [
+        (edge_aligned(96), 1_000_000),
+        (CircleShape::Scalable { precision: 5 }, 1),
+    ] {
+        assert!(matches!(
+            sphere(shape, rings),
+            Err(ShapeError::InvalidParameter(_))
+        ));
+    }
+    assert!(sphere(edge_aligned(16), 8).is_ok());
+}
+
+#[test]
 fn a_shape_with_too_few_sides_is_refused() {
     for sides in [0, 1, 2] {
         assert_eq!(

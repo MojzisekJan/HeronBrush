@@ -96,6 +96,12 @@ impl Default for CircleShape {
     }
 }
 
+/// The most vertices a circle may have. Hulling the points of a shape costs the square of
+/// their number.
+const MAX_SIDES: usize = 1024;
+/// The most vertices the rings of a sphere may have together.
+const MAX_SPHERE_VERTICES: usize = 1 << 15;
+
 impl CircleShape {
     /// Returns how many vertices go around the circle.
     pub fn vertex_count(self) -> usize {
@@ -114,6 +120,19 @@ impl CircleShape {
                 if num_sides < 3 =>
             {
                 Err(ShapeError::TooFewSides { given: num_sides })
+            }
+            CircleShape::EdgeAligned { num_sides } | CircleShape::VertexAligned { num_sides }
+                if num_sides > MAX_SIDES =>
+            {
+                Err(ShapeError::InvalidParameter("Use at most 1024 sides."))
+            }
+            // The shift comes first: a large precision would overflow the vertex count.
+            CircleShape::Scalable { precision }
+                if precision >= 16 || self.vertex_count() > MAX_SIDES =>
+            {
+                Err(ShapeError::InvalidParameter(
+                    "The circle precision is too high.",
+                ))
             }
             _ => Ok(()),
         }
@@ -1162,6 +1181,15 @@ pub fn create_uv_sphere(
     circle_shape.check()?;
     if num_rings == 0 {
         return Err(ShapeError::TooFewSides { given: num_rings });
+    }
+    let rings = match circle_shape {
+        CircleShape::Scalable { precision } => 6 << precision,
+        _ => num_rings,
+    };
+    if rings > MAX_SPHERE_VERTICES / circle_shape.vertex_count() {
+        return Err(ShapeError::InvalidParameter(
+            "The sphere has too many sides and rings.",
+        ));
     }
     let (to_xy, from_xy) = axis_transforms(axis);
     let bounds_xy = bounds.transform(&to_xy);

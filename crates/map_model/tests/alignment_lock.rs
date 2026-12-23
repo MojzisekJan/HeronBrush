@@ -425,3 +425,46 @@ fn sloped_faces_keep_their_texels_when_scaled_mirrored_or_turned_by_quarter_turn
         }
     }
 }
+
+/// A map may hold a face whose texture axes are zero or parallel. Moving it without the
+/// lock used to turn them into NaN, which the map reader then refuses.
+#[test]
+fn moving_a_face_with_degenerate_axes_keeps_them_finite() {
+    let x = Vec3d::new(1.0, 0.0, 0.0);
+    let zero = Vec3d::zero();
+    let move_by = |u_axis, v_axis| {
+        let mut faces = cube().faces().to_vec();
+        for face in &mut faces {
+            face.uv_coord_system = UvCoordSystem::Parallel { u_axis, v_axis };
+        }
+        let brush = Brush::from_faces(&world_bounds(), faces).unwrap();
+        brush
+            .transform_with_alignment(
+                &world_bounds(),
+                &mat_ext::translation_matrix(Vec3d::new(16.0, 0.0, 0.0)),
+                false,
+                material_size,
+            )
+            .unwrap()
+    };
+    for (u, v) in [(x, zero), (zero, x), (zero, zero), (x, x)] {
+        for face in move_by(u, v).faces() {
+            assert_eq!(
+                face.uv_coord_system,
+                UvCoordSystem::Parallel {
+                    u_axis: u,
+                    v_axis: v
+                },
+                "axes {u:?} {v:?}"
+            );
+            assert!(face.uv_attributes.offset.v.iter().all(|c| c.is_finite()));
+        }
+    }
+    // Sound axes still follow each face, so all of them stay finite and independent.
+    for face in move_by(x, Vec3d::new(0.0, -1.0, 0.0)).faces() {
+        let UvCoordSystem::Parallel { u_axis, v_axis } = &face.uv_coord_system else {
+            panic!("the axes changed kind")
+        };
+        assert!((vec::length(vec::cross(*u_axis, *v_axis)) - 1.0).abs() < 1e-9);
+    }
+}

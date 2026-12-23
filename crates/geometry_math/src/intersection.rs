@@ -437,7 +437,7 @@ pub fn segments_overlap<T: Float, const S: usize>(
 /* ========== polygon clipping ========== */
 
 /// The epsilon used by [`polygon_clip_by_plane`] to classify a vertex relative to a plane.
-const CLIP_EPSILON: f64 = 0.0001;
+pub const CLIP_EPSILON: f64 = 0.0001;
 
 /// Clips the given convex polygon against the given plane, keeping the part behind it.
 ///

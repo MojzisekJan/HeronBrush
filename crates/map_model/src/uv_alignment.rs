@@ -308,6 +308,40 @@ fn subdivisions(material_length: f32, face_length: f32) -> usize {
     }
 }
 
+/// The offsets that would leave the material justified against one side of a face.
+///
+/// A very narrow trim can have millions of repeats, so an offset is computed only when it
+/// is asked for.
+struct JustifiedOffsets {
+    count: usize,
+    base: f32,
+    step: f32,
+    material_length: f32,
+}
+
+impl JustifiedOffsets {
+    fn at(&self, index: usize) -> f32 {
+        normalize_offset(index as f32 * self.step + self.base, self.material_length)
+    }
+
+    /// The index of the offset nearest to `current` and how far it is, the lowest index
+    /// when several are as near.
+    fn nearest(&self, current: f32) -> (usize, f32) {
+        let distance = |index: usize| (self.at(index) - current).abs();
+        // The offsets are evenly spaced round the material. The neighbours of the computed
+        // position are tried as well, since each offset is rounded.
+        let position = (f64::from(current - self.base) / f64::from(self.step)).round();
+        let count = self.count as f64;
+        [-2.0, -1.0, 0.0, 1.0, 2.0]
+            .into_iter()
+            .map(|shift| ((position + shift).rem_euclid(count) as usize).min(self.count - 1))
+            .chain([0])
+            .map(|index| (index, distance(index)))
+            .min_by(|(i, a), (j, b)| a.total_cmp(b).then(i.cmp(j)))
+            .expect("the list is not empty")
+    }
+}
+
 /// The offsets that would leave the material justified against this side of the face.
 fn justified_offsets(
     face: &BrushFace,
@@ -315,17 +349,15 @@ fn justified_offsets(
     material_size: Vec2f,
     axis: UvAxis,
     sign: UvSign,
-) -> Option<impl ExactSizeIterator<Item = f32> + Clone> {
+) -> Option<JustifiedOffsets> {
     let (face_length, material_length, max) = lengths(face, polygon, material_size, axis, sign)?;
     let count = subdivisions(material_length, face_length);
-    let step = material_length / count as f32;
-    let base = -sign.factor() * max;
-    // A very narrow trim can have millions of repeats. Keep a range and
-    // evaluate offsets on demand, in the same order used to break ties.
-    Some(
-        (0..count)
-            .map(move |division| normalize_offset(division as f32 * step + base, material_length)),
-    )
+    Some(JustifiedOffsets {
+        count,
+        base: -sign.factor() * max,
+        step: material_length / count as f32,
+        material_length,
+    })
 }
 
 /// Whether the material already runs along one of the face's edges, `isAligned`.
@@ -341,12 +373,12 @@ pub fn is_justified(
     axis: UvAxis,
     sign: UvSign,
 ) -> bool {
-    let Some(mut offsets) = justified_offsets(face, polygon, material_size, axis, sign) else {
+    let Some(offsets) = justified_offsets(face, polygon, material_size, axis, sign) else {
         return false;
     };
     let material_length = axis.of(material_size);
     let current = normalize_offset(axis.of(face.uv_attributes.offset), material_length);
-    offsets.any(|offset| (offset - current).abs() < EPSILON)
+    offsets.nearest(current).1 < EPSILON
 }
 
 /// Whether the material is already scaled to fit the face along this axis, `isFitted`.
@@ -402,40 +434,24 @@ pub fn justify(
     sign: UvSign,
     policy: UvPolicy,
 ) -> Option<f32> {
-    let mut offsets = justified_offsets(face, polygon, material_size, axis, sign)?;
-    let first = offsets.clone().next()?;
-    if policy == UvPolicy::Best || offsets.len() == 1 {
+    let offsets = justified_offsets(face, polygon, material_size, axis, sign)?;
+    let first = offsets.at(0);
+    if policy == UvPolicy::Best || offsets.count == 1 {
         return Some(first);
     }
     let material_length = axis.of(material_size);
     let current = normalize_offset(axis.of(face.uv_attributes.offset), material_length);
-    let mut best = 0;
-    let mut distance = (first - current).abs();
-    if distance != 0. {
-        for (index, offset) in offsets.clone().enumerate().skip(1) {
-            let candidate = (offset - current).abs();
-            if candidate.total_cmp(&distance).is_lt() {
-                best = index;
-                distance = candidate;
-                if distance == 0. {
-                    break;
-                }
-            }
-        }
+    let (nearest, distance) = offsets.nearest(current);
+    if distance.is_nan() || distance >= EPSILON {
+        return Some(first);
     }
-    let count = offsets.len();
-    let at = match policy {
-        UvPolicy::Next if distance < EPSILON => (best + 1) % count,
-        UvPolicy::Prev if distance < EPSILON => {
-            if best == 0 {
-                count - 1
-            } else {
-                best - 1
-            }
-        }
-        _ => return Some(first),
+    let count = offsets.count;
+    let index = match policy {
+        UvPolicy::Next => (nearest + 1) % count,
+        UvPolicy::Prev => nearest.checked_sub(1).unwrap_or(count - 1),
+        _ => 0,
     };
-    offsets.nth(at)
+    Some(offsets.at(index))
 }
 
 /// The scale that fits a whole number of copies of the material across the face, `fit`.
@@ -588,13 +604,13 @@ mod tests {
         let (face, polygon) = front_face(parallel());
         let offsets =
             justified_offsets(&face, &polygon, SIXTY_FOUR, UvAxis::U, UvSign::Plus).unwrap();
-        assert_eq!(offsets.len(), 1);
+        assert_eq!(offsets.count, 1);
 
         // A material four times as long can sit at any of four.
         let long = Vec2f::new(256.0, 64.0);
         let offsets = justified_offsets(&face, &polygon, long, UvAxis::U, UvSign::Plus).unwrap();
-        assert_eq!(offsets.len(), 4);
-        let mut sorted: Vec<_> = offsets.collect();
+        assert_eq!(offsets.count, 4);
+        let mut sorted: Vec<_> = (0..offsets.count).map(|i| offsets.at(i)).collect();
         sorted.sort_by(f32::total_cmp);
         sorted.dedup();
         assert_eq!(sorted.len(), 4, "four different offsets: {sorted:?}");
@@ -655,6 +671,61 @@ mod tests {
             ),
             Some(0.)
         );
+    }
+
+    #[test]
+    fn next_and_previous_on_a_narrow_strip_step_by_one_repeat() {
+        let (mut face, mut polygon) = front_face(parallel());
+        for p in &mut polygon {
+            p[0] = (p.x() + 32.) / 64.;
+        }
+        face.uv_attributes.scale = Vec2f::fill(64.);
+        let mut step = |offset: f32, policy| {
+            face.uv_attributes.offset = Vec2f::fill(offset);
+            let sheet = Vec2f::fill(4096.);
+            justify(&face, &polygon, sheet, UvAxis::U, UvSign::Minus, policy).unwrap()
+        };
+        let repeat = 1. / 64.;
+        assert_eq!(step(1024., UvPolicy::Next), 1024. + repeat);
+        assert_eq!(step(1024., UvPolicy::Prev), 1024. - repeat);
+        assert_eq!(step(0., UvPolicy::Next), repeat);
+        assert_eq!(step(0., UvPolicy::Prev), 4096. - repeat);
+        assert_eq!(step(f32::NAN, UvPolicy::Next), step(1024., UvPolicy::Best));
+
+        // A sliver this thin has more repeats than could ever be counted through.
+        for p in &mut polygon {
+            p[0] /= 1e12;
+        }
+        for policy in [UvPolicy::Next, UvPolicy::Prev] {
+            face.uv_attributes.offset = Vec2f::fill(1024.);
+            let sheet = Vec2f::fill(4096.);
+            let offset = justify(&face, &polygon, sheet, UvAxis::U, UvSign::Minus, policy);
+            assert!((offset.unwrap() - 1024.).abs() < 2. * EPSILON);
+        }
+    }
+
+    #[test]
+    fn the_nearest_offset_matches_a_scan_of_all_of_them() {
+        for (count, base) in [(1, 3.), (2, -17.5), (7, 100.25), (64, -900.), (1000, 0.3)] {
+            let offsets = JustifiedOffsets {
+                count,
+                base,
+                step: 256. / count as f32,
+                material_length: 256.,
+            };
+            for index in 0..count {
+                for shift in [0., 0.0004, -0.0004] {
+                    let current = normalize_offset(offsets.at(index) + shift, 256.);
+                    let scanned = (0..count)
+                        .map(|i| (i, (offsets.at(i) - current).abs()))
+                        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+                        .unwrap();
+                    if scanned.1 < EPSILON {
+                        assert_eq!(offsets.nearest(current), scanned, "{count} {index}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -10,8 +10,9 @@ use rustc_hash::FxHashMap;
 use geometry_math::bbox::Bbox;
 use geometry_math::plane;
 use geometry_math::scalar::Float;
-use geometry_math::vec::{self, Vector};
+use geometry_math::vec::Vector;
 
+use super::near::NearPoints;
 use super::{Edge, EdgeId, Face, FaceId, HalfEdge, HalfEdgeId, Polyhedron, Vertex, VertexId};
 
 /// Why a polyhedron could not be built from a set of face polygons.
@@ -119,6 +120,42 @@ impl<T: Float> Polyhedron<T> {
         builder.finish()
     }
 
+    /// Builds the polyhedron that a cut leaves: `kept` holds what is left of the old
+    /// faces, and `cap` is the face the cut made.
+    ///
+    /// A cut beside an edge can leave a strip of a face narrower than `epsilon`. Its long
+    /// sides become one edge once their ends merge, and the faces on both sides of the
+    /// strip then meet there, so the strip is left out. The returned list tells which of
+    /// `kept` each face came from; the cap is the last face and is not in the list.
+    pub(super) fn from_cut(
+        kept: &[Vec<Vector<T, 3>>],
+        cap: &[Vector<T, 3>],
+        epsilon: T,
+    ) -> Result<(Self, Vec<usize>), BuildError> {
+        let corners = kept.iter().map(Vec::len).sum::<usize>() + cap.len();
+        let mut builder = Builder::new(epsilon, kept.len() + 1, corners);
+        let mut sources = Vec::with_capacity(kept.len());
+        for (index, face) in kept.iter().enumerate() {
+            let vertices = builder.vertices.len();
+            match builder.add_face(index, face.iter().copied()) {
+                Ok(()) => sources.push(index),
+                Err(BuildError::DegenerateFace { .. }) => {
+                    // A vertex this strip added has no edge leaving it yet.
+                    builder.vertices.truncate(vertices);
+                    builder.near.clear();
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        builder.add_face(kept.len(), cap.iter().copied())?;
+        if builder.faces.len() < 4 {
+            return Err(BuildError::NotEnoughFaces {
+                given: builder.faces.len(),
+            });
+        }
+        Ok((builder.finish()?, sources))
+    }
+
     /// Builds the polyhedron of an axis aligned box.
     ///
     /// This is the starting point for building a brush from planes: the box is the
@@ -141,6 +178,7 @@ struct Builder<T> {
     /// Maps a directed vertex pair to the half-edge running along it, so a half-edge can
     /// find the one facing it.
     directed: FxHashMap<(u32, u32), HalfEdgeId>,
+    near: NearPoints,
 }
 
 // Two half-edges per edge, so this value cannot be a valid edge id in a
@@ -158,16 +196,22 @@ impl<T: Float> Builder<T> {
             half_edges: Vec::with_capacity(corners),
             faces: Vec::with_capacity(faces),
             directed: FxHashMap::with_capacity_and_hasher(corners, Default::default()),
+            near: NearPoints::default(),
         }
     }
 
     /// A newly seen vertex cannot duplicate the first or previous vertex
     /// of this ring. Its first outgoing half-edge is therefore already known.
     fn vertex_at(&mut self, position: Vector<T, 3>, offset: usize) -> VertexId {
-        for (index, existing) in self.vertices.iter().enumerate() {
-            if vec::squared_distance(existing.position, position) <= self.epsilon * self.epsilon {
-                return VertexId::from_index(index);
-            }
+        let vertices = &self.vertices;
+        let known = self.near.first(
+            vertices.len(),
+            |index| vertices[index].position,
+            position,
+            self.epsilon,
+        );
+        if let Some(index) = known {
+            return VertexId::from_index(index);
         }
         self.vertices.push(Vertex {
             position,

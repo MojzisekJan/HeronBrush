@@ -816,6 +816,8 @@ fn malformed_multicolor_gradient_comments_are_ignored() {
         "heron_brush radial NaN 2 0 1 2 3 1 4 5 6",
         "heron_brush linear 0 2 -1 1 2 3 1 4 5 6",
         "heron_brush linear 0 2 0 1 2 3 1 4 5 6 999",
+        "heron_brush gradient 0 0 0 255 255 255 NaN",
+        "heron_brush gradient 0 0 0 255 255 255 inf",
     ] {
         let source = COLOURED.replace("heron_brush gradient 0 0 0 255 255 255 45", bad);
         assert_eq!(
