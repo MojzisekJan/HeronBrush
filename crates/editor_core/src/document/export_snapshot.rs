@@ -184,15 +184,7 @@ mod tests {
         let normalize = |files: Vec<(PathBuf, crate::export::Contents)>| {
             files
                 .into_iter()
-                .map(|(p, c)| {
-                    (
-                        p,
-                        match c {
-                            crate::export::Contents::Text(s) => s.into_bytes(),
-                            crate::export::Contents::Bytes(b) => b,
-                        },
-                    )
-                })
+                .map(|(p, c)| (p, c.into_bytes()))
                 .collect::<Vec<_>>()
         };
         assert_eq!(normalize(original), normalize(copied));

@@ -249,7 +249,9 @@ pub fn attach(
 
 /// Installs the optional baseline transparent water material in generated GLBs.
 /// Game-owned materials can disable this through water_surface_material=0.
-pub fn glb_material(bytes: &mut Vec<u8>, water: &Water) {
+pub fn glb_material(file: &mut crate::level::MeshBytes, water: &Water) {
+    let images = file.len() - file.head().len();
+    let bytes = file.head_mut();
     if !water.surface_material || bytes.len() < 20 || bytes.get(..4) != Some(b"glTF") {
         return;
     }
@@ -279,7 +281,7 @@ pub fn glb_material(bytes: &mut Vec<u8>, water: &Water) {
     result.extend_from_slice(b"JSON");
     result.extend(encoded);
     result.extend_from_slice(&bytes[20 + size..]);
-    let size = result.len() as u32;
+    let size = (result.len() + images) as u32;
     result[8..12].copy_from_slice(&size.to_le_bytes());
     *bytes = result;
 }

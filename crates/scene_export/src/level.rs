@@ -11,6 +11,7 @@
 use crate::fgd::Property;
 use indexmap::IndexMap;
 use serde::Serialize;
+use std::sync::Arc;
 
 /// The version of this file's layout, so a reader can refuse a newer one.
 ///
@@ -259,7 +260,161 @@ impl Level {
 #[derive(Debug, Clone)]
 pub struct MeshFile {
     pub file_name: String,
-    pub bytes: Vec<u8>,
+    pub bytes: MeshBytes,
+}
+
+/// The contents of a mesh file. The images in a `.glb` are shared with the other meshes
+/// that show them, so a texture on five hundred meshes is in memory once.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MeshBytes(Vec<Part>);
+
+#[derive(Debug, Clone)]
+enum Part {
+    Own(Vec<u8>),
+    Shared(Arc<[u8]>),
+}
+
+impl Part {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Own(bytes) => bytes,
+            Self::Shared(bytes) => bytes,
+        }
+    }
+}
+
+impl PartialEq for Part {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Shared(a), Self::Shared(b)) if Arc::ptr_eq(a, b) => true,
+            _ => self.bytes() == other.bytes(),
+        }
+    }
+}
+
+impl Eq for Part {}
+
+impl std::hash::Hash for Part {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Own(bytes) => bytes.hash(state),
+            // The length tells images apart well enough to look for equal files.
+            Self::Shared(bytes) => bytes.len().hash(state),
+        }
+    }
+}
+
+/// An image in a file, by how many bytes before the end of the file it starts.
+pub(crate) type SharedImage = (usize, Arc<[u8]>);
+
+impl MeshBytes {
+    /// `file` with the `images` in it, in the order they come, shared rather than kept.
+    pub(crate) fn sharing(mut file: Vec<u8>, images: &[SharedImage]) -> Self {
+        let mut parts = Vec::with_capacity(2 * images.len() + 1);
+        for (from_end, image) in images.iter().rev() {
+            let start = file.len() - (from_end - Self::length(&parts));
+            debug_assert_eq!(file[start..start + image.len()], **image);
+            parts.push(Part::Own(file[start + image.len()..].to_vec()));
+            parts.push(Part::Shared(image.clone()));
+            file.truncate(start);
+        }
+        file.shrink_to_fit();
+        parts.push(Part::Own(file));
+        parts.reverse();
+        Self(parts)
+    }
+
+    fn length(parts: &[Part]) -> usize {
+        parts.iter().map(|part| part.bytes().len()).sum()
+    }
+
+    /// How many bytes the file has.
+    pub fn len(&self) -> usize {
+        Self::length(&self.0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The file in pieces, first to last.
+    pub fn parts(&self) -> impl Iterator<Item = &[u8]> {
+        self.0.iter().map(Part::bytes)
+    }
+
+    /// The file up to its first image: of a `.glb`, the header, the JSON and the geometry.
+    pub fn head(&self) -> &[u8] {
+        self.0[0].bytes()
+    }
+
+    pub(crate) fn head_mut(&mut self) -> &mut Vec<u8> {
+        match &mut self.0[0] {
+            Part::Own(bytes) => bytes,
+            Part::Shared(_) => unreachable!("a file starts with a piece of its own"),
+        }
+    }
+
+    /// The bytes in `range`, if they are all in one piece, as an image is.
+    pub(crate) fn get(&self, range: std::ops::Range<usize>) -> Option<&[u8]> {
+        let mut start = 0;
+        for part in self.parts() {
+            if range.start < start + part.len() {
+                return part.get(range.start.checked_sub(start)?..range.end.checked_sub(start)?);
+            }
+            start += part.len();
+        }
+        None
+    }
+
+    /// The whole file in one piece, copied if it holds images.
+    pub fn whole(&self) -> std::borrow::Cow<'_, [u8]> {
+        match &self.0[..] {
+            [only] => only.bytes().into(),
+            _ => self.parts().collect::<Vec<_>>().concat().into(),
+        }
+    }
+}
+
+impl From<Vec<u8>> for MeshBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(vec![Part::Own(bytes)])
+    }
+}
+
+impl From<MeshBytes> for Vec<u8> {
+    fn from(mut bytes: MeshBytes) -> Self {
+        if bytes.0.len() == 1 {
+            return std::mem::take(bytes.head_mut());
+        }
+        bytes.whole().into_owned()
+    }
+}
+
+#[cfg(test)]
+mod mesh_bytes_tests {
+    use super::*;
+
+    #[test]
+    fn shared_images_leave_the_file_as_it_was() {
+        let (a, b): (Arc<[u8]>, Arc<[u8]>) = (b"first".to_vec().into(), b"second".to_vec().into());
+        let file = b"headfirst..secondtail".to_vec();
+        let shared = MeshBytes::sharing(file.clone(), &[(17, a.clone()), (10, b.clone())]);
+        assert_eq!(*shared.whole(), file);
+        assert_eq!(shared.len(), file.len());
+        assert_eq!(shared.head(), b"head");
+        assert_eq!(shared.get(4..9).unwrap().as_ptr(), a.as_ptr());
+        assert_eq!(shared.get(11..17).unwrap().as_ptr(), b.as_ptr());
+        assert_eq!(shared.get(17..21), Some(&b"tail"[..]));
+        assert_eq!(shared.get(3..6), None);
+        assert_eq!(shared.get(20..22), None);
+        let other: Arc<[u8]> = b"FIRST".to_vec().into();
+        let same = MeshBytes::sharing(file.clone(), &[(17, b"first".to_vec().into()), (10, b)]);
+        assert_eq!(shared, same);
+        let mut changed = same.clone();
+        changed.0[1] = Part::Shared(other);
+        assert_ne!(shared, changed);
+        assert_eq!(Vec::from(same), file);
+    }
 }
 
 /// One entity's collision geometry as plain triangles, for a loader that

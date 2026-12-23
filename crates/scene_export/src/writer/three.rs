@@ -308,8 +308,9 @@ pub(super) fn embedded_meshes<'a>(
     for path in level.entities.iter().filter_map(|e| e.mesh.as_deref()) {
         if let Some(mesh) = by_name.get(path.rsplit('/').next().unwrap_or(path)) {
             embedded.entry(path).or_insert_with(|| {
-                let preview = textures.and_then(|t| preview_mesh(&mesh.bytes, t));
-                crate::encode_base64(preview.as_deref().unwrap_or(&mesh.bytes))
+                let bytes = mesh.bytes.whole();
+                let preview = textures.and_then(|t| preview_mesh(&bytes, t));
+                crate::encode_base64(preview.as_deref().unwrap_or(&bytes))
             });
         }
     }
@@ -428,7 +429,7 @@ mod tests {
         let level = level();
         let meshes = [crate::level::MeshFile {
             file_name: "worldspawn.glb".into(),
-            bytes: vec![1, 2, 3],
+            bytes: vec![1, 2, 3].into(),
         }];
         let mut data = level_data(&level, &[cube()]);
         data["environment"] = json!({"panorama":"sky.hdr","note":"</script>","shadows":false});
@@ -462,7 +463,7 @@ mod tests {
         level.entities.push(instance);
         let meshes = [crate::level::MeshFile {
             file_name: "worldspawn.glb".into(),
-            bytes: vec![0, 1, 2, 255],
+            bytes: vec![0, 1, 2, 255].into(),
         }];
         let html = write_html(&level, &[cube()], &meshes, &Default::default(), None);
         let data = html
@@ -489,7 +490,7 @@ mod tests {
                         .as_bytes()
                 )
                 .unwrap(),
-            meshes[0].bytes
+            *meshes[0].bytes.whole()
         );
         assert_eq!(
             parsed["level"]["entities"][0]["collision"]["triangles"]

@@ -11,7 +11,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod batch;
 #[cfg(not(target_arch = "wasm32"))]
-pub use batch::write_batch_atomic;
+pub use batch::{write_batch_atomic, write_batch_atomic_parts};
 
 /// Takes an exclusive lock, trying again for up to 50 ms before reporting it as held.
 ///
@@ -33,6 +33,17 @@ pub fn try_lock_briefly(file: &std::fs::File) -> Result<(), std::fs::TryLockErro
 #[cfg(target_arch = "wasm32")]
 pub fn write_batch_atomic(_directory: &Path, files: &[(PathBuf, &[u8])]) -> io::Result<()> {
     web::write_batch(files)
+}
+
+/// [`write_batch_atomic`] for contents in several pieces, first to last.
+#[cfg(target_arch = "wasm32")]
+pub fn write_batch_atomic_parts(
+    directory: &Path,
+    files: &[(PathBuf, Vec<&[u8]>)],
+) -> io::Result<()> {
+    let whole: Vec<_> = files.iter().map(|(p, parts)| (p, parts.concat())).collect();
+    let files: Vec<_> = whole.iter().map(|(p, b)| ((*p).clone(), &b[..])).collect();
+    write_batch_atomic(directory, &files)
 }
 
 use std::io;
@@ -189,13 +200,20 @@ pub fn same_contents(path: &Path, bytes: &[u8]) -> io::Result<bool> {
 /// difference, in small pieces.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn same_contents(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    same_parts(path, &[bytes])
+}
+
+/// [`same_contents`] for bytes in several pieces, first to last.
+#[cfg(not(target_arch = "wasm32"))]
+fn same_parts(path: &Path, parts: &[&[u8]]) -> io::Result<bool> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
-    if file.metadata()?.len() != bytes.len() as u64 {
+    let length: usize = parts.iter().map(|part| part.len()).sum();
+    if file.metadata()?.len() != length as u64 {
         return Ok(false);
     }
     let mut buffer = [0; 16384];
-    for expected in bytes.chunks(buffer.len()) {
+    for expected in parts.iter().flat_map(|part| part.chunks(16384)) {
         let chunk = &mut buffer[..expected.len()];
         file.read_exact(chunk)?;
         if chunk != expected {

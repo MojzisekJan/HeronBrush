@@ -41,12 +41,25 @@ fn back_up(
 /// Serializes cooperating exports to a directory and rolls back a failed commit.
 /// A file that already holds its new contents is left alone, timestamp included.
 pub fn write_batch_atomic(directory: &Path, files: &[(PathBuf, &[u8])]) -> io::Result<()> {
+    write_batch_atomic_parts(directory, &in_parts(files))
+}
+
+fn in_parts<'a>(files: &[(PathBuf, &'a [u8])]) -> Vec<(PathBuf, Vec<&'a [u8]>)> {
+    let part = |(path, bytes): &(PathBuf, &'a [u8])| (path.clone(), vec![*bytes]);
+    files.iter().map(part).collect()
+}
+
+/// [`write_batch_atomic`] for contents in several pieces, first to last.
+pub fn write_batch_atomic_parts(
+    directory: &Path,
+    files: &[(PathBuf, Vec<&[u8]>)],
+) -> io::Result<()> {
     write_batch_with(directory, files, |from, to| fs::rename(from, to))
 }
 
 fn write_batch_with(
     directory: &Path,
-    files: &[(PathBuf, &[u8])],
+    files: &[(PathBuf, Vec<&[u8]>)],
     mut replace: impl FnMut(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     fs::create_dir_all(directory)?;
@@ -65,7 +78,7 @@ fn write_batch_with(
     // One staging folder for each parent that has something to replace.
     let mut folders = std::collections::HashMap::<PathBuf, tempfile::TempDir>::new();
     let lock_path = directory.canonicalize()?.join(".heron-export.lock");
-    for (index, (path, bytes)) in files.iter().enumerate() {
+    for (index, (path, parts)) in files.iter().enumerate() {
         let target = match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_symlink() => path.canonicalize()?,
             _ => path.clone(),
@@ -110,7 +123,7 @@ fn write_batch_with(
             Err(error) => return Err(error),
         };
         // A file that cannot be compared is staged like a changed one.
-        if metadata.is_some() && crate::same_contents(&target, bytes).unwrap_or(false) {
+        if metadata.is_some() && crate::same_parts(&target, parts).unwrap_or(false) {
             continue;
         }
         let parent = &parents[parent];
@@ -127,7 +140,9 @@ fn write_batch_with(
             existed: metadata.is_some(),
         };
         let mut file = File::create(entry.new_path())?;
-        file.write_all(bytes)?;
+        for part in parts {
+            file.write_all(part)?;
+        }
         if let Some(metadata) = &metadata {
             file.set_permissions(metadata.permissions())?;
             back_up(&entry.target, &entry.old_path(), |from, to| {
@@ -252,7 +267,7 @@ mod tests {
         ];
         fs::write(&files[0].0, b"original scene").unwrap();
         fs::write(&files[2].0, b"original mesh").unwrap();
-        let error = write_batch_with(root.path(), &files, |from, to| {
+        let error = write_batch_with(root.path(), &in_parts(&files), |from, to| {
             if to.file_name() == files[2].0.file_name() {
                 Err(io::Error::other("simulated commit failure"))
             } else {
@@ -303,7 +318,7 @@ mod tests {
         fs::write(&files[0].0, b"original scene").unwrap();
         fs::write(&files[1].0, b"original mesh").unwrap();
         let mut backup = PathBuf::new();
-        let error = write_batch_with(root.path(), &files, |from, to| {
+        let error = write_batch_with(root.path(), &in_parts(&files), |from, to| {
             if from
                 .file_name()
                 .unwrap()
@@ -342,6 +357,23 @@ mod tests {
     }
 
     #[test]
+    fn contents_in_pieces_are_written_in_order_and_compared_as_a_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("mesh");
+        let (long, tail) = (vec![7; 20_000], b"tail".as_slice());
+        let write = |parts: Vec<&[u8]>| {
+            write_batch_atomic_parts(root.path(), &[(path.clone(), parts)]).unwrap();
+        };
+        write(vec![b"head", &long, tail]);
+        let whole = [b"head", &long[..], tail].concat();
+        assert_eq!(fs::read(&path).unwrap(), whole);
+        assert!(crate::same_parts(&path, &[&whole[..9], &whole[9..]]).unwrap());
+        assert!(!crate::same_parts(&path, &[&whole[..9], &whole[8..]]).unwrap());
+        write(vec![b"head", &long, b"tale"]);
+        assert!(fs::read(&path).unwrap().ends_with(b"tale"));
+    }
+
+    #[test]
     fn a_batch_stages_once_per_folder_and_skips_unchanged_files() {
         let root = tempfile::tempdir().unwrap();
         let mut files = outputs(root.path());
@@ -350,7 +382,7 @@ mod tests {
         let replaced = |files: &[(PathBuf, &[u8])]| {
             let mut targets = Vec::new();
             let mut folders = std::collections::HashSet::new();
-            write_batch_with(root.path(), files, |from, to| {
+            write_batch_with(root.path(), &in_parts(files), |from, to| {
                 folders.insert(from.parent().unwrap().to_owned());
                 targets.push(to.file_name().unwrap().to_owned());
                 fs::rename(from, to)

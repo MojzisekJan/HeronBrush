@@ -178,7 +178,7 @@ mod tests {
         let bytes = files
             .iter()
             .find_map(|(p, c)| match c {
-                Contents::Bytes(b) if p.extension().is_some_and(|e| e == "glb") => Some(b),
+                Contents::Mesh(b) if p.extension().is_some_and(|e| e == "glb") => Some(b.whole()),
                 _ => None,
             })
             .unwrap();

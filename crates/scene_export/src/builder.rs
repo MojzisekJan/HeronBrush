@@ -2702,7 +2702,7 @@ fn build_level_from(
                     });
                     meshes.push(level::MeshFile {
                         file_name,
-                        bytes: text.into_bytes(),
+                        bytes: text.into_bytes().into(),
                     });
                     stats.surfaces += out.surfaces.len();
                     stats.triangles += geo.mesh.triangle_count();
@@ -2770,7 +2770,7 @@ fn build_level_from(
                     });
                     meshes.push(level::MeshFile {
                         file_name,
-                        bytes: glb.bytes,
+                        bytes: level::MeshBytes::sharing(glb.bytes, &glb.images),
                     });
                     stats.surfaces += out.surfaces.len();
                     stats.triangles += geo.mesh.triangle_count();
@@ -2875,11 +2875,8 @@ fn build_level_from(
     let (textures, texture_warnings) = level_textures(&library, settings);
     warnings.extend(texture_warnings);
 
-    let aliases = crate::instancing::aliases(
-        meshes
-            .iter()
-            .map(|m| (m.file_name.as_str(), m.bytes.as_slice())),
-    );
+    let aliases =
+        crate::instancing::aliases(meshes.iter().map(|m| (m.file_name.as_str(), &m.bytes)));
     meshes.retain(|m| !aliases.contains_key(&m.file_name));
     for entity in &mut built {
         if let Some(path) = &mut entity.mesh {

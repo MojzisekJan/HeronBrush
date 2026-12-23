@@ -351,7 +351,8 @@ pub fn preview(
             .and_then(std::ffi::OsStr::to_str)
             .and_then(|name| by_name.get_mut(name))
             .map(|(bytes, cached)| {
-                &*cached.get_or_insert_with(|| preview_materials(bytes).unwrap_or_default())
+                &*cached
+                    .get_or_insert_with(|| preview_materials(&bytes.whole()).unwrap_or_default())
             })
             .unwrap_or(&empty);
         let clamped = if clamped.is_empty() {

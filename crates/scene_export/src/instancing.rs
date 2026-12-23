@@ -5,6 +5,7 @@ use crate::{
     map::Entity,
     math::{self, Vec3},
 };
+use std::hash::{Hash, Hasher};
 
 #[derive(Debug, Clone)]
 pub struct ModelAsset {
@@ -75,14 +76,11 @@ pub fn apply(
 }
 
 /// Hashes only select candidates; full byte equality decides whether files are shared.
-pub fn aliases<'a>(
-    files: impl Iterator<Item = (&'a str, &'a [u8])>,
+pub fn aliases<'a, B: Hash + Eq + ?Sized + 'a>(
+    files: impl Iterator<Item = (&'a str, &'a B)>,
 ) -> std::collections::HashMap<String, String> {
-    use std::{
-        collections::HashMap,
-        hash::{Hash, Hasher},
-    };
-    let mut buckets: HashMap<u64, Vec<(&str, &[u8])>> = HashMap::new();
+    use std::collections::HashMap;
+    let mut buckets: HashMap<u64, Vec<(&str, &B)>> = HashMap::new();
     let mut aliases = HashMap::new();
     for (name, bytes) in files {
         let mut hash = std::collections::hash_map::DefaultHasher::new();

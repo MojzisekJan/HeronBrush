@@ -822,12 +822,6 @@ mod tests {
             assert_eq!(report.triangles, 2, "{target:?}");
             let (_, replica) =
                 crate::export::export_files(&isolated, &directory, &options).unwrap();
-            fn file_bytes(content: &crate::export::Contents) -> &[u8] {
-                match content {
-                    crate::export::Contents::Text(s) => s.as_bytes(),
-                    crate::export::Contents::Bytes(b) => b,
-                }
-            }
             assert_eq!(
                 files.len(),
                 replica.len(),
@@ -836,17 +830,14 @@ mod tests {
             for ((path, data), (replica_path, replica_data)) in files.iter().zip(&replica) {
                 assert_eq!(path, replica_path, "{target:?}: snapshot asset path");
                 assert_eq!(
-                    file_bytes(data),
-                    file_bytes(replica_data),
+                    data.as_bytes(),
+                    replica_data.as_bytes(),
                     "{target:?}: snapshot asset bytes at {}",
                     path.display()
                 );
             }
             for (path, data) in files {
-                let data = match data {
-                    crate::export::Contents::Text(s) => s.into_bytes(),
-                    crate::export::Contents::Bytes(b) => b,
-                };
+                let data = data.into_bytes();
                 if path.extension().is_some_and(|e| e == "glb") {
                     let loaded = map_model::glb_model::read(&data).unwrap();
                     assert_eq!(
@@ -904,10 +895,7 @@ mod tests {
                 );
             }
             for (path, data) in files {
-                let data = match data {
-                    crate::export::Contents::Bytes(bytes) => bytes,
-                    crate::export::Contents::Text(text) => text.into_bytes(),
-                };
+                let data = data.into_bytes();
                 if output.is_some() {
                     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                     std::fs::write(&path, &data).unwrap();
@@ -1129,7 +1117,7 @@ mod tests {
         assert_eq!(built.meshes.len(), 1);
         let mut actual = Vec::new();
         for entity in built.level.entities.iter().filter(|e| e.mesh.is_some()) {
-            let mesh = map_model::glb_model::read(&built.meshes[0].bytes).unwrap();
+            let mesh = map_model::glb_model::read(&built.meshes[0].bytes.whole()).unwrap();
             let t = &entity.transform;
             let basis = scene_export::scene::scale_basis(
                 scene_export::scene::basis_from_euler_yxz(scene_export::math::Vec3::from_array(
@@ -1231,10 +1219,7 @@ mod tests {
                 assert_eq!(meshes, 1, "{target:?}");
             }
             for (path, contents) in files {
-                let bytes = match contents {
-                    crate::export::Contents::Text(s) => s.into_bytes(),
-                    crate::export::Contents::Bytes(b) => b,
-                };
+                let bytes = contents.into_bytes();
                 if matches!(
                     target,
                     crate::export::Target::Glb | crate::export::Target::Gltf
@@ -1356,15 +1341,7 @@ mod tests {
             assert_eq!(report.triangles, 2, "{target:?}");
             let files = files
                 .into_iter()
-                .map(|(p, b)| {
-                    (
-                        p,
-                        match b {
-                            crate::export::Contents::Text(s) => s.into_bytes(),
-                            crate::export::Contents::Bytes(b) => b,
-                        },
-                    )
-                })
+                .map(|(p, b)| (p, b.into_bytes()))
                 .collect::<Vec<_>>();
             if let Some((_, bytes)) = files
                 .iter()

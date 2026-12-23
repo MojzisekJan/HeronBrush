@@ -150,7 +150,7 @@ pub fn prepare(
     let mut replacements = std::collections::HashMap::with_capacity(built.meshes.len());
     for mesh in built.meshes {
         let bytes = grouped_obj(
-            mesh.bytes,
+            mesh.bytes.into(),
             (!settings.generated_materials.is_empty()).then_some(mtl_name.as_str()),
         );
         // Immutable mesh names prevent Unity auto-refresh from changing the old branch mid-batch.

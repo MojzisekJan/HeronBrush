@@ -780,10 +780,7 @@ fn prepare_painted_with(
         } else {
             relative
         });
-        let bytes = match contents {
-            crate::export::Contents::Bytes(b) => b,
-            crate::export::Contents::Text(t) => t.into_bytes(),
-        };
+        let bytes = contents.into_bytes();
         files.push((path, bytes));
     }
     imports.append(&mut prepared.meshes);
@@ -853,13 +850,7 @@ fn prepare_with(
     let mut meshes = Vec::new();
     for (path, contents) in images {
         meshes.push(res(&path)?);
-        files.push((
-            path,
-            match contents {
-                crate::export::Contents::Bytes(b) => b,
-                crate::export::Contents::Text(t) => t.into_bytes(),
-            },
-        ));
+        files.push((path, contents.into_bytes()));
     }
     for mesh in built.meshes {
         let path = directory.join(&options.name).join(&mesh.file_name);

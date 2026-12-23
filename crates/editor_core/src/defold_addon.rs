@@ -236,11 +236,11 @@ fn publish(root: &Path, document: &Document, options: &Options) -> Result<(), St
     batch.extend(
         files
             .iter()
-            .map(|(path, contents)| (path.clone(), contents.as_bytes())),
+            .map(|(path, contents)| (path.clone(), contents.parts())),
     );
     // Publish the revision last, under the same rollback as all of its resources.
-    batch.push((path, script.as_bytes()));
-    crate::files::write_batch_atomic(directory, &batch).map_err(|e| e.to_string())
+    batch.push((path, vec![script.as_bytes()]));
+    crate::files::write_batch_atomic_parts(directory, &batch).map_err(|e| e.to_string())
 }
 fn bump_revision(root: &Path) -> Result<(), String> {
     let (path, script) = revision_file(root)?;

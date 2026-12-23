@@ -148,7 +148,7 @@ mod tests {
         level.name = "</script><script>alert(1)</script>".into();
         let meshes = [crate::level::MeshFile {
             file_name: "door.glb".into(),
-            bytes: vec![0, 1, 2, 255],
+            bytes: vec![0, 1, 2, 255].into(),
         }];
         let html = write_html(&level, &[], &meshes, Some(&sky()));
         let data = html
@@ -163,7 +163,7 @@ mod tests {
         assert_eq!(parsed["level"]["name"], level.name);
         assert_eq!(
             parsed["meshes"]["arena/door.glb"],
-            crate::encode_base64(&meshes[0].bytes)
+            crate::encode_base64(&meshes[0].bytes.whole())
         );
         let sky = data_encoding::BASE64
             .decode(parsed["sky"].as_str().expect("an embedded sky").as_bytes())

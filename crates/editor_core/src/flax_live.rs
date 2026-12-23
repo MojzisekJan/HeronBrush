@@ -192,15 +192,13 @@ pub fn prepare(
     let mut meshes = Vec::new();
     let mut replacements = std::collections::HashMap::with_capacity(built.meshes.len());
     for mesh in built.meshes {
+        let bytes = Vec::from(mesh.bytes);
         // Immutable asset paths keep the previous scene intact while the next imports.
-        let name = format!(
-            "{}.glb",
-            crate::export::paint_export::image_name(&mesh.bytes)
-        );
+        let name = format!("{}.glb", crate::export::paint_export::image_name(&bytes));
         replacements.insert(mesh.file_name, format!("preview/{name}"));
         let path = directory.join("preview").join(&name);
         meshes.push(format!("{FOLDER}/preview/{name}"));
-        files.push((path, mesh.bytes));
+        files.push((path, bytes));
     }
     for entity in &mut built.level.entities {
         if let Some(mesh) = &mut entity.mesh {
@@ -241,10 +239,7 @@ pub fn prepare_document(
     let mut files = Vec::new();
     let mut meshes = Vec::new();
     for (path, contents) in exported {
-        let bytes = match contents {
-            crate::export::Contents::Bytes(bytes) => bytes,
-            crate::export::Contents::Text(text) => text.into_bytes(),
-        };
+        let bytes = contents.into_bytes();
         if path.file_name().is_some_and(|n| n == "preview.level.json") {
             metadata = Some(
                 serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|e| e.to_string())?,

@@ -81,6 +81,8 @@ pub struct Glb {
     /// The glTF mesh index that holds collision geometry, if any was written,
     /// and how many primitives it spread over.
     pub collision: Option<(usize, usize)>,
+    /// The images [`embed_materials`] put in, in the order they come.
+    pub(crate) images: Vec<crate::level::SharedImage>,
 }
 
 #[derive(Serialize)]
@@ -507,6 +509,7 @@ pub fn write(mesh: &Mesh, collision: &Collision, name: &str, options: GltfOption
         bytes: pack(&json, &blob.bytes)?,
         textures,
         collision: collision_info,
+        images: Vec::new(),
     })
 }
 
@@ -841,6 +844,7 @@ pub(crate) fn embed_materials(
     let mut image_indices = std::collections::HashMap::<std::sync::Arc<[u8]>, usize>::new();
     let mut texture_indices = std::collections::HashMap::<(usize, bool), usize>::new();
     let mut normal_mapped = std::collections::HashSet::<usize>::new();
+    let mut placed = Vec::new();
     let mut texture = |bytes: &std::sync::Arc<[u8]>,
                        mime: &'static str,
                        clamp: bool,
@@ -852,6 +856,7 @@ pub(crate) fn embed_materials(
             }
             let offset = binary.len();
             binary.extend_from_slice(bytes);
+            placed.push((offset, bytes.clone()));
             let views = doc["bufferViews"].as_array_mut().unwrap();
             let view = views.len();
             views
@@ -1040,6 +1045,12 @@ pub(crate) fn embed_materials(
     match pack(&serde_json::to_vec(&doc).unwrap(), &binary) {
         Some(bytes) => {
             glb.bytes = bytes;
+            // The binary chunk comes last and is padded to four bytes.
+            let end = binary.len().next_multiple_of(4);
+            glb.images = placed
+                .into_iter()
+                .map(|(offset, image)| (end - offset, image))
+                .collect();
             true
         }
         None => false,
@@ -1659,6 +1670,11 @@ mod tests {
             doc["materials"][1]["pbrMetallicRoughness"]["baseColorTexture"]["index"],
             0
         );
+        // The file holds the image itself, not a copy of its own.
+        let shared = crate::level::MeshBytes::sharing(mixed.bytes.clone(), &mixed.images);
+        assert_eq!(*shared.whole(), mixed.bytes);
+        let image = images["used"].bytes.as_ptr();
+        assert!(shared.parts().any(|part| part.as_ptr() == image));
     }
 
     #[test]

@@ -515,12 +515,12 @@ pub mod runner {
                     .map_err(|e| e.to_string())?;
                     let batch: Vec<_> = files
                         .iter()
-                        .map(|(file, contents)| (file.clone(), contents.as_bytes()))
+                        .map(|(file, contents)| (file.clone(), contents.parts()))
                         .collect();
                     // All of it or none: stopping part way would leave a level whose
                     // files come from two different exports.
                     check(cancel)?;
-                    crate::files::write_batch_atomic(&destination, &batch)
+                    crate::files::write_batch_atomic_parts(&destination, &batch)
                         .map_err(|e| format!("{}: {e}", destination.display()))?;
                     for warning in report.warnings {
                         let _ = send.send(Event::Log(warning));

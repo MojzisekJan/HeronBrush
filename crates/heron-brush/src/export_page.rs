@@ -1217,10 +1217,7 @@ impl ExportPage {
                     .unwrap_or(&path)
                     .to_string_lossy()
                     .replace('\\', "/"),
-                contents: match contents {
-                    export::Contents::Text(text) => text.into_bytes(),
-                    export::Contents::Bytes(bytes) => bytes,
-                },
+                contents: contents.into_bytes(),
             })
             .collect();
         report.files = entries

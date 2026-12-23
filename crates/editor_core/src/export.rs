@@ -406,13 +406,7 @@ fn write_export(
 
     let batch: Vec<_> = files
         .iter()
-        .map(|(path, contents)| {
-            let bytes = match contents {
-                Contents::Text(text) => text.as_bytes(),
-                Contents::Bytes(bytes) => bytes.as_slice(),
-            };
-            (path.clone(), bytes)
-        })
+        .map(|(path, contents)| (path.clone(), contents.parts()))
         .collect();
     if automatic {
         check_automatic_path(directory, &directory.join(".heron-export.lock"))?;
@@ -420,7 +414,7 @@ fn write_export(
             check_automatic_path(directory, path)?;
         }
     }
-    crate::files::write_batch_atomic(directory, &batch)
+    crate::files::write_batch_atomic_parts(directory, &batch)
         .map_err(|why| Error::Write(directory.to_path_buf(), why))?;
     report.files.extend(files.into_iter().map(|(path, _)| path));
 
@@ -438,10 +432,8 @@ fn script_size_warning(target: Target, files: &[(PathBuf, Contents)]) -> Option<
         .iter()
         .filter(|(path, _)| path.extension().is_some_and(|extension| extension == "cs"));
     let characters: usize = scripts
-        .map(|(_, contents)| match contents {
-            Contents::Text(text) => text.len(),
-            Contents::Bytes(bytes) => bytes.len(),
-        })
+        .flat_map(|(_, contents)| contents.parts())
+        .map(<[u8]>::len)
         .sum();
     (characters > SCRIPT_CHARACTERS).then(|| {
         format!(
@@ -1072,7 +1064,7 @@ fn build(
                                 &built.meshes,
                                 &value,
                                 sky.as_ref(),
-                                page_sky.map(|i| files[i].1.as_bytes()),
+                                page_sky.map(|i| files[i].1.as_bytes()).as_deref(),
                             )),
                         ));
                     }
@@ -1086,7 +1078,7 @@ fn build(
                             &built.meshes,
                             &value,
                             sky.as_ref(),
-                            page_sky.map(|i| files[i].1.as_bytes()),
+                            page_sky.map(|i| files[i].1.as_bytes()).as_deref(),
                         );
                         files.push((
                             directory.join(format!("{}.html", options.name)),
@@ -1170,7 +1162,7 @@ fn build(
                             &built.meshes,
                             &textures,
                             &value,
-                            page_sky.map(|i| files[i].1.as_bytes()),
+                            page_sky.map(|i| files[i].1.as_bytes()).as_deref(),
                         );
                         files.push((
                             directory.join(format!("{}.html", options.name)),
@@ -1461,7 +1453,7 @@ fn build(
                         .filter(|mesh| mesh.file_name.ends_with(".glb"))
                         .map(|mesh| writer::gdevelop::GDevelopMesh {
                             file_name: &mesh.file_name,
-                            glb: &mesh.bytes,
+                            glb: mesh.bytes.head(),
                         })
                         .collect();
                     // The scene goes into the project already in the export folder, if any.
@@ -1587,18 +1579,18 @@ fn build(
             files.splice(
                 mesh_start..mesh_start,
                 built.meshes.into_iter().map(|mesh| {
-                    let bytes = if target == Target::Unity && mesh.file_name.ends_with(".obj") {
-                        crate::unity_live::grouped_obj(
-                            mesh.bytes,
+                    let contents = if target == Target::Unity && mesh.file_name.ends_with(".obj") {
+                        Contents::Bytes(crate::unity_live::grouped_obj(
+                            mesh.bytes.into(),
                             (!settings.generated_materials.is_empty())
                                 .then_some(unity_mtl.as_str()),
-                        )
+                        ))
                     } else {
-                        mesh.bytes
+                        Contents::Mesh(mesh.bytes)
                     };
                     (
                         directory.join(&options.name).join(&mesh.file_name),
-                        Contents::Bytes(bytes),
+                        contents,
                     )
                 }),
             );
@@ -1931,13 +1923,33 @@ pub enum Contents {
     Text(String),
     /// A `.glb`, which is binary.
     Bytes(Vec<u8>),
+    /// A mesh with its images, which it shares with the others.
+    Mesh(scene_export::level::MeshBytes),
 }
 
 impl Contents {
-    pub(crate) fn as_bytes(&self) -> &[u8] {
+    /// The contents in pieces, first to last.
+    pub(crate) fn parts(&self) -> Vec<&[u8]> {
         match self {
-            Self::Text(text) => text.as_bytes(),
+            Self::Text(text) => vec![text.as_bytes()],
+            Self::Bytes(bytes) => vec![bytes],
+            Self::Mesh(mesh) => mesh.parts().collect(),
+        }
+    }
+
+    pub fn as_bytes(&self) -> std::borrow::Cow<'_, [u8]> {
+        match self {
+            Self::Text(text) => text.as_bytes().into(),
+            Self::Bytes(bytes) => bytes.into(),
+            Self::Mesh(mesh) => mesh.whole(),
+        }
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        match self {
+            Self::Text(text) => text.into_bytes(),
             Self::Bytes(bytes) => bytes,
+            Self::Mesh(mesh) => mesh.into(),
         }
     }
 }
@@ -2301,7 +2313,7 @@ mod tests {
             .unwrap()
             .1
             .as_bytes();
-        let text = std::str::from_utf8(preview).unwrap();
+        let text = std::str::from_utf8(&preview).unwrap();
         for header in ["Žlutý důl_animation.h", "Žlutý důl_lighting.h"] {
             assert!(files.iter().any(|(path, _)| path.ends_with(header)));
             assert!(text.contains(&format!("#include \"{header}\"")));
@@ -2331,11 +2343,7 @@ mod tests {
         let report = export(&document, &scratch.0, &options).unwrap();
         assert_eq!(report.files.len(), files.len());
         for (path, contents) in files {
-            let expected = match contents {
-                Contents::Text(text) => text.into_bytes(),
-                Contents::Bytes(bytes) => bytes,
-            };
-            assert_eq!(std::fs::read(path).unwrap(), expected);
+            assert_eq!(std::fs::read(path).unwrap(), contents.into_bytes());
         }
     }
 
@@ -2391,7 +2399,8 @@ mod tests {
                     .iter()
                     .find(|(path, _)| path.extension().is_some_and(|ext| ext == "obj"))
                     .unwrap();
-                let text = std::str::from_utf8(mesh.1.as_bytes()).unwrap();
+                let bytes = mesh.1.as_bytes();
+                let text = std::str::from_utf8(&bytes).unwrap();
                 let x = text
                     .lines()
                     .filter_map(|line| line.strip_prefix("v "))
@@ -2803,10 +2812,7 @@ mod tests {
         if std::env::var_os("HERON_DEFOLD_SAMPLER_OUTPUT").is_some() {
             for (path, data) in files {
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                match data {
-                    Contents::Text(s) => std::fs::write(path, s).unwrap(),
-                    Contents::Bytes(b) => std::fs::write(path, b).unwrap(),
-                }
+                std::fs::write(path, data.into_bytes()).unwrap();
             }
         }
     }
@@ -2973,7 +2979,7 @@ mod tests {
             ] {
                 let paths: Vec<_> = files.iter().filter(|(p, _)| p.ends_with(file)).collect();
                 assert_eq!(paths.len(), 1, "{target:?} {file}");
-                let pixels = image::load_from_memory(paths[0].1.as_bytes())
+                let pixels = image::load_from_memory(&paths[0].1.as_bytes())
                     .unwrap()
                     .to_rgba8();
                 assert_eq!(pixels.get_pixel(0, 0).0, rgba);
@@ -2983,7 +2989,8 @@ mod tests {
                     .iter()
                     .find(|(p, _)| p.ends_with("arena.tscn"))
                     .unwrap();
-                let text = std::str::from_utf8(scene.1.as_bytes()).unwrap();
+                let bytes = scene.1.as_bytes();
+                let text = std::str::from_utf8(&bytes).unwrap();
                 assert!(text.contains("res://arena_paint/stone_normal_1.png"));
                 assert!(text.contains("res://arena_paint/stone_normal.png"));
             }
@@ -3535,7 +3542,8 @@ mod tests {
                 .collect();
             let mut checked = 0;
             for (path, contents) in &files {
-                let Ok(text) = std::str::from_utf8(contents.as_bytes()) else {
+                let bytes = contents.as_bytes();
+                let Ok(text) = std::str::from_utf8(&bytes) else {
                     continue;
                 };
                 if ![

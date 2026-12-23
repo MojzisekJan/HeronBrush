@@ -139,7 +139,7 @@ pub fn prepare(
                 .to_string_lossy()
                 .replace('\\', "/"),
         );
-        files.push((path, mesh.bytes));
+        files.push((path, mesh.bytes.into()));
     }
     for file in scene_export::writer::defold::write(&built.level, &built.collision, &defold) {
         files.push((directory.join(file.path), file.contents.into_bytes()));

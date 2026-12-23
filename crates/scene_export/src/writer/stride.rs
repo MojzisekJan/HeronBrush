@@ -41,7 +41,7 @@ pub const SKY_SIZE: u32 = 128;
 /// A mesh the exporter wrote, by its file name in `<export>/<level>/` and its bytes.
 pub struct StrideMesh<'a> {
     pub file_name: &'a str,
-    pub glb: &'a [u8],
+    pub glb: &'a crate::level::MeshBytes,
 }
 
 pub struct StrideFile {
@@ -128,12 +128,21 @@ fn asset_name(name: &str) -> String {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 struct GlbImage<'a> {
     bytes: &'a [u8],
     extension: &'static str,
     clamp_u: bool,
     clamp_v: bool,
+}
+
+impl PartialEq for GlbImage<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        // Meshes share their images, so equal ones are mostly the very same bytes.
+        (std::ptr::eq(self.bytes, other.bytes) || self.bytes == other.bytes)
+            && self.extension == other.extension
+            && (self.clamp_u, self.clamp_v) == (other.clamp_u, other.clamp_v)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -205,23 +214,23 @@ impl GlbMaterial<'_> {
     }
 }
 
-fn glb_materials(glb: &[u8]) -> Vec<GlbMaterial<'_>> {
+fn glb_materials(glb: &crate::level::MeshBytes) -> Vec<GlbMaterial<'_>> {
     let Some(json_length) = glb
+        .head()
         .get(12..16)
         .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
     else {
         return Vec::new();
     };
     let Some(doc) = glb
+        .head()
         .get(20..20 + json_length)
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
     else {
         return Vec::new();
     };
-    let bin = glb.get(20 + json_length..).and_then(|rest| {
-        let length = u32::from_le_bytes(rest.get(0..4)?.try_into().ok()?) as usize;
-        rest.get(8..8 + length)
-    });
+    // The binary chunk follows the JSON, behind a header of its own.
+    let binary = 28 + json_length;
     let image = |texture: &serde_json::Value| -> Option<GlbImage<'_>> {
         let texture = &doc["textures"][texture["index"].as_u64()? as usize];
         let sampler = texture["sampler"]
@@ -232,7 +241,8 @@ fn glb_materials(glb: &[u8]) -> Vec<GlbMaterial<'_>> {
         let image = &doc["images"][texture["source"].as_u64()? as usize];
         let view = &doc["bufferViews"][image["bufferView"].as_u64()? as usize];
         let start = view["byteOffset"].as_u64().unwrap_or(0) as usize;
-        let bytes = bin?.get(start..start + view["byteLength"].as_u64()? as usize)?;
+        let start = binary + start;
+        let bytes = glb.get(start..start + view["byteLength"].as_u64()? as usize)?;
         let extension = if image["mimeType"] == "image/jpeg" {
             "jpg"
         } else {
@@ -933,7 +943,7 @@ mod tests {
         }
     }
 
-    fn glb(json: serde_json::Value, bin: &[u8]) -> Vec<u8> {
+    fn glb(json: serde_json::Value, bin: &[u8]) -> crate::level::MeshBytes {
         let mut json = serde_json::to_vec(&json).unwrap();
         while !json.len().is_multiple_of(4) {
             json.push(b' ')
@@ -951,7 +961,7 @@ mod tests {
         out.extend((bin.len() as u32).to_le_bytes());
         out.extend(b"BIN\0");
         out.extend(bin);
-        out
+        out.into()
     }
 
     #[test]
@@ -1214,9 +1224,9 @@ mod tests {
         );
         // All five slots use bufferView 0 at the start of the GLB's BIN chunk.
         // Each sampler keeps its settings while borrowing the original payload.
-        let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let json_len = u32::from_le_bytes(bytes.head()[12..16].try_into().unwrap()) as usize;
         let bin_start = 12 + 8 + json_len + 8;
-        let payload = &bytes[bin_start..bin_start + png.len()];
+        let payload = &bytes.head()[bin_start..bin_start + png.len()];
         assert_eq!(payload, png.as_slice());
         let material = glb_materials(&bytes).remove(0);
         for slot in [

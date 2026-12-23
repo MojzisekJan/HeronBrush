@@ -88,9 +88,10 @@ pub(super) fn material_warnings(files: &[(std::path::PathBuf, Contents)]) -> Vec
         if !path.extension().is_some_and(|e| e == "glb") {
             continue;
         }
-        let Contents::Bytes(bytes) = contents else {
+        let Contents::Mesh(mesh) = contents else {
             continue;
         };
+        let bytes = mesh.head();
         if bytes.len() < 20 {
             continue;
         }
