@@ -58,6 +58,7 @@ extern "C" {
     fn playtest_export_busy() -> bool;
     fn take_playtest_export() -> wasm_bindgen::JsValue;
     fn cancel_playtest_export(close: bool);
+    #[wasm_bindgen(catch)]
     fn submit_playtest_export(
         snapshot: &str,
         directory: &str,
@@ -65,8 +66,11 @@ extern "C" {
         files: js_sys::Array,
         map_key: &str,
         prepare_ms: f64,
-    ) -> bool;
-    fn publish_playtest_export(answer: &wasm_bindgen::JsValue) -> bool;
+    ) -> Result<bool, wasm_bindgen::JsValue>;
+    #[wasm_bindgen(catch)]
+    fn publish_playtest_export(
+        answer: &wasm_bindgen::JsValue,
+    ) -> Result<bool, wasm_bindgen::JsValue>;
 
 }
 
@@ -409,6 +413,12 @@ pub fn open_playtest() {
         );
     }
 }
+fn playtest_failed(error: &wasm_bindgen::JsValue) {
+    editor_core::complain!(
+        "{}",
+        editor_core::i18n::fill("The playtest export failed: {}", &[&format!("{error:?}")])
+    );
+}
 /// Send an authoring snapshot to the export worker after changes stop for 300 ms.
 pub fn update_playtest(ctx: &egui::Context, document: &editor_core::document::Document) {
     if !playtest_active() {
@@ -456,8 +466,11 @@ pub fn update_playtest(ctx: &egui::Context, document: &editor_core::document::Do
                             );
                         }
                     }
-                    if !publish_playtest_export(&answer) {
-                        state.sent = None;
+                    match publish_playtest_export(&answer) {
+                        Ok(true) => {}
+                        Ok(false) => state.sent = None,
+                        // Not sent again before the next change, which would fail alike.
+                        Err(error) => playtest_failed(&error),
                     }
                 }
             }
@@ -554,18 +567,26 @@ pub fn update_playtest(ctx: &egui::Context, document: &editor_core::document::Do
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "untitled".into())
         );
-        if submit_playtest_export(
+        let submitted = submit_playtest_export(
             &snapshot,
             &directory.to_string_lossy(),
             &options,
             files,
             &key,
             prepare.elapsed().as_secs_f64() * 1000.0,
-        ) {
-            state.file_revision = file_revision;
-            state.sent = Some(revision);
-            state.in_flight = Some(revision);
-            ctx.request_repaint_after(web_time::Duration::from_millis(40));
+        );
+        match submitted {
+            Ok(true) => {
+                state.file_revision = file_revision;
+                state.sent = Some(revision);
+                state.in_flight = Some(revision);
+                ctx.request_repaint_after(web_time::Duration::from_millis(40));
+            }
+            Ok(false) => {}
+            Err(error) => {
+                state.sent = Some(revision);
+                playtest_failed(&error);
+            }
         }
     });
 }

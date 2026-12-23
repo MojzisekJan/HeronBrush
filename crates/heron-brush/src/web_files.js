@@ -724,8 +724,8 @@ export function cancel_playtest_export(close = false) {
 export function submit_playtest_export(snapshot, directory, options, files, mapKey, prepareMs) {
   if (exportBusy) return false;
   const id = ++exportId, started = performance.now();
-  exportBusy = true;
   exportMetrics = {prepareMs, fileCount:files.length, fileBytes:files.reduce((sum, [, bytes])=>sum+(bytes?.byteLength || 0),0)};
+  exportBusy = true;
   const fail = error => {
     exportWorker?.terminate(); exportWorker = undefined; exportEpoch++; workerRevision = 0;
     exportBusy = false; exportAnswer = {id, error:String(error)};
