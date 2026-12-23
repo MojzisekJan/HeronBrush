@@ -91,6 +91,9 @@ pub struct Cards {
     sessions: HashMap<String, (String, Result<editor_core::plugin::Session, String>)>,
     waiting: HashMap<String, (u64, u64, web_time::Instant)>,
     inspected: HashMap<String, InspectStamp>,
+    /// The copy of the map the panels refreshed in this frame share, with the generation
+    /// and revision it was made at.
+    snapshot: Option<((u64, u64), Document)>,
 }
 
 impl Cards {
@@ -422,7 +425,14 @@ fn body(ui: &mut egui::Ui, plugin: &Plugin, cards: &mut Cards, document: &Rc<Ref
                     );
                 }
                 let result = match &mut session.1 {
-                    Ok(session) => session.inspect(&document.borrow(), &answers, action),
+                    Ok(session) => {
+                        let kept = cards.snapshot.take();
+                        let mut copy = kept.filter(|(at, _)| *at == revision).map(|kept| kept.1);
+                        let map = document.borrow();
+                        let result = session.inspect_with(&map, &mut copy, &answers, action);
+                        cards.snapshot = copy.map(|copy| (revision, copy));
+                        result
+                    }
                     Err(error) => Err(error.clone()),
                 };
                 cards.outputs.insert(
@@ -518,6 +528,7 @@ pub fn docked(ui: &mut egui::Ui, cards: &mut Cards, document: &Rc<RefCell<Docume
             });
         });
     }
+    cards.snapshot = None;
     manage
 }
 
@@ -646,6 +657,7 @@ impl PluginPage {
                     ui.add_space(8.0);
                 }
             });
+        cards.snapshot = None;
         for (plugin, on) in toggles {
             if let Err(error) = set_enabled(&plugin, on) {
                 cards.outputs.insert(

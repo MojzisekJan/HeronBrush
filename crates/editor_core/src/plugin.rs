@@ -150,14 +150,32 @@ impl Session {
         settings: &[(String, SettingValue)],
         action: &str,
     ) -> Result<RunOutput, String> {
-        let mut snapshot = Document::from_world(
-            document.tree_world().clone(),
-            WorldBounds::new(document.world_bounds().max.x()),
-            document.format,
-            document.game.clone(),
-        );
-        snapshot.restore_selection(&document.selection_snapshot());
-        self.run(&mut snapshot, settings, action)
+        self.inspect_with(document, &mut None, settings, action)
+    }
+    /// [`Session::inspect`] for several panels in a row: `snapshot` keeps the copy of
+    /// `document` for the next one, unless the script changed it. The caller clears it
+    /// once `document` changes.
+    pub fn inspect_with(
+        &mut self,
+        document: &Document,
+        snapshot: &mut Option<Document>,
+        settings: &[(String, SettingValue)],
+        action: &str,
+    ) -> Result<RunOutput, String> {
+        let mut copy = snapshot.take().unwrap_or_else(|| {
+            let mut copy = Document::from_world(
+                document.tree_world().clone(),
+                WorldBounds::new(document.world_bounds().max.x()),
+                document.format,
+                document.game.clone(),
+            );
+            copy.restore_selection(&document.selection_snapshot());
+            copy
+        });
+        let revision = copy.revision();
+        let output = self.run(&mut copy, settings, action);
+        *snapshot = (copy.revision() == revision).then_some(copy);
+        output
     }
 }
 
@@ -1617,6 +1635,17 @@ mod session_tests {
         assert_eq!(document.to_map_text(), before);
         let output = session.run(&mut document, &[], "inspect").unwrap();
         assert!(matches!(&output.panel[0], UiItem::Value { value, .. } if value == "2"));
+        let mut kept = None;
+        let mut inspect = |action, kept: &mut _| {
+            session.inspect_with(&document, kept, &[], action).unwrap();
+        };
+        inspect("inspect", &mut kept);
+        assert!(kept.is_some(), "a panel that only reads leaves the copy");
+        inspect("panel", &mut kept);
+        assert!(
+            kept.is_none(),
+            "an edited copy is not shown to the next panel"
+        );
         assert!(Session::new("set_state(\"bad\", [1,2,3]);")
             .unwrap()
             .run(&mut document, &[], "")
