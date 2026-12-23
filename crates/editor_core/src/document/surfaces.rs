@@ -142,6 +142,8 @@ pub struct SurfaceCache {
     faces: HashSet<FaceRef>,
     nodes: FxHashMap<NodeId, NodeSurface>,
     order: Vec<NodeId>,
+    /// Buffers of the surfaces a drag replaced, for its next step. At most one batch.
+    spare: Vec<(Vec<Triangle>, Vec<FaceRun>)>,
     triangle_count: usize,
     motions: HashMap<NodeId, Motion>,
     walk: u64,
@@ -386,6 +388,9 @@ impl Document {
         }
         cache.epoch += 1;
         cache.rebuilt = 0;
+        if self.transaction.is_none() {
+            cache.spare = Vec::new();
+        }
         let all = matches!(cache.dirty, Dirty::All);
         let mut dirty =
             match std::mem::replace(&mut cache.dirty, Dirty::Nodes(FxHashSet::default())) {
@@ -625,7 +630,8 @@ impl Document {
             };
             // Keep at most one batch of output buffers. When a surface
             // compares equal, its temporary storage can serve the next batch.
-            let mut built = Vec::<(Vec<Triangle>, Vec<FaceRun>)>::new();
+            // A drag builds the same surfaces again on its next step, so a small batch stays.
+            let mut built = std::mem::take(&mut cache.spare);
             for jobs in jobs.chunks(batch_size) {
                 built.resize_with(jobs.len(), Default::default);
                 if jobs.len() >= PARALLEL_BUILDS && self.hidden_tags.is_empty() {
@@ -687,6 +693,9 @@ impl Document {
                 }
             }
 
+            if patch_only && self.transaction.is_some() {
+                cache.spare = built;
+            }
             if !patch_only {
                 // Whatever the walk did not reach is no longer drawn: drop it, freeing its memory.
                 let mut gone = Vec::new();
@@ -712,6 +721,12 @@ impl Document {
                     cache.motions = self.preview_motions();
                 }
                 cache.motions.retain(|id, _| cache.nodes.contains_key(id));
+            }
+        }
+        if let Dirty::Nodes(next) = &mut cache.dirty {
+            if next.is_empty() {
+                dirty.clear();
+                *next = dirty;
             }
         }
         cache.revision = Some(self.revision);
@@ -906,6 +921,7 @@ pub(super) const SEE_THROUGH_ALPHA: f32 = 0.4;
 
 /// Puts a freshly built surface into the cache, keeping the old stamp when it came out
 /// the same (an undo, a hide and show, an edit that changed nothing drawn).
+/// Returns the buffers the cache has no use for.
 fn commit(
     cache: &mut SurfaceCache,
     id: NodeId,
@@ -927,7 +943,7 @@ fn commit(
         }
         _ => {
             let stamp = cache.next_stamp();
-            cache.nodes.insert(
+            let old = cache.nodes.insert(
                 id,
                 NodeSurface {
                     triangles,
@@ -939,7 +955,10 @@ fn commit(
                 },
             );
             cache.note(id);
-            (Triangles::Own(Vec::new()), Vec::new())
+            match old {
+                Some(old) => (old.triangles, old.faces),
+                None => (Triangles::Own(Vec::new()), Vec::new()),
+            }
         }
     }
 }

@@ -347,6 +347,8 @@ fn bits_of(vertex: Vertex) -> [u32; 8] {
 struct Staging {
     /// Where each distinct vertex of the object being sent is.
     vertex_index: FxHashMap<[u32; 8], u32>,
+    object_vertices: Vec<Vertex>,
+    object_batches: Vec<((bool, u32), Vec<u32>)>,
     vertices: Vec<Vertex>,
     previous: Vec<Vertex>,
     indices: Vec<u32>,
@@ -1510,17 +1512,17 @@ impl SceneSink for RenderScene {
         self.geometry_generation += 1;
         let old = self.objects.remove(&key);
         let slot = match &old {
-            Some(old) => {
-                self.mark_chunk(old.chunk).objects.remove(&key);
-                old.slot
-            }
+            Some(old) => old.slot,
             None => self.allocate_slot(),
         };
         self.write_state(slot, state);
-        let mut vertices: Vec<Vertex> = Vec::with_capacity(triangles.len() + 2);
+        let mut vertices = std::mem::take(&mut self.staging.object_vertices);
+        vertices.clear();
         let mut lookup = std::mem::take(&mut self.staging.vertex_index);
         lookup.clear();
-        let mut batches: Vec<((bool, u32), Vec<u32>)> = Vec::new();
+        // The first `used` are this object's, the rest are kept for their buffers.
+        let mut batches = std::mem::take(&mut self.staging.object_batches);
+        let mut used = 0;
         let mut lo = [f64::MAX; 3];
         let mut hi = [f64::MIN; 3];
         // An object being dragged is the same mesh somewhere else, so its corners most
@@ -1540,14 +1542,21 @@ impl SceneSink for RenderScene {
             let translucent = triangle.alpha < 0.999;
             let flags = flags_of(triangle, state.selected)
                 & (triangle_flags::FACE_SELECTED | triangle_flags::NO_TINT | triangle_flags::SKIP);
-            let batch = match batches
-                .iter_mut()
+            let batch = match batches[..used]
+                .iter()
                 .position(|(k, _)| *k == (translucent, material))
             {
                 Some(i) => i,
                 None => {
-                    batches.push(((translucent, material), Vec::new()));
-                    batches.len() - 1
+                    match batches.get_mut(used) {
+                        Some((k, indices)) => {
+                            *k = (translucent, material);
+                            indices.clear();
+                        }
+                        None => batches.push(((translucent, material), Vec::new())),
+                    }
+                    used += 1;
+                    used - 1
                 }
             };
             for corner in 0..3 {
@@ -1614,43 +1623,68 @@ impl SceneSink for RenderScene {
             (center[1] / CHUNK_SIZE).floor() as i32,
             (center[2] / CHUNK_SIZE).floor() as i32,
         );
-        self.mark_chunk(chunk).objects.insert(key);
-        // The same mesh somewhere else (same vertices, same triangles; positions apart):
-        // the object moved, and its old positions give the prepass motion vectors.
-        let previous = old
-            .as_ref()
-            .filter(|old| old.vertices.len() == vertices.len() && old.batches == batches)
-            .and_then(|old| {
-                let moved = old
+        if let Some(old) = old.as_ref().filter(|old| old.chunk != chunk) {
+            self.mark_chunk(old.chunk).objects.remove(&key);
+        }
+        let objects = &mut self.mark_chunk(chunk).objects;
+        if old.as_ref().is_none_or(|old| old.chunk != chunk) {
+            objects.insert(key);
+        }
+        let moved = self.sync_epoch;
+        let index_count = triangles.len() * 3;
+        let object = match old {
+            // The same mesh somewhere else (same vertices, same triangles; positions
+            // apart): the object moved, and its old positions give the prepass motion
+            // vectors. It keeps its buffers.
+            Some(mut old)
+                if old.vertices.len() == vertices.len() && old.batches == batches[..used] =>
+            {
+                let apart = old
                     .vertices
                     .iter()
                     .zip(&vertices)
                     .any(|(a, b)| a.position != b.position);
-                moved.then(|| old.vertices.iter().map(|v| v.position).collect::<Vec<_>>())
-            });
-        if previous.is_some() {
+                old.previous = apart.then(|| {
+                    let mut previous = old.previous.take().unwrap_or_default();
+                    previous.clear();
+                    previous.extend(old.vertices.iter().map(|v| v.position));
+                    previous
+                });
+                old.vertices.copy_from_slice(&vertices);
+                Object {
+                    index_count,
+                    slot,
+                    chunk,
+                    moved,
+                    ..old
+                }
+            }
+            old => {
+                let object = Object {
+                    index_count,
+                    slot,
+                    chunk,
+                    vertices: vertices.clone(),
+                    batches: batches[..used].to_vec(),
+                    previous: None,
+                    moved,
+                };
+                // Before the old object lets go, so an instance both use keeps its slot.
+                self.use_instances(&object.batches);
+                if let Some(old) = old {
+                    self.leave_instances(&old.batches);
+                }
+                object
+            }
+        };
+        if object.previous.is_some() {
             self.moving.insert(key);
         } else {
             self.moving.remove(&key);
         }
-        let moved = self.sync_epoch;
-        // Before the old object lets go, so an instance both use keeps its slot.
-        self.use_instances(&batches);
-        self.objects.insert(
-            key,
-            Object {
-                index_count: triangles.len() * 3,
-                slot,
-                chunk,
-                vertices,
-                batches,
-                previous,
-                moved,
-            },
-        );
-        if let Some(old) = old {
-            self.leave_instances(&old.batches);
-        }
+        self.objects.insert(key, object);
+        self.staging.object_vertices = vertices;
+        self.staging.object_batches = batches;
     }
 
     fn set_state(&mut self, key: ObjectKey, state: ObjectState) {
