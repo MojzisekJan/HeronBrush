@@ -139,7 +139,11 @@ pub(super) fn light(id: u64, entity: &EntityNode) -> Option<SceneLight> {
     if !class.get(..5)?.eq_ignore_ascii_case("light") {
         return None;
     }
-    let class = class.to_ascii_lowercase();
+    let class = if class.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(class.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(class)
+    };
     let is_light = class == "light" || class.starts_with("light_");
     if !is_light
         || ["sun", "environment", "directional"]

@@ -493,6 +493,8 @@ pub struct Document {
     /// Bumped whenever the geometry or the selection changes.
     revision: u64,
     selection_change_count: u64,
+    /// Changes that only replaced selected brushes: see [`Document::entity_revision`].
+    brush_change_count: u64,
     /// How many steps of `revision` came from other participants' edits.
     remote_change_count: u64,
     /// Why the last Join corner was refused, so asking again does not work it out again.
@@ -1606,6 +1608,7 @@ impl Document {
             on_edit: None,
             revision: 0,
             selection_change_count: 0,
+            brush_change_count: 0,
             remote_change_count: 0,
             corner_refusal: RefCell::default(),
             backed_up_models: RefCell::default(),
@@ -2916,6 +2919,13 @@ impl Document {
         self.revision.wrapping_sub(self.selection_change_count)
     }
 
+    /// Changes when anything but the geometry of brushes may have, so what is read from
+    /// the entities can be kept through a drag of brushes.
+    pub(crate) fn entity_revision(&self) -> u64 {
+        self.content_revision()
+            .wrapping_sub(self.brush_change_count)
+    }
+
     /// [`Document::content_revision`] without the edits other participants made: what a
     /// held stroke checks, since those neither end it nor touch the undo history.
     pub(super) fn local_revision(&self) -> u64 {
@@ -3038,7 +3048,9 @@ impl Document {
         // regeneration temporarily takes this state out before applying geometry.
         self.shape_preview = None;
         // Replacing brush geometry leaves all point entity resources intact.
-        if !selected_brushes_only {
+        if selected_brushes_only {
+            self.brush_change_count = self.brush_change_count.wrapping_add(1);
+        } else {
             self.refresh_instance_models(false);
         }
         self.invalidate_views();

@@ -176,6 +176,8 @@ pub struct SceneTracker {
     filters: Option<ViewFilters>,
     revision: Option<u64>,
     content: Option<u64>,
+    /// The entities the lights and sprites were last read from.
+    entities: Option<u64>,
     pose: Option<Pose>,
     /// The surfaces' epoch at the last sync: what the document's change log is read from.
     epoch: Option<u64>,
@@ -372,7 +374,8 @@ impl SceneTracker {
             }
             self.epoch = Some(surfaces.epoch());
         });
-        if full || self.content != Some(content) {
+        let entities = document.entity_revision();
+        if full || self.entities != Some(entities) {
             // As the GL path uploads them: with the geometry, and only with entity models
             // on. Not per animation frame or selection click: neither moves an entity.
             sink.set_sprites(&if filters.show_point_entity_models {
@@ -388,6 +391,7 @@ impl SceneTracker {
         self.filters = Some(filters);
         self.revision = Some(revision);
         self.content = Some(content);
+        self.entities = Some(entities);
         self.pose = Some(pose);
         true
     }
@@ -601,6 +605,7 @@ mod tests {
         upserted_states: Vec<ObjectState>,
         removes: Vec<ObjectKey>,
         states: Vec<(ObjectKey, ObjectState)>,
+        lights: Vec<Vec<SceneLight>>,
     }
 
     impl SceneSink for Log {
@@ -622,6 +627,9 @@ mod tests {
         }
         fn set_state(&mut self, key: ObjectKey, state: ObjectState) {
             self.states.push((key, state));
+        }
+        fn set_lights(&mut self, lights: &[SceneLight]) {
+            self.lights.push(lights.to_vec());
         }
     }
 
@@ -919,6 +927,39 @@ mod tests {
         assert!(log.upserts.is_empty(), "{:?}", log.upserts);
         assert_eq!(log.states.len(), 1);
         assert!(log.states[0].1.selected);
+    }
+
+    #[test]
+    fn lights_are_sent_again_only_when_an_entity_may_have_changed() {
+        let by = geometry_math::vec::Vec3d::new(16.0, 0.0, 0.0);
+        let mut document = two_brushes();
+        let light = document
+            .create_point_entity("light", geometry_math::vec::Vec3d::new(32.0, -96.0, 32.0));
+        let mut tracker = SceneTracker::new();
+        let mut sync = |document: &Document| {
+            let mut log = Log::default();
+            let filters = ViewFilters::default();
+            tracker.sync(document, &filters, None, Pose::Rest, &mut log);
+            log.lights
+        };
+        let first = sync(&document);
+        assert_eq!(first[0].len(), 1);
+
+        let brush = document.selectable_brushes()[0].0;
+        document.select_only(brush);
+        assert!(document.translate_selection(by));
+        assert!(sync(&document).is_empty());
+
+        document.select_nodes(&[brush, light]).unwrap();
+        assert!(document.translate_selection(by));
+        let moved = sync(&document);
+        assert_eq!(moved[0][0].position, first[0][0].position + by);
+        document.undo();
+        assert_eq!(sync(&document)[0][0].position, first[0][0].position);
+
+        document.select_only(light);
+        document.hide_selection();
+        assert!(sync(&document)[0].is_empty());
     }
 
     #[test]
