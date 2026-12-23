@@ -257,9 +257,9 @@ impl WgpuView {
         if frame.playing || !self.renderer.converged() {
             ui.ctx().request_repaint();
         }
-        if editor_core::light_probes::status(&scene.document.borrow()).needs_poll() {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(100));
+        let probes = editor_core::light_probes::status(&scene.document.borrow());
+        if let Some(delay) = probes.poll_delay() {
+            ui.ctx().request_repaint_after(delay);
         }
         if !editor_core::environment::settings(&scene.document.borrow())
             .path

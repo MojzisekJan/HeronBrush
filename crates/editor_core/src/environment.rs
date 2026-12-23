@@ -137,6 +137,8 @@ fn decode(path: &Path) -> Result<EnvironmentImage, String> {
 pub fn apply(document: &Document, target: &mut render::RenderSettings) {
     let settings = settings(document);
     target.environment = if settings.path.as_os_str().is_empty() {
+        // A panorama takes hundreds of megabytes, too much to keep for a map without one.
+        invalidate();
         None
     } else {
         load(&resolve_path(document, &settings.path))
@@ -234,7 +236,15 @@ mod tests {
             .save(&path)
             .unwrap();
             invalidate();
-            assert!((load(&path).unwrap().pixels()[0][0] - 8.0).abs() < 0.01);
+            let replaced = load(&path).unwrap();
+            assert!((replaced.pixels()[0][0] - 8.0).abs() < 0.01);
+            // A map without a panorama does not keep the last one in memory.
+            let kept = Arc::downgrade(&replaced);
+            drop(replaced);
+            assert!(kept.upgrade().is_some());
+            let empty = Document::new(crate::world::WorldBounds::default());
+            apply(&empty, &mut crate::render_settings::from_preferences());
+            assert!(kept.upgrade().is_none());
         }
         let invalid = directory.join("invalid.hdr");
         std::fs::write(&invalid, b"not an image").unwrap();

@@ -459,18 +459,24 @@ impl RenderPage {
             (settings.environment, settings.probes)
         };
         let (environment, probes) = environment;
-        if editor_core::light_probes::status(&editor.document.borrow()).needs_poll() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let baking = editor_core::light_probes::status(&editor.document.borrow());
+        if let Some(delay) = baking.poll_delay() {
+            ctx.request_repaint_after(delay);
         }
-        if !editor_core::environment::settings(&editor.document.borrow())
-            .path
-            .as_os_str()
-            .is_empty()
+        // A panorama that did not load is looked for again too.
+        if environment.is_some()
+            || !editor_core::environment::settings(&editor.document.borrow())
+                .path
+                .as_os_str()
+                .is_empty()
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
-        let key = format!("{}{environment:?}{probes:?}", self.preview_key(content));
         let (camera, settings) = self.read();
+        let key = format!(
+            "{}{environment:?}{probes:?}",
+            self.preview_key(content, camera, &settings)
+        );
         let preview = self.wgpu.get_or_insert_with(|| WgpuPreview::new(state));
         // A map_async callback is delivered between frames in the browser.
         // Leave the source untouched until every strip has been consumed.
@@ -592,7 +598,12 @@ impl RenderPage {
             // SAFETY: `tick` runs with the main window's GL context current on this thread, and
             // `proc_address` is eframe's loader for it (`Gpu::from_creation_context`).
             let make = || unsafe { crate::gl_glue::context(proc_address) };
-            match render::Renderer::new(make(), editor_core::render_settings::from_preferences()) {
+            // SAFETY: As above, and the page draws with it and drops it only in `tick` and on
+            // exit, with the same context current.
+            let made = unsafe {
+                render::Renderer::new(make(), editor_core::render_settings::from_preferences())
+            };
+            match made {
                 Ok(renderer) => {
                     self.gl = Some(std::rc::Rc::clone(renderer.gl()));
                     self.renderer = Some(renderer);
@@ -616,8 +627,8 @@ impl RenderPage {
                 document.materials_revision(),
             )
         };
-        let key = self.preview_key(content);
         let (camera, settings) = self.read();
+        let key = self.preview_key(content, camera, &settings);
         let (Some(gl), Some(target), Some(renderer)) =
             (&self.gl, &self.preview, &mut self.renderer)
         else {
@@ -704,8 +715,12 @@ impl RenderPage {
     }
 
     /// What the preview depends on.
-    fn preview_key(&self, content: (u64, u64, u64)) -> String {
-        let (camera, settings) = self.read();
+    fn preview_key(
+        &self,
+        content: (u64, u64, u64),
+        camera: Camera3d,
+        settings: &Settings,
+    ) -> String {
         // The wgpu-only view settings are not in the render settings.
         let extra = (
             editor_core::render_settings::tone_mapper(),
@@ -894,6 +909,9 @@ impl RenderPage {
             },
         ) && !close;
         if !self.open {
+            for key in ["render-png", "render-gif", "render-exr"] {
+                crate::file_dialog::cancel(key);
+            }
             self.job = None;
             self.finish_navigation(editor);
             self.frame = false;

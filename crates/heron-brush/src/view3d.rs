@@ -207,10 +207,12 @@ impl View3d {
                 // thread, and `proc_address` is eframe's loader for it
                 // (`Gpu::from_creation_context`).
                 let make = || unsafe { crate::gl_glue::context(proc_address) };
-                match render::Renderer::new(
-                    make(),
-                    editor_core::render_settings::from_preferences(),
-                ) {
+                // SAFETY: As above, and the view is drawn and destroyed only in frames and
+                // on exit, with the same context current.
+                let made = unsafe {
+                    render::Renderer::new(make(), editor_core::render_settings::from_preferences())
+                };
+                match made {
                     Ok(mut renderer) => {
                         scene.renderer_created(&mut renderer);
                         Backend::Gl(Box::new(GlView {

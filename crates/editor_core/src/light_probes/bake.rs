@@ -488,142 +488,250 @@ impl Snapshot {
         )
         .map(|value| value.clamp(0.0, 65504.0))
     }
-    pub(super) fn bake(
-        mut self,
-        cancel: &AtomicBool,
-        progress: &AtomicUsize,
-    ) -> Result<render::probes::Lighting, String> {
-        if !self.indices.is_empty() {
-            self.build(0, self.indices.len(), cancel)?;
+    pub(super) fn bake(self, cancel: &AtomicBool, progress: &AtomicUsize) -> Baked {
+        let mut bake = Bake::new(self);
+        loop {
+            if let Some(lighting) = bake.step(cancel, progress)? {
+                return Ok(lighting);
+            }
         }
+    }
+    /// The materials the scene shows.
+    fn used_materials(&self) -> Vec<usize> {
         let used: std::collections::HashSet<usize> = self
             .triangles
             .iter()
             .filter_map(|triangle| triangle.material)
             .collect();
-        for index in used {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("Bake cancelled".into());
-            }
-            if let Some(m) = self.materials.get(index) {
-                self.textures[index] = m.pixels().map(|pixels| Texture {
-                    width: m.width.max(1),
-                    height: m.height.max(1),
-                    pixels,
-                    pbr: m.model_pbr.clone(),
-                });
-            }
-        }
-        let mut output = Vec::new();
-        for volume in &self.volumes {
-            let width = self.size * 2;
-            let height = self.size;
-            let mut pixels = Vec::with_capacity((width * height) as usize);
-            let mut sh = [[0.0; 3]; 9];
-            for y in 0..height {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err("Bake cancelled".into());
-                }
-                let theta = (y as f64 + 0.5) / height as f64 * std::f64::consts::PI;
-                let weight = (theta.sin() * std::f64::consts::PI / height as f64
-                    * std::f64::consts::TAU
-                    / width as f64) as f32;
-                for x in 0..width {
-                    let phi = ((x as f64 + 0.5) / width as f64 - 0.5) * std::f64::consts::TAU;
-                    let d = V::new(
-                        theta.sin() * phi.cos(),
-                        theta.sin() * phi.sin(),
-                        theta.cos(),
-                    );
-                    let rgb = self.radiance(v(volume.position), d, x + y * width);
-                    pixels.push([rgb[0], rgb[1], rgb[2], 1.0]);
-                    let [dx, dy, dz] = array(d);
-                    let basis = [
-                        0.282095,
-                        0.488603 * dy,
-                        0.488603 * dz,
-                        0.488603 * dx,
-                        1.092548 * dx * dy,
-                        1.092548 * dy * dz,
-                        0.315392 * (3.0 * dz * dz - 1.0),
-                        1.092548 * dx * dz,
-                        0.546274 * (dx * dx - dy * dy),
-                    ];
-                    for i in 0..9 {
-                        for channel in 0..3 {
-                            sh[i][channel] += rgb[channel] * basis[i] * weight;
-                        }
-                    }
-                }
-            }
-            let panorama = render::environment::EnvironmentImage::new(width, height, pixels)?;
-            let mut mips = Vec::new();
-            for level in 0..=self.size.ilog2() {
-                let size = (self.size >> level).max(1);
-                let roughness = level as f64 / self.size.ilog2() as f64;
-                // All directions of a mip use the same local sample pattern.
-                let samples: [[f64; 3]; 64] = std::array::from_fn(|sample| {
-                    let u = (sample as f64 + 0.5) / 64.0;
-                    let v = (sample as u32).reverse_bits() as f64 / 4294967296.0;
-                    let phi = std::f64::consts::TAU * u;
-                    let alpha = roughness * roughness;
-                    let cosine = ((1.0 - v) / (1.0 + (alpha * alpha - 1.0) * v)).sqrt();
-                    let sine = (1.0 - cosine * cosine).max(0.0).sqrt();
-                    [phi.cos() * sine, phi.sin() * sine, cosine]
-                });
-                let mut pixels = Vec::with_capacity((6 * size * size) as usize);
-                for face in 0..6 {
-                    for y in 0..size {
-                        for x in 0..size {
-                            if cancel.load(Ordering::Relaxed) {
-                                return Err("Bake cancelled".into());
-                            }
-                            let s = (x as f64 + 0.5) / size as f64 * 2.0 - 1.0;
-                            let t = (y as f64 + 0.5) / size as f64 * 2.0 - 1.0;
-                            let n = normalize(match face {
-                                0 => V::new(1.0, -t, -s),
-                                1 => V::new(-1.0, -t, s),
-                                2 => V::new(s, 1.0, t),
-                                3 => V::new(s, -1.0, -t),
-                                4 => V::new(s, -t, 1.0),
-                                _ => V::new(-s, -t, -1.0),
-                            });
-                            let rgb = if level == 0 {
-                                panorama.sample(array(n), 0.0)
-                            } else {
-                                let helper = if n.z().abs() > 0.99 {
-                                    V::new(1.0, 0.0, 0.0)
-                                } else {
-                                    V::new(0.0, 0.0, 1.0)
-                                };
-                                let t = normalize(cross(helper, n));
-                                let b = cross(n, t);
-                                let mut sum = [0.0; 3];
-                                let mut weights = 0.0;
-                                for &[x, y, z] in &samples {
-                                    let h = normalize(t * x + b * y + n * z);
-                                    let d = h * (2.0 * dot(n, h)) - n;
-                                    let weight = dot(n, d).max(0.0) as f32;
-                                    sum = add(sum, scale(panorama.sample(array(d), 0.0), weight));
-                                    weights += weight;
-                                }
-                                scale(sum, 1.0 / weights.max(0.0001))
-                            };
-                            pixels.push([rgb[0], rgb[1], rgb[2], 1.0]);
-                        }
-                    }
-                }
-                mips.push(pixels);
-            }
-            output.push(render::probes::BakedProbe {
-                volume: volume.clone(),
-                size: self.size,
-                mips,
-                sh,
+        used.into_iter().collect()
+    }
+    fn load_texture(&mut self, index: usize) {
+        if let Some(m) = self.materials.get(index) {
+            self.textures[index] = m.pixels().map(|pixels| Texture {
+                width: m.width.max(1),
+                height: m.height.max(1),
+                pixels,
+                pbr: m.model_pbr.clone(),
             });
-            progress.fetch_add(1, Ordering::Relaxed);
         }
-        render::probes::Lighting::new(output)
+    }
+    /// Traces one row of the panorama round a probe.
+    fn capture_row(&self, position: V, capture: &mut Capture) {
+        let width = self.size * 2;
+        let height = self.size;
+        let y = capture.row;
+        let theta = (y as f64 + 0.5) / height as f64 * std::f64::consts::PI;
+        let weight = (theta.sin() * std::f64::consts::PI / height as f64 * std::f64::consts::TAU
+            / width as f64) as f32;
+        for x in 0..width {
+            let phi = ((x as f64 + 0.5) / width as f64 - 0.5) * std::f64::consts::TAU;
+            let d = V::new(
+                theta.sin() * phi.cos(),
+                theta.sin() * phi.sin(),
+                theta.cos(),
+            );
+            let rgb = self.radiance(position, d, x + y * width);
+            capture.pixels.push([rgb[0], rgb[1], rgb[2], 1.0]);
+            let [dx, dy, dz] = array(d);
+            let basis = [
+                0.282095,
+                0.488603 * dy,
+                0.488603 * dz,
+                0.488603 * dx,
+                1.092548 * dx * dy,
+                1.092548 * dy * dz,
+                0.315392 * (3.0 * dz * dz - 1.0),
+                1.092548 * dx * dz,
+                0.546274 * (dx * dx - dy * dy),
+            ];
+            for i in 0..9 {
+                for channel in 0..3 {
+                    capture.sh[i][channel] += rgb[channel] * basis[i] * weight;
+                }
+            }
+        }
+        capture.row += 1;
+    }
+}
+
+/// The panorama of one probe, traced as far as `row`.
+#[derive(Default)]
+struct Capture {
+    pixels: Vec<[f32; 4]>,
+    sh: [[f32; 3]; 9],
+    row: u32,
+}
+
+/// The cube mips of one probe, filtered as far as `row` of the last of `mips`. The rows
+/// of a mip count on through its six faces.
+struct Filter {
+    panorama: render::environment::EnvironmentImage,
+    sh: [[f32; 3]; 9],
+    mips: Vec<Vec<[f32; 4]>>,
+    row: u32,
+    /// All directions of a mip use the same local sample pattern.
+    samples: [[f64; 3]; 64],
+}
+impl Filter {
+    fn new(size: u32, capture: Capture) -> Result<Self, String> {
+        let mut filter = Self {
+            panorama: render::environment::EnvironmentImage::new(size * 2, size, capture.pixels)?,
+            sh: capture.sh,
+            mips: Vec::new(),
+            row: 0,
+            samples: [[0.0; 3]; 64],
+        };
+        filter.start_mip(size);
+        Ok(filter)
+    }
+    /// Begins the next mip, unless the last was the smallest one.
+    fn start_mip(&mut self, probe_size: u32) -> bool {
+        let level = self.mips.len() as u32;
+        if level > probe_size.ilog2() {
+            return false;
+        }
+        let size = (probe_size >> level).max(1);
+        let roughness = level as f64 / probe_size.ilog2() as f64;
+        self.samples = std::array::from_fn(|sample| {
+            let u = (sample as f64 + 0.5) / 64.0;
+            let v = (sample as u32).reverse_bits() as f64 / 4294967296.0;
+            let phi = std::f64::consts::TAU * u;
+            let alpha = roughness * roughness;
+            let cosine = ((1.0 - v) / (1.0 + (alpha * alpha - 1.0) * v)).sqrt();
+            let sine = (1.0 - cosine * cosine).max(0.0).sqrt();
+            [phi.cos() * sine, phi.sin() * sine, cosine]
+        });
+        self.mips
+            .push(Vec::with_capacity((6 * size * size) as usize));
+        self.row = 0;
+        true
+    }
+    /// Filters one row of one face, and says whether every mip is complete.
+    fn row(&mut self, probe_size: u32) -> bool {
+        let level = self.mips.len() - 1;
+        let size = (probe_size >> level).max(1);
+        let (face, y) = (self.row / size, self.row % size);
+        for x in 0..size {
+            let s = (x as f64 + 0.5) / size as f64 * 2.0 - 1.0;
+            let t = (y as f64 + 0.5) / size as f64 * 2.0 - 1.0;
+            let n = normalize(match face {
+                0 => V::new(1.0, -t, -s),
+                1 => V::new(-1.0, -t, s),
+                2 => V::new(s, 1.0, t),
+                3 => V::new(s, -1.0, -t),
+                4 => V::new(s, -t, 1.0),
+                _ => V::new(-s, -t, -1.0),
+            });
+            let rgb = if level == 0 {
+                self.panorama.sample(array(n), 0.0)
+            } else {
+                let helper = if n.z().abs() > 0.99 {
+                    V::new(1.0, 0.0, 0.0)
+                } else {
+                    V::new(0.0, 0.0, 1.0)
+                };
+                let t = normalize(cross(helper, n));
+                let b = cross(n, t);
+                let mut sum = [0.0; 3];
+                let mut weights = 0.0;
+                for &[x, y, z] in &self.samples {
+                    let h = normalize(t * x + b * y + n * z);
+                    let d = h * (2.0 * dot(n, h)) - n;
+                    let weight = dot(n, d).max(0.0) as f32;
+                    sum = add(sum, scale(self.panorama.sample(array(d), 0.0), weight));
+                    weights += weight;
+                }
+                scale(sum, 1.0 / weights.max(0.0001))
+            };
+            self.mips[level].push([rgb[0], rgb[1], rgb[2], 1.0]);
+        }
+        self.row += 1;
+        self.row == 6 * size && !self.start_mip(probe_size)
+    }
+}
+
+enum Stage {
+    Prepare,
+    /// The materials whose pixels are still to be read.
+    Textures(Vec<usize>),
+    Capture(Capture),
+    Filter(Box<Filter>),
+}
+
+/// A bake that can stop after any step and go on later, for the web build, which has to
+/// do this work between frames.
+pub(super) struct Bake {
+    snapshot: Snapshot,
+    stage: Stage,
+    /// The finished probes. The one being baked comes next.
+    output: Vec<render::probes::BakedProbe>,
+}
+impl Bake {
+    pub(super) fn new(snapshot: Snapshot) -> Self {
+        Self {
+            snapshot,
+            stage: Stage::Prepare,
+            output: Vec::new(),
+        }
+    }
+    /// Does the next small part of the work, a row of pixels at most once the scene is
+    /// prepared. Returns the lighting when that was the last part.
+    pub(super) fn step(
+        &mut self,
+        cancel: &AtomicBool,
+        progress: &AtomicUsize,
+    ) -> Result<Option<render::probes::Lighting>, String> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Bake cancelled".into());
+        }
+        let size = self.snapshot.size;
+        self.stage = match std::mem::replace(&mut self.stage, Stage::Prepare) {
+            Stage::Prepare => {
+                let count = self.snapshot.indices.len();
+                if count != 0 {
+                    self.snapshot.build(0, count, cancel)?;
+                }
+                Stage::Textures(self.snapshot.used_materials())
+            }
+            Stage::Textures(mut left) => match left.pop() {
+                Some(index) => {
+                    self.snapshot.load_texture(index);
+                    Stage::Textures(left)
+                }
+                None if self.snapshot.volumes.is_empty() => {
+                    return render::probes::Lighting::new(Vec::new()).map(Some);
+                }
+                None => Stage::Capture(Capture::default()),
+            },
+            Stage::Capture(mut capture) => {
+                let position = v(self.snapshot.volumes[self.output.len()].position);
+                self.snapshot.capture_row(position, &mut capture);
+                if capture.row == size {
+                    Stage::Filter(Box::new(Filter::new(size, capture)?))
+                } else {
+                    Stage::Capture(capture)
+                }
+            }
+            Stage::Filter(mut filter) => {
+                if filter.row(size) {
+                    self.output.push(render::probes::BakedProbe {
+                        volume: self.snapshot.volumes[self.output.len()].clone(),
+                        size,
+                        mips: filter.mips,
+                        sh: filter.sh,
+                    });
+                    progress.fetch_add(1, Ordering::Relaxed);
+                    if self.output.len() == self.snapshot.volumes.len() {
+                        return render::probes::Lighting::new(std::mem::take(&mut self.output))
+                            .map(Some);
+                    }
+                    Stage::Capture(Capture::default())
+                } else {
+                    Stage::Filter(filter)
+                }
+            }
+        };
+        Ok(None)
     }
 }
 

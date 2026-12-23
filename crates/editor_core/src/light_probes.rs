@@ -2,12 +2,14 @@
 mod bake;
 use crate::document::Document;
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc;
 use std::{
     cell::RefCell,
     hash::{Hash, Hasher},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc, Arc,
+        Arc,
     },
 };
 use web_time::{Duration, Instant};
@@ -116,26 +118,111 @@ impl Settings {
         self
     }
 }
+/// The settings a map stores and their text, which the views ask for on every frame.
+struct Stored {
+    config: Settings,
+    encoded: String,
+}
+fn stored(document: &Document) -> std::rc::Rc<Stored> {
+    thread_local! {
+        static STORED: crate::view2d::KeptSlot<(), Stored> = const { RefCell::new(None) };
+    }
+    crate::view2d::kept(&STORED, document, (), || {
+        let config = document
+            .tree_world()
+            .properties
+            .iter()
+            .find_map(|(key, value)| (key == KEY).then_some(value))
+            .and_then(|value| serde_json::from_str::<Settings>(value).ok())
+            .unwrap_or_default()
+            .normalized();
+        let encoded = serde_json::to_string(&config).expect("finite settings");
+        Stored { config, encoded }
+    })
+}
 pub fn settings(document: &Document) -> Settings {
-    document
-        .tree_world()
-        .properties
-        .iter()
-        .find_map(|(key, value)| (key == KEY).then_some(value))
-        .and_then(|value| serde_json::from_str::<Settings>(value).ok())
-        .unwrap_or_default()
-        .normalized()
+    stored(document).config.clone()
 }
 pub fn save(document: &mut Document, settings: &Settings) {
     let text =
         serde_json::to_string(&settings.clone().normalized()).expect("finite probe settings");
     document.set_entity_property_on(&[Document::WORLDSPAWN], KEY, &text);
 }
+type Baked = Result<render::probes::Lighting, String>;
 struct Job {
     key: u64,
-    receiver: mpsc::Receiver<Result<render::probes::Lighting, String>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    receiver: mpsc::Receiver<Baked>,
+    /// The web build has no worker thread, so it bakes for a slice of every frame.
+    #[cfg(target_arch = "wasm32")]
+    bake: bake::Bake,
     cancel: Arc<AtomicBool>,
     progress: Arc<AtomicUsize>,
+}
+impl Job {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start(key: u64, snapshot: bake::Snapshot) -> Self {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(AtomicUsize::new(0));
+        let worker_cancel = Arc::clone(&cancel);
+        let worker_progress = Arc::clone(&progress);
+        std::thread::spawn(move || {
+            let result = snapshot.bake(&worker_cancel, &worker_progress);
+            let _ = sender.send(result);
+        });
+        Self {
+            key,
+            receiver,
+            cancel,
+            progress,
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn start(key: u64, snapshot: bake::Snapshot) -> Self {
+        Self {
+            key,
+            bake: bake::Bake::new(snapshot),
+            cancel: Arc::default(),
+            progress: Arc::default(),
+        }
+    }
+    /// The finished bake, or `None` while there is more to do.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll(&mut self) -> Option<Baked> {
+        match self.receiver.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err("Light probe worker stopped".into())),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn poll(&mut self) -> Option<Baked> {
+        advance(
+            &mut self.bake,
+            &self.cancel,
+            &self.progress,
+            Duration::from_millis(30),
+        )
+    }
+}
+/// Bakes until the budget is spent. At least one step is always taken.
+#[cfg(any(target_arch = "wasm32", test))]
+fn advance(
+    bake: &mut bake::Bake,
+    cancel: &AtomicBool,
+    progress: &AtomicUsize,
+    budget: Duration,
+) -> Option<Baked> {
+    let start = Instant::now();
+    loop {
+        if let Some(result) = bake.step(cancel, progress).transpose() {
+            return Some(result);
+        }
+        if start.elapsed() >= budget {
+            return None;
+        }
+    }
 }
 struct Cache {
     key: Option<u64>,
@@ -191,9 +278,18 @@ impl Status {
     pub fn needs_poll(&self) -> bool {
         matches!(self, Self::Waiting | Self::Baking(..))
     }
+
+    /// How long a view may wait before it polls again, when it has to. In a browser each
+    /// poll does a slice of the bake itself, so there it asks for the next one at once.
+    pub fn poll_delay(&self) -> Option<std::time::Duration> {
+        let own_work = cfg!(target_arch = "wasm32") && matches!(self, Self::Baking(..));
+        self.needs_poll()
+            .then(|| std::time::Duration::from_millis(if own_work { 0 } else { 100 }))
+    }
 }
 pub fn status(document: &Document) -> Status {
-    let config = settings(document);
+    let stored = stored(document);
+    let config = &stored.config;
     if config.probes.is_empty() {
         return Status::Disabled;
     }
@@ -261,9 +357,11 @@ fn bake_key(revision: (u64, u64, u64), config: &str, settings: &render::RenderSe
         .hash(&mut hash);
     hash.finish()
 }
-/// Reuses an immutable completed bake; expensive capture and filtering run on a worker.
+/// Reuses an immutable completed bake; expensive capture and filtering run on a worker,
+/// or for some milliseconds per call where there are no threads.
 pub fn apply(document: &Document, target: &mut render::RenderSettings) {
-    let config = settings(document);
+    let stored = stored(document);
+    let config = &stored.config;
     if config.probes.is_empty() {
         target.probes = None;
         CACHE.with(|cache| {
@@ -281,31 +379,25 @@ pub fn apply(document: &Document, target: &mut render::RenderSettings) {
         bake_settings.sun_azimuth = config.sun_azimuth;
         bake_settings.shadows = config.shadows;
     }
-    let encoded = serde_json::to_string(&config).expect("finite settings");
     let revision = revision(document);
-    let key = bake_key(revision, &encoded, &bake_settings);
+    let key = bake_key(revision, &stored.encoded, &bake_settings);
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if cache.key != Some(key) {
             if let Some(job) = cache.job.take() {
                 job.cancel.store(true, Ordering::Relaxed);
             }
-            if cache.config != encoded || cache.revision.is_some_and(|r| r.0 != revision.0) {
+            if cache.config != stored.encoded || cache.revision.is_some_and(|r| r.0 != revision.0) {
                 cache.lighting = None;
             }
             cache.key = Some(key);
             cache.revision = Some(revision);
-            cache.config = encoded;
+            cache.config.clone_from(&stored.encoded);
             cache.changed = Instant::now();
             cache.error = None;
         }
-        let received = cache.job.as_ref().map(|job| job.receiver.try_recv());
-        if matches!(received, Some(Err(mpsc::TryRecvError::Disconnected))) {
-            cache.job = None;
-            cache.error = Some("Light probe worker stopped".into());
-        }
-        if let Some(Ok(result)) = received {
-            let job = cache.job.take().expect("received");
+        if let Some(result) = cache.job.as_mut().and_then(Job::poll) {
+            let job = cache.job.take().expect("polled");
             if Some(job.key) == cache.key {
                 match result {
                     Ok(lighting) => {
@@ -322,28 +414,8 @@ pub fn apply(document: &Document, target: &mut render::RenderSettings) {
             && (cache.force || cache.changed.elapsed() >= Duration::from_millis(300))
         {
             cache.force = false;
-            let snapshot = bake::Snapshot::new(document, &config, &bake_settings);
-            let (sender, receiver) = mpsc::sync_channel(1);
-            let cancel = Arc::new(AtomicBool::new(false));
-            let progress = Arc::new(AtomicUsize::new(0));
-            let worker_cancel = Arc::clone(&cancel);
-            let worker_progress = Arc::clone(&progress);
-            #[cfg(not(target_arch = "wasm32"))]
-            std::thread::spawn(move || {
-                let result = snapshot.bake(&worker_cancel, &worker_progress);
-                let _ = sender.send(result);
-            });
-            #[cfg(target_arch = "wasm32")]
-            {
-                let result = snapshot.bake(&worker_cancel, &worker_progress);
-                let _ = sender.send(result);
-            }
-            cache.job = Some(Job {
-                key,
-                receiver,
-                cancel,
-                progress,
-            });
+            let snapshot = bake::Snapshot::new(document, config, &bake_settings);
+            cache.job = Some(Job::start(key, snapshot));
         }
         target.probes = cache.lighting.clone();
     });
@@ -482,6 +554,47 @@ mod tests {
             format!("{red:?}").len() < 100,
             "per-frame cache keys must not print probe pixels"
         );
+    }
+    #[test]
+    fn a_bake_in_slices_matches_one_without_a_pause() {
+        let config = Settings {
+            probes: vec![
+                Probe {
+                    position: [0.0, 0.0, 24.0],
+                    ..Default::default()
+                },
+                Probe {
+                    position: [32.0, 16.0, 40.0],
+                    ..Default::default()
+                },
+            ],
+            resolution: 16,
+            ..Default::default()
+        };
+        let render = crate::render_settings::from_preferences();
+        let document = room(true);
+        let whole = bake_blocking(&document, &config, &render).unwrap();
+        let mut bake = bake::Bake::new(bake::Snapshot::new(&document, &config, &render));
+        let (cancel, progress) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let mut pauses = 0;
+        let sliced = loop {
+            match advance(&mut bake, &cancel, &progress, Duration::ZERO) {
+                Some(result) => break result.unwrap(),
+                None => pauses += 1,
+            }
+        };
+        assert!(pauses > 32, "each row of a capture is a step of its own");
+        assert_eq!(progress.load(Ordering::Relaxed), 2);
+        for (a, b) in whole.probes().iter().zip(sliced.probes()) {
+            assert_eq!(a.mips, b.mips);
+            assert_eq!(a.sh, b.sh);
+        }
+        let mut bake = bake::Bake::new(bake::Snapshot::new(&document, &config, &render));
+        assert!(advance(&mut bake, &cancel, &progress, Duration::ZERO).is_none());
+        cancel.store(true, Ordering::Relaxed);
+        assert!(advance(&mut bake, &cancel, &progress, Duration::ZERO)
+            .unwrap()
+            .is_err());
     }
     #[test]
     fn legacy_surface_notes_and_layered_properties_survive_map_serialization() {

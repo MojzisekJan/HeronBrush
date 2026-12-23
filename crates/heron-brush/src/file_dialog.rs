@@ -229,6 +229,18 @@ pub(crate) fn file_reply(key: &str) -> Option<Option<PathBuf>> {
     })
 }
 
+/// Forgets the request `key`: the window that asked is gone, so an answer that comes
+/// later, or that waits already, is not for whoever opens the window next.
+pub(crate) fn cancel(key: &str) {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.answers.remove(key);
+        if state.browser.as_ref().is_some_and(|b| b.key == key) {
+            state.browser = None;
+        }
+    });
+}
+
 /// A late or duplicate response must not overwrite an unread answer.
 #[cfg(any(test, target_arch = "wasm32"))]
 pub fn deliver(key: String, path: Option<PathBuf>) {
@@ -767,6 +779,21 @@ pub fn show(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cancelled_request_takes_no_later_answer_and_can_be_asked_again() {
+        let key = "cancelled-request";
+        assert!(begin_request(key));
+        deliver(key.into(), Some("/old.png".into()));
+        cancel(key);
+        assert_eq!(take_answer(key), None);
+        assert!(begin_request(key));
+        cancel(key);
+        deliver(key.into(), Some("/late.png".into()));
+        assert_eq!(take_answer(key), None);
+        assert!(begin_request(key));
+        cancel(key);
+    }
 
     #[test]
     fn the_browser_lists_folders_first_and_only_the_files_the_filter_allows() {

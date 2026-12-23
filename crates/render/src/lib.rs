@@ -527,15 +527,19 @@ struct CaptureOutput {
 impl Renderer {
     /// Sets up everything in the current GL context, drawing by `settings` until
     /// [`Renderer::set_settings`] hands over fresher ones.
-    /// The frontend supplies a loaded OpenGL context and keeps its native context
-    /// current on this thread for construction, drawing and destruction. It also
-    /// owns the window/surface lifecycle and the libraries behind the function pointers.
+    ///
     /// On GLES 3.0 and WebGL 2 the shaders are rewritten as GLSL ES and the calls GLES
     /// lacks are left out ([`for_context`]): the wireframe is drawn as lines rather than
     /// in polygon line mode, and the shadow map has no border.
     /// On context loss, discard the renderer without GL calls and recreate it, then
     /// re-upload CPU-side scene data into the new context.
-    pub fn new(gl: glow::Context, settings: RenderSettings) -> Result<Self, String> {
+    ///
+    /// # Safety
+    /// `gl` is a loaded OpenGL context, and its native context is current on this thread
+    /// now and at every later call to a method of this renderer, [`Renderer::destroy`]
+    /// included. The caller also owns the window and surface, and keeps the libraries
+    /// behind the function pointers loaded.
+    pub unsafe fn new(gl: glow::Context, settings: RenderSettings) -> Result<Self, String> {
         // SAFETY: The caller keeps `gl`'s native context current on this thread, as documented
         // above. Every call acts on that context and on objects it has just made.
         unsafe {
@@ -1254,7 +1258,7 @@ impl Renderer {
         // Once the accumulation has finished, report what settled: the first frame is the
         // one drawn while the view is still moving, and the settled one is what is
         // actually looked at.
-        if std::env::var_os("TBR_RENDER_PROBE").is_some()
+        if probing()
             && !self.probed_settled
             && self.checked_first_frame
             && self.settings.accumulate
@@ -1272,7 +1276,7 @@ impl Renderer {
             if error != glow::NO_ERROR {
                 eprintln!("3D view: the first frame raised GL error {error:#x}");
             }
-            if std::env::var_os("TBR_RENDER_PROBE").is_some() {
+            if probing() {
                 // What the passes were actually asked to do. A setting that is not
                 // reaching the shader looks exactly like one that is doing nothing, and
                 // the difference matters when reading the numbers below.
@@ -1306,10 +1310,11 @@ impl Renderer {
     fn probe_frame(&self, width: i32, height: i32) {
         let mut pixels = vec![0u8; (width * height * 4) as usize];
         // SAFETY: The context is current (see `Renderer::new`). `read_pixels` writes
-        // `width * height` RGBA bytes, which is the length of `pixels`: RGBA rows need no
-        // padding at any pack alignment GL allows up to 4, and nothing here binds a pack buffer.
+        // `width * height` RGBA bytes, which is the length of `pixels`:
+        // `read_tight_rows` has just taken away any padding, offset and pack buffer.
         unsafe {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, self.target);
+            read_tight_rows(&self.gl);
             self.gl.read_pixels(
                 0,
                 0,
@@ -1444,7 +1449,8 @@ impl Renderer {
         }
         // SAFETY: The caller keeps the context current, as `capture_rgba` says. The size is
         // checked above, so `pixels` is exactly the RGBA bytes `read_pixels` writes for the
-        // target. Every object made here is deleted before returning, on the error paths too.
+        // target once `read_tight_rows` has taken away any padding and pack buffer. Every
+        // object made here is deleted before returning, on the error paths too.
         unsafe {
             let gl = &self.gl;
             let max = gl
@@ -1502,6 +1508,7 @@ impl Renderer {
                 let mut pixels = Vec::new();
                 if output.read_pixels {
                     pixels.resize(width as usize * height as usize * 4, 0);
+                    read_tight_rows(&self.gl);
                     self.gl.read_pixels(
                         0,
                         0,
@@ -2353,6 +2360,7 @@ impl Renderer {
 
     /// Shared normal sampling for the lit scene and screen-space normal pass.
     fn bind_normal_map(&self, program: &Program, material: Option<usize>) {
+        let at = &program.batch;
         let normal = material
             .and_then(|i| self.normal_textures.get(i))
             .copied()
@@ -2360,21 +2368,25 @@ impl Renderer {
         let pbr = material
             .and_then(|i| self.model_pbrs.get(i))
             .and_then(|p| p.as_ref());
-        program.set_f32(
+        set_f32(
             &self.gl,
-            "material_face_mode",
+            &at.material_face_mode,
             pbr.map_or(0.0, |p| if p.double_sided { 2.0 } else { 1.0 }),
         );
-        program.set_i32(&self.gl, "normal_map", 4);
-        program.set_f32(
+        set_i32(&self.gl, &at.normal_map, 4);
+        set_f32(
             &self.gl,
-            "has_normal_map",
+            &at.has_normal_map,
             if normal.is_some() { 1.0 } else { 0.0 },
         );
-        program.set_f32(&self.gl, "normal_scale", pbr.map_or(1., |p| p.normal_scale));
-        program.set_f32(
+        set_f32(
             &self.gl,
-            "normal_y_sign",
+            &at.normal_scale,
+            pbr.map_or(1., |p| p.normal_scale),
+        );
+        set_f32(
+            &self.gl,
+            &at.normal_y_sign,
             if normal.is_some_and(|(_, flip)| flip) {
                 -1.0
             } else {
@@ -2388,7 +2400,7 @@ impl Renderer {
             .and_then(|i| self.material_sizes.get(i))
             .copied()
             .unwrap_or((1.0, 1.0));
-        program.set_vec2(&self.gl, "material_size", width, height);
+        set_vec2(&self.gl, &at.material_size, width, height);
     }
 
     /// Draws the geometry, one pass per material.
@@ -2401,10 +2413,11 @@ impl Renderer {
         unsafe {
             self.gl.bind_vertex_array(Some(self.geometry.array));
             let mut blending = false;
+            let at = &self.scene.batch;
             for batch in &self.batches {
-                self.scene.set_i32(
+                set_i32(
                     &self.gl,
-                    "skip_hatch",
+                    &at.skip_hatch,
                     i32::from(batch.material == Some(SKIP_PREVIEW_MATERIAL)),
                 );
                 let pbr = batch
@@ -2416,18 +2429,17 @@ impl Renderer {
                     .and_then(|i| self.pbr_textures.get(i))
                     .copied()
                     .flatten();
-                self.scene.set_i32(&self.gl, "model_orm", 5);
-                self.scene.set_i32(&self.gl, "model_emissive", 6);
+                set_i32(&self.gl, &at.model_orm, 5);
+                set_i32(&self.gl, &at.model_emissive, 6);
                 if let Some(white) = self.white {
                     bind_texture(&self.gl, 5, maps.map_or(white, |m| m.0));
                     bind_texture(&self.gl, 6, maps.map_or(white, |m| m.1));
                 }
                 let e = pbr.map_or([0.; 3], |p| p.emissive_factor);
-                self.scene
-                    .set_vec3(&self.gl, "model_emissive_factor", e[0], e[1], e[2]);
-                self.scene.set_f32(
+                set_vec3(&self.gl, &at.model_emissive_factor, e[0], e[1], e[2]);
+                set_f32(
                     &self.gl,
-                    "model_ao_strength",
+                    &at.model_ao_strength,
                     pbr.map_or(0., |p| p.occlusion_strength),
                 );
                 let [roughness, metallic, emission] = batch
@@ -2443,9 +2455,9 @@ impl Renderer {
                             |p| [p.roughness, p.metallic, 0.],
                         )
                     });
-                self.scene.set_f32(&self.gl, "roughness_value", roughness);
-                self.scene.set_f32(&self.gl, "metallic_value", metallic);
-                self.scene.set_f32(&self.gl, "emission_value", emission);
+                set_f32(&self.gl, &at.roughness_value, roughness);
+                set_f32(&self.gl, &at.metallic_value, metallic);
+                set_f32(&self.gl, &at.emission_value, emission);
                 let texture = batch
                     .material
                     .and_then(|index| self.material_textures.get(index).copied().flatten())
@@ -2461,10 +2473,10 @@ impl Renderer {
                     map_model::material::Alpha::Masked => 1.0,
                     map_model::material::Alpha::Blended => 2.0,
                 };
-                self.scene.set_f32(&self.gl, "material_alpha_mode", mode);
-                self.scene.set_f32(
+                set_f32(&self.gl, &at.material_alpha_mode, mode);
+                set_f32(
                     &self.gl,
-                    "material_alpha_cutoff",
+                    &at.material_alpha_cutoff,
                     pbr.map_or(0.5, |p| p.alpha_cutoff),
                 );
 
@@ -2835,11 +2847,119 @@ impl Drop for GlAllocations<'_> {
     }
 }
 
+/// Whether `TBR_RENDER_PROBE` asks for reports on what the frames contain.
+fn probing() -> bool {
+    static PROBING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PROBING.get_or_init(|| std::env::var_os("TBR_RENDER_PROBE").is_some())
+}
+
+/// Rows of pixels read back without gaps, into memory rather than a buffer object. The
+/// host shares the context and may have left these set otherwise.
+///
+/// # Safety
+/// `gl`'s context must be current on this thread.
+unsafe fn read_tight_rows(gl: &glow::Context) {
+    // SAFETY: The caller keeps the context current; these are GL 3.2 and GLES 3.0 settings.
+    unsafe {
+        gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+        gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+        gl.pixel_store_i32(glow::PACK_ROW_LENGTH, 0);
+        gl.pixel_store_i32(glow::PACK_SKIP_ROWS, 0);
+        gl.pixel_store_i32(glow::PACK_SKIP_PIXELS, 0);
+    }
+}
+
+/// The same for rows of pixels sent to a texture.
+///
+/// # Safety
+/// `gl`'s context must be current on this thread.
+unsafe fn send_tight_rows(gl: &glow::Context) {
+    // SAFETY: As in `read_tight_rows`.
+    unsafe {
+        gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+        gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+        gl.pixel_store_i32(glow::UNPACK_SKIP_ROWS, 0);
+        gl.pixel_store_i32(glow::UNPACK_SKIP_PIXELS, 0);
+    }
+}
+
 /* ========== a shader program ========== */
+
+/// Where a program keeps the uniforms set for every batch of triangles, looked up once.
+/// One the program does not have is `None`, and setting it does nothing.
+struct BatchUniforms {
+    material_face_mode: Option<glow::UniformLocation>,
+    normal_map: Option<glow::UniformLocation>,
+    has_normal_map: Option<glow::UniformLocation>,
+    normal_scale: Option<glow::UniformLocation>,
+    normal_y_sign: Option<glow::UniformLocation>,
+    material_size: Option<glow::UniformLocation>,
+    skip_hatch: Option<glow::UniformLocation>,
+    model_orm: Option<glow::UniformLocation>,
+    model_emissive: Option<glow::UniformLocation>,
+    model_emissive_factor: Option<glow::UniformLocation>,
+    model_ao_strength: Option<glow::UniformLocation>,
+    roughness_value: Option<glow::UniformLocation>,
+    metallic_value: Option<glow::UniformLocation>,
+    emission_value: Option<glow::UniformLocation>,
+    material_alpha_mode: Option<glow::UniformLocation>,
+    material_alpha_cutoff: Option<glow::UniformLocation>,
+}
+
+impl BatchUniforms {
+    fn of(uniforms: &HashMap<String, glow::UniformLocation>) -> Self {
+        let at = |name: &str| uniforms.get(name).cloned();
+        Self {
+            material_face_mode: at("material_face_mode"),
+            normal_map: at("normal_map"),
+            has_normal_map: at("has_normal_map"),
+            normal_scale: at("normal_scale"),
+            normal_y_sign: at("normal_y_sign"),
+            material_size: at("material_size"),
+            skip_hatch: at("skip_hatch"),
+            model_orm: at("model_orm"),
+            model_emissive: at("model_emissive"),
+            model_emissive_factor: at("model_emissive_factor"),
+            model_ao_strength: at("model_ao_strength"),
+            roughness_value: at("roughness_value"),
+            metallic_value: at("metallic_value"),
+            emission_value: at("emission_value"),
+            material_alpha_mode: at("material_alpha_mode"),
+            material_alpha_cutoff: at("material_alpha_cutoff"),
+        }
+    }
+}
+
+/// Sets a uniform of the program in use, where it has it.
+fn set_f32(gl: &glow::Context, at: &Option<glow::UniformLocation>, value: f32) {
+    // SAFETY: `gl` is the renderer's context, current while it draws (see `Renderer::new`),
+    // and GL ignores a uniform that is not there.
+    unsafe { gl.uniform_1_f32(at.as_ref(), value) };
+}
+
+/// As [`set_f32`], for an integer or a texture unit.
+fn set_i32(gl: &glow::Context, at: &Option<glow::UniformLocation>, value: i32) {
+    // SAFETY: As in `set_f32`.
+    unsafe { gl.uniform_1_i32(at.as_ref(), value) };
+}
+
+/// As [`set_f32`], for two components.
+fn set_vec2(gl: &glow::Context, at: &Option<glow::UniformLocation>, x: f32, y: f32) {
+    // SAFETY: As in `set_f32`.
+    unsafe { gl.uniform_2_f32(at.as_ref(), x, y) };
+}
+
+/// As [`set_f32`], for three components.
+fn set_vec3(gl: &glow::Context, at: &Option<glow::UniformLocation>, x: f32, y: f32, z: f32) {
+    // SAFETY: As in `set_f32`.
+    unsafe { gl.uniform_3_f32(at.as_ref(), x, y, z) };
+}
 
 struct Program {
     program: glow::Program,
     uniforms: HashMap<String, glow::UniformLocation>,
+    batch: BatchUniforms,
 }
 
 impl Program {
@@ -2934,7 +3054,12 @@ impl Program {
                 }
             }
 
-            Ok(Self { program, uniforms })
+            let batch = BatchUniforms::of(&uniforms);
+            Ok(Self {
+                program,
+                uniforms,
+                batch,
+            })
         }
     }
 
@@ -3798,13 +3923,14 @@ unsafe fn make_rgba_texture(
         .ok_or_else(|| "the image has no complete RGBA pixels".to_string())?;
 
     // SAFETY: The caller keeps `gl`'s context current. `pixels` holds exactly
-    // `width * height` RGBA bytes, checked above, and RGBA rows need no padding at any
-    // unpack alignment up to 4 (egui sets 1, `make_noise_texture` puts back 4).
+    // `width * height` RGBA bytes, checked above, and `send_tight_rows` makes GL read
+    // exactly those.
     unsafe {
         let texture = gl
             .create_texture()
             .map_err(|e| format!("could not create a texture: {e}"))?;
         gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        send_tight_rows(gl);
         gl.tex_image_2d(
             glow::TEXTURE_2D,
             0,
@@ -3847,6 +3973,7 @@ unsafe fn make_white_texture(gl: &glow::Context) -> Result<glow::Texture, String
             .create_texture()
             .map_err(|e| format!("could not create a texture: {e}"))?;
         gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        send_tight_rows(gl);
         gl.tex_image_2d(
             glow::TEXTURE_2D,
             0,
@@ -3894,7 +4021,7 @@ unsafe fn make_noise_texture(gl: &glow::Context) -> Result<glow::Texture, String
             .map_err(|e| format!("could not create a texture: {e}"))?;
         gl.bind_texture(glow::TEXTURE_2D, Some(texture));
         // Three bytes per pixel, which is not the four GL assumes by default.
-        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+        send_tight_rows(gl);
         gl.tex_image_2d(
             glow::TEXTURE_2D,
             0,
@@ -3906,7 +4033,6 @@ unsafe fn make_noise_texture(gl: &glow::Context) -> Result<glow::Texture, String
             glow::UNSIGNED_BYTE,
             glow::PixelUnpackData::Slice(Some(&pixels)),
         );
-        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
         gl.tex_parameter_i32(
             glow::TEXTURE_2D,
             glow::TEXTURE_MIN_FILTER,
