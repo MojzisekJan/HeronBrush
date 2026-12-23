@@ -205,7 +205,8 @@ const PLANE_MATCH_NORMAL_TOLERANCE: f64 = 0.001;
 const PLANE_MATCH_DISTANCE_TOLERANCE: f64 = 0.01;
 
 thread_local! {
-    /// Opening a map cuts every brush out of the world box, one after another.
+    /// Opening a map cuts every brush out of the world box, and taking one brush out of
+    /// another cuts it by every face, one after another.
     static CUT_LISTS: std::cell::Cell<crate::polyhedron::CutLists<f64>> =
         std::cell::Cell::default();
 }
@@ -725,7 +726,12 @@ impl Brush {
     /// As [`Brush::clip`], but a cut too close to an existing vertex or edge to resolve is
     /// an error.
     pub fn try_clip(&self, plane: &Plane3d) -> Result<ClipOutcome, ClipError> {
-        let (result, sources) = self.geometry.clip_with_sources(plane, f64::ALMOST_ZERO)?;
+        let mut lists = CUT_LISTS.take();
+        let clipped = self
+            .geometry
+            .clip_with_sources(&mut lists, plane, f64::ALMOST_ZERO);
+        CUT_LISTS.set(lists);
+        let (result, sources) = clipped?;
         Ok(match result {
             ClipResult::Unchanged => ClipOutcome::Unchanged,
             ClipResult::Empty => ClipOutcome::Empty,

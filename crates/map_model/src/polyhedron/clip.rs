@@ -151,14 +151,16 @@ impl<T: Float> Polyhedron<T> {
     ///
     /// Vertices within `epsilon` of the plane count as being on it.
     pub fn clip(&self, plane: &Plane<T, 3>, epsilon: T) -> Result<ClipResult<T>, ClipError> {
-        self.clip_with_sources(plane, epsilon)
+        self.clip_with_sources(&mut CutLists::default(), plane, epsilon)
             .map(|(result, _)| result)
     }
 
     /// As [`Polyhedron::clip`], also telling which face of this polyhedron each face of a
     /// clipped one came from, in order. The new face came from none and is not listed.
+    /// `lists` are for the caller to keep for the next cut.
     pub(crate) fn clip_with_sources(
         &self,
+        lists: &mut CutLists<T>,
         plane: &Plane<T, 3>,
         epsilon: T,
     ) -> Result<(ClipResult<T>, Vec<FaceId>), ClipError> {
@@ -168,18 +170,24 @@ impl<T: Float> Polyhedron<T> {
 
         // Clip each existing face, keeping the part behind the plane. Where a face is cut,
         // the two points it was cut at become an edge of the new face.
-        let mut faces: Vec<Vec<Vector<T, 3>>> = Vec::with_capacity(self.faces.len());
+        let CutLists {
+            faces,
+            scratch,
+            spare,
+        } = lists;
+        spare.append(faces);
         let mut sources = Vec::with_capacity(self.faces.len());
-        let mut cut_points: Vec<Vector<T, 3>> = Vec::new();
+        let mut cut_points = spare.pop().unwrap_or_default();
+        cut_points.clear();
 
         // Every face has to agree on which side a shared vertex is, or the pieces do not
         // meet. The polygon clipper decides that with a tolerance of its own, narrower than
         // `epsilon`.
         let on_plane = T::from_f64(intersection::CLIP_EPSILON);
-        let mut positions = Vec::new();
         for index in 0..self.faces.len() {
-            self.face_positions_into(FaceId::from_index(index), &mut positions);
-            let clipped = clip_polygon(plane, &positions, on_plane);
+            let mut clipped = spare.pop().unwrap_or_default();
+            self.face_positions_into(FaceId::from_index(index), &mut clipped);
+            clip_polygon_in_place(plane, &mut clipped, scratch, on_plane);
 
             if clipped.len() >= 3 {
                 for point in &clipped {
@@ -189,6 +197,8 @@ impl<T: Float> Polyhedron<T> {
                 }
                 faces.push(clipped);
                 sources.push(FaceId::from_index(index));
+            } else {
+                spare.push(clipped);
             }
         }
 
@@ -204,7 +214,8 @@ impl<T: Float> Polyhedron<T> {
         // normal, away from the part we kept.
         wind_around(&mut cut_points, plane);
         let (polyhedron, kept) =
-            Polyhedron::from_cut(&faces, &cut_points, epsilon).map_err(ClipError::Degenerate)?;
+            Polyhedron::from_cut(faces, &cut_points, epsilon).map_err(ClipError::Degenerate)?;
+        spare.push(cut_points);
         let sources: Vec<_> = kept.into_iter().map(|index| sources[index]).collect();
         let new_face = FaceId::from_index(sources.len());
         Ok((
@@ -315,7 +326,7 @@ impl<T: Float> Polyhedron<T> {
     }
 }
 
-/// The lists [`Polyhedron::from_planes`] cuts a solid out in.
+/// The lists [`Polyhedron::from_planes`] and [`Polyhedron::clip`] cut a solid in.
 #[derive(Debug)]
 pub(crate) struct CutLists<T> {
     faces: Vec<Vec<Vector<T, 3>>>,
@@ -356,24 +367,9 @@ pub enum FromPlanes<T> {
 ///
 /// [`geometry_math::intersection::polygon_clip_by_plane`] returns nothing when the plane does not
 /// cut the polygon, which loses the distinction between "entirely in front" and "entirely
-/// behind"; that distinction matters here, so the two cases are handled first.
-fn clip_polygon<T: Float>(
-    plane: &Plane<T, 3>,
-    positions: &[Vector<T, 3>],
-    epsilon: T,
-) -> Vec<Vector<T, 3>> {
-    let any_above = positions
-        .iter()
-        .any(|p| plane.point_status(*p, epsilon) == PlaneStatus::Above);
-
-    if !any_above {
-        return positions.to_vec();
-    }
-    intersection::polygon_clip_by_plane(plane, positions)
-}
-
-/// [`clip_polygon`] without the copies: a polygon the plane does not touch is left
-/// exactly as it is, and one that is cut trades buffers with `scratch`.
+/// behind"; that distinction matters here, so the two cases are handled first. A polygon
+/// the plane does not touch is left exactly as it is, and one that is cut trades buffers
+/// with `scratch`.
 fn clip_polygon_in_place<T: Float>(
     plane: &Plane<T, 3>,
     polygon: &mut Vec<Vector<T, 3>>,
