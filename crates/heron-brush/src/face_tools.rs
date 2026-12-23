@@ -1,5 +1,6 @@
 //! The Face tab's colour, sweep and fillet pages. Edits go through the core's document
 //! methods, so each is one undoable step.
+use crate::face_lookup;
 use crate::widgets::{self, icons};
 use crate::{colour_picker, editor::Editor, theme};
 use editor_core::i18n::{counted, fill, tr, translation_key};
@@ -422,7 +423,8 @@ impl ColourPage {
     pub fn summary(&mut self, ui: &mut egui::Ui, editor: &Editor) -> bool {
         let (picked, current, faces) = {
             let doc = editor.document.borrow();
-            let picked = doc.faces_at(&editor.handles.borrow().selected_face_centres());
+            let picked =
+                face_lookup::faces_at(&doc, &editor.handles.borrow().selected_face_centres());
             let current = if let Some(face) = picked.first() {
                 doc.face_at(*face).and_then(|face| face.paint())
             } else {
@@ -430,7 +432,7 @@ impl ColourPage {
             };
             self.refresh_palette(&doc);
             let faces = if picked.is_empty() {
-                doc.paintable_face_count()
+                face_lookup::paintable_face_count(&doc)
             } else {
                 picked.len()
             };
@@ -508,14 +510,14 @@ impl ColourPage {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, editor: &Editor) {
-        let picked = editor
-            .document
-            .borrow()
-            .faces_at(&editor.handles.borrow().selected_face_centres());
+        let picked = face_lookup::faces_at(
+            &editor.document.borrow(),
+            &editor.handles.borrow().selected_face_centres(),
+        );
         let (faces, current, surface) = {
             let d = editor.document.borrow();
             let faces = if picked.is_empty() {
-                d.paintable_face_count()
+                face_lookup::paintable_face_count(&d)
             } else {
                 picked.len()
             };

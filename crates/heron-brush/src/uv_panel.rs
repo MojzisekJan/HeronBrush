@@ -476,7 +476,7 @@ impl UvPanel {
         document: &Rc<RefCell<Document>>,
         density_in_panel: bool,
     ) {
-        let enabled = document.borrow().face_to_edit().is_some();
+        let enabled = crate::face_lookup::edited(&document.borrow()).is_some();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             for (slot, &(index, glyph)) in QUICK_UV_ACTIONS.iter().enumerate() {
@@ -556,7 +556,7 @@ impl UvPanel {
             self.cancel_interaction(document);
         }
         ui.spacing_mut().item_spacing.y = GAP;
-        let enabled = document.borrow().face_to_edit().is_some();
+        let enabled = crate::face_lookup::edited(&document.borrow()).is_some();
         ui.add_enabled_ui(enabled, |ui| {
             for (text, fields) in uv_view::ROWS.into_iter().take(3) {
                 self.number_row(ui, document, text, fields);
@@ -658,7 +658,7 @@ impl UvPanel {
         };
         ui.label(egui::RichText::new(status).color(theme::dim()));
 
-        let has_face = document.borrow().face_to_edit().is_some();
+        let has_face = crate::face_lookup::edited(&document.borrow()).is_some();
         ui.add_enabled_ui(has_face, |ui| {
             for (text, fields) in uv_view::ROWS.into_iter().skip(3) {
                 self.number_row(ui, document, text, fields);
@@ -732,9 +732,7 @@ impl UvPanel {
         });
 
         ui.add_space(GAP);
-        let mut hidden = document
-            .borrow()
-            .face_to_edit()
+        let mut hidden = crate::face_lookup::edited_face(&document.borrow())
             .is_some_and(|(_, face)| face.export_hidden);
         if ui
             .add_enabled_ui(has_face, |ui| {
@@ -962,8 +960,7 @@ impl UvPanel {
     ) {
         let current = {
             let document = document.borrow();
-            document
-                .face_to_edit()
+            crate::face_lookup::edited_face(&document)
                 .map_or(0.0, |(_, face)| field.value(&document, face))
         };
         let (low, high, step, digits) = field.range();
@@ -1048,9 +1045,8 @@ fn flag_ticks(ui: &mut egui::Ui, document: &Rc<RefCell<Document>>, field: Field)
         Field::ContentFlags => doc.content_flag_names(),
         _ => doc.surface_flag_names(),
     };
-    let before = doc
-        .face_to_edit()
-        .map_or(0, |(_, face)| field.value(&doc, face) as i32);
+    let before =
+        crate::face_lookup::edited_face(&doc).map_or(0, |(_, face)| field.value(&doc, face) as i32);
     let mut value = before;
     for (mask, name) in uv_view::named_flags(names) {
         let mut set = value & mask != 0;

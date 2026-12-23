@@ -395,20 +395,23 @@ impl<'a> EguiCanvas<'a> {
     /// Strokes `paths`, adding the shapes to the painter in one go: a flat view strokes
     /// tens of thousands of edges, and adding them one at a time took the context's lock
     /// for each.
-    fn stroke_paths(&self, paths: Vec<(Vec<Pos2>, bool)>) {
+    fn stroke_paths(&self, paths: impl ExactSizeIterator<Item = (Vec<Pos2>, bool)>) {
         let scale = self.mean_scale();
+        let dash = self.state.dash.as_ref().map(|(pattern, offset)| {
+            let pattern: Vec<f32> = pattern.iter().map(|d| (d * scale) as f32).collect();
+            (pattern, (offset * scale) as f32)
+        });
         let mut out = Vec::with_capacity(paths.len());
         for (mut points, closed) in paths {
             if points.len() < 2 {
                 continue;
             }
-            match &self.state.dash {
+            match &dash {
                 Some((pattern, offset)) => {
-                    let pattern: Vec<f32> = pattern.iter().map(|d| (d * scale) as f32).collect();
                     if closed {
                         points.push(points[0]);
                     }
-                    for piece in dash_polyline(&points, &pattern, (offset * scale) as f32) {
+                    for piece in dash_polyline(&points, pattern, *offset) {
                         self.stroke_polyline(&mut out, piece, false);
                     }
                 }
@@ -429,20 +432,19 @@ impl<'a> EguiCanvas<'a> {
     }
 
     fn font(&self, size: f64) -> egui::FontId {
-        let bold = egui::FontFamily::Name("bold".into());
-        // The bold family exists once the theme has loaded its fonts; plain text stands
-        // in before that.
-        let family = if self.state.bold
-            && self
+        if self.state.bold {
+            let bold = egui::FontFamily::Name("bold".into());
+            // The bold family exists once the theme has loaded its fonts; plain text
+            // stands in before that.
+            let loaded = self
                 .painter
                 .ctx()
-                .fonts(|f| f.definitions().families.contains_key(&bold))
-        {
-            bold
-        } else {
-            egui::FontFamily::Proportional
-        };
-        egui::FontId::new(size as f32, family)
+                .fonts(|f| f.definitions().families.contains_key(&bold));
+            if loaded {
+                return egui::FontId::new(size as f32, bold);
+            }
+        }
+        egui::FontId::proportional(size as f32)
     }
 
     fn galley(&self, text: &str, size: f64) -> std::sync::Arc<egui::Galley> {
@@ -603,8 +605,7 @@ impl Canvas for EguiCanvas<'_> {
         self.state.fill_rule = rule;
     }
     fn stroke_preserve(&mut self) {
-        let paths = self.paths.clone();
-        self.stroke_paths(paths);
+        self.stroke_paths(self.paths.iter().cloned());
     }
     fn stroke_segments(
         &mut self,
@@ -632,7 +633,7 @@ impl Canvas for EguiCanvas<'_> {
     fn stroke(&mut self) {
         // The path is not kept, so it is handed over rather than copied.
         let paths = std::mem::take(&mut self.paths);
-        self.stroke_paths(paths);
+        self.stroke_paths(paths.into_iter());
         self.new_path();
     }
     fn fill_preserve(&mut self) {

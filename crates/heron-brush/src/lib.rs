@@ -49,6 +49,7 @@ mod colour_picker;
 #[cfg(feature = "wgpu")]
 mod dynamic_resolution;
 mod environment_controls;
+mod face_lookup;
 mod face_tools;
 mod file_dialog;
 mod form;

@@ -26,10 +26,16 @@ const SNAP: f32 = 10.0;
 /// The most faces whose handles are drawn at once.
 const MOST_FACES: usize = 64;
 
+/// A document, its revision and the face tool's picks.
+type FacesKey = (u64, u64, Vec<FaceRef>);
+
 #[derive(Default)]
 pub struct PaintGizmo {
     drag: Option<Drag>,
     picker: Option<Picker>,
+    /// The faces with handles, and what they were collected from: the document, its
+    /// revision and, with no face selected, the face tool's picks.
+    faces: Option<(FacesKey, Vec<Face>)>,
 }
 
 /// One selected face as the handles see it.
@@ -537,6 +543,19 @@ impl PaintGizmo {
         false
     }
 
+    /// Collects the faces with handles again if they may have changed.
+    fn collect(&mut self, document: &Document) {
+        let picks = if document.has_face_selection() {
+            Vec::new()
+        } else {
+            document.selected_edit_faces()
+        };
+        let key = (document.generation(), document.revision(), picks);
+        if self.faces.as_ref().is_none_or(|(at, _)| *at != key) {
+            self.faces = Some((key, Face::collect(document)));
+        }
+    }
+
     /// Follows a drag, opens the picker for a click, and draws the handles over the view.
     pub fn show(
         &mut self,
@@ -553,7 +572,8 @@ impl PaintGizmo {
             return;
         }
         let painter = ui.painter_at(rect);
-        let faces = Face::collect(&document.borrow());
+        self.collect(&document.borrow());
+        let faces = self.faces.as_ref().map_or(&[][..], |(_, faces)| faces);
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let dragged = self
             .drag
@@ -856,6 +876,16 @@ mod tests {
             d.set_face_color_on(&targets[..1], Some(other));
             d.set_face_edit_targets(targets.clone());
             assert_eq!(Face::collect(&d).len(), (count + 1).min(MOST_FACES));
+            let mut gizmo = PaintGizmo::default();
+            gizmo.collect(&d);
+            assert_eq!(
+                gizmo.faces.as_ref().unwrap().1.len(),
+                (count + 1).min(MOST_FACES)
+            );
+            d.set_face_edit_targets(targets[..1].to_vec());
+            gizmo.collect(&d);
+            assert_eq!(gizmo.faces.as_ref().unwrap().1.len(), 1);
+            d.set_face_edit_targets(targets.clone());
             let alike = matching_faces(&d, paint);
             assert_eq!(alike.len(), count);
             let before = d.to_map_text();

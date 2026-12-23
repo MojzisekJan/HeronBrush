@@ -72,7 +72,7 @@ impl UvPanel {
                 {
                     self.canvas.origin = None;
                 }
-                let enabled = document.borrow().face_to_edit().is_some();
+                let enabled = crate::face_lookup::edited(&document.borrow()).is_some();
                 ui.add_enabled_ui(enabled, |ui| {
                     let mut at = self
                         .canvas
@@ -98,9 +98,7 @@ impl UvPanel {
                         self.canvas.origin = Some(at);
                         self.canvas.view.options.pivot = PivotMode::Cursor;
                     }
-                    let count = document
-                        .borrow()
-                        .face_to_edit_polygon()
+                    let count = crate::face_lookup::edited_polygon(&document.borrow())
                         .map_or(0, |p| p.len());
                     ui.horizontal(|ui| {
                         self.pivot_vertex = self.pivot_vertex.min(count.saturating_sub(1));
@@ -119,9 +117,10 @@ impl UvPanel {
                             .clicked()
                         {
                             let d = document.borrow();
-                            if let (Some((_, face)), Some(polygon)) =
-                                (d.face_to_edit(), d.face_to_edit_polygon())
-                            {
+                            if let (Some((_, face)), Some(polygon)) = (
+                                crate::face_lookup::edited_face(&d),
+                                crate::face_lookup::edited_polygon(&d),
+                            ) {
                                 self.canvas.origin =
                                     Some(face.uv_coords(polygon[self.pivot_vertex]));
                                 self.canvas.view.options.pivot = PivotMode::Cursor;
@@ -166,9 +165,7 @@ impl UvPanel {
         response
     }
     pub(super) fn density_controls(&mut self, ui: &mut egui::Ui, document: &Rc<RefCell<Document>>) {
-        let active = document
-            .borrow()
-            .face_to_edit()
+        let active = crate::face_lookup::edited_face(&document.borrow())
             .and_then(|(id, face)| uv_workflow::metrics(face).map(|metrics| (id, metrics.density)));
         let revision = document.borrow().revision();
         if self.density_face != active.map(|(id, _)| id) || self.density_revision != Some(revision)

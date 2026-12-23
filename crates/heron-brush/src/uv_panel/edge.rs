@@ -14,7 +14,7 @@ impl UvPanel {
         document: &Document,
         rect: egui::Rect,
     ) -> Vec<[egui::Pos2; 2]> {
-        let Some((reference, face)) = document.face_to_edit() else {
+        let Some((reference, face)) = crate::face_lookup::edited_face(document) else {
             return Vec::new();
         };
         let Some(brush) = document.brush(reference.node) else {
@@ -46,7 +46,7 @@ impl UvPanel {
         rect: egui::Rect,
     ) {
         let document = document.borrow();
-        let active = document.face_to_edit().map(|(reference, _)| reference);
+        let active = crate::face_lookup::edited(&document);
         if self
             .selected_edge
             .is_some_and(|(reference, _)| Some(reference) != active)
@@ -87,7 +87,7 @@ impl UvPanel {
     }
     pub(super) fn edge_actions(&mut self, ui: &mut egui::Ui, document: &Rc<RefCell<Document>>) {
         let valid = self.selected_edge.filter(|(reference, _)| {
-            document.borrow().face_to_edit().map(|(face, _)| face) == Some(*reference)
+            crate::face_lookup::edited(&document.borrow()) == Some(*reference)
         });
         let items = [
             (

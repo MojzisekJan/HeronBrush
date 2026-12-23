@@ -689,9 +689,9 @@ impl EntityPage {
                 .auto_shrink([false, false])
                 .min_scrolled_height(height)
                 .max_height(height)
-                .show(ui, |ui| {
+                .show_rows(ui, widgets::LIST_ROW, names.len(), |ui, rows| {
                     ui.set_width(ui.available_width());
-                    for class in &names {
+                    for class in &names[rows] {
                         let name = &class.name;
                         let picked = self.chosen.as_deref() == Some(name.as_str());
                         let response = class_row(ui, name, picked);

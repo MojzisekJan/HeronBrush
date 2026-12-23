@@ -251,7 +251,14 @@ impl Construction {
         let Some(at) = plane.intersect(&ray) else {
             return self.drag.is_some();
         };
-        let snapped = {
+        // Only drawing a brush uses the snapped point, so only then is the scene picked.
+        let drawing = self
+            .drag
+            .as_ref()
+            .map_or(pressed && tool == Tool::Brush, |drag| drag.draw);
+        let snapped = if !drawing {
+            at
+        } else {
             let document = scene.document.borrow();
             let polygon = document
                 .pick(&ray)

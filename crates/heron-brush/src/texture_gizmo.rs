@@ -10,7 +10,7 @@
 //! axis, a turn to 15° steps and a corner's scale even; Alt does not snap. Every selected
 //! face changes, as the UV editor changes them, and a drag undoes in one step. Escape
 //! takes it back.
-use crate::paint_gizmo::land_on;
+use crate::{face_lookup, paint_gizmo::land_on};
 use editor_core::{
     camera3d::Camera3d,
     document::{Document, FaceRef},
@@ -37,9 +37,12 @@ pub struct TextureGizmo {
     kept: Option<Kept>,
 }
 
-#[derive(Clone, Copy)]
+/// A block, and the face and material tile it was placed for.
+#[derive(Clone)]
 struct Kept {
     face: FaceRef,
+    polygon: Vec<Vec3d>,
+    tile: Vec2f,
     corner: Vec2f,
     size: Vec2f,
 }
@@ -64,6 +67,8 @@ struct Face {
     /// The corner of the outlined block, in texels, and the size of its sides.
     corner: Vec2f,
     size: Vec2f,
+    /// The size of the material, in texels.
+    tile: Vec2f,
 }
 
 struct Drag {
@@ -83,18 +88,23 @@ fn shows(tool: Tool) -> bool {
 
 impl Face {
     /// The face being edited, when it is picked, wears its material and faces the camera,
-    /// outlined at the `kept` block when that is of this face.
+    /// outlined at the `kept` block when that is of this face, in the shape and with the
+    /// material size it has now.
     fn find(
         document: &Document,
         camera: &Camera3d,
         rect: egui::Rect,
-        kept: Option<Kept>,
+        kept: Option<&Kept>,
     ) -> Option<Face> {
-        let (reference, source) = document.face_to_edit()?;
-        if source.paint().is_some() || !document.selected_edit_faces().contains(&reference) {
+        let (reference, source) = face_lookup::edited_face(document)?;
+        // With no face selected this may be a face of a brush selected whole.
+        let picked = document.is_face_selected(reference)
+            || (!document.has_face_selection()
+                && document.selected_edit_faces().contains(&reference));
+        if source.paint().is_some() || !picked {
             return None;
         }
-        let polygon = document.face_to_edit_polygon()?;
+        let polygon = face_lookup::edited_polygon(document)?;
         if polygon.len() < 3 {
             return None;
         }
@@ -115,12 +125,24 @@ impl Face {
             centre,
             corner: Vec2f::zero(),
             size: tile,
+            tile,
         };
-        match kept.filter(|k| k.face == reference) {
+        match kept.filter(|k| k.face == reference && k.tile == tile && k.polygon == face.polygon) {
             Some(kept) => (face.corner, face.size) = (kept.corner, kept.size),
             None => face.place(camera, rect, tile),
         }
         Some(face)
+    }
+
+    /// The outlined block, to come back to.
+    fn kept(&self) -> Kept {
+        Kept {
+            face: self.reference,
+            polygon: self.polygon.clone(),
+            tile: self.tile,
+            corner: self.corner,
+            size: self.size,
+        }
     }
 
     /// Picks how many tiles the outline spans and which block it is: the one under the
@@ -277,7 +299,7 @@ impl TextureGizmo {
             return false;
         };
         let mut document = document.borrow_mut();
-        let Some(face) = Face::find(&document, camera, rect, self.kept) else {
+        let Some(face) = Face::find(&document, camera, rect, self.kept.as_ref()) else {
             return false;
         };
         let grabbed = GRIPS
@@ -357,11 +379,7 @@ impl TextureGizmo {
         if !down {
             document.borrow_mut().commit_transaction();
             let face = self.drag.take().expect("a drag").face;
-            self.kept = Some(Kept {
-                face: face.reference,
-                corner: face.corner,
-                size: face.size,
-            });
+            self.kept = Some(face.kept());
         }
     }
 
@@ -382,13 +400,9 @@ impl TextureGizmo {
         let kept = self
             .drag
             .as_ref()
-            .map(|d| Kept {
-                face: d.face.reference,
-                corner: d.face.corner,
-                size: d.face.size,
-            })
-            .or(self.kept);
-        let face = Face::find(&document.borrow(), camera, rect, kept);
+            .map(|d| d.face.kept())
+            .or_else(|| self.kept.clone());
+        let face = Face::find(&document.borrow(), camera, rect, kept.as_ref());
         let Some(face) = face else { return };
         let painter = ui.painter_at(rect);
         let dark = egui::Stroke::new(3.0, egui::Color32::from_black_alpha(110));
@@ -655,7 +669,41 @@ mod tests {
             centre: Vec3d::new(64.0, 64.0, 0.0),
             corner: Vec2f::zero(),
             size: Vec2f::new(64.0, 64.0),
+            tile: Vec2f::new(64.0, 64.0),
         }
+    }
+
+    #[test]
+    fn a_kept_block_goes_when_the_face_changes_shape() {
+        let mut document = Document::new(Default::default());
+        let cube = map_model::shapes::create_cuboid(
+            &document.world_bounds(),
+            &geometry_math::bbox::Bbox3d::from_scalars(-64.0, 64.0),
+            "stone",
+        )
+        .unwrap();
+        document.add_brushes(vec![cube]);
+        document.select_all();
+        let node = document.face_to_edit().unwrap().0.node;
+        let top = (0..6)
+            .map(|face| FaceRef { node, face })
+            .find(|face| document.face_at(*face).unwrap().normal().z() > 0.9)
+            .unwrap();
+        document.set_face_edit_targets(vec![top]);
+        let camera = Camera3d {
+            position: Vec3d::new(0.0, 0.0, 400.0),
+            pitch: -1.5,
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut kept = Face::find(&document, &camera, rect, None).unwrap().kept();
+        kept.corner += Vec2f::new(4096.0, 0.0);
+        let again = Face::find(&document, &camera, rect, Some(&kept)).unwrap();
+        assert_eq!(again.corner, kept.corner, "nothing changed");
+        assert!(document.translate_selection(Vec3d::new(16.0, 0.0, 0.0)));
+        let moved = Face::find(&document, &camera, rect, Some(&kept)).unwrap();
+        assert_eq!(moved.reference, top);
+        assert_ne!(moved.corner, kept.corner);
     }
 
     fn edited(face: &Face, grip: Grip, point: Vec3d, shift: bool) -> BrushFace {

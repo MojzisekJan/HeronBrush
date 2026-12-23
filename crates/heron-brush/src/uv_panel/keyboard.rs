@@ -101,7 +101,7 @@ pub(super) fn handle(panel: &mut UvPanel, ui: &egui::Ui, document: &Rc<RefCell<D
         let Some(kind) = kind else {
             return;
         };
-        let face = document.borrow().face_to_edit().map(|(id, _)| id);
+        let face = crate::face_lookup::edited(&document.borrow());
         if face.is_none() {
             return;
         }
@@ -196,7 +196,7 @@ pub(super) fn handle(panel: &mut UvPanel, ui: &egui::Ui, document: &Rc<RefCell<D
         })
     });
     panel.keyboard_frame = Some(ui.ctx().cumulative_frame_nr());
-    if cancel || document.borrow().face_to_edit().map(|(id, _)| id) != session.face {
+    if cancel || crate::face_lookup::edited(&document.borrow()) != session.face {
         panel.canvas.drag_cancel(&mut document.borrow_mut());
         ui.ctx().request_repaint();
         return;
