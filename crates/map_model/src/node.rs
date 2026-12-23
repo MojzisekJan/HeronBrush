@@ -260,9 +260,57 @@ impl EntityNode {
 
 /// Reads three whitespace-separated numbers, as an entity property writes them.
 fn parse_vec3(text: &str) -> Option<Vec3d> {
+    // Every walk over the point entities reads all their origins.
+    if let Some(position) = plain_vec3(text.as_bytes()) {
+        return Some(position);
+    }
     let mut numbers = text.split_whitespace().filter_map(|n| n.parse().ok());
     let position = Vec3d::new(numbers.next()?, numbers.next()?, numbers.next()?);
     numbers.next().is_none().then_some(position)
+}
+
+/// Three plain decimals with one space between them, which is how nearly every origin is
+/// written, or `None` for anything else. Up to 15 digits and a power of ten up to 10^15
+/// are exact in an `f64`, so their one division rounds as `str::parse` does.
+fn plain_vec3(text: &[u8]) -> Option<Vec3d> {
+    const TENS: [f64; 16] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ];
+    let mut rest = text;
+    let mut values = [0.0; 3];
+    for (i, value) in values.iter_mut().enumerate() {
+        if i > 0 {
+            rest = rest.strip_prefix(b" ")?;
+        }
+        let negative = rest.first() == Some(&b'-');
+        if negative {
+            rest = &rest[1..];
+        }
+        let (mut mantissa, mut digits, mut decimals, mut point) = (0u64, 0, 0, false);
+        while let Some((&byte, after)) = rest.split_first() {
+            match byte {
+                b'0'..=b'9' => {
+                    mantissa = mantissa * 10 + u64::from(byte - b'0');
+                    digits += 1;
+                    decimals += usize::from(point);
+                    if digits > 15 {
+                        return None;
+                    }
+                }
+                b'.' if !point => point = true,
+                b' ' => break,
+                _ => return None,
+            }
+            rest = after;
+        }
+        if digits == 0 {
+            return None;
+        }
+        let size = mantissa as f64 / TENS[decimals];
+        *value = if negative { -size } else { size };
+    }
+    let [x, y, z] = values;
+    rest.is_empty().then(|| Vec3d::new(x, y, z))
 }
 
 /// Formats a coordinate the way a map file writes one: whole numbers without a point.
@@ -2223,5 +2271,47 @@ mod group_depth_tests {
         assert_eq!(group_depths(&parents)[49_999], 49_999);
         parents[0] = Some(49_999);
         assert!(group_depths(&parents).iter().all(|&depth| depth == 50_001));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_vec3, plain_vec3};
+
+    #[test]
+    fn a_plain_origin_reads_as_the_standard_parser_reads_it() {
+        let mut state = 7u64;
+        let mut number = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let (digits, decimals) = (state >> 50, (state >> 40) % 8);
+            let value = (state >> 8) % 10u64.pow(digits as u32 % 16);
+            let sign = if state & 64 == 0 { "" } else { "-" };
+            format!("{sign}{}", value as f64 / 10f64.powi(decimals as i32))
+        };
+        let mut plain = 0;
+        for _ in 0..20_000 {
+            let words = [number(), number(), number()];
+            let expected = words
+                .each_ref()
+                .map(|w| w.parse::<f64>().unwrap().to_bits());
+            let text = words.join(" ");
+            let read = parse_vec3(&text).unwrap();
+            assert_eq!(read.v.map(f64::to_bits), expected, "{text}");
+            plain += usize::from(plain_vec3(text.as_bytes()).is_some());
+        }
+        assert!(plain > 10_000, "{plain}");
+    }
+
+    #[test]
+    fn an_unusual_origin_reads_as_before() {
+        let read = |text| parse_vec3(text).map(|v| v.v);
+        assert_eq!(read(" 1\t+2  3e1 "), Some([1.0, 2.0, 30.0]));
+        assert_eq!(read("1. .5 -0"), Some([1.0, 0.5, -0.0]));
+        assert_eq!(read("x 1 2 3"), Some([1.0, 2.0, 3.0]));
+        for text in ["", "1 2", "1 2 3 4", "1 2 .", "1 2 -", "1 2 3.4.5"] {
+            assert_eq!(read(text), None, "{text}");
+        }
     }
 }
