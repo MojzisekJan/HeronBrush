@@ -13,6 +13,22 @@ mod batch;
 #[cfg(not(target_arch = "wasm32"))]
 pub use batch::write_batch_atomic;
 
+/// Takes an exclusive lock, trying again for up to 50 ms before reporting it as held.
+///
+/// A program started by another thread holds a copy of every open file until it runs its
+/// own code, so a lock that was just released can look taken for about a millisecond.
+pub fn try_lock_briefly(file: &std::fs::File) -> Result<(), std::fs::TryLockError> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+    loop {
+        match file.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Virtual exports replace their in-memory snapshots without fallible I/O.
 #[cfg(target_arch = "wasm32")]
 pub fn write_batch_atomic(_directory: &Path, files: &[(PathBuf, &[u8])]) -> io::Result<()> {
@@ -73,28 +89,167 @@ pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     #[cfg(target_arch = "wasm32")]
     return web::write(path, contents.as_ref());
     #[cfg(not(target_arch = "wasm32"))]
-    return write_atomic_with(path, |file| {
+    return write_atomic_with(path, false, |file| {
         use std::io::Write;
         file.write_all(contents.as_ref())
     });
 }
 
+/// [`write_atomic`], for the editor's own stores: a file that is not there yet is
+/// created readable by its owner alone.
+pub fn write_atomic_private(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    #[cfg(target_arch = "wasm32")]
+    return web::write(path, contents.as_ref());
+    #[cfg(not(target_arch = "wasm32"))]
+    return write_atomic_with(path, true, |file| {
+        use std::io::Write;
+        file.write_all(contents.as_ref())
+    });
+}
+
+/// Whether a replaced file has to survive a power loss.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Durability {
+    /// Wait until the contents are on the disk.
+    Synced,
+    /// Leave that to the system. For output that is written again a moment later.
+    Fast,
+}
+
+/// Puts what `write` produces at `path`, in place of whatever was there, or changes
+/// nothing if `write` fails. Unlike [`write_atomic`] this replaces a read-only file or a
+/// symlink, and takes its permissions from the staged file `write` is given.
+///
+/// Every call stages under its own name in the same folder, so a copy left by a killed
+/// process never stands in the way of the next one.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn replace_with(
+    path: &Path,
+    durability: Durability,
+    write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    commit(stage(path, false)?, path, durability, write)
+}
+
+/// The complete new contents of a file, waiting beside it. Dropping this without
+/// [`StagedFile::commit`] removes them and leaves the target as it was. In a browser they
+/// wait in memory, where the files are.
+pub struct StagedFile {
+    // The path alone: a batch can stage more files than a process may hold open.
+    #[cfg(not(target_arch = "wasm32"))]
+    staged: tempfile::TempPath,
+    #[cfg(target_arch = "wasm32")]
+    staged: Vec<u8>,
+    target: PathBuf,
+}
+
+/// Writes `contents` beside `path` without waiting for the disk, for a set of files that is
+/// put in place only once every one of them has been written.
+pub fn stage_file(path: &Path, contents: &[u8]) -> io::Result<StagedFile> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let staged = {
+        let mut staged = stage(path, false)?;
+        io::Write::write_all(staged.as_file_mut(), contents)?;
+        staged.into_temp_path()
+    };
+    #[cfg(target_arch = "wasm32")]
+    let staged = contents.to_vec();
+    Ok(StagedFile {
+        staged,
+        target: path.to_path_buf(),
+    })
+}
+
+impl StagedFile {
+    /// Puts the contents in place of whatever is at the target.
+    pub fn commit(self) -> io::Result<()> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self
+            .staged
+            .persist(&self.target)
+            .map_err(|error| error.error);
+        #[cfg(target_arch = "wasm32")]
+        write(&self.target, self.staged)
+    }
+
+    /// The file this replaces.
+    pub fn target(&self) -> &Path {
+        &self.target
+    }
+}
+
+/// Whether the file at `path` holds exactly `bytes`.
+#[cfg(target_arch = "wasm32")]
+pub fn same_contents(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    Ok(read_shared(path)?.as_slice() == bytes)
+}
+
+/// Whether the file at `path` holds exactly `bytes`. Reads no further than the first
+/// difference, in small pieces.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn same_contents(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    if file.metadata()?.len() != bytes.len() as u64 {
+        return Ok(false);
+    }
+    let mut buffer = [0; 16384];
+    for expected in bytes.chunks(buffer.len()) {
+        let chunk = &mut buffer[..expected.len()];
+        file.read_exact(chunk)?;
+        if chunk != expected {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn stage(target: &Path, private: bool) -> io::Result<tempfile::NamedTempFile> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".heron-save-");
+    #[cfg(unix)]
+    if !private {
+        use std::os::unix::fs::PermissionsExt;
+        // The umask takes away from this, as it does for any new file.
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    builder.tempfile_in(parent)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn commit(
+    mut staged: tempfile::NamedTempFile,
+    target: &Path,
+    durability: Durability,
+    write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    write(staged.as_file_mut())?;
+    if durability == Durability::Synced {
+        staged.as_file().sync_all()?;
+    }
+    staged.persist(target).map_err(|error| error.error)?;
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn write_atomic_with(
     path: &Path,
+    private: bool,
     write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
 ) -> io::Result<()> {
     let target = match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => std::fs::canonicalize(path)?,
         _ => path.to_path_buf(),
     };
-    let parent = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut staged = tempfile::Builder::new()
-        .prefix(".heron-save-")
-        .tempfile_in(parent)?;
+    let staged = stage(&target, private)?;
     match std::fs::metadata(&target) {
         Ok(metadata) => {
             if metadata.permissions().readonly() {
@@ -108,10 +263,7 @@ fn write_atomic_with(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    write(staged.as_file_mut())?;
-    staged.as_file().sync_all()?;
-    staged.persist(&target).map_err(|error| error.error)?;
-    Ok(())
+    commit(staged, &target, Durability::Synced, write)
 }
 
 /// Whether `path` is a file that can be read.
@@ -154,7 +306,20 @@ pub fn material_files(root: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// Count directories and ignored entries too. Failed scans still consume work.
+/// A folder below `root` that cannot be read is named on standard error and skipped.
 pub fn walk_materials(root: &Path, remaining: &mut usize) -> io::Result<Vec<PathBuf>> {
+    walk_materials_with(root, remaining, |path, error| {
+        eprintln!("Skipped texture folder {}: {error}", path.display());
+    })
+}
+
+/// [`walk_materials`], with each folder that could not be read in full handed to `skipped`.
+/// An unreadable `root` and a scan over its limits are still errors.
+pub fn walk_materials_with(
+    root: &Path,
+    remaining: &mut usize,
+    mut skipped: impl FnMut(&Path, &io::Error),
+) -> io::Result<Vec<PathBuf>> {
     let mut pending = vec![(root.to_owned(), 0)];
     let mut files = Vec::new();
     while let Some((dir, depth)) = pending.pop() {
@@ -162,21 +327,39 @@ pub fn walk_materials(root: &Path, remaining: &mut usize) -> io::Result<Vec<Path
             return Err(io::Error::other("Texture folder nesting exceeds 64 levels"));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let entries = std::fs::read_dir(&dir)?.map(|entry| {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            Ok::<_, io::Error>((entry.path(), kind.is_dir(), kind.is_file()))
+        let entries = std::fs::read_dir(&dir).map(|entries| {
+            entries.map(|entry| {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                Ok::<_, io::Error>((entry.path(), kind.is_dir(), kind.is_file()))
+            })
         });
         #[cfg(target_arch = "wasm32")]
-        let entries = read_dir(&dir)?.into_iter().map(|p| {
-            let folder = is_dir(&p);
-            Ok::<_, io::Error>((p, folder, !folder))
+        let entries = read_dir(&dir).map(|entries| {
+            entries.into_iter().map(|p| {
+                let folder = is_dir(&p);
+                Ok::<_, io::Error>((p, folder, !folder))
+            })
         });
+        let entries = match entries {
+            Ok(entries) => entries,
+            Err(error) if depth > 0 => {
+                skipped(&dir, &error);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         for entry in entries {
             *remaining = remaining
                 .checked_sub(1)
                 .ok_or_else(|| io::Error::other("Too many texture folder entries"))?;
-            let (path, directory, file) = entry?;
+            let (path, directory, file) = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    skipped(&dir, &error);
+                    continue;
+                }
+            };
             if directory {
                 pending.push((path, depth + 1));
             } else if file {
@@ -208,6 +391,35 @@ fn material_scan_skips_links_and_limits_work() {
     let mut short = 2;
     assert!(walk_materials(root.path(), &mut short).is_err());
     assert_eq!(short, 0);
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn material_scan_skips_an_unreadable_folder_and_keeps_the_rest() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let image = root.path().join("a.png");
+    std::fs::write(&image, []).unwrap();
+    let locked = root.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    let allow = |mode| {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o000);
+    // Permissions do not stop the superuser.
+    let enforced = std::fs::read_dir(&locked).is_err();
+    let mut skipped = Vec::new();
+    let mut remaining = MATERIAL_ENTRY_LIMIT;
+    let files = walk_materials_with(root.path(), &mut remaining, |path, _| {
+        skipped.push(path.to_owned());
+    });
+    let itself = material_files(&locked);
+    allow(0o700);
+    assert_eq!(files.unwrap(), vec![image]);
+    if enforced {
+        assert_eq!(skipped, vec![locked]);
+        assert!(itself.is_err());
+    }
 }
 
 /// Deletes a file.
@@ -667,7 +879,7 @@ mod atomic_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("level.map");
         std::fs::write(&path, "original map").unwrap();
-        let error = write_atomic_with(&path, |file| {
+        let error = write_atomic_with(&path, false, |file| {
             file.write_all(b"partial replacement")?;
             Err(io::Error::other("simulated disk failure"))
         })
@@ -684,7 +896,7 @@ mod atomic_tests {
     fn failed_atomic_create_or_rename_leaves_no_staged_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new.map");
-        assert!(write_atomic_with(&path, |_| Err(io::Error::other("failed"))).is_err());
+        assert!(write_atomic_with(&path, false, |_| Err(io::Error::other("failed"))).is_err());
         assert!(!path.exists());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         let target = dir.path().join("directory.map");
@@ -695,6 +907,45 @@ mod atomic_tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         write_atomic(&path, b"new").unwrap();
         assert_eq!(std::fs::read(path).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_is_shared_like_any_other_unless_it_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |name: &str| {
+            let metadata = std::fs::metadata(dir.path().join(name)).unwrap();
+            metadata.permissions().mode() & 0o777
+        };
+        std::fs::File::create(dir.path().join("plain")).unwrap();
+        write_atomic(&dir.path().join("map"), b"map").unwrap();
+        write_atomic_private(&dir.path().join("store"), b"store").unwrap();
+        assert_eq!(mode("map"), mode("plain"));
+        assert_eq!(mode("store"), 0o600);
+    }
+
+    #[test]
+    fn replacing_keeps_the_old_file_on_failure_and_ignores_leftovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("level.bsp");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::write(dir.path().join(".heron-save-left"), b"killed").unwrap();
+        for durability in [Durability::Synced, Durability::Fast] {
+            assert!(replace_with(&path, durability, |file| {
+                file.write_all(b"half")?;
+                Err(io::Error::other("stopped"))
+            })
+            .is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        }
+        // A copy of a read-only file is read-only too, and still gets replaced next time.
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        replace_with(&path, Durability::Synced, |file| file.write_all(b"new")).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[cfg(unix)]
