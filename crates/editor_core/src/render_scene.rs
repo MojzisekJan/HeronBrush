@@ -450,7 +450,7 @@ impl SceneTracker {
 /// The hash of an object's per-vertex flags, so a selection change can tell a moved face
 /// selection (which changes them) from a plain state change.
 fn hash_flags(triangles: &[Triangle], selected: bool) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = rustc_hash::FxHasher::default();
     for triangle in triangles {
         flags_of(triangle, selected).hash(&mut hasher);
     }

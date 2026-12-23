@@ -1,5 +1,5 @@
-//! Single-threaded editor workload for external profilers. Run from the workspace
-//! root. See docs/performance.md for inputs and how to check allocation budgets.
+//! Editor workload for external profilers, on one thread unless a third argument asks
+//! for more. Run from the workspace root. See docs/performance.md for inputs and how to check allocation budgets.
 use editor_core::{
     document::Document,
     render_scene::{Pose, SceneTracker},
@@ -86,8 +86,13 @@ fn main() {
         .parse()
         .expect("number of repetitions");
     assert!((1..=1000000).contains(&n));
+    let threads: usize = std::env::args()
+        .nth(3)
+        .unwrap_or_else(|| "1".into())
+        .parse()
+        .expect("number of threads");
     rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
+        .num_threads(threads)
         .use_current_thread()
         .build_global()
         .unwrap();

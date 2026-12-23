@@ -168,7 +168,7 @@ fn write_brush(
 
 fn write_face(out: &mut String, face: &BrushFace, format: MapFormat, with_color: bool) {
     for point in &face.points {
-        let _ = write!(out, "{} ", Point(*point));
+        push_point(out, *point);
     }
     let _ = write!(out, "{}", MaterialWord(&face.material_name));
 
@@ -183,32 +183,33 @@ fn write_face(out: &mut String, face: &BrushFace, format: MapFormat, with_color:
         let (u_axis, v_axis) = face
             .uv_coord_system
             .axes(face.normal(), &face.uv_attributes);
-        let _ = write!(
-            out,
-            " [ {} {} ] [ {} {} ]",
-            Axis(u_axis),
-            UvScalar(face.uv_attributes.offset.x()),
-            Axis(v_axis),
-            UvScalar(face.uv_attributes.offset.y()),
-        );
+        let offset = face.uv_attributes.offset;
+        for (axis, offset) in [(u_axis, offset.x()), (v_axis, offset.y())] {
+            out.push_str(" [ ");
+            for value in [axis.x(), axis.y(), axis.z()] {
+                push_scalar(out, value);
+                out.push(' ');
+            }
+            push_uv_scalar(out, offset);
+            out.push_str(" ]");
+        }
     } else {
         // The format has no axes to write, so the offsets go out on their own, as the
         // Standard format wants.
-        let _ = write!(
-            out,
-            " {} {}",
-            UvScalar(face.uv_attributes.offset.x()),
-            UvScalar(face.uv_attributes.offset.y()),
-        );
+        for value in [face.uv_attributes.offset.x(), face.uv_attributes.offset.y()] {
+            out.push(' ');
+            push_uv_scalar(out, value);
+        }
     }
 
-    let _ = write!(
-        out,
-        " {} {} {}",
-        UvScalar(face.uv_attributes.rotation),
-        UvScalar(face.uv_attributes.scale.x()),
-        UvScalar(face.uv_attributes.scale.y()),
-    );
+    for value in [
+        face.uv_attributes.rotation,
+        face.uv_attributes.scale.x(),
+        face.uv_attributes.scale.y(),
+    ] {
+        out.push(' ');
+        push_uv_scalar(out, value);
+    }
 
     if format == MapFormat::Hexen2 {
         // Hexen II's extra number, which Raven's qbsp requires on every face. It has no
@@ -502,46 +503,72 @@ impl std::fmt::Display for Coordinate {
         if self.0 == self.0.trunc() {
             return Scalar(self.0).fmt(out);
         }
-        let nearest = (self.0 * 8.0).round() / 8.0;
-        let value = if self.0.is_finite() && (self.0 - nearest).abs() <= 1e-9 {
-            nearest
-        } else {
-            self.0
-        };
-        Scalar(value).fmt(out)
+        Scalar(on_grid(self.0)).fmt(out)
     }
 }
 
-/// A point written as `( x y z )`. See `Scalar` for why this is a [`Display`].
-///
-/// [`Display`]: std::fmt::Display
-struct Point(Vec3d);
-
-impl std::fmt::Display for Point {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            out,
-            "( {} {} {} )",
-            Coordinate(self.0.x()),
-            Coordinate(self.0.y()),
-            Coordinate(self.0.z())
-        )
+/// A coordinate moved onto the finest editor grid when only noise separates them.
+fn on_grid(value: f64) -> f64 {
+    let nearest = (value * 8.0).round() / 8.0;
+    if value.is_finite() && (value - nearest).abs() <= 1e-9 {
+        nearest
+    } else {
+        value
     }
 }
 
-/// A UV axis written as `x y z`, without the offset that follows it.
-struct Axis(Vec3d);
-
-impl std::fmt::Display for Axis {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            out,
-            "{} {} {}",
-            Scalar(self.0.x()),
-            Scalar(self.0.y()),
-            Scalar(self.0.z())
-        )
+/// Appends a corner as `( x y z ) `, with the space that follows it.
+fn push_point(out: &mut String, point: Vec3d) {
+    out.push_str("( ");
+    for value in [point.x(), point.y(), point.z()] {
+        push_scalar(out, on_grid(value));
+        out.push(' ');
     }
+    out.push_str(") ");
+}
+
+/// Appends what [`Scalar`] displays. A face has fourteen numbers, and passing each through
+/// the formatting machinery was most of the time a save took.
+fn push_scalar(out: &mut String, value: f64) {
+    if !push_eighths(out, value, 1e9) {
+        let _ = write!(out, "{}", Scalar(value));
+    }
+}
+
+/// Appends what [`UvScalar`] displays.
+fn push_uv_scalar(out: &mut String, value: f32) {
+    // Above this an `f32` is coarse enough for fewer digits to read back the same.
+    if !push_eighths(out, f64::from(value), 4096.0) {
+        let _ = write!(out, "{}", UvScalar(value));
+    }
+}
+
+/// Appends a multiple of 1/8 smaller than `limit`, which is what nearly every number in a
+/// map is. Returns false, with nothing written, for any other number.
+fn push_eighths(out: &mut String, value: f64, limit: f64) -> bool {
+    let eighths = value * 8.0;
+    if value.is_nan() || value.abs() >= limit || eighths != eighths.trunc() {
+        return false;
+    }
+    if value < 0.0 {
+        out.push('-');
+    }
+    let eighths = eighths.abs() as u64;
+    let mut whole = eighths / 8;
+    let mut digits = [b'0'; 20];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (whole % 10) as u8;
+        whole /= 10;
+        if whole == 0 {
+            break;
+        }
+    }
+    out.extend(digits[start..].iter().map(|&digit| char::from(digit)));
+    const FRACTIONS: [&str; 8] = ["", ".125", ".25", ".375", ".5", ".625", ".75", ".875"];
+    out.push_str(FRACTIONS[(eighths % 8) as usize]);
+    true
 }
 
 /// A patch control point's UV pair, written as `x y`.
@@ -623,31 +650,71 @@ fn escape(value: &str, is_key: bool) -> Cow<'_, str> {
 #[cfg(test)]
 mod coordinate_tests {
     use super::*;
+
     #[test]
-    fn scalar_output_matches_the_map_format_at_grid_and_precision_boundaries() {
-        for n in [
+    fn appended_numbers_match_the_displayed_ones() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut values = vec![
             0.0,
             -0.0,
             1.0,
             -1.0,
-            0.125,
-            -2.0,
-            1.0e15 - 1.0,
-            1.0e15,
-            -1e20,
-            1.0 / 3.0,
-            f64::MIN_POSITIVE,
-            f64::from_bits(1),
-            f64::MAX,
+            f64::NAN,
+            f64::INFINITY,
+            1e9,
+            1e15,
+            0.1,
+        ];
+        for i in 0..40_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let steps = (seed >> (12 + i % 52)) as f64 / 8.0;
+            values.extend([steps, -steps, steps / 3.0, f64::from_bits(seed)]);
+        }
+        values.extend((0..16).flat_map(|n| {
+            let edge = 1e9 + f64::from(n - 8) / 8.0;
+            let coarse = 4096.0 + f64::from(n - 8) / 8.0;
+            [edge, -edge, coarse, -coarse]
+        }));
+        for value in values {
+            let mut appended = String::new();
+            push_scalar(&mut appended, value);
+            assert_eq!(appended, Scalar(value).to_string());
+            appended.clear();
+            push_uv_scalar(&mut appended, value as f32);
+            assert_eq!(appended, UvScalar(value as f32).to_string());
+        }
+    }
+
+    #[test]
+    fn scalar_output_matches_the_map_format_at_grid_and_precision_boundaries() {
+        let zeros = |count| "0".repeat(count);
+        for (n, expected) in [
+            (0.0, "0".to_owned()),
+            (-0.0, "0".to_owned()),
+            (1.0, "1".to_owned()),
+            (-1.0, "-1".to_owned()),
+            (0.125, "0.125".to_owned()),
+            (-2.0, "-2".to_owned()),
+            (1.0e15 - 1.0, "999999999999999".to_owned()),
+            (1.0e15, "1000000000000000".to_owned()),
+            (-1e20, "-100000000000000000000".to_owned()),
+            (1.0 / 3.0, "0.3333333333333333".to_owned()),
+            (
+                f64::MIN_POSITIVE,
+                format!("0.{}22250738585072014", zeros(307)),
+            ),
+            (f64::from_bits(1), format!("0.{}5", zeros(323))),
+            (f64::MAX, format!("17976931348623157{}", zeros(292))),
         ] {
-            let expected = if n == 0.0 {
-                "0".to_owned()
-            } else if n == n.trunc() && n.abs() < 1e15 {
-                (n as i64).to_string()
-            } else {
-                n.to_string()
-            };
-            assert_eq!(Scalar(n).to_string(), expected);
+            let written = Scalar(n).to_string();
+            assert_eq!(written, expected);
+            // A negative zero comes back as zero, everything else bit for bit.
+            assert_eq!(
+                written.parse::<f64>().unwrap().to_bits(),
+                (n + 0.0).to_bits()
+            );
         }
         assert!(matches!(escape("běžný text", false), Cow::Borrowed(_)));
         assert_eq!(escape("a\\", true), "a\\\\");

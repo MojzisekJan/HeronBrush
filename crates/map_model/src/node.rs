@@ -410,17 +410,35 @@ pub fn build_tree(map: &MapFile, world_bounds: &Bbox3d) -> Tree {
 
 /// Consumes parsed geometry instead of copying every face and patch on map open.
 pub fn build_tree_owned(mut map: MapFile, world_bounds: &Bbox3d) -> Tree {
-    let mut geometry: Vec<_> = map
+    let parsed: Vec<_> = map
         .entities
         .iter_mut()
-        .map(|entity| {
-            Some((
-                std::mem::take(&mut entity.brushes),
-                std::mem::take(&mut entity.patches),
-            ))
-        })
+        .map(|entity| std::mem::take(&mut entity.brushes))
         .collect();
-    build_tree_with(&map, world_bounds, |index, _, bounds, warnings| {
+    let build = |brush: RawBrush| {
+        let built = Brush::from_faces(world_bounds, brush.faces);
+        (brush.id, brush.line, built)
+    };
+    // Finding a brush's corners needs nothing from the other brushes. Ids are given out
+    // below, in file order.
+    let built: Vec<Vec<_>> = if parsed.iter().map(Vec::len).sum::<usize>() >= PARALLEL_BUILDS {
+        use rayon::prelude::*;
+        parsed
+            .into_par_iter()
+            .map(|brushes| brushes.into_par_iter().with_min_len(8).map(build).collect())
+            .collect()
+    } else {
+        parsed
+            .into_iter()
+            .map(|brushes| brushes.into_iter().map(build).collect())
+            .collect()
+    };
+    let mut geometry: Vec<_> = built
+        .into_iter()
+        .zip(&mut map.entities)
+        .map(|(brushes, entity)| Some((brushes, std::mem::take(&mut entity.patches))))
+        .collect();
+    build_tree_with(&map, world_bounds, |index, _, _, warnings| {
         let (brushes, patches) = geometry[index]
             .take()
             .expect("entity geometry is used once");
@@ -431,21 +449,21 @@ pub fn build_tree_owned(mut map: MapFile, world_bounds: &Bbox3d) -> Tree {
                 None => Node::new(NodeKind::Patch(patch)),
             });
         }
-        for brush in brushes {
-            match Brush::from_faces(bounds, brush.faces) {
-                Ok(built) => nodes.push(match brush.id {
-                    Some(id) => Node::with_id(NodeId(id), NodeKind::Brush(built)),
-                    None => Node::new(NodeKind::Brush(built)),
+        for (id, line, built) in brushes {
+            match built {
+                Ok(brush) => nodes.push(match id {
+                    Some(id) => Node::with_id(NodeId(id), NodeKind::Brush(brush)),
+                    None => Node::new(NodeKind::Brush(brush)),
                 }),
-                Err(cause) => warnings.push(TreeWarning::InvalidBrush {
-                    cause,
-                    line: brush.line,
-                }),
+                Err(cause) => warnings.push(TreeWarning::InvalidBrush { cause, line }),
             }
         }
         nodes
     })
 }
+
+/// From this many brushes up, a map's brushes are built on all cores.
+const PARALLEL_BUILDS: usize = 64;
 
 fn build_tree_with(
     map: &MapFile,

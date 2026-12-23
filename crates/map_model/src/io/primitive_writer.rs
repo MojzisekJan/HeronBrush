@@ -177,7 +177,7 @@ fn write_primitive_map(
                     );
                 } else {
                     for point in face.points {
-                        let _ = write!(out, "{} ", Point(point));
+                        push_point(&mut out, point);
                     }
                 }
                 let material = if doom3 {
