@@ -19,6 +19,9 @@ struct Scene<'a> {
     accessors: Vec<Accessor>,
     views: Vec<View>,
     meshes: Vec<Mesh>,
+    nodes: Vec<SceneNode>,
+    /// The corners of the face being written.
+    polygon: Vec<Vec3d>,
     bin: Vec<u8>,
     images: scene_export::indexmap::IndexSet<Vec<u8>>,
     model_meshes: HashMap<String, (usize, usize)>,
@@ -100,6 +103,25 @@ struct Attributes {
     texcoord: usize,
 }
 
+/// A node of the scene, with its fields in the order of their names.
+#[derive(serde::Serialize)]
+struct SceneNode {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    children: Vec<usize>,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    extras: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matrix: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mesh: Option<usize>,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    translation: Option<[f64; 3]>,
+}
+
+/// The nodes something of the map became: one, or those it holds.
+type NodeList = smallvec::SmallVec<[usize; 1]>;
+
 /// One top-level entry of the file.
 #[derive(serde::Serialize)]
 #[serde(untagged)]
@@ -108,6 +130,7 @@ enum Part<'a> {
     Accessors(&'a [Accessor]),
     Views(&'a [View]),
     Meshes(&'a [Mesh]),
+    Nodes(&'a [SceneNode]),
 }
 
 impl Scene<'_> {
@@ -125,6 +148,9 @@ impl Scene<'_> {
         }
         if !self.meshes.is_empty() {
             parts.insert("meshes", Part::Meshes(&self.meshes));
+        }
+        if !self.nodes.is_empty() {
+            parts.insert("nodes", Part::Nodes(&self.nodes));
         }
         parts
     }
@@ -599,7 +625,7 @@ impl Scene<'_> {
     fn children(&mut self, children: &[Node]) -> Vec<usize> {
         children.iter().flat_map(|n| self.node(n)).collect()
     }
-    fn node(&mut self, node: &Node) -> Vec<usize> {
+    fn node(&mut self, node: &Node) -> NodeList {
         let mut model_key = None;
         let mut model_matrix = None;
         let mut cached_mesh = None;
@@ -607,18 +633,18 @@ impl Scene<'_> {
         let (name, children, primitives, extras, translation) = match &node.kind {
             NodeKind::Layer(l) => {
                 if l.omit_from_export {
-                    return vec![];
+                    return NodeList::new();
                 }
                 let children = self.children(&l.children);
                 if !self.options.group_hierarchy {
-                    return children;
+                    return children.into();
                 }
                 (l.name.clone(), children, vec![], Value::Null, None)
             }
             NodeKind::Group(g) => {
                 let children = self.children(&g.children);
                 if !self.options.group_hierarchy {
-                    return children;
+                    return children.into();
                 }
                 (g.name.clone(), children, vec![], Value::Null, None)
             }
@@ -802,7 +828,7 @@ impl Scene<'_> {
             }
             NodeKind::Brush(brush) => {
                 let mut primitives = Vec::with_capacity(brush.faces().len());
-                let mut polygon = Vec::new();
+                let mut polygon = std::mem::take(&mut self.polygon);
                 for (i, face) in brush.faces().iter().enumerate() {
                     if face.export_hidden || (self.water_top && face.plane.normal.z() <= 0.5) {
                         continue;
@@ -817,8 +843,9 @@ impl Scene<'_> {
                     let (material, uv) = self.face(face, &polygon);
                     primitives.push(self.primitive(&polygon, face.plane.normal, &uv, material));
                 }
+                self.polygon = polygon;
                 if primitives.is_empty() {
-                    return vec![];
+                    return NodeList::new();
                 }
                 (
                     format!("Brush {}", node.id.0),
@@ -830,7 +857,7 @@ impl Scene<'_> {
             }
             NodeKind::Patch(patch) => {
                 if self.tool(&patch.material_name) || self.water_top {
-                    return vec![];
+                    return NodeList::new();
                 }
                 let material = self.texture_material(&patch.material_name, true, None);
                 let primitives = map_model::patch_mesh::tessellate(
@@ -844,7 +871,7 @@ impl Scene<'_> {
                 })
                 .collect::<Vec<_>>();
                 if primitives.is_empty() {
-                    return vec![];
+                    return NodeList::new();
                 }
                 (
                     format!("Patch {}", node.id.0),
@@ -855,31 +882,32 @@ impl Scene<'_> {
                 )
             }
         };
-        let mut value = json!({"name":name});
-        if !children.is_empty() {
-            value["children"] = json!(children);
-        }
-        if let Some((mesh, triangles)) = cached_mesh {
-            value["mesh"] = json!(mesh);
+        let mut mesh = None;
+        if let Some((known, triangles)) = cached_mesh {
+            mesh = Some(known);
             self.report.triangles += triangles;
         } else if !primitives.is_empty() {
-            let mesh = self.meshes.len();
-            self.meshes.push(Mesh { name, primitives });
-            value["mesh"] = json!(mesh);
+            let index = self.meshes.len();
+            self.meshes.push(Mesh {
+                name: name.clone(),
+                primitives,
+            });
+            mesh = Some(index);
             if let Some(key) = model_key {
                 self.model_meshes
-                    .insert(key, (mesh, self.report.triangles - before_triangles));
+                    .insert(key, (index, self.report.triangles - before_triangles));
             }
         }
-        if !extras.is_null() {
-            value["extras"] = extras;
-        }
-        if let Some(matrix) = model_matrix {
-            value["matrix"] = matrix;
-        } else if let Some(t) = translation {
-            value["translation"] = json!(t);
-        }
-        vec![self.push("nodes", value)]
+        let index = self.nodes.len();
+        self.nodes.push(SceneNode {
+            children,
+            extras,
+            mesh,
+            name,
+            translation: translation.filter(|_| model_matrix.is_none()),
+            matrix: model_matrix,
+        });
+        smallvec::smallvec![index]
     }
 }
 
@@ -900,10 +928,12 @@ pub(super) fn build(
     let mut scene = Scene {
         document,
         options,
-        root: json!({"asset":{"version":"2.0","generator":"Heron Brush"},"scene":0,"scenes":[],"nodes":[],"materials":[],"buffers":[],"images":[],"textures":[],"samplers":[{"wrapS":10497,"wrapT":10497,"magFilter":9729,"minFilter":9729},{"wrapS":33071,"wrapT":33071,"magFilter":9729,"minFilter":9729}]}),
+        root: json!({"asset":{"version":"2.0","generator":"Heron Brush"},"scene":0,"scenes":[],"materials":[],"buffers":[],"images":[],"textures":[],"samplers":[{"wrapS":10497,"wrapT":10497,"magFilter":9729,"minFilter":9729},{"wrapS":33071,"wrapT":33071,"magFilter":9729,"minFilter":9729}]}),
         accessors: vec![],
         views: vec![],
         meshes: vec![],
+        nodes: vec![],
+        polygon: vec![],
         bin: vec![],
         images: Default::default(),
         model_meshes: HashMap::new(),
@@ -926,7 +956,15 @@ pub(super) fn build(
         }
         let children = scene.children(&layer.children);
         if options.group_hierarchy && !children.is_empty() {
-            roots.push(scene.push("nodes", json!({"name":layer.name,"children":children})));
+            roots.push(scene.nodes.len());
+            scene.nodes.push(SceneNode {
+                children,
+                extras: Value::Null,
+                matrix: None,
+                mesh: None,
+                name: layer.name.clone(),
+                translation: None,
+            });
         } else {
             roots.extend(children);
         }
@@ -969,7 +1007,7 @@ pub(super) fn build(
             scene.root["buffers"][0]["uri"] = json!(uri(&format!("{}.bin", options.name)));
         }
     }
-    for key in ["nodes", "materials", "buffers", "images", "textures"] {
+    for key in ["materials", "buffers", "images", "textures"] {
         if scene.root[key].as_array().is_some_and(|a| a.is_empty()) {
             scene.root.as_object_mut().unwrap().remove(key);
         }
