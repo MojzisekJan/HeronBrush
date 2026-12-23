@@ -849,6 +849,42 @@ impl PartialEq for BrushFace {
 }
 
 impl BrushFace {
+    /// Makes this face equal to `original`. When only its place differs, which is what
+    /// moving and turning a brush change, the boxed parts stay where they are.
+    pub(crate) fn put_back(&mut self, original: &Self) {
+        // Taken apart by name, so a new field cannot be left out.
+        let Self {
+            points,
+            plane,
+            material_name,
+            uv_coord_system,
+            uv_attributes,
+            surface_attributes,
+            color,
+            surface_material,
+            export_hidden,
+            primitive_uv,
+            heretic2_lighting,
+            line,
+        } = original;
+        if self.material_name != *material_name
+            || self.surface_attributes != *surface_attributes
+            || self.color != *color
+            || self.surface_material != *surface_material
+            || self.primitive_uv != *primitive_uv
+            || self.heretic2_lighting != *heretic2_lighting
+        {
+            *self = original.clone();
+            return;
+        }
+        self.points = *points;
+        self.plane = *plane;
+        self.uv_coord_system = *uv_coord_system;
+        self.uv_attributes = *uv_attributes;
+        self.export_hidden = *export_hidden;
+        self.line = *line;
+    }
+
     /// The colour painted on the face, if any.
     #[inline]
     pub fn paint(&self) -> Option<FaceColor> {

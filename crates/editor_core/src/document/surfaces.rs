@@ -157,6 +157,13 @@ pub struct SurfaceCache {
 }
 
 impl SurfaceCache {
+    /// Notes that these nodes have to be built again.
+    pub(super) fn mark_dirty(&mut self, ids: impl IntoIterator<Item = NodeId>) {
+        if let Dirty::Nodes(dirty) = &mut self.dirty {
+            dirty.extend(ids);
+        }
+    }
+
     /// Every drawn node, in drawing order: brushes by layer, patches, point entities.
     pub fn order(&self) -> &[NodeId] {
         &self.order
@@ -318,9 +325,7 @@ impl Document {
         selected_brushes_only: bool,
     ) {
         let cache = self.surface_cache.get_mut();
-        if let Dirty::Nodes(dirty) = &mut cache.dirty {
-            dirty.extend(ids);
-        }
+        cache.mark_dirty(ids);
         cache.rewalk |= !selected_brushes_only;
         self.note_changed(selected_brushes_only);
     }

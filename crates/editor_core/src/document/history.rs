@@ -330,6 +330,11 @@ impl Document {
     /// each step rather than compounding, so the result depends only on where the pointer
     /// is now and not on the path it took.
     pub fn rollback_transaction(&mut self) {
+        self.roll_back(true);
+    }
+
+    /// `keep_buffers` when another step of the drag follows and has a use for them.
+    fn roll_back(&mut self, keep_buffers: bool) {
         self.gesture_repeat.clear();
         if let Some((edit, selection)) = self.pending_slabs.take() {
             self.apply_owned(edit.reversed());
@@ -339,6 +344,21 @@ impl Document {
             return;
         };
         let staleness = self.edge_staleness();
+        if keep_buffers {
+            let (selection, surfaces) = (&self.selection, self.surface_cache.get_mut());
+            let mut selected_only = true;
+            let done = put_back_nodes(&mut self.tree.world, before, &mut |id, brush| {
+                selected_only &= brush && selection.contains(&id);
+                surfaces.mark_dirty([id]);
+            });
+            if done {
+                self.mark_nodes_changed([], selected_only);
+                if selected_only {
+                    self.note_selected_geometry_only(staleness.0, staleness.1);
+                }
+                return;
+            }
+        }
         let selected_only = before.iter().all(|node| {
             matches!(node.kind, super::NodeKind::Brush(_)) && self.selection.contains(&node.id)
         });
@@ -413,7 +433,7 @@ impl Document {
         if self.transaction.is_none() {
             return;
         }
-        self.rollback_transaction();
+        self.roll_back(false);
         self.transaction = None;
         self.cancel_copy_preview();
         self.modified = self.transaction_was_modified;
@@ -1005,6 +1025,83 @@ fn collect_before<'a>(edit: &'a Edit, into: &mut HashMap<NodeId, &'a Node>) {
     }
 }
 
+/// Puts brushes and entities back to an earlier state in the buffers they have. `before` is
+/// sorted by id, as [`Document::snapshot_roots`] leaves it. `changed` is told every brush,
+/// and with `false` every other node that was not as it had been.
+///
+/// Returns `false` if there is a node in `before` this cannot do: the caller then has to
+/// replace them all.
+fn put_back_nodes(
+    world: &mut node::World,
+    before: &[Node],
+    changed: &mut impl FnMut(NodeId, bool),
+) -> bool {
+    use node::NodeKind;
+
+    fn restore(now: &mut Node, was: &Node, changed: &mut impl FnMut(NodeId, bool)) -> bool {
+        match (&mut now.kind, &was.kind) {
+            (NodeKind::Brush(brush), NodeKind::Brush(original)) => {
+                brush.put_back(original);
+                changed(now.id, true);
+                true
+            }
+            (NodeKind::Entity(entity), NodeKind::Entity(original)) => {
+                if entity.properties != original.properties {
+                    if entity.properties.len() != original.properties.len() {
+                        entity.properties.clone_from(&original.properties);
+                    } else {
+                        for (own, was) in entity.properties.iter_mut().zip(&original.properties) {
+                            own.0.clone_from(&was.0);
+                            own.1.clone_from(&was.1);
+                        }
+                    }
+                    changed(now.id, false);
+                }
+                entity.children.len() == original.children.len()
+                    && entity
+                        .children
+                        .iter_mut()
+                        .zip(&original.children)
+                        .all(|(now, was)| now.id == was.id && restore(now, was, changed))
+            }
+            _ => false,
+        }
+    }
+
+    fn walk(
+        nodes: &mut [Node],
+        before: &[Node],
+        found: &mut usize,
+        changed: &mut impl FnMut(NodeId, bool),
+    ) -> bool {
+        nodes.iter_mut().all(|node| {
+            // Nodes that stand together mostly have ids in order, so the next one is
+            // looked at before the list is searched.
+            let at = match before.get(*found) {
+                Some(next) if next.id == node.id => Ok(*found),
+                _ => before.binary_search_by_key(&node.id, |was| was.id),
+            };
+            if let Ok(at) = at {
+                *found += 1;
+                return restore(node, &before[at], changed);
+            }
+            match &mut node.kind {
+                NodeKind::Group(group) => walk(&mut group.children, before, found, changed),
+                NodeKind::Entity(entity) => walk(&mut entity.children, before, found, changed),
+                NodeKind::Layer(layer) => walk(&mut layer.children, before, found, changed),
+                NodeKind::Brush(_) | NodeKind::Patch(_) => true,
+            }
+        })
+    }
+
+    let mut found = 0;
+    let layers = &mut world.layers;
+    layers
+        .iter_mut()
+        .all(|layer| walk(&mut layer.children, before, &mut found, changed))
+        && found == before.len()
+}
+
 /// Whether two snapshots of a node hold the same thing, everything under it included.
 /// Brushes are compared by their vertices and faces.
 fn same_node(was: &Node, now: &Node) -> bool {
@@ -1016,11 +1113,12 @@ fn same_node(was: &Node, now: &Node) -> bool {
     was.id == now.id
         && match (&was.kind, &now.kind) {
             (NodeKind::Brush(a), NodeKind::Brush(b)) => {
-                let corners = |brush: &map_model::brush::Brush| {
-                    let vertices = brush.geometry().vertices().iter();
-                    vertices.map(|v| v.position).collect::<Vec<_>>()
-                };
-                a.faces() == b.faces() && corners(a) == corners(b)
+                fn corners(
+                    brush: &map_model::brush::Brush,
+                ) -> impl Iterator<Item = super::Vec3d> + '_ {
+                    brush.geometry().vertices().iter().map(|v| v.position)
+                }
+                a.faces() == b.faces() && corners(a).eq(corners(b))
             }
             (NodeKind::Patch(a), NodeKind::Patch(b)) => a == b,
             (NodeKind::Entity(a), NodeKind::Entity(b)) => {

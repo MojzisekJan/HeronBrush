@@ -184,6 +184,30 @@ impl<T: Float> Polyhedron<T> {
         self.bounds = bounds;
     }
 
+    /// The box the corners would take up after a transformation.
+    pub(crate) fn transformed_bounds(
+        &self,
+        matrix: &geometry_math::mat::Matrix<T, 4, 4>,
+    ) -> Option<Bbox<T, 3>> {
+        let mut corners = self.vertices.iter().map(|v| *matrix * v.position);
+        let first = corners.next()?;
+        Some(corners.fold(Bbox::new(first, first), |all, at| all.merged_with_point(at)))
+    }
+
+    /// Takes the place of `other`, another position of this same solid, without giving up
+    /// its own buffers. Returns whether it is the same solid; nothing changes if not.
+    pub(crate) fn place_like(&mut self, other: &Self) -> bool {
+        if !Arc::ptr_eq(&self.half_edges, &other.half_edges)
+            || !Arc::ptr_eq(&self.edges, &other.edges)
+        {
+            return false;
+        }
+        self.vertices.clone_from(&other.vertices);
+        self.faces.clone_from(&other.faces);
+        self.bounds = other.bounds;
+        true
+    }
+
     /// Moves the solid bodily, without rebuilding it.
     ///
     /// A translation takes a convex solid to a convex solid with the same corners,

@@ -2104,9 +2104,7 @@ impl Document {
         let definition = entity
             .classname()
             .and_then(|name| self.definitions.as_ref()?.find(name));
-        let declared: Vec<String> = definition
-            .map(|d| d.properties.iter().map(|p| p.key.clone()).collect())
-            .unwrap_or_default();
+        let declares = |key: &str| definition.is_some_and(|d| d.properties.iter().any(|p| p.key == key));
         let facts = map_model::entity_rotation::EntityFacts {
             classname: entity.classname().unwrap_or(""),
             point_entity: !entity.is_brush_entity(),
@@ -2114,7 +2112,7 @@ impl Document {
                 .and_then(|d| d.bounds)
                 .map_or_else(Vec3d::zero, |bounds| bounds.center()),
             has_target: self.entity_has_target(entity, definition),
-            definition_keys: &declared,
+            declares: &declares,
         };
         let info = map_model::entity_rotation::rotation_info(&entity.properties, &facts);
         let rotation = map_model::entity_rotation::rotation(&entity.properties, &info);

@@ -187,13 +187,19 @@ impl EntityNode {
 
     /// Sets where a point entity sits.
     pub fn set_origin(&mut self, origin: Vec3d) {
-        let value = format!(
-            "{} {} {}",
-            format_coordinate(origin.x()),
-            format_coordinate(origin.y()),
-            format_coordinate(origin.z())
-        );
-        self.set_property(keys::ORIGIN, value);
+        use std::fmt::Write;
+        let own = self.properties.iter_mut().find(|(k, _)| k == keys::ORIGIN);
+        let value = match own {
+            Some((_, value)) => value,
+            None => {
+                self.properties.push((keys::ORIGIN.into(), String::new()));
+                &mut self.properties.last_mut().expect("just added").1
+            }
+        };
+        // Into the text it already has: a drag writes it on every step.
+        value.clear();
+        let [x, y, z] = origin.v.map(Coordinate);
+        write!(value, "{x} {y} {z}").expect("a string takes any text");
     }
 
     /// Sets a property, replacing the value it had or adding it at the end.
@@ -313,12 +319,17 @@ fn plain_vec3(text: &[u8]) -> Option<Vec3d> {
     rest.is_empty().then(|| Vec3d::new(x, y, z))
 }
 
-/// Formats a coordinate the way a map file writes one: whole numbers without a point.
-fn format_coordinate(value: f64) -> String {
-    if value == value.trunc() && value.abs() < 1e15 {
-        format!("{}", value as i64)
-    } else {
-        format!("{value}")
+/// A coordinate the way a map file writes one: whole numbers without a point.
+struct Coordinate(f64);
+
+impl std::fmt::Display for Coordinate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(value) = *self;
+        if value == value.trunc() && value.abs() < 1e15 {
+            write!(f, "{}", value as i64)
+        } else {
+            write!(f, "{value}")
+        }
     }
 }
 
@@ -1364,6 +1375,44 @@ pub fn visit_brushes<'a>(world: &'a World, mut visit: impl FnMut(NodeId, &'a Bru
     }
     for (index, layer) in world.layers.iter().enumerate() {
         walk(&layer.children, index, &mut visit);
+    }
+}
+
+/// [`visit_brushes`] for changing them.
+pub fn visit_brushes_mut<'a>(world: &'a mut World, mut visit: impl FnMut(NodeId, &'a mut Brush)) {
+    fn walk<'a>(nodes: &'a mut [Node], visit: &mut impl FnMut(NodeId, &'a mut Brush)) {
+        for node in nodes {
+            match &mut node.kind {
+                NodeKind::Brush(brush) => visit(node.id, brush),
+                NodeKind::Group(group) => walk(&mut group.children, visit),
+                NodeKind::Entity(entity) => walk(&mut entity.children, visit),
+                NodeKind::Layer(nested) => walk(&mut nested.children, visit),
+                NodeKind::Patch(_) => {}
+            }
+        }
+    }
+    for layer in &mut world.layers {
+        walk(&mut layer.children, &mut visit);
+    }
+}
+
+/// [`visit_entities`] for changing them, without their layers.
+pub fn visit_entities_mut(world: &mut World, mut visit: impl FnMut(NodeId, &mut EntityNode)) {
+    fn walk(nodes: &mut [Node], visit: &mut impl FnMut(NodeId, &mut EntityNode)) {
+        for node in nodes {
+            match &mut node.kind {
+                NodeKind::Entity(entity) => {
+                    visit(node.id, entity);
+                    walk(&mut entity.children, visit);
+                }
+                NodeKind::Group(group) => walk(&mut group.children, visit),
+                NodeKind::Layer(nested) => walk(&mut nested.children, visit),
+                NodeKind::Brush(_) | NodeKind::Patch(_) => {}
+            }
+        }
+    }
+    for layer in &mut world.layers {
+        walk(&mut layer.children, &mut visit);
     }
 }
 

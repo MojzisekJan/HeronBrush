@@ -51,7 +51,7 @@ fn transform_imported_entity(
     };
     let info = RotationInfo {
         kind: RotationType::Euler,
-        property_key: "angles".into(),
+        property_key: "angles",
         usage: RotationUsage::Allowed,
     };
     let current = rotation(&entity.properties, &info);
@@ -102,6 +102,52 @@ fn transform_imported_entity(
 }
 
 /// Moves a linked group's own record of where it stands. Returns whether it has one.
+/// What a transformation does to an entity's properties.
+enum EntityChange {
+    /// A new origin, a new value of the property that says where it faces, or neither.
+    Place {
+        origin: Option<Vec3d>,
+        facing: Option<(&'static str, String)>,
+    },
+    /// All of its properties.
+    Properties(Vec<(String, String)>),
+}
+
+impl Default for EntityChange {
+    fn default() -> Self {
+        Self::Place {
+            origin: None,
+            facing: None,
+        }
+    }
+}
+
+impl EntityChange {
+    fn is_nothing(&self) -> bool {
+        matches!(
+            self,
+            Self::Place {
+                origin: None,
+                facing: None
+            }
+        )
+    }
+
+    fn apply(self, entity: &mut node::EntityNode) {
+        match self {
+            Self::Place { origin, facing } => {
+                if let Some(origin) = origin {
+                    entity.set_origin(origin);
+                }
+                if let Some((key, value)) = facing {
+                    entity.set_property(key, value);
+                }
+            }
+            Self::Properties(properties) => entity.properties = properties,
+        }
+    }
+}
+
 fn place_group(group: &mut node::Group, matrix: &Mat4x4d) -> bool {
     let linked = group.linked_group_id.is_some() || group.transformation.is_some();
     if linked {
@@ -129,10 +175,22 @@ impl Document {
             return false;
         }
 
+        let translation = mat_ext::translation_matrix(delta);
+        let world_bounds = self.world_bounds;
+        if self.drag_in_place(
+            &translation,
+            |brush| brush.can_translate_in_place(&world_bounds, delta),
+            |brush, lock, materials| {
+                brush.translate_in_place(delta, lock, |name| material_size_in(materials, name));
+            },
+        ) {
+            self.remember_repeatable(Repeatable::Transform(translation));
+            return true;
+        }
+
         // Build every replacement before applying any of them, so a failure part way
         // through leaves the document as it was. The entities go first, for the reason
         // `transform_selection` gives.
-        let translation = mat_ext::translation_matrix(delta);
         let (mut before, mut after): (Vec<Node>, Vec<Node>) = self
             .transformed_group_placements(&translation)
             .into_iter()
@@ -174,6 +232,111 @@ impl Document {
             return false;
         }
         self.remember_repeatable(Repeatable::Transform(translation));
+        true
+    }
+
+    /// One step of a drag of brushes and entities, made in the buffers they already have.
+    /// The open transaction keeps them as they were, so nothing is recorded here; the
+    /// first step of a drag copies the brushes away from it and the later ones allocate
+    /// nothing for them.
+    ///
+    /// Returns `false`, having changed nothing, when the general way has to do it: outside
+    /// a transaction, with a linked group or a patch in the selection, or when something
+    /// would leave the world.
+    fn drag_in_place(
+        &mut self,
+        transform: &Mat4x4d,
+        allowed: impl Fn(&Brush) -> bool,
+        change: impl Fn(&mut Brush, bool, &MaterialCollection) + Sync,
+    ) -> bool {
+        use rayon::prelude::*;
+        // Below this many brushes, handing them to other threads costs more than it saves.
+        // A move is a few additions per corner, a turn works out every plane again.
+        let worth_spreading = match mat_ext::translation_of(transform) {
+            Some(_) => 1024,
+            None => 256,
+        };
+
+        if self.transaction.is_none() || !self.selected_group_placements().is_empty() {
+            return false;
+        }
+        let (mut found, mut refused) = (0, false);
+        node::visit_brushes(&self.tree.world, |id, brush, _| {
+            if !refused && self.selection.contains(&id) {
+                found += 1;
+                refused = !allowed(brush);
+            }
+        });
+        if refused {
+            return false;
+        }
+        let mut selected_entities = 0;
+        let mut entities = Vec::new();
+        node::visit_entities(&self.tree.world, |id, entity, _| {
+            let selected = self.selection.contains(&id);
+            selected_entities += usize::from(selected);
+            let brushes = &entity.children;
+            if refused
+                || !(selected
+                    || (!brushes.is_empty()
+                        && brushes.iter().all(|n| self.selection.contains(&n.id))))
+            {
+                return;
+            }
+            match self.entity_change(entity, transform) {
+                Some(change) if change.is_nothing() => {}
+                Some(change) => entities.push((id, change)),
+                None => refused = true,
+            }
+        });
+        if refused
+            || (found == 0 && entities.is_empty())
+            || found + selected_entities != self.selection.len()
+        {
+            return false;
+        }
+
+        let staleness = self.edge_staleness();
+        let lock = self.alignment_lock();
+        let brushes_only = entities.is_empty();
+        let (selection, materials) = (&self.selection, &self.materials);
+        let surfaces = self.surface_cache.get_mut();
+        if !brushes_only {
+            // Both walks meet the entities in the same order.
+            let mut entities = entities.into_iter().peekable();
+            node::visit_entities_mut(&mut self.tree.world, |id, entity| {
+                if let Some((_, change)) = entities.next_if(|(next, _)| *next == id) {
+                    change.apply(entity);
+                    surfaces.mark_dirty([id]);
+                    surfaces.mark_dirty(entity.children.iter().map(|child| child.id));
+                }
+            });
+        }
+        if found < worth_spreading {
+            node::visit_brushes_mut(&mut self.tree.world, |id, brush| {
+                if selection.contains(&id) {
+                    change(brush, lock, materials);
+                    surfaces.mark_dirty([id]);
+                }
+            });
+        } else {
+            let mut brushes = Vec::with_capacity(found);
+            node::visit_brushes_mut(&mut self.tree.world, |id, brush| {
+                if selection.contains(&id) {
+                    brushes.push(brush);
+                    surfaces.mark_dirty([id]);
+                }
+            });
+            brushes
+                .into_par_iter()
+                .for_each(|brush| change(brush, lock, materials));
+        }
+        self.clear_leak_trace();
+        self.note_modification();
+        self.mark_nodes_changed([], brushes_only);
+        if brushes_only {
+            self.note_selected_geometry_only(staleness.0, staleness.1);
+        }
         true
     }
 
@@ -317,26 +480,30 @@ impl Document {
         selected
             .into_iter()
             .map(|(id, entity)| {
-                let moved = self.transformed_entity(entity, transform)?;
-                Some(moved.map(|moved| (entity_node(id, entity.clone()), entity_node(id, moved))))
+                let change = self.entity_change(entity, transform)?;
+                Some((!change.is_nothing()).then(|| {
+                    let mut moved = entity.clone();
+                    change.apply(&mut moved);
+                    (entity_node(id, entity.clone()), entity_node(id, moved))
+                }))
             })
             .collect::<Option<Vec<_>>>()
             .map(|changes| changes.into_iter().flatten().collect())
     }
 
-    /// `entity` with its own properties transformed, its brushes as they were:
-    /// `Some(None)` when nothing about it changes, `None` when it would leave the world.
+    /// What a transformation does to an entity's own properties, its brushes aside, or
+    /// `None` when it would leave the world.
     ///
     /// `Entity::transform`: a point entity's origin moves with the middle of the box it
     /// is drawn as rather than with the origin itself, since that is what a person sees
     /// being moved. The facing follows in whichever property the class writes it in --
     /// see [`map_model::entity_rotation`] -- and only when there is a rotation to apply, since
     /// writing one has side effects even when it changes nothing.
-    fn transformed_entity(
+    fn entity_change(
         &self,
         entity: &map_model::node::EntityNode,
         transform: &Mat4x4d,
-    ) -> Option<Option<map_model::node::EntityNode>> {
+    ) -> Option<EntityChange> {
         let rotation = mat_ext::strip_translation(transform);
         let turning = rotation != Mat4x4d::identity();
         if entity.property("_heron_model").is_some() {
@@ -347,14 +514,17 @@ impl Document {
             {
                 return None;
             }
-            return Some((moved.properties != entity.properties).then_some(moved));
+            return Some(if moved.properties == entity.properties {
+                EntityChange::default()
+            } else {
+                EntityChange::Properties(moved.properties)
+            });
         }
         let definition = entity
             .classname()
             .and_then(|name| self.definitions.as_ref()?.find(name));
         let point_entity = !entity.is_brush_entity();
-        let mut moved = entity.clone();
-        let mut changed = false;
+        let (mut moved_to, mut facing) = (None, None);
 
         if let Some(origin) = entity.origin().filter(|_| point_entity) {
             let offset = definition
@@ -367,15 +537,13 @@ impl Document {
                 {
                     return None;
                 }
-                moved.set_origin(new_origin);
-                changed = true;
+                moved_to = Some(new_origin);
             }
         }
 
         if turning {
-            let declared: Vec<String> = definition
-                .map(|d| d.properties.iter().map(|p| p.key.clone()).collect())
-                .unwrap_or_default();
+            let declares =
+                |key: &str| definition.is_some_and(|d| d.properties.iter().any(|p| p.key == key));
             let facts = map_model::entity_rotation::EntityFacts {
                 classname: entity.classname().unwrap_or(""),
                 point_entity,
@@ -383,17 +551,16 @@ impl Document {
                     .and_then(|d| d.bounds)
                     .map_or_else(Vec3d::zero, |bounds| bounds.center()),
                 has_target: self.entity_has_target(entity, definition),
-                definition_keys: &declared,
+                declares: &declares,
             };
-            let info = map_model::entity_rotation::rotation_info(&moved.properties, &facts);
-            if let Some((key, value)) =
-                map_model::entity_rotation::apply_rotation(&moved.properties, &info, &rotation)
-            {
-                moved.set_property(&key, &value);
-                changed = true;
-            }
+            let info = map_model::entity_rotation::rotation_info(&entity.properties, &facts);
+            facing =
+                map_model::entity_rotation::apply_rotation(&entity.properties, &info, &rotation);
         }
-        Some(changed.then_some(moved))
+        Some(EntityChange::Place {
+            origin: moved_to,
+            facing,
+        })
     }
 
     /// Whether the entity points at another one.
@@ -427,6 +594,18 @@ impl Document {
         {
             return false;
         }
+        let world_bounds = self.world_bounds;
+        if self.drag_in_place(
+            transform,
+            |brush| brush.can_transform_in_place(&world_bounds, transform),
+            |brush, lock, materials| {
+                brush.transform_in_place(transform, lock, |name| material_size_in(materials, name));
+            },
+        ) {
+            self.remember_repeatable(Repeatable::Transform(*transform));
+            return true;
+        }
+
         // An entity node carries its own brushes, so putting one back puts back the
         // brushes it had. It goes in before them, so that a brush changed by the same
         // edit is the one that lands.
@@ -769,10 +948,9 @@ impl Document {
                     return Some(());
                 }
                 NodeKind::Entity(entity) => {
-                    if let Some(moved) = document.transformed_entity(entity, transform)? {
-                        *changed = true;
-                        entity.properties = moved.properties;
-                    }
+                    let change = document.entity_change(entity, transform)?;
+                    *changed |= !change.is_nothing();
+                    change.apply(entity);
                     &mut entity.children
                 }
                 NodeKind::Group(group) => {

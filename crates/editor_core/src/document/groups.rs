@@ -741,7 +741,8 @@ impl Document {
         }
         let (outermost, contents) = node::outermost_groups(&self.tree.world, self.open_group);
         let mut taken: HashSet<NodeId> = HashSet::default();
-        let mut out: HashSet<NodeId> = HashSet::with_capacity_and_hasher(ids.len(), Default::default());
+        let mut out: HashSet<NodeId> =
+            HashSet::with_capacity_and_hasher(ids.len(), Default::default());
         for id in ids {
             match outermost.get(id).copied() {
                 Some(group) => {
@@ -1135,9 +1136,9 @@ impl Document {
                     let definition = entity
                         .classname()
                         .and_then(|name| self.definitions.as_ref()?.find(name));
-                    let declared: Vec<String> = definition
-                        .map(|d| d.properties.iter().map(|p| p.key.clone()).collect())
-                        .unwrap_or_default();
+                    let declares = |key: &str| {
+                        definition.is_some_and(|d| d.properties.iter().any(|p| p.key == key))
+                    };
                     let facts = map_model::entity_rotation::EntityFacts {
                         classname: entity.classname().unwrap_or(""),
                         point_entity: !entity.is_brush_entity(),
@@ -1145,14 +1146,14 @@ impl Document {
                             .and_then(|d| d.bounds)
                             .map_or_else(Vec3d::zero, |bounds| bounds.center()),
                         has_target: self.entity_has_target(entity, definition),
-                        definition_keys: &declared,
+                        declares: &declares,
                     };
                     let info =
                         map_model::entity_rotation::rotation_info(&entity.properties, &facts);
                     map_model::entity_rotation::apply_rotation(&entity.properties, &info, rotation)
                 };
                 if let Some((key, value)) = change {
-                    entity.set_property(&key, value);
+                    entity.set_property(key, value);
                 }
                 for child in &mut entity.children {
                     self.turn_entity_facings(child, rotation);

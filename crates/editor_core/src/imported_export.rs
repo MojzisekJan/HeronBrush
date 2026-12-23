@@ -52,7 +52,7 @@ pub fn prepare(
         if let Some(raw) = document.imported_model_source(&source) {
             let info = map_model::entity_rotation::RotationInfo {
                 kind: map_model::entity_rotation::RotationType::Euler,
-                property_key: "angles".into(),
+                property_key: "angles",
                 usage: map_model::entity_rotation::RotationUsage::Allowed,
             };
             let rotation = map_model::entity_rotation::rotation(&source.properties, &info);

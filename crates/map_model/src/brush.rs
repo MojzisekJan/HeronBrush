@@ -473,81 +473,96 @@ impl Brush {
         lock_alignment: bool,
         material_size: impl Fn(&str) -> Vec2f,
     ) -> Result<Self, BrushError> {
+        let mut moved = self.clone();
+        if self.can_transform_in_place(world_bounds, transform) {
+            moved.transform_in_place(transform, lock_alignment, material_size);
+            return Ok(moved);
+        }
+        // Past the edge of the world it has to be clipped, and a mirror turns the
+        // winding inside out: both build the solid again from its planes.
+        moved.transform_faces(transform, lock_alignment, material_size);
+        Self::from_faces(world_bounds, Arc::unwrap_or_clone(moved.faces))
+    }
+
+    /// Whether [`Self::transform_in_place`] may carry this brush through `transform`: one
+    /// that keeps the arrangement of corners, edges and faces, which every invertible one
+    /// that does not mirror does, and that leaves the brush inside the world.
+    pub fn can_transform_in_place(&self, world_bounds: &Bbox3d, transform: &Mat4x4d) -> bool {
+        if !mat_ext::is_orientation_preserving_transform(transform) {
+            return false;
+        }
+        match mat_ext::translation_of(transform) {
+            Some(by) => self.can_translate_in_place(world_bounds, by),
+            None => self
+                .geometry
+                .transformed_bounds(transform)
+                .is_some_and(|bounds| world_bounds.contains(&bounds)),
+        }
+    }
+
+    /// Transforms this brush in the buffers it has. Allocates only when a snapshot still
+    /// shares them. [`Self::can_transform_in_place`] has to allow it first.
+    ///
+    /// The geometry is carried through rather than worked out again from the planes.
+    /// That rebuild is what a drag of a large selection spent all of its time on: for the
+    /// 962 brushes of the monkey, 116ms a step against under one.
+    pub fn transform_in_place(
+        &mut self,
+        transform: &Mat4x4d,
+        lock_alignment: bool,
+        material_size: impl Fn(&str) -> Vec2f,
+    ) {
+        self.transform_faces(transform, lock_alignment, material_size);
+        let geometry = Arc::make_mut(&mut self.geometry);
+        match mat_ext::translation_of(transform) {
+            Some(by) => geometry.translate(by),
+            None => geometry.transform(transform, |at| self.faces[self.face_of_geometry[at]].plane),
+        }
+    }
+
+    /// The faces' half of a transformation. Reads the geometry as it was before it.
+    fn transform_faces(
+        &mut self,
+        transform: &Mat4x4d,
+        lock_alignment: bool,
+        material_size: impl Fn(&str) -> Vec2f,
+    ) {
         let preserves_orientation = mat_ext::is_orientation_preserving_transform(transform);
         let shift = mat_ext::translation_of(transform);
-
-        let faces: Vec<BrushFace> = self
-            .faces
-            .iter()
-            .enumerate()
-            .map(|(index, face)| {
-                let mut points = [
-                    *transform * face.points[0],
-                    *transform * face.points[1],
-                    *transform * face.points[2],
-                ];
-                if !preserves_orientation {
-                    points.swap(1, 2);
+        for index in 0..self.faces.len() {
+            // The invariant is the point on the face whose UV must not move, and
+            // working it out walks the face's geometry. Two ways out of that. With
+            // the alignment lock off nothing reads it. And under a translation the
+            // whole face moves rigidly, so holding any point of it still holds all
+            // of them -- the nearest point of its plane to the origin will do, and
+            // costs a multiply where the centre of the face costs a walk.
+            let invariant = match (lock_alignment, shift.is_some()) {
+                (false, _) => Vec3d::zero(),
+                (true, true) => {
+                    let plane = self.faces[index].plane;
+                    plane.normal * plane.distance
                 }
-
-                let mut moved = face.clone();
-                moved.points = points;
-                moved.plane = geometry_math::plane::from_points(points[0], points[1], points[2])
-                    .unwrap_or(face.plane);
-
-                // The invariant is the point on the face whose UV must not move, and
-                // working it out walks the face's geometry. Two ways out of that. With
-                // the alignment lock off nothing reads it. And under a translation the
-                // whole face moves rigidly, so holding any point of it still holds all
-                // of them -- the nearest point of its plane to the origin will do, and
-                // costs a multiply where the centre of the face costs a walk.
-                let invariant = match (lock_alignment, shift.is_some()) {
-                    (false, _) => Vec3d::zero(),
-                    (true, true) => face.plane.normal * face.plane.distance,
-                    (true, false) => self.face_invariant(index),
-                };
-                let (system, attributes) = face.uv_coord_system.transformed(
-                    &face.uv_attributes,
-                    &face.plane,
-                    &moved.plane,
-                    transform,
-                    material_size(&face.material_name),
-                    lock_alignment,
-                    invariant,
-                );
-                moved.uv_coord_system = system;
-                moved.uv_attributes = attributes;
-                moved
-            })
-            .collect();
-
-        // The geometry the brush already has can be carried through the transformation
-        // instead of being worked out again from the planes, whenever the transformation
-        // keeps the arrangement of corners and edges and faces -- which every invertible
-        // one that does not mirror does. That rebuild is what a drag of a large selection
-        // spends all of its time on: for the 962 brushes of the monkey, 116ms a step
-        // against under one, whether it is a move, a turn or a scale.
-        //
-        // A mirror is not among them: it turns the winding inside out, and the solid
-        // that comes back has its faces the other way round. That goes the long way.
-        if preserves_orientation {
-            let mut geometry = self.geometry().clone();
-            match shift {
-                Some(by) => geometry.translate(by),
-                None => geometry.transform(transform, |at| faces[self.face_of_geometry[at]].plane),
+                (true, false) => self.face_invariant(index),
+            };
+            let face = &mut Arc::make_mut(&mut self.faces)[index];
+            let mut points = face.points.map(|point| *transform * point);
+            if !preserves_orientation {
+                points.swap(1, 2);
             }
-            // Only while it stays inside the world. A brush pushed past the edge is
-            // clipped by it, and clipping is the long way round's job.
-            if world_bounds.contains(&geometry.bounds()) {
-                return Ok(Self {
-                    faces: Arc::new(faces),
-                    geometry: Arc::new(geometry),
-                    face_of_geometry: self.face_of_geometry.clone(),
-                });
-            }
+            let was = face.plane;
+            face.points = points;
+            face.plane =
+                geometry_math::plane::from_points(points[0], points[1], points[2]).unwrap_or(was);
+            (face.uv_coord_system, face.uv_attributes) = face.uv_coord_system.transformed(
+                &face.uv_attributes,
+                &was,
+                &face.plane,
+                transform,
+                material_size(&face.material_name),
+                lock_alignment,
+                invariant,
+            );
         }
-
-        Self::from_faces(world_bounds, faces)
     }
 
     /// The point on a face that must keep its UV coordinates when the brush moves.
@@ -590,65 +605,100 @@ impl Brush {
         lock_alignment: bool,
         material_size: impl Fn(&str) -> Vec2f,
     ) -> Result<Self, BrushError> {
-        let transform = mat_ext::translation_matrix(delta);
-        let faces = self
-            .faces
-            .iter()
-            .map(|face| {
-                let mut moved = face.clone();
-                moved.points = [
-                    face.points[0] + delta,
-                    face.points[1] + delta,
-                    face.points[2] + delta,
-                ];
-                // Moving a plane along its own normal is the component of the delta that
-                // changes its distance from the origin; the normal itself does not turn.
-                moved.plane.distance = face.plane.distance + vec::dot(delta, face.plane.normal);
-
-                // The invariant is the point on the face whose texture must not slide.
-                // The face moves rigidly, so holding any of its points holds all of
-                // them, and the nearest point of its plane to the origin costs a
-                // multiply where the centre of the face costs a walk of its geometry.
-                let invariant = if lock_alignment {
-                    face.plane.normal * face.plane.distance
-                } else {
-                    Vec3d::zero()
-                };
-                let (system, attributes) = face.uv_coord_system.transformed(
-                    &face.uv_attributes,
-                    &face.plane,
-                    &moved.plane,
-                    &transform,
-                    material_size(&face.material_name),
-                    lock_alignment,
-                    invariant,
-                );
-                moved.uv_coord_system = system;
-                moved.uv_attributes = attributes;
-                moved
-            })
-            .collect();
-
-        // The solid moves with its faces. Working it out again from the planes instead
-        // is slower and, for a thin brush a long way from the origin, wrong: three
-        // points defining a plane lose their relative precision as the coordinates grow,
-        // and a wedge four units thick collapses to nothing. That is what refused a
-        // 256-unit move of the monkey while a 128-unit one went through, and a refused
-        // move is a drag that stops following the pointer and does not start again until
-        // the pointer comes back within range.
-        let mut geometry = self.geometry().clone();
-        geometry.translate(delta);
-        if world_bounds.contains(&geometry.bounds()) {
-            return Ok(Self {
-                faces: Arc::new(faces),
-                geometry: Arc::new(geometry),
-                face_of_geometry: self.face_of_geometry.clone(),
-            });
+        let mut moved = self.clone();
+        if self.can_translate_in_place(world_bounds, delta) {
+            moved.translate_in_place(delta, lock_alignment, material_size);
+            return Ok(moved);
         }
-
         // Past the edge of the world it has to be clipped, which is what the long way
         // round is for.
-        Self::from_faces(world_bounds, faces)
+        moved.translate_faces(delta, lock_alignment, material_size);
+        Self::from_faces(world_bounds, Arc::unwrap_or_clone(moved.faces))
+    }
+
+    /// Whether this brush moved by `delta` is still inside the world.
+    pub fn can_translate_in_place(&self, world_bounds: &Bbox3d, delta: Vec3d) -> bool {
+        let bounds = self.bounds();
+        world_bounds.contains(&Bbox3d::new(bounds.min + delta, bounds.max + delta))
+    }
+
+    /// Moves this brush in the buffers it has. Allocates only when a snapshot still
+    /// shares them. [`Self::can_translate_in_place`] has to allow it first.
+    ///
+    /// The solid moves with its faces. Working it out again from the planes instead
+    /// is slower and, for a thin brush a long way from the origin, wrong: three
+    /// points defining a plane lose their relative precision as the coordinates grow,
+    /// and a wedge four units thick collapses to nothing. That is what refused a
+    /// 256-unit move of the monkey while a 128-unit one went through, and a refused
+    /// move is a drag that stops following the pointer and does not start again until
+    /// the pointer comes back within range.
+    pub fn translate_in_place(
+        &mut self,
+        delta: Vec3d,
+        lock_alignment: bool,
+        material_size: impl Fn(&str) -> Vec2f,
+    ) {
+        self.translate_faces(delta, lock_alignment, material_size);
+        Arc::make_mut(&mut self.geometry).translate(delta);
+    }
+
+    fn translate_faces(
+        &mut self,
+        delta: Vec3d,
+        lock_alignment: bool,
+        material_size: impl Fn(&str) -> Vec2f,
+    ) {
+        let transform = mat_ext::translation_matrix(delta);
+        for face in Arc::make_mut(&mut self.faces) {
+            let was = face.plane;
+            face.points = face.points.map(|point| point + delta);
+            // Moving a plane along its own normal is the component of the delta that
+            // changes its distance from the origin; the normal itself does not turn.
+            face.plane.distance = was.distance + vec::dot(delta, was.normal);
+
+            // The invariant is the point on the face whose texture must not slide.
+            // The face moves rigidly, so holding any of its points holds all of
+            // them, and the nearest point of its plane to the origin costs a
+            // multiply where the centre of the face costs a walk of its geometry.
+            let invariant = if lock_alignment {
+                was.normal * was.distance
+            } else {
+                Vec3d::zero()
+            };
+            (face.uv_coord_system, face.uv_attributes) = face.uv_coord_system.transformed(
+                &face.uv_attributes,
+                &was,
+                &face.plane,
+                &transform,
+                material_size(&face.material_name),
+                lock_alignment,
+                invariant,
+            );
+        }
+    }
+
+    /// Makes this brush equal to `original`. When it is that brush moved or turned, it
+    /// keeps its own buffers, so the next step of a drag has them to write into.
+    pub fn put_back(&mut self, original: &Self) {
+        if !Arc::ptr_eq(&self.faces, &original.faces) {
+            match Arc::get_mut(&mut self.faces) {
+                Some(faces) if faces.len() == original.faces.len() => {
+                    for (face, was) in faces.iter_mut().zip(original.faces.iter()) {
+                        face.put_back(was);
+                    }
+                }
+                _ => self.faces = original.faces.clone(),
+            }
+        }
+        if !Arc::ptr_eq(&self.geometry, &original.geometry)
+            && !Arc::get_mut(&mut self.geometry)
+                .is_some_and(|own| own.place_like(&original.geometry))
+        {
+            self.geometry = original.geometry.clone();
+        }
+        if !Arc::ptr_eq(&self.face_of_geometry, &original.face_of_geometry) {
+            self.face_of_geometry = original.face_of_geometry.clone();
+        }
     }
 
     /// Returns this brush cut by the given plane, keeping the part behind it.

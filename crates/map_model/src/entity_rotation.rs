@@ -51,7 +51,7 @@ pub struct RotationInfo {
     /// How the number in the property is meant.
     pub kind: RotationType,
     /// The property the facing is written in.
-    pub property_key: String,
+    pub property_key: &'static str,
     /// Whether the facing may be changed.
     pub usage: RotationUsage,
 }
@@ -69,9 +69,9 @@ pub struct EntityFacts<'a> {
     /// Whether the entity points at another entity, which is what makes a spotlight aim
     /// by its target rather than by an angle.
     pub has_target: bool,
-    /// The property keys the definition declares, for choosing one the entity does not
+    /// Whether the definition declares a property key, for choosing one the entity does not
     /// carry yet.
-    pub definition_keys: &'a [String],
+    pub declares: &'a dyn Fn(&str) -> bool,
 }
 
 /// Returns the value of the given property.
@@ -89,16 +89,16 @@ fn property<'a>(properties: &'a [(String, String)], key: &str) -> Option<&'a str
 fn select_rotation_type(
     properties: &[(String, String)],
     facts: &EntityFacts<'_>,
-    mapping: &[(&str, RotationType)],
-) -> Option<(String, RotationType)> {
+    mapping: &[(&'static str, RotationType)],
+) -> Option<(&'static str, RotationType)> {
     for (key, kind) in mapping {
         if property(properties, key).is_some() {
-            return Some(((*key).to_string(), *kind));
+            return Some((key, *kind));
         }
     }
     for (key, kind) in mapping {
-        if facts.definition_keys.iter().any(|declared| declared == key) {
-            return Some(((*key).to_string(), *kind));
+        if (facts.declares)(key) {
+            return Some((key, *kind));
         }
     }
     None
@@ -109,7 +109,7 @@ fn select_rotation_type(
 /// `entityRotationInfo`.
 pub fn rotation_info(properties: &[(String, String)], facts: &EntityFacts<'_>) -> RotationInfo {
     let mut kind = RotationType::None;
-    let mut property_key = String::new();
+    let mut property_key = "";
     let mut usage = RotationUsage::Allowed;
 
     // Uses the default Euler convention for entities without model-specific pitch metadata.
@@ -128,15 +128,15 @@ pub fn rotation_info(properties: &[(String, String)], facts: &EntityFacts<'_>) -
             if property(properties, MANGLE).is_some() {
                 // A spotlight with no target aims by `mangle`.
                 kind = RotationType::Mangle;
-                property_key = MANGLE.to_string();
+                property_key = MANGLE;
             } else if !facts.has_target {
                 // Not a spotlight, but it may have a model that turns.
                 if property(properties, keys::ANGLES).is_some() {
                     kind = euler;
-                    property_key = keys::ANGLES.to_string();
+                    property_key = keys::ANGLES;
                 } else if property(properties, keys::ANGLE).is_some() {
                     kind = RotationType::Angle;
-                    property_key = keys::ANGLE.to_string();
+                    property_key = keys::ANGLE;
                 }
             }
             // A spotlight with a target aims at the target, so nothing here to change.
@@ -156,7 +156,7 @@ pub fn rotation_info(properties: &[(String, String)], facts: &EntityFacts<'_>) -
             }
 
             let (key, chosen) = select_rotation_type(properties, facts, &three_then_one)
-                .unwrap_or_else(|| (keys::ANGLE.to_string(), RotationType::AngleUpDown));
+                .unwrap_or((keys::ANGLE, RotationType::AngleUpDown));
             property_key = key;
             kind = chosen;
         }
@@ -204,14 +204,14 @@ fn angle(properties: &[(String, String)], key: &str) -> Option<f64> {
 pub fn rotation(properties: &[(String, String)], info: &RotationInfo) -> Mat4x4d {
     match info.kind {
         RotationType::None => Mat4x4d::identity(),
-        RotationType::Angle => match angle(properties, &info.property_key) {
+        RotationType::Angle => match angle(properties, info.property_key) {
             Some(degrees) => mat_ext::rotation_matrix_about_axis(
                 Vec3d::new(0.0, 0.0, 1.0),
                 scalar::to_radians(degrees),
             ),
             None => Mat4x4d::identity(),
         },
-        RotationType::AngleUpDown => match angle(properties, &info.property_key) {
+        RotationType::AngleUpDown => match angle(properties, info.property_key) {
             // Straight up and straight down are written as numbers no angle could be.
             Some(-1.0) => Mat4x4d::rot_90_y_cw(),
             Some(-2.0) => Mat4x4d::rot_90_y_ccw(),
@@ -224,7 +224,7 @@ pub fn rotation(properties: &[(String, String)], info: &RotationInfo) -> Mat4x4d
         RotationType::Euler => {
             // x is minus the pitch, y the yaw, z the roll. The inverted pitch is what
             // QuakeSpasm's `R_RotateForEntity` does.
-            let a = angles(properties, &info.property_key);
+            let a = angles(properties, info.property_key);
             mat_ext::rotation_matrix_from_euler(
                 scalar::to_radians(a.z()),
                 -scalar::to_radians(a.x()),
@@ -233,7 +233,7 @@ pub fn rotation(properties: &[(String, String)], info: &RotationInfo) -> Mat4x4d
         }
         RotationType::EulerPositivePitchDown => {
             // x is the pitch, y the yaw, z the roll.
-            let a = angles(properties, &info.property_key);
+            let a = angles(properties, info.property_key);
             mat_ext::rotation_matrix_from_euler(
                 scalar::to_radians(a.z()),
                 scalar::to_radians(a.x()),
@@ -242,7 +242,7 @@ pub fn rotation(properties: &[(String, String)], info: &RotationInfo) -> Mat4x4d
         }
         RotationType::Mangle => {
             // x is the yaw, y minus the pitch, z the roll.
-            let a = angles(properties, &info.property_key);
+            let a = angles(properties, info.property_key);
             mat_ext::rotation_matrix_from_euler(
                 scalar::to_radians(a.z()),
                 -scalar::to_radians(a.y()),
@@ -317,7 +317,7 @@ pub fn apply_rotation(
     properties: &[(String, String)],
     info: &RotationInfo,
     transformation: &Mat4x4d,
-) -> Option<(String, String)> {
+) -> Option<(&'static str, String)> {
     if info.usage == RotationUsage::BlockRotation {
         return None;
     }
@@ -329,44 +329,38 @@ pub fn apply_rotation(
             let direction = vec::normalize(
                 mat_ext::strip_translation(transformation) * rotation * Vec3d::new(1.0, 0.0, 0.0),
             );
-            Some((
-                info.property_key.clone(),
-                write_number(direction_angle(direction)),
-            ))
+            Some((info.property_key, write_number(direction_angle(direction))))
         }
         RotationType::AngleUpDown => {
             let direction = vec::normalize(
                 mat_ext::strip_translation(transformation) * rotation * Vec3d::new(1.0, 0.0, 0.0),
             );
             if direction.z() > 0.9 {
-                return Some((info.property_key.clone(), "-1".to_string()));
+                return Some((info.property_key, "-1".to_string()));
             }
             if direction.z() < -0.9 {
-                return Some((info.property_key.clone(), "-2".to_string()));
+                return Some((info.property_key, "-2".to_string()));
             }
-            Some((
-                info.property_key.clone(),
-                write_number(direction_angle(direction)),
-            ))
+            Some((info.property_key, write_number(direction_angle(direction))))
         }
         RotationType::Euler => {
             let ypr = yaw_pitch_roll(transformation, &rotation);
             Some((
-                info.property_key.clone(),
+                info.property_key,
                 write_angles(Vec3d::new(-ypr.y(), ypr.x(), ypr.z())),
             ))
         }
         RotationType::EulerPositivePitchDown => {
             let ypr = yaw_pitch_roll(transformation, &rotation);
             Some((
-                info.property_key.clone(),
+                info.property_key,
                 write_angles(Vec3d::new(ypr.y(), ypr.x(), ypr.z())),
             ))
         }
         RotationType::Mangle => {
             let ypr = yaw_pitch_roll(transformation, &rotation);
             Some((
-                info.property_key.clone(),
+                info.property_key,
                 write_angles(Vec3d::new(ypr.x(), -ypr.y(), ypr.z())),
             ))
         }
@@ -377,13 +371,17 @@ pub fn apply_rotation(
 mod tests {
     use super::*;
 
-    fn facts<'a>(classname: &'a str, point: bool, keys: &'a [String]) -> EntityFacts<'a> {
+    fn facts<'a>(
+        classname: &'a str,
+        point: bool,
+        declares: &'a dyn Fn(&str) -> bool,
+    ) -> EntityFacts<'a> {
         EntityFacts {
             classname,
             point_entity: point,
             definition_bounds_center: Vec3d::zero(),
             has_target: false,
-            definition_keys: keys,
+            declares,
         }
     }
 
@@ -398,7 +396,7 @@ mod tests {
     fn a_point_entity_with_no_facing_property_still_gets_one() {
         // `entityRotationInfo` falls back to `angle` for a point entity, so turning one
         // that has never been turned writes the property rather than doing nothing.
-        let info = rotation_info(&[], &facts("monster_army", true, &[]));
+        let info = rotation_info(&[], &facts("monster_army", true, &|_| false));
         assert_eq!(info.kind, RotationType::AngleUpDown);
         assert_eq!(info.property_key, "angle");
         assert_eq!(info.usage, RotationUsage::Allowed);
@@ -406,7 +404,7 @@ mod tests {
 
     #[test]
     fn a_brush_entity_with_no_facing_property_is_left_alone() {
-        let info = rotation_info(&[], &facts("func_door", false, &[]));
+        let info = rotation_info(&[], &facts("func_door", false, &|_| false));
         assert_eq!(info.kind, RotationType::None);
     }
 
@@ -414,7 +412,7 @@ mod tests {
     fn a_light_with_mangle_aims_by_it() {
         let info = rotation_info(
             &properties(&[("mangle", "0 0 0")]),
-            &facts("light", true, &[]),
+            &facts("light", true, &|_| false),
         );
         assert_eq!(info.kind, RotationType::Mangle);
         assert_eq!(info.property_key, "mangle");
@@ -422,7 +420,7 @@ mod tests {
 
     #[test]
     fn a_light_that_targets_something_aims_at_it_rather_than_by_an_angle() {
-        let mut facts = facts("light", true, &[]);
+        let mut facts = facts("light", true, &|_| false);
         facts.has_target = true;
         let info = rotation_info(&properties(&[("angle", "90")]), &facts);
         assert_eq!(info.kind, RotationType::None);
@@ -430,7 +428,7 @@ mod tests {
 
     #[test]
     fn an_entity_off_centre_in_its_own_box_does_not_turn() {
-        let mut facts = facts("monster_army", true, &[]);
+        let mut facts = facts("monster_army", true, &|_| false);
         facts.definition_bounds_center = Vec3d::new(8.0, 0.0, 0.0);
         let info = rotation_info(&properties(&[("angle", "0")]), &facts);
         assert_eq!(info.usage, RotationUsage::BlockRotation);
@@ -450,28 +448,28 @@ mod tests {
     #[test]
     fn turning_a_quarter_turn_adds_ninety_degrees() {
         let props = properties(&[("angle", "0")]);
-        let info = rotation_info(&props, &facts("monster_army", true, &[]));
+        let info = rotation_info(&props, &facts("monster_army", true, &|_| false));
         let turn = mat_ext::rotation_matrix_about_axis(
             Vec3d::new(0.0, 0.0, 1.0),
             std::f64::consts::FRAC_PI_2,
         );
         assert_eq!(
             apply_rotation(&props, &info, &turn),
-            Some(("angle".to_string(), "90".to_string()))
+            Some(("angle", "90".to_string()))
         );
     }
 
     #[test]
     fn an_angle_wraps_rather_than_growing_past_a_full_turn() {
         let props = properties(&[("angle", "315")]);
-        let info = rotation_info(&props, &facts("monster_army", true, &[]));
+        let info = rotation_info(&props, &facts("monster_army", true, &|_| false));
         let turn = mat_ext::rotation_matrix_about_axis(
             Vec3d::new(0.0, 0.0, 1.0),
             std::f64::consts::FRAC_PI_2,
         );
         assert_eq!(
             apply_rotation(&props, &info, &turn),
-            Some(("angle".to_string(), "45".to_string()))
+            Some(("angle", "45".to_string()))
         );
     }
 
@@ -480,10 +478,10 @@ mod tests {
         let props = properties(&[("angle", "90")]);
         let transform = mat_ext::translation_matrix(Vec3d::new(128.0, 0.0, -32.0));
         for class in ["light", "monster_army"] {
-            let info = rotation_info(&props, &facts(class, true, &[]));
+            let info = rotation_info(&props, &facts(class, true, &|_| false));
             assert_eq!(
                 apply_rotation(&props, &info, &transform),
-                Some(("angle".into(), "90".into()))
+                Some(("angle", "90".into()))
             );
         }
     }
@@ -491,7 +489,7 @@ mod tests {
     #[test]
     fn straight_up_and_straight_down_are_written_as_themselves() {
         let props = properties(&[("angle", "0")]);
-        let info = rotation_info(&props, &facts("monster_army", true, &[]));
+        let info = rotation_info(&props, &facts("monster_army", true, &|_| false));
 
         // Pitching a quarter turn up about the Y axis points the entity at the sky, which
         // no angle in degrees can say, so `angle` takes -1.
@@ -501,7 +499,7 @@ mod tests {
         );
         assert_eq!(
             apply_rotation(&props, &info, &up),
-            Some(("angle".to_string(), "-1".to_string()))
+            Some(("angle", "-1".to_string()))
         );
 
         let down = mat_ext::rotation_matrix_about_axis(
@@ -510,7 +508,7 @@ mod tests {
         );
         assert_eq!(
             apply_rotation(&props, &info, &down),
-            Some(("angle".to_string(), "-2".to_string()))
+            Some(("angle", "-2".to_string()))
         );
     }
 
@@ -519,7 +517,7 @@ mod tests {
         // The -1 written above has to mean the same thing when it is read again, or two
         // rotations in a row would not compose.
         let props = properties(&[("angle", "-1")]);
-        let info = rotation_info(&props, &facts("monster_army", true, &[]));
+        let info = rotation_info(&props, &facts("monster_army", true, &|_| false));
         let facing = rotation(&props, &info) * Vec3d::new(1.0, 0.0, 0.0);
         assert!(facing.z() > 0.9, "{facing:?}");
     }
@@ -527,7 +525,7 @@ mod tests {
     #[test]
     fn three_angles_are_kept_as_three() {
         let props = properties(&[("angles", "0 90 0")]);
-        let info = rotation_info(&props, &facts("misc_model", true, &[]));
+        let info = rotation_info(&props, &facts("misc_model", true, &|_| false));
         assert_eq!(info.kind, RotationType::EulerPositivePitchDown);
 
         let (key, value) =
@@ -542,8 +540,11 @@ mod tests {
     fn a_definition_that_declares_angles_is_enough_to_choose_them() {
         // `selectEntityRotationType` falls back to what the class takes, so an entity that
         // has never been turned still gets the right property.
-        let declared = vec!["angles".to_string()];
-        let info = rotation_info(&[], &facts("misc_model", true, &declared));
+        let declared = ["angles"];
+        let info = rotation_info(
+            &[],
+            &facts("misc_model", true, &|key| declared.contains(&key)),
+        );
         assert_eq!(info.property_key, "angles");
     }
 }
