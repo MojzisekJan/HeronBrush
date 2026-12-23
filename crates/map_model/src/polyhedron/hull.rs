@@ -87,6 +87,7 @@ impl Polyhedron<f64> {
             triangles,
             groups,
             faces,
+            rings,
         } = lists;
         distinct_points(points, epsilon, distinct);
         let points = distinct.as_slice();
@@ -97,7 +98,7 @@ impl Polyhedron<f64> {
         }
 
         build_hull(points, epsilon, triangles)?;
-        merge_coplanar(points, triangles, epsilon, groups, faces);
+        merge_coplanar(points, triangles, epsilon, groups, faces, rings);
 
         let polygons = faces.iter().map(|ring| ring.iter().map(|&i| points[i]));
         Polyhedron::from_polygons(polygons, epsilon).map_err(HullError::Degenerate)
@@ -113,6 +114,61 @@ struct Lists {
     /// Triangles that share a plane, by their index. A quad needs just two members.
     groups: Vec<(Plane3d, SmallVec<[usize; 2]>)>,
     faces: Vec<Ring>,
+    rings: RingTables,
+}
+
+/// Hash tables for finding the outline of a face.
+#[derive(Default)]
+struct RingTables {
+    edges: Tables<(usize, usize), ()>,
+    next: Tables<usize, usize>,
+}
+
+/// Emptied hash tables, each with the number of entries it was first made for.
+///
+/// The order a table gives its entries in depends on its size and on how it grew. The
+/// corner a face starts at follows from that order, so a table is only used again where
+/// a new one would have been made for the same number of entries.
+struct Tables<K, V>(Vec<(usize, FxHashMap<K, V>)>);
+
+impl<K, V> Default for Tables<K, V> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<K: std::hash::Hash + Eq, V> Tables<K, V> {
+    /// A table like a new one with room for `size` entries.
+    fn take(&mut self, size: usize) -> (usize, FxHashMap<K, V>) {
+        match self.0.iter().position(|(made_for, _)| *made_for == size) {
+            Some(at) => self.0.swap_remove(at),
+            None => (
+                size,
+                FxHashMap::with_capacity_and_hasher(size, Default::default()),
+            ),
+        }
+    }
+
+    fn put_back(&mut self, (size, mut table): (usize, FxHashMap<K, V>)) {
+        table.clear();
+        self.0.push((size, table));
+    }
+
+    /// A table filled with `entries`, having grown as a new one does.
+    fn fill(&mut self, entries: impl Iterator<Item = (K, V)>) -> (usize, FxHashMap<K, V>) {
+        let mut filled = self.take(entries.size_hint().0.max(1));
+        for (key, value) in entries {
+            let full = filled.1.capacity();
+            if filled.1.len() == full && !filled.1.contains_key(&key) {
+                let mut larger = self.take(full + 1);
+                larger.1.extend(filled.1.drain());
+                self.put_back(filled);
+                filled = larger;
+            }
+            filled.1.insert(key, value);
+        }
+        filled
+    }
 }
 
 thread_local! {
@@ -282,6 +338,7 @@ fn merge_coplanar(
     epsilon: f64,
     groups: &mut Vec<(Plane3d, SmallVec<[usize; 2]>)>,
     faces: &mut Vec<Ring>,
+    tables: &mut RingTables,
 ) {
     groups.clear();
     for (i, triangle) in triangles.iter().enumerate() {
@@ -299,7 +356,7 @@ fn merge_coplanar(
     faces.extend(
         groups
             .iter()
-            .filter_map(|(_, members)| merge_group(points, triangles, members, epsilon)),
+            .filter_map(|(_, members)| merge_group(points, triangles, members, epsilon, tables)),
     );
 }
 
@@ -312,6 +369,7 @@ fn merge_group(
     triangles: &[Triangle],
     members: &[usize],
     epsilon: f64,
+    tables: &mut RingTables,
 ) -> Option<Ring> {
     if let &[single] = members {
         return Some(Ring::from_slice(&triangles[single].vertices));
@@ -319,20 +377,19 @@ fn merge_group(
 
     // Keep insertion and iteration order unchanged: the first key in `next`
     // below determines which corner starts this ring.
-    let all_edges: FxHashSet<(usize, usize)> =
-        members.iter().flat_map(|&i| triangles[i].edges()).collect();
+    let edges = members.iter().flat_map(|&i| triangles[i].edges());
+    let all_edges = tables.edges.fill(edges.map(|edge| (edge, ())));
+    let outline = all_edges.1.keys().copied();
+    let outline = outline.filter(|&(a, b)| !all_edges.1.contains_key(&(b, a)));
+    let next = tables.next.fill(outline);
+    let ring = walk_outline(&next.1);
+    tables.edges.put_back(all_edges);
+    tables.next.put_back(next);
+    Some(drop_colinear(points, ring?, epsilon))
+}
 
-    let mut next: FxHashMap<usize, usize> = FxHashMap::default();
-    for (a, b) in &all_edges {
-        if !all_edges.contains(&(*b, *a)) {
-            next.insert(*a, *b);
-        }
-    }
-    if next.is_empty() {
-        return None;
-    }
-
-    // Walk the boundary from any vertex on it.
+/// Walks an outline from any vertex on it. `next` gives the vertex after each.
+fn walk_outline(next: &FxHashMap<usize, usize>) -> Option<Ring> {
     let start = *next.keys().next()?;
     let mut ring = Ring::new();
     ring.push(start);
@@ -345,8 +402,7 @@ fn merge_group(
             return None;
         }
     }
-
-    Some(drop_colinear(points, ring, epsilon))
+    Some(ring)
 }
 
 /// Removes vertices that lie on the straight line between their neighbours.
@@ -381,6 +437,101 @@ fn drop_colinear(points: &[Vec3d], ring: Ring, epsilon: f64) -> Ring {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`merge_group`] with a new set and a new map for every face.
+    fn ring_from_new_tables(
+        points: &[Vec3d],
+        triangles: &[Triangle],
+        members: &[usize],
+        epsilon: f64,
+    ) -> Option<Ring> {
+        if let &[single] = members {
+            return Some(Ring::from_slice(&triangles[single].vertices));
+        }
+
+        // Keep insertion and iteration order unchanged: the first key in `next`
+        // below determines which corner starts this ring.
+        let all_edges: FxHashSet<(usize, usize)> =
+            members.iter().flat_map(|&i| triangles[i].edges()).collect();
+
+        let mut next: FxHashMap<usize, usize> = FxHashMap::default();
+        for (a, b) in &all_edges {
+            if !all_edges.contains(&(*b, *a)) {
+                next.insert(*a, *b);
+            }
+        }
+        if next.is_empty() {
+            return None;
+        }
+
+        // Walk the boundary from any vertex on it.
+        let start = *next.keys().next()?;
+        let mut ring = Ring::new();
+        ring.push(start);
+        let mut current = *next.get(&start)?;
+        while current != start {
+            ring.push(current);
+            current = *next.get(&current)?;
+            // A malformed boundary would loop forever otherwise.
+            if ring.len() > next.len() {
+                return None;
+            }
+        }
+
+        Some(drop_colinear(points, ring, epsilon))
+    }
+
+    #[test]
+    fn kept_tables_start_every_face_where_new_ones_do() {
+        let mut state = 7_u64;
+        let mut next = |below: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % below
+        };
+        let mut tables = RingTables::default();
+        let (mut triangles, mut groups, mut faces) = (Vec::new(), Vec::new(), Vec::new());
+        let mut sizes = std::collections::BTreeSet::new();
+        for _ in 0..600 {
+            let mut points = Vec::new();
+            if next(3) == 0 {
+                // A prism, whose caps have many corners.
+                let sides = 3 + next(80);
+                for z in [0.0, 32.0] {
+                    for i in 0..sides {
+                        let (y, x) = (std::f64::consts::TAU * i as f64 / sides as f64).sin_cos();
+                        points.push(Vec3d::new(256.0 * x, 256.0 * y, z));
+                    }
+                }
+            } else {
+                // Corners of a coarse grid, many of them in shared planes.
+                for _ in 0..4 + next(24) {
+                    points.push(Vec3d::new(next(4) as f64, next(4) as f64, next(4) as f64) * 8.0);
+                }
+            }
+            let mut distinct = Vec::new();
+            distinct_points(&points, 1e-7, &mut distinct);
+            if distinct.len() < 4 || build_hull(&distinct, 1e-7, &mut triangles).is_err() {
+                continue;
+            }
+            merge_coplanar(
+                &distinct,
+                &triangles,
+                1e-7,
+                &mut groups,
+                &mut faces,
+                &mut tables,
+            );
+            let expected: Vec<_> = groups
+                .iter()
+                .filter_map(|(_, m)| ring_from_new_tables(&distinct, &triangles, m, 1e-7))
+                .collect();
+            assert_eq!(faces, expected);
+            sizes.extend(faces.iter().map(|face| face.len()));
+        }
+        assert!(sizes.contains(&4) && sizes.last() > Some(&60), "{sizes:?}");
+    }
 
     #[test]
     fn consecutive_large_horizons_replace_the_previous_tip() {
