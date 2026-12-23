@@ -59,9 +59,10 @@ pub fn groups<'a>(plugins: &'a [Plugin], query: &str) -> [(bool, Vec<&'a Plugin>
             .iter()
             .filter(|plugin| plugin.enabled == active)
             .filter(|plugin| {
-                format!("{}\n{}", plugin.name, plugin.summary)
-                    .to_lowercase()
-                    .contains(&query)
+                query.is_empty()
+                    || format!("{}\n{}", plugin.name, plugin.summary)
+                        .to_lowercase()
+                        .contains(&query)
             })
             .collect()
     };
@@ -119,6 +120,10 @@ impl Cards {
             }
             self.preferences_loaded = true;
         }
+        let key = (plugin.id.clone(), setting.key.clone());
+        if self.values.contains_key(&key) {
+            return self.values.get_mut(&key).expect("just found");
+        }
         let saved = self
             .preferences
             .get(&plugin.id)
@@ -146,24 +151,22 @@ impl Cards {
             }
             _ => None,
         };
-        self.values
-            .entry((plugin.id.clone(), setting.key.clone()))
-            .or_insert_with(|| {
-                saved.unwrap_or_else(|| match setting.kind {
-                    SettingKind::Number => SettingValue::Number(setting.default_number()),
-                    SettingKind::Check => SettingValue::Check(setting.default_check()),
-                    SettingKind::Choice => SettingValue::Text(
-                        setting
-                            .choices
-                            .iter()
-                            .find(|c| **c == setting.default)
-                            .or(setting.choices.first())
-                            .cloned()
-                            .unwrap_or_default(),
-                    ),
-                    SettingKind::Text => SettingValue::Text(setting.default.clone()),
-                })
+        self.values.entry(key).or_insert_with(|| {
+            saved.unwrap_or_else(|| match setting.kind {
+                SettingKind::Number => SettingValue::Number(setting.default_number()),
+                SettingKind::Check => SettingValue::Check(setting.default_check()),
+                SettingKind::Choice => SettingValue::Text(
+                    setting
+                        .choices
+                        .iter()
+                        .find(|c| **c == setting.default)
+                        .or(setting.choices.first())
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
+                SettingKind::Text => SettingValue::Text(setting.default.clone()),
             })
+        })
     }
 
     /// Runs one of `plugin`'s actions on the selection (or everything, with nothing
@@ -308,7 +311,7 @@ fn body(ui: &mut egui::Ui, plugin: &Plugin, cards: &mut Cards, document: &Rc<Ref
     let before: Vec<_> = plugin
         .settings
         .iter()
-        .map(|setting| (setting.key.clone(), cards.value(plugin, setting).clone()))
+        .map(|setting| cards.value(plugin, setting).clone())
         .collect();
     for setting in &plugin.settings {
         ui.push_id(&setting.key, |ui| {
@@ -359,12 +362,17 @@ fn body(ui: &mut egui::Ui, plugin: &Plugin, cards: &mut Cards, document: &Rc<Ref
             });
         });
     }
-    let after: Vec<_> = plugin
+    let changed = plugin
         .settings
         .iter()
-        .map(|setting| (setting.key.clone(), cards.value(plugin, setting).clone()))
-        .collect();
-    if before != after {
+        .zip(&before)
+        .any(|(setting, before)| cards.value(plugin, setting) != before);
+    if changed {
+        let after: Vec<_> = plugin
+            .settings
+            .iter()
+            .map(|setting| (setting.key.clone(), cards.value(plugin, setting).clone()))
+            .collect();
         let path = cards
             .store
             .clone()

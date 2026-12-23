@@ -26,6 +26,21 @@ const MAX_OPERATIONS: u64 = 10_000_000;
 /// How deep a script's calls may nest.
 const MAX_CALL_LEVELS: usize = 64;
 
+/// The longest string a script may build, in bytes. A string that doubles in a loop passes
+/// any amount of memory within a few operations.
+const MAX_STRING_SIZE: usize = 16 * 1024 * 1024;
+
+/// How many items an array may hold, those of the arrays inside it included. Every brush
+/// of a large map fits.
+const MAX_ARRAY_SIZE: usize = 1_000_000;
+
+/// How many entries an object map may hold, those inside it included.
+const MAX_MAP_SIZE: usize = 100_000;
+
+/// How many lines a run may print with `say`, and how many bytes they may come to.
+const MAX_LINES: usize = 100_000;
+const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+
 /// Maps the small integer handles a script sees to the ids the document uses.
 ///
 /// A `NodeId` carries a random high-bit prefix, so it does not fit an `i64` and would
@@ -292,6 +307,9 @@ fn build_engine(
     let mut engine = Engine::new();
     engine.set_max_operations(MAX_OPERATIONS);
     engine.set_max_call_levels(MAX_CALL_LEVELS);
+    engine.set_max_string_size(MAX_STRING_SIZE);
+    engine.set_max_array_size(MAX_ARRAY_SIZE);
+    engine.set_max_map_size(MAX_MAP_SIZE);
     // A plugin has no business reaching the file system or spawning anything.
     engine.set_max_modules(0);
 
@@ -317,8 +335,15 @@ fn build_engine(
     // say(text): a line for the console (stdout in the headless runner).
     {
         let said = Rc::clone(&said);
-        engine.register_fn("say", move |text: &str| {
-            said.borrow_mut().push(text.to_string());
+        let bytes = std::cell::Cell::new(0);
+        engine.register_fn("say", move |text: &str| -> Result<(), Box<EvalAltResult>> {
+            let mut said = said.borrow_mut();
+            bytes.set(bytes.get() + text.len());
+            if said.len() >= MAX_LINES || bytes.get() > MAX_LINE_BYTES {
+                return Err(runtime("Plugin console output limit exceeded".into()));
+            }
+            said.push(text.to_string());
+            Ok(())
         });
     }
 
@@ -993,6 +1018,21 @@ mod tests {
         assert_eq!(handles.brushes.len(), ids.len());
         assert!(handles.node_of(-1).is_err());
         assert!(handles.node_of(10000).is_err());
+    }
+
+    #[test]
+    fn a_script_cannot_fill_the_memory() {
+        let mut d = cube_with_colours();
+        let mut stops = |script: &str| {
+            run_with(&mut d, script, &[]).expect_err("the script is stopped");
+        };
+        stops(r#"let s = "x"; for i in 0..40 { s += s; }"#);
+        stops("let a = [0]; for i in 0..40 { a += a; }");
+        stops("let m = #{}; for i in 0..40 { m = #{ a: m, b: m }; }");
+        stops(r#"loop { say("again"); }"#);
+        stops(r#"let s = "x"; for i in 0..23 { s += s; } loop { say(s); }"#);
+        let said = run_with(&mut d, r#"for i in 0..1000 { say("line"); }"#, &[]).unwrap();
+        assert_eq!(said.len(), 1000);
     }
 
     #[test]

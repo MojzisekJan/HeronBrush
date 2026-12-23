@@ -175,7 +175,8 @@ limit cannot split the run into separate undo steps. The headless runner has no 
 Scripts run synchronously on the editor thread. Discovery does not execute scripts.
 An opted-in visible inspector panel refreshes on map/selection changes using an
 isolated snapshot; geometry actions require a user click. Rhai exposes only registered APIs;
-file/network imports are disabled. The runner limits operations and call depth.
+file/network imports are disabled. The runner limits operations, call depth,
+strings to 16 MiB, arrays to 1,000,000 items and maps to 100,000 entries.
 It does not yet offer cancellation or background execution.
 
 A run is grouped into one Undo step, including completed edits before an error.

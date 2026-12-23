@@ -213,35 +213,69 @@ pub fn install(chosen: &Path) -> Result<String, String> {
     Ok(name.to_string_lossy().into_owned())
 }
 
+/// How much a plugin folder may hold: files and folders, how deep, and bytes.
+const MAX_ENTRIES: usize = 10_000;
+const MAX_DEPTH: usize = 32;
+const MAX_BYTES: usize = 256 * 1024 * 1024;
+
 /// Copies a directory and everything under it, the way a plugin folder wants copying.
+///
+/// Everything is read first and the files go in together, so a folder that cannot be
+/// copied whole leaves the destination as it was.
 pub fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    crate::files::create_dir_all(to)?;
+    let refuse = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, why);
     #[cfg(not(target_arch = "wasm32"))]
     {
         let source = from.canonicalize()?;
-        let target = to.canonicalize()?;
+        let target = crate::recent_documents::normalized(to);
         if target == source {
             return Ok(());
         }
         if target.starts_with(source) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
+            return Err(refuse(
                 "The plugin destination must be outside the chosen folder",
             ));
         }
     }
-    for source in crate::files::read_dir(from)? {
-        let Some(name) = source.file_name() else {
-            continue;
-        };
-        let target = to.join(name);
-        if crate::files::is_dir(&source) {
-            copy_tree(&source, &target)?;
-        } else {
-            crate::files::write_atomic(&target, crate::files::read(&source)?)?;
+    let mut files = Vec::new();
+    let mut folders = vec![(from.to_path_buf(), to.to_path_buf(), 0)];
+    let (mut entries, mut bytes) = (0, 0);
+    while let Some((folder, landing, depth)) = folders.pop() {
+        for source in crate::files::read_dir(&folder)? {
+            let Some(name) = source.file_name() else {
+                continue;
+            };
+            let target = landing.join(name);
+            entries += 1;
+            if crate::files::is_dir(&source) {
+                // A link can lead out of the plugin or back into it.
+                #[cfg(not(target_arch = "wasm32"))]
+                if std::fs::symlink_metadata(&source)?.is_symlink() {
+                    return Err(refuse(&format!(
+                        "{} is a link to a folder, which a plugin cannot hold",
+                        source.display()
+                    )));
+                }
+                folders.push((source, target, depth + 1));
+            } else {
+                #[cfg(not(target_arch = "wasm32"))]
+                if std::fs::metadata(&source)?.len() > MAX_BYTES as u64 {
+                    return Err(refuse("The plugin folder is too large"));
+                }
+                let contents = crate::files::read(&source)?;
+                bytes += contents.len();
+                files.push((target, contents));
+            }
+            if entries > MAX_ENTRIES || depth >= MAX_DEPTH || bytes > MAX_BYTES {
+                return Err(refuse("The plugin folder is too large"));
+            }
         }
     }
-    Ok(())
+    let files: Vec<_> = files
+        .iter()
+        .map(|(path, contents)| (path.clone(), contents.as_slice()))
+        .collect();
+    crate::files::write_batch_atomic(to.parent().unwrap_or(to), &files)
 }
 
 thread_local! { static ACTIVATION_PATH: RefCell<Option<PathBuf>> = const { RefCell::new(None) }; }
@@ -290,6 +324,50 @@ mod summary_tests {
             std::io::ErrorKind::InvalidInput
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_copied_whole_leaves_nothing_behind() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("heron-plugin-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (from, to) = (root.join("from"), root.join("plugins/mine"));
+        std::fs::create_dir_all(from.join("data")).unwrap();
+        std::fs::create_dir_all(root.join("plugins")).unwrap();
+        std::fs::write(from.join("main.rhai"), "one").unwrap();
+        std::fs::write(from.join("plugin.toml"), "name = \"Mine\"").unwrap();
+        std::fs::write(from.join("data/list.txt"), "list").unwrap();
+
+        // Refused before anything is made inside the chosen folder.
+        assert!(super::copy_tree(&from, &from.join("sub")).is_err());
+        assert!(!from.join("sub").exists());
+
+        // A link to a folder, and a file that cannot be read.
+        symlink(&root, from.join("data/up")).unwrap();
+        assert!(super::copy_tree(&from, &to).is_err());
+        assert!(!to.exists());
+        std::fs::remove_file(from.join("data/up")).unwrap();
+        symlink(root.join("missing"), from.join("plugin.lock")).unwrap();
+        assert!(super::copy_tree(&from, &to).is_err());
+        assert!(!to.exists());
+        std::fs::remove_file(from.join("plugin.lock")).unwrap();
+
+        super::copy_tree(&from, &to).unwrap();
+        let read = |name: &str| std::fs::read_to_string(to.join(name)).unwrap();
+        assert_eq!(
+            (read("main.rhai"), read("data/list.txt")),
+            ("one".into(), "list".into())
+        );
+        // Installing again brings the new files and keeps what was added there.
+        std::fs::write(to.join("notes.txt"), "mine").unwrap();
+        std::fs::write(from.join("main.rhai"), "two").unwrap();
+        super::copy_tree(&from, &to).unwrap();
+        assert_eq!(
+            (read("main.rhai"), read("notes.txt")),
+            ("two".into(), "mine".into())
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

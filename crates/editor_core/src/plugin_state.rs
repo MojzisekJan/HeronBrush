@@ -19,7 +19,7 @@ pub fn set_enabled(path: &Path, id: &str, enabled: bool) -> Result<(), String> {
     let parent = path.parent().ok_or("Missing plugin activation directory")?;
     let json = serde_json::to_vec_pretty(&disabled).map_err(|e| e.to_string())?;
     crate::files::create_dir_all(parent).map_err(|e| e.to_string())?;
-    crate::files::write_atomic(path, json).map_err(|e| e.to_string())
+    crate::files::write_atomic_private(path, json).map_err(|e| e.to_string())
 }
 #[cfg(test)]
 mod tests {
@@ -81,7 +81,7 @@ pub fn save_settings(
     }
     crate::files::create_dir_all(path.parent().ok_or("Missing plugin settings directory")?)
         .map_err(|e| e.to_string())?;
-    crate::files::write_atomic(path, bytes).map_err(|e| e.to_string())
+    crate::files::write_atomic_private(path, bytes).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
