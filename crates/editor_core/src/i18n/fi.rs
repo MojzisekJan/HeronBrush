@@ -1346,6 +1346,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", "Kenttä tavallisena tekstinä, yksi avainsana riviä kohden, verkot .glb-muodossa."),
     ("The live session could not start: {}", "Live-istuntoa ei voitu käynnistää: {}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "Live-istunto on valmis. Yhteystiedot ovat ikkunassa Live-istunto. Odotetaan vieraita"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "Live-istunto on yhä poikki, ja sitä odottavat muutokset vievät {} Mt. Tallenna kartta, jotta et menetä niitä."),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "Kartta tavallisena .map-tiedostona, siinä muodossa kuin kääntäjä tai toinen editori sen lukee. Vienneistä pois jätettäväksi merkitty kerros kirjoitetaan tyhjänä. Editorissa avoinna olevaa karttaa ei muuteta kummassakaan tapauksessa."),
     ("The map changed during comparison. Compare again.", "Kartta muuttui vertailun aikana. Vertaa uudelleen."),
     ("The map changed. Close and reopen this render window.", "Kartta muuttui. Sulje tämä renderöintiikkuna ja avaa se uudelleen."),

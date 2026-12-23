@@ -1350,6 +1350,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", "关卡为纯文本，一行一个关键字，网格为 .glb。"),
     ("The live session could not start: {}", "实时会话无法启动：{}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "实时会话已就绪。连接信息在“实时会话”中。正在等待访客"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "实时会话仍处于断开状态，等待发送的更改有 {} MB。请保存地图，否则更改可能会丢失。"),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "将地图保存为编译器或其他编辑器可读取的普通 .map 文件。标记为不导出的图层将写为空图层。编辑器中打开的地图不会改变。"),
     ("The map changed during comparison. Compare again.", "比较期间地图已更改。请重新比较。"),
     ("The map changed. Close and reopen this render window.", "地图已更换。请关闭并重新打开渲染窗口。"),

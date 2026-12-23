@@ -1346,6 +1346,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", "A pálya egyszerű szövegként, soronként egy kulcsszóval, a mesh-ek .glb-ként."),
     ("The live session could not start: {}", "Az élő munkamenetet nem sikerült elindítani: {}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "Az élő munkamenet kész. A kapcsolati adatok az Élő munkamenet ablakban vannak. Várakozás vendégekre"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "Az élő munkamenet kapcsolata még mindig szünetel, és a rá váró módosítások {} MB helyet foglalnak. Mentse a térképet, hogy ne vesszenek el."),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "A térkép egyszerű .map fájlként, ahogy egy fordító vagy egy másik szerkesztő olvassa. Az exportokból kihagyandónak jelölt réteg üresen íródik ki. A szerkesztőben megnyitott térkép egyik esetben sem változik."),
     ("The map changed during comparison. Compare again.", "A térkép megváltozott az összehasonlítás közben. Hasonlítsa össze újra."),
     ("The map changed. Close and reopen this render window.", "A térkép megváltozott. Zárja be, majd nyissa meg újra ezt a renderelőablakot."),

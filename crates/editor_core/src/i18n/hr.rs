@@ -1346,6 +1346,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", "Razina kao običan tekst, jedna ključna riječ po retku, s mrežama kao .glb."),
     ("The live session could not start: {}", "Sesiju uživo nije moguće pokrenuti: {}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "Sesija uživo je spremna. Podaci za povezivanje nalaze se u prozoru Sesija uživo. Čekaju se gosti"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "Sesija uživo još je prekinuta, a promjene koje je čekaju zauzimaju {} MB. Spremite kartu da ih ne izgubite."),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "Mapa kao obična datoteka .map, onako kako je čita kompajler ili drugi uređivač. Sloj označen za izostavljanje iz izvoza zapisuje se prazan. Mapa otvorena u uređivaču ni u kojem se slučaju ne mijenja."),
     ("The map changed during comparison. Compare again.", "Mapa se promijenila tijekom usporedbe. Usporedite ponovno."),
     ("The map changed. Close and reopen this render window.", "Mapa je promijenjena. Zatvorite i ponovno otvorite ovaj prozor renderiranja."),

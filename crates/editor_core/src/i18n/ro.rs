@@ -1349,6 +1349,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", "Nivelul ca text simplu, câte un cuvânt cheie pe rând, cu mesh-urile ca .glb."),
     ("The live session could not start: {}", "Sesiunea live nu a putut porni: {}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "Sesiunea live este gata. Detaliile de conectare sunt în Sesiune live. Se așteaptă invitații"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "Sesiunea live este încă deconectată, iar modificările care o așteaptă ocupă {} MB. Salvează harta ca să nu le pierzi."),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "Harta ca fișier .map simplu, așa cum o citește un compilator sau alt editor. Un strat marcat ca exclus din exporturi este scris gol. Harta deschisă în editor nu se modifică în niciun caz."),
     ("The map changed during comparison. Compare again.", "Harta s-a modificat în timpul comparației. Compară din nou."),
     ("The map changed. Close and reopen this render window.", "Harta s-a modificat. Închide și redeschide această fereastră de randare."),

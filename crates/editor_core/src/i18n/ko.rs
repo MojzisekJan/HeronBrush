@@ -1346,6 +1346,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", "줄마다 키워드 하나가 있는 일반 텍스트 레벨과 .glb 메시를 생성합니다."),
     ("The live session could not start: {}", "라이브 세션을 시작할 수 없음: {}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "라이브 세션이 준비되었습니다. 연결 정보는 라이브 세션에 있습니다. 게스트 대기 중"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "라이브 세션 연결이 아직 끊겨 있으며 대기 중인 변경 사항이 {} MB입니다. 변경 사항을 보존하려면 맵을 저장하세요."),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "컴파일러 또는 다른 편집기에서 읽을 수 있는 일반 .map 파일로 저장합니다. 내보내기 제외로 표시한 레이어는 빈 상태로 저장됩니다. 편집기에 열린 맵은 변경되지 않습니다."),
     ("The map changed during comparison. Compare again.", "비교하는 동안 맵이 변경되었습니다. 다시 비교하세요."),
     ("The map changed. Close and reopen this render window.", "맵이 변경되었습니다. 이 렌더링 창을 닫고 다시 여세요."),

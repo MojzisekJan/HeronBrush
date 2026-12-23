@@ -1350,6 +1350,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", "Úroveň jako prostý text, klíčové slovo na řádek, s meshi jako .glb."),
     ("The live session could not start: {}", "Živou relaci se nepodařilo spustit: {}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "Živá relace je připravená. Údaje pro připojení najdeš v okně Živá relace. Čeká se na hosty"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "Živá relace je stále odpojená a změny, které na ni čekají, zabírají {} MB. Uložte mapu, ať o ně nepřijdete."),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "Mapa jako běžný soubor .map pro kompilátor nebo jiný editor. Vrstva vynechaná z exportu se zapíše prázdná. Otevřená mapa se nezmění."),
     ("The map changed during comparison. Compare again.", "Mapa se během porovnání změnila. Porovnejte ji znovu."),
     ("The map changed. Close and reopen this render window.", "Mapa se změnila. Zavřete a znovu otevřete okno vykreslování."),

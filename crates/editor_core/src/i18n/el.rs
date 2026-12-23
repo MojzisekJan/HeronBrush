@@ -1346,6 +1346,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", "Η πίστα ως απλό κείμενο, μία λέξη-κλειδί ανά γραμμή, με τα mesh ως .glb."),
     ("The live session could not start: {}", "Η ζωντανή συνεδρία δεν μπόρεσε να ξεκινήσει: {}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "Η ζωντανή συνεδρία είναι έτοιμη. Τα στοιχεία σύνδεσης βρίσκονται στο Ζωντανή συνεδρία. Αναμονή επισκεπτών"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "Η ζωντανή συνεδρία είναι ακόμη αποσυνδεδεμένη και οι αλλαγές που την περιμένουν καταλαμβάνουν {} MB. Αποθηκεύστε τον χάρτη για να μην τις χάσετε."),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "Ο χάρτης ως απλό αρχείο .map, όπως τον διαβάζει ένας μεταγλωττιστής ή άλλος επεξεργαστής. Μια στρώση που έχει σημειωθεί για εξαίρεση από τις εξαγωγές γράφεται κενή. Ο χάρτης που είναι ανοιχτός στον επεξεργαστή δεν αλλάζει σε καμία περίπτωση."),
     ("The map changed during comparison. Compare again.", "Ο χάρτης άλλαξε κατά τη σύγκριση. Κάντε ξανά σύγκριση."),
     ("The map changed. Close and reopen this render window.", "Ο χάρτης άλλαξε. Κλείστε και ανοίξτε ξανά αυτό το παράθυρο απόδοσης."),

@@ -195,6 +195,11 @@ impl PendingEdit {
         }
     }
 
+    /// Roughly what it holds, in bytes.
+    pub(crate) fn weight(&self) -> usize {
+        self.edit.weight()
+    }
+
     fn apply(&self, document: &mut crate::document::Document) -> WireEdit {
         let wire = WireEdit::from_edit_in(&self.edit, &self.layers);
         document.apply_remote_to(&self.edit, &wire.layer_targets());

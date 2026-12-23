@@ -1346,6 +1346,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", ".glb örgüleriyle birlikte, her satırda bir anahtar sözcük bulunan düz metin biçiminde bölüm."),
     ("The live session could not start: {}", "Canlı oturum başlatılamadı: {}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "Canlı oturum hazır. Bağlantı bilgileri Canlı oturum penceresinde. Konuklar bekleniyor"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "Canlı oturumun bağlantısı hâlâ kesik ve bekleyen değişiklikler {} MB yer kaplıyor. Kaybetmemek için haritayı kaydedin."),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "Derleyicilerin veya diğer düzenleyicilerin okuyabileceği düz .map dosyası. Dışa aktarımdan hariç tutulan katmanlar boş yazılır. Düzenleyicide açık olan harita değiştirilmez."),
     ("The map changed during comparison. Compare again.", "Karşılaştırma sırasında harita değişti. Yeniden karşılaştırın."),
     ("The map changed. Close and reopen this render window.", "Harita değişti. Bu işleme penceresini kapatıp yeniden açın."),

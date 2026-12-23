@@ -1349,6 +1349,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", "Рівень як простий текст, одне ключове слово на рядок, з мешами як .glb."),
     ("The live session could not start: {}", "Не вдалося запустити спільний сеанс: {}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "Спільний сеанс готовий. Дані підключення є у вікні Спільний сеанс. Очікування гостей"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "Спільний сеанс досі від'єднано, а зміни, що чекають на нього, займають {} МБ. Збережіть карту, щоб не втратити їх."),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "Мапа як звичайний файл .map для компілятора чи іншого редактора. Шари, виключені з експорту, записуються порожніми. Відкрита мапа не змінюється."),
     ("The map changed during comparison. Compare again.", "Мапа змінилася під час порівняння. Порівняйте ще раз."),
     ("The map changed. Close and reopen this render window.", "Мапу змінено. Закрийте й знову відкрийте це вікно рендерингу."),

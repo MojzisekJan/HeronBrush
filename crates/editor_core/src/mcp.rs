@@ -56,13 +56,46 @@ pub struct Collab {
     /// The name the agent goes by in the session.
     my_name: String,
     /// Retained until a manual rejoin adopts the host's world, or explicitly left.
-    outage_edits: Rc<std::cell::RefCell<Vec<PendingEdit>>>,
+    outage_edits: Rc<std::cell::RefCell<HeldEdits>>,
     outage_active: bool,
     /// The other participants' names, as they say them.
     peer_names: std::collections::HashMap<u32, String>,
     /// The colour last sent for this editor's user, so a change in the preferences
     /// during a session is sent once.
     sent_colour: Option<Option<[u8; 3]>>,
+}
+
+/// The edits made while the link is down, held for the rejoin.
+struct HeldEdits {
+    edits: Vec<PendingEdit>,
+    /// What they weigh, by [`Edit::weight`].
+    bytes: usize,
+    /// The weight at which the user is told next.
+    warn_at: usize,
+}
+
+impl Default for HeldEdits {
+    fn default() -> Self {
+        Self {
+            edits: Vec::new(),
+            bytes: 0,
+            warn_at: 64 << 20,
+        }
+    }
+}
+
+impl HeldEdits {
+    /// Holds `edit` too. Returns the weight of all of them when it is time to say how much
+    /// is waiting: at 64 MiB and each time that has doubled.
+    fn hold(&mut self, edit: PendingEdit) -> Option<usize> {
+        self.bytes = self.bytes.saturating_add(edit.weight());
+        self.edits.push(edit);
+        if self.bytes < self.warn_at {
+            return None;
+        }
+        self.warn_at = self.bytes.saturating_mul(2);
+        Some(self.bytes)
+    }
 }
 
 impl Collab {
@@ -145,7 +178,7 @@ impl Collab {
         self.session = None;
         self.pending_host = None;
         self.outage_active = false;
-        self.outage_edits.borrow_mut().clear();
+        self.outage_edits.take();
         self.peer_names.clear();
         self.peer_selection.clear();
         self.sent_colour = None;
@@ -163,7 +196,7 @@ impl Collab {
     /// Wires `document`'s edit hook to a freshly made session, sends our name, stores it.
     fn adopt(&mut self, document: &mut Document, session: Session) {
         if session.is_host() {
-            self.outage_edits.borrow_mut().clear();
+            self.outage_edits.take();
         }
         self.outage_active = false;
         let session = Rc::new(session);
@@ -194,7 +227,7 @@ impl Collab {
             match event {
                 SessionEvent::AdoptWorld(world) => {
                     document.adopt_world(world);
-                    for edit in self.outage_edits.borrow_mut().drain(..) {
+                    for edit in self.outage_edits.take().edits {
                         session.replay(document, edit);
                     }
                     adopted = true;
@@ -249,12 +282,17 @@ impl Collab {
         }
         if left {
             self.outage_active = true;
-            self.outage_edits
-                .borrow_mut()
-                .extend(session.take_pending());
             let held = self.outage_edits.clone();
+            let hold = move |edit| {
+                let waiting = held.borrow_mut().hold(edit);
+                if let Some(bytes) = waiting {
+                    let size = (bytes >> 20).to_string();
+                    crate::complain!("{}", crate::i18n::fill("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", &[&size]));
+                }
+            };
+            session.take_pending().into_iter().for_each(&hold);
             document.set_on_edit(Rc::new(move |edit, layers| {
-                held.borrow_mut().push(PendingEdit::capture(edit, layers))
+                hold(PendingEdit::capture(edit, layers))
             }));
             document.clear_peers();
             crate::collab::clear_peer_colors();
@@ -735,7 +773,7 @@ pub(crate) fn call_tool(
             if collab.is_live() {
                 return Err("leave the shared session before creating another map".into());
             }
-            collab.outage_edits.borrow_mut().clear();
+            collab.outage_edits.take();
             if collab.outage_active {
                 document.clear_on_edit();
                 collab.outage_active = false;
@@ -771,7 +809,7 @@ pub(crate) fn call_tool(
             let mut opened = Document::open(path, WorldBounds::default())
                 .map_err(|error| format!("could not open {path}: {error}"))?;
             let mut notes = set_up_for_game(&mut opened, Some(std::path::Path::new(path)));
-            collab.outage_edits.borrow_mut().clear();
+            collab.outage_edits.take();
             if collab.outage_active {
                 document.clear_on_edit();
                 collab.outage_active = false;
@@ -2383,6 +2421,28 @@ fn build_tool_definitions() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_held_for_a_rejoin_say_when_they_grow_large() {
+        let edit = |bytes: usize| {
+            let after = vec![("note".to_string(), "x".repeat(bytes))];
+            let edit = Edit::WorldChanged {
+                before: Vec::new(),
+                after,
+            };
+            PendingEdit::capture(&edit, &[])
+        };
+        let mut held = HeldEdits {
+            warn_at: 1000,
+            ..Default::default()
+        };
+        assert_eq!(held.hold(edit(10)), None);
+        let said = held.hold(edit(2000)).expect("over the limit");
+        assert!(said >= 2000);
+        assert_eq!(held.hold(edit(10)), None, "said once");
+        assert!(held.hold(edit(3000)).is_some(), "said again once doubled");
+        assert_eq!(held.edits.len(), 4, "nothing is thrown away");
+    }
 
     /// `call_tool` with a throwaway collab state, for the tests that do not use a session.
     fn call(document: &mut Document, name: &str, args: &Value) -> Result<String, String> {

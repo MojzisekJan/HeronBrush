@@ -1346,6 +1346,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", "關卡存為純文字，每行一個關鍵字，網格存為 .glb。"),
     ("The live session could not start: {}", "無法啟動即時工作階段：{}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "即時工作階段已就緒。連線資訊位於「即時工作階段」中。正在等待訪客"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "即時工作階段尚未重新連線，等待傳送的變更有 {} MB。請儲存地圖，以保留變更。"),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "將地圖存為一般的 .map 檔案，可供編譯器或其他編輯器讀取。標記為不納入匯出的圖層會寫成空圖層。無論如何，編輯器中開啟的地圖都不會改變。"),
     ("The map changed during comparison. Compare again.", "比較期間地圖已變更，請重新比較。"),
     ("The map changed. Close and reopen this render window.", "地圖已變更，請關閉並重新開啟此算繪視窗。"),

@@ -1346,6 +1346,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", "Level sebagai teks biasa, satu kata kunci per baris, dengan mesh .glb."),
     ("The live session could not start: {}", "Sesi langsung tidak dapat dimulai: {}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "Sesi langsung siap. Detail koneksi ada di Sesi langsung. Menunggu tamu"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "Sesi langsung masih terputus dan perubahan yang menunggu memakan {} MB. Simpan peta agar tidak hilang."),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "Peta sebagai berkas .map biasa yang dapat dibaca kompilator atau editor lain. Lapisan yang dikecualikan dari ekspor ditulis kosong. Peta yang terbuka di editor tidak berubah."),
     ("The map changed during comparison. Compare again.", "Peta berubah selama perbandingan. Bandingkan lagi."),
     ("The map changed. Close and reopen this render window.", "Peta telah berubah. Tutup dan buka kembali jendela render ini."),

@@ -1346,6 +1346,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", "Banen som ren tekst, ét nøgleord pr. linje, med meshene som .glb."),
     ("The live session could not start: {}", "Live-sessionen kunne ikke starte: {}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "Live-sessionen er klar. Forbindelsesoplysningerne står i Live-session. Venter på gæster"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "Live-sessionen er stadig afbrudt, og de ændringer, der venter på den, fylder {} MB. Gem kortet, så du ikke mister dem."),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "Kortet som en almindelig .map-fil, sådan som en compiler eller en anden editor læser den. Et lag, der er markeret til at blive udeladt af eksporter, skrives tomt. Kortet, der er åbent i editoren, ændres under ingen omstændigheder."),
     ("The map changed during comparison. Compare again.", "Kortet blev ændret under sammenligningen. Sammenlign igen."),
     ("The map changed. Close and reopen this render window.", "Kortet er ændret. Luk og genåbn dette renderingsvindue."),

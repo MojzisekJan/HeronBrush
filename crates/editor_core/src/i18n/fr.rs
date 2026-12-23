@@ -1345,6 +1345,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", "Le niveau en texte brut, un mot-clé par ligne, avec les maillages en .glb."),
     ("The live session could not start: {}", "La session en direct n'a pas pu démarrer : {}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "La session en direct est prête. Les informations de connexion se trouvent dans Session en direct. En attente d'invités"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "La session en direct est toujours déconnectée et les modifications en attente occupent {} Mo. Enregistrez la carte pour ne pas les perdre."),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "La carte au format .map, lisible par un compilateur ou un autre éditeur. Un calque exclu des exports est enregistré vide. La carte ouverte dans l'éditeur reste inchangée."),
     ("The map changed during comparison. Compare again.", "La carte a changé pendant la comparaison. Relancez la comparaison."),
     ("The map changed. Close and reopen this render window.", "La carte a changé. Fermez puis rouvrez cette fenêtre de rendu."),

@@ -1346,6 +1346,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", "レベルは 1 行に 1 キーワードのプレーンテキスト、メッシュは .glb です。"),
     ("The live session could not start: {}", "ライブセッションを開始できませんでした: {}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "ライブセッションの準備ができました。接続情報はライブセッションにあります。ゲストを待っています"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "ライブセッションはまだ切断されており、送信待ちの変更は {} MB あります。失わないようにマップを保存してください。"),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "コンパイラーやほかのエディターで読める通常の .map ファイルとして出力します。エクスポート対象外のレイヤーは空で書き出します。開いているマップは変更されません。"),
     ("The map changed during comparison. Compare again.", "比較中にマップが変更されました。もう一度比較してください。"),
     ("The map changed. Close and reopen this render window.", "マップが変更されました。このレンダリングウィンドウを閉じて開き直してください。"),

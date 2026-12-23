@@ -1346,6 +1346,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", "Màn chơi dạng văn bản thuần, mỗi dòng một từ khóa, với các lưới dạng .glb."),
     ("The live session could not start: {}", "Không thể bắt đầu phiên trực tiếp: {}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "Phiên trực tiếp đã sẵn sàng. Thông tin kết nối nằm trong Phiên trực tiếp. Đang chờ khách"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "Phiên trực tiếp vẫn đang mất kết nối và các thay đổi đang chờ chiếm {} MB. Hãy lưu bản đồ để không mất chúng."),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "Bản đồ dạng tệp .map thông thường, như trình biên dịch hay trình chỉnh sửa khác đọc. Lớp được đánh dấu không đưa vào khi xuất sẽ được ghi rỗng. Bản đồ đang mở trong trình chỉnh sửa không bị thay đổi."),
     ("The map changed during comparison. Compare again.", "Bản đồ đã thay đổi trong lúc so sánh. Hãy so sánh lại."),
     ("The map changed. Close and reopen this render window.", "Bản đồ đã thay đổi. Hãy đóng và mở lại cửa sổ kết xuất này."),

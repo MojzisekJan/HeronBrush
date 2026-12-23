@@ -1349,6 +1349,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The level as flat text, one keyword to a line, with the meshes as .glb.", "Úroveň ako prostý text, jedno kľúčové slovo na riadok, so sieťami ako .glb."),
     ("The live session could not start: {}", "Živú reláciu sa nepodarilo spustiť: {}"),
     ("The live session is ready. The connection details are in Live session. Waiting for guests", "Živá relácia je pripravená. Údaje na pripojenie sú v okne Živá relácia. Čaká sa na hostí"),
+    ("The live session is still disconnected and the changes waiting for it take up {} MB. Save the map so you do not lose them.", "Živá relácia je stále odpojená a zmeny, ktoré na ňu čakajú, zaberajú {} MB. Uložte mapu, aby ste o ne neprišli."),
     ("The map as a plain .map file, the way a compiler or another editor reads it. A layer marked to be left out of exports is written empty. The map open in the editor is not changed either way.", "Mapa ako obyčajný súbor .map, ako ho číta kompilátor alebo iný editor. Vrstva označená na vynechanie z exportov sa zapíše prázdna. Mapa otvorená v editore sa v žiadnom prípade nezmení."),
     ("The map changed during comparison. Compare again.", "Mapa sa počas porovnania zmenila. Porovnajte ju znova."),
     ("The map changed. Close and reopen this render window.", "Mapa sa zmenila. Zatvorte a znova otvorte okno vykresľovania."),
