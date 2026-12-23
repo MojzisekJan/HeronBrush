@@ -208,16 +208,14 @@ impl super::Document {
     /// lights. Hidden entities and those on hidden layers give none.
     pub fn scene_lights(&self) -> Vec<SceneLight> {
         let mut lights = Vec::new();
-        let mut targets = std::collections::HashMap::new();
+        let mut named = Vec::new();
         let mut aimed = Vec::new();
         node::visit_point_entities(&self.tree.world, |id, entity, layer| {
             if let Some(name) = entity
                 .property("targetname")
                 .filter(|name| !name.is_empty())
             {
-                if let Some(origin) = entity.origin() {
-                    targets.entry(name).or_insert(origin);
-                }
+                named.push((name, entity));
             }
             if !self.node_is_drawn(id, layer) {
                 return;
@@ -229,10 +227,21 @@ impl super::Document {
                 lights.push(light);
             }
         });
-        // Targets may appear later in the file. The first matching name wins.
+        // Targets may appear later in the file. The first matching name wins. Only the
+        // names some light aims at are read: this runs on every step of a drag, and an
+        // origin is text.
+        let mut targets: std::collections::HashMap<_, _> =
+            aimed.iter().map(|(_, name, _)| (*name, None)).collect();
+        if !targets.is_empty() {
+            for (name, entity) in named {
+                if let Some(target @ None) = targets.get_mut(name) {
+                    *target = entity.origin();
+                }
+            }
+        }
         for (index, name, entity) in aimed {
             let light = &mut lights[index];
-            if let Some(target) = targets.get(name) {
+            if let Some(Some(target)) = targets.get(name) {
                 let delta = *target - light.position;
                 let length = geometry_math::vec::length(delta);
                 if length.is_finite() && length > 1e-9 {

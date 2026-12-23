@@ -6,6 +6,15 @@ use geometry_math::{
 use map_model::{brush_face::SurfaceMaterial, node::EntityNode};
 use render::Triangle;
 
+/// One triangle of the symbol, around the origin at full size.
+struct Part {
+    positions: [Vec3d; 3],
+    normal: Vec3d,
+    /// `None` for what is drawn in the light's own colour.
+    color: Option<[f32; 3]>,
+    emission: u16,
+}
+
 pub(super) fn triangles(
     entity: &EntityNode,
     bounds: &Bbox3d,
@@ -15,34 +24,46 @@ pub(super) fn triangles(
     if entity.classname()? != "light" {
         return None;
     }
+    // Every light has the same symbol, and a drag asks for it again on each step.
+    static SHAPE: std::sync::LazyLock<Vec<Part>> = std::sync::LazyLock::new(shape);
     let size = bounds.size();
     let scale = (size.x().min(size.y()).min(size.z()) / 16.0).clamp(0.001, 1.0);
     let center = bounds.center();
     let color = super::scene_lights::marker_color(entity);
+    let triangle = |part: &Part| Triangle {
+        corner_normals: None,
+        positions: part.positions.map(|p| center + p * scale),
+        normal: part.normal,
+        uv: [Vec2f::zero(); 3],
+        material: None,
+        color: part.color.unwrap_or(color),
+        alpha: 1.0,
+        corner_colors: None,
+        selected,
+        painted: false,
+        locked,
+        surface_material: Some(SurfaceMaterial {
+            roughness: 38,
+            metallic: 0,
+            emission: part.emission,
+            ..Default::default()
+        }),
+    };
+    Some(SHAPE.iter().map(triangle).collect())
+}
+
+fn shape() -> Vec<Part> {
     let mut output = Vec::with_capacity(344);
     let mut face = |a: Vec3d, b: Vec3d, c: Vec3d, color, emission| {
         let normal = vec::cross(b - a, c - a);
         if vec::length(normal) < 1e-9 {
             return;
         }
-        output.push(Triangle {
-            corner_normals: None,
-            positions: [a, b, c].map(|p| center + p * scale),
+        output.push(Part {
+            positions: [a, b, c],
             normal: vec::normalize(normal),
-            uv: [Vec2f::zero(); 3],
-            material: None,
             color,
-            alpha: 1.0,
-            corner_colors: None,
-            selected,
-            painted: false,
-            locked,
-            surface_material: Some(SurfaceMaterial {
-                roughness: 38,
-                metallic: 0,
-                emission,
-                ..Default::default()
-            }),
+            emission,
         });
     };
     // A compact bulb with a pinched neck, stepped socket and domed diffuser.
@@ -70,12 +91,12 @@ pub(super) fn triangles(
         };
         let tint = if band < 6 {
             if band % 2 == 0 {
-                [0.19, 0.25, 0.31]
+                Some([0.19, 0.25, 0.31])
             } else {
-                [0.48, 0.56, 0.62]
+                Some([0.48, 0.56, 0.62])
             }
         } else {
-            color
+            None
         };
         for i in 0..SIDES {
             let (a, b, c, d) = (
@@ -110,13 +131,13 @@ pub(super) fn triangles(
         let rim = [u, v, -u, -v];
         for i in 0..4 {
             let j = (i + 1) % 4;
-            face(a + rim[i], a + rim[j], b + rim[j], color, 65);
-            face(a + rim[i], b + rim[j], b + rim[i], color, 65);
-            face(a, a + rim[j], a + rim[i], color, 65);
-            face(b, b + rim[i], b + rim[j], color, 65);
+            face(a + rim[i], a + rim[j], b + rim[j], None, 65);
+            face(a + rim[i], b + rim[j], b + rim[i], None, 65);
+            face(a, a + rim[j], a + rim[i], None, 65);
+            face(b, b + rim[i], b + rim[j], None, 65);
         }
     }
-    Some(output)
+    output
 }
 
 #[cfg(test)]
