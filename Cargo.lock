@@ -2384,6 +2384,7 @@ dependencies = [
  "scene_export",
  "serde_json",
  "skrifa",
+ "smallvec",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

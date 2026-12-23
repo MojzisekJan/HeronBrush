@@ -252,7 +252,7 @@ pub struct EguiCanvas<'a> {
     state: State,
     stack: Vec<State>,
     /// The sub-paths, each with whether it is closed.
-    paths: Vec<(Vec<Pos2>, bool)>,
+    paths: Vec<(Points, bool)>,
     current: Option<(f64, f64)>,
 }
 
@@ -395,7 +395,7 @@ impl<'a> EguiCanvas<'a> {
     /// Strokes `paths`, adding the shapes to the painter in one go: a flat view strokes
     /// tens of thousands of edges, and adding them one at a time took the context's lock
     /// for each.
-    fn stroke_paths(&self, paths: impl ExactSizeIterator<Item = (Vec<Pos2>, bool)>) {
+    fn stroke_paths(&self, paths: impl ExactSizeIterator<Item = (Points, bool)>) {
         let scale = self.mean_scale();
         let dash = self.state.dash.as_ref().map(|(pattern, offset)| {
             let pattern: Vec<f32> = pattern.iter().map(|d| (d * scale) as f32).collect();
@@ -453,7 +453,7 @@ impl<'a> EguiCanvas<'a> {
     }
 
     /// One stroked polyline with the state's caps and joins.
-    fn stroke_polyline(&self, out: &mut Vec<Shape>, mut points: Vec<Pos2>, closed: bool) {
+    fn stroke_polyline(&self, out: &mut Vec<Shape>, mut points: Points, closed: bool) {
         let width = self.stroke_width();
         let stroke = Stroke::new(width, self.state.color);
         let half = width / 2.0;
@@ -498,17 +498,18 @@ impl<'a> EguiCanvas<'a> {
             }
             out.push(Shape::line_segment([from, to], stroke));
         } else {
-            out.push(Shape::line(points, stroke));
+            out.push(Shape::line(points.into_vec(), stroke));
         }
     }
 }
 
-/// A new sub-path starting at `p`, with room for the line the flat views almost always
-/// add to it: one allocation per edge rather than two.
-fn sub_path(p: Pos2) -> Vec<Pos2> {
-    let mut points = Vec::with_capacity(2);
-    points.push(p);
-    points
+/// The points of a sub-path. The lines, dashes and boxes the flat views draw by the
+/// thousand in every frame fit without an allocation.
+type Points = smallvec::SmallVec<[Pos2; 4]>;
+
+/// A new sub-path starting at `p`.
+fn sub_path(p: Pos2) -> Points {
+    smallvec::smallvec![p]
 }
 
 /// How far below the top of a laid-out line its baseline sits.
@@ -845,14 +846,14 @@ fn halo_offsets(reach: f32) -> Vec<egui::Vec2> {
 /// Cuts a polyline into the pieces a dash pattern keeps on, Cairo's way: the pattern
 /// repeats (an odd-length one is read twice, on and off swapping), and starts `offset`
 /// into itself.
-pub(crate) fn dash_polyline(points: &[Pos2], pattern: &[f32], offset: f32) -> Vec<Vec<Pos2>> {
+pub(crate) fn dash_polyline(points: &[Pos2], pattern: &[f32], offset: f32) -> Vec<Points> {
     let mut pattern: Vec<f32> = pattern.iter().map(|d| d.max(0.0)).collect();
     if pattern.len() % 2 == 1 {
         pattern.extend_from_within(..);
     }
     let period: f32 = pattern.iter().sum();
     if pattern.is_empty() || !period.is_finite() || period <= 1e-4 || points.len() < 2 {
-        return vec![points.to_vec()];
+        return vec![points.into()];
     }
     // Where in the pattern the line starts.
     let mut index = 0;
@@ -869,7 +870,7 @@ pub(crate) fn dash_polyline(points: &[Pos2], pattern: &[f32], offset: f32) -> Ve
         }
     }
     let mut pieces = Vec::new();
-    let mut piece: Vec<Pos2> = Vec::new();
+    let mut piece = Points::new();
     let on = |index: usize| index.is_multiple_of(2);
     if on(index) {
         piece.push(points[0]);
@@ -883,7 +884,7 @@ pub(crate) fn dash_polyline(points: &[Pos2], pattern: &[f32], offset: f32) -> Ve
             return Vec::new();
         }
         if length / period * pattern.len() as f32 > 65_536.0 {
-            return vec![points.to_vec()];
+            return vec![points.into()];
         }
         while length > 0.0 {
             if left > length {
@@ -905,7 +906,7 @@ pub(crate) fn dash_polyline(points: &[Pos2], pattern: &[f32], offset: f32) -> Ve
                     piece.push(at);
                 }
                 if left > 0.0 && length - left == length || pieces.len() >= 65_536 {
-                    return vec![points.to_vec()];
+                    return vec![points.into()];
                 }
                 length -= left;
                 from = at;
@@ -1256,8 +1257,8 @@ mod tests {
         ];
         let pieces = dash_polyline(&corner, &[5.0, 1.0], 0.0);
         assert_eq!(
-            pieces[0],
-            vec![
+            pieces[0][..],
+            [
                 Pos2::new(0.0, 0.0),
                 Pos2::new(3.0, 0.0),
                 Pos2::new(3.0, 2.0)
@@ -1278,7 +1279,10 @@ mod tests {
     #[test]
     fn extreme_projected_lines_do_not_expand_into_millions_of_dashes() {
         let points = [Pos2::ZERO, Pos2::new(1.0e12, 0.0)];
-        assert_eq!(dash_polyline(&points, &[1., 2.], 0.), vec![points.to_vec()]);
+        assert_eq!(
+            dash_polyline(&points, &[1., 2.], 0.),
+            vec![Points::from(&points[..])]
+        );
     }
 
     fn draw_tile(
