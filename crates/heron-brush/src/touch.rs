@@ -272,6 +272,12 @@ impl Gestures {
                 // gesture's own.
                 Event::PointerMoved(_) | Event::PointerButton { .. } | Event::PointerGone
                     if self.state != State::Idle || ended_gesture => {}
+                // A window that is left may never hear of the fingers going up. Only the
+                // leaving counts: a screen without a keyboard may never have the focus.
+                Event::WindowFocused(false) => {
+                    self.let_go(modifiers, &mut out);
+                    out.push(event);
+                }
                 other => out.push(other),
             }
         }
@@ -292,6 +298,25 @@ impl Gestures {
         if !self.next.is_empty() || self.cancelled_view.is_some() {
             ctx.request_repaint();
         }
+    }
+
+    /// Forgets every finger. An open drag ends as the views end one when the window loses
+    /// focus.
+    fn let_go(&mut self, modifiers: egui::Modifiers, out: &mut Vec<Event>) {
+        if let State::Drag { view, at, .. } = self.state {
+            if view != 0 || modifiers.any() {
+                out.push(Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                });
+                self.next.push(Event::PointerGone);
+            }
+        }
+        self.state = State::Idle;
+        self.fingers.clear();
+        self.passed.clear();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -347,6 +372,8 @@ impl Gestures {
                             }
                         }
                     }
+                    // A finger on the strip or an overlay takes no part in a view's gesture.
+                    _ if self.passed.contains(&finger) => {}
                     State::Pending { view, .. } => self.state = self.pinch(view, motions),
                     State::Drag { view, at, .. } => {
                         if view != 0 || modifiers.any() {
@@ -551,10 +578,14 @@ impl Gestures {
         }
     }
 
-    /// The first two fingers' centre and distance apart.
+    /// The centre and distance apart of the first two fingers on the views.
     fn two_fingers(&self) -> Option<(Pos2, f32)> {
-        let mut fingers = self.fingers.values();
-        let (a, b) = (*fingers.next()?, *fingers.next()?);
+        let mut fingers = self
+            .fingers
+            .iter()
+            .filter(|(id, _)| !self.passed.contains(id))
+            .map(|(_, at)| *at);
+        let (a, b) = (fingers.next()?, fingers.next()?);
         Some((a.lerp(b, 0.5), a.distance(b)))
     }
 
@@ -773,6 +804,73 @@ mod tests {
             vec![Event::PointerGone]
         );
         assert_eq!(gestures.state, State::Idle);
+    }
+
+    #[test]
+    fn a_finger_on_the_strip_does_not_make_a_pinch() {
+        let (ctx, mut gestures) = setup();
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                strip_id(),
+                Rect::from_min_max(egui::pos2(0.0, 240.0), egui::pos2(200.0, 300.0)),
+            )
+        });
+        frame(
+            &ctx,
+            &mut gestures,
+            0.0,
+            vec![touch(1, TouchPhase::Start, 500.0, 100.0)],
+        );
+        frame(
+            &ctx,
+            &mut gestures,
+            0.05,
+            vec![
+                touch(2, TouchPhase::Start, 50.0, 270.0),
+                touch(2, TouchPhase::End, 50.0, 270.0),
+            ],
+        );
+        assert!(take_motion(&ctx, 1).is_none());
+        let up = frame(
+            &ctx,
+            &mut gestures,
+            0.1,
+            vec![touch(1, TouchPhase::End, 500.0, 100.0)],
+        );
+        assert!(up.contains(&primary(true, 500.0, 100.0)), "{up:?}");
+    }
+
+    #[test]
+    fn leaving_the_window_ends_a_drag_and_frees_the_mouse() {
+        let (ctx, mut gestures) = setup();
+        frame(
+            &ctx,
+            &mut gestures,
+            0.0,
+            vec![
+                touch(1, TouchPhase::Start, 500.0, 100.0),
+                touch(1, TouchPhase::Move, 560.0, 100.0),
+            ],
+        );
+        let mut unfocused = |time, events| {
+            let mut raw = egui::RawInput {
+                time: Some(time),
+                focused: false,
+                events,
+                ..Default::default()
+            };
+            gestures.filter(&ctx, &mut raw);
+            raw.events
+        };
+        // Being without the focus is not leaving: the drag goes on.
+        assert_eq!(unfocused(0.05, vec![]), vec![]);
+        assert_eq!(
+            unfocused(0.1, vec![Event::WindowFocused(false)]),
+            vec![primary(false, 560.0, 100.0), Event::WindowFocused(false)]
+        );
+        // The finger's end never came; the mouse works all the same.
+        let mouse = frame(&ctx, &mut gestures, 1.0, vec![primary(true, 600.0, 100.0)]);
+        assert_eq!(mouse, vec![Event::PointerGone, primary(true, 600.0, 100.0)]);
     }
 
     #[test]

@@ -91,7 +91,30 @@ fn save_to(directory: &Path, map: &Path, camera: &Camera3d) -> std::io::Result<(
         "pitch": camera.pitch,
     }))?;
     files::create_dir_all(directory)?;
-    files::write_atomic(&store_path(directory, &key), body)
+    let file = store_path(directory, &key);
+    #[cfg(not(target_arch = "wasm32"))]
+    if !files::is_file(&file) {
+        forget_oldest(directory, KEPT - 1);
+    }
+    files::write_atomic(&file, body)
+}
+
+/// How many maps' views are kept.
+#[cfg(not(target_arch = "wasm32"))]
+const KEPT: usize = 500;
+
+/// Removes the views written longest ago, beyond the newest `keep`.
+#[cfg(not(target_arch = "wasm32"))]
+fn forget_oldest(directory: &Path, keep: usize) {
+    let mut views: Vec<PathBuf> = files::read_dir(directory).unwrap_or_default();
+    views.retain(|path| path.extension().is_some_and(|e| e == "json"));
+    let Some(excess) = views.len().checked_sub(keep + 1) else {
+        return;
+    };
+    views.sort_by_cached_key(|path| editor_core::assets::modified(path));
+    for path in &views[..=excess] {
+        let _ = files::remove_file(path);
+    }
 }
 
 pub fn load(map: &Path) -> Option<Camera3d> {
@@ -184,6 +207,29 @@ mod tests {
         assert_eq!(load_from(&store, &first).unwrap().position, camera.position);
         assert_eq!(std::fs::read_to_string(first).unwrap(), "map unchanged");
         assert_eq!(std::fs::read_to_string(second).unwrap(), "second unchanged");
+    }
+
+    #[test]
+    fn camera_memory_forgets_the_views_written_longest_ago() {
+        let scratch = Scratch::new();
+        let start = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        // Named against the order they were written in.
+        for age in 0..5u64 {
+            let path = scratch.0.join(format!("{}.json", 9 - age));
+            let file = std::fs::File::create(path).unwrap();
+            file.set_modified(start + std::time::Duration::from_secs(age))
+                .unwrap();
+        }
+        std::fs::write(scratch.0.join("other.txt"), "").unwrap();
+        forget_oldest(&scratch.0, 5);
+        assert!(scratch.0.join("9.json").exists());
+        forget_oldest(&scratch.0, 2);
+        let mut left: Vec<_> = std::fs::read_dir(&scratch.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["5.json", "6.json", "other.txt"]);
     }
 
     #[test]

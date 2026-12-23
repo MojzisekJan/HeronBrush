@@ -44,13 +44,15 @@ extern "C" fn open_urls(
         {
             continue;
         }
-        OPEN.with(|state| {
+        // Asked for with the queue free again: a repaint may call back into this module.
+        let ctx = OPEN.with(|state| {
             let mut state = state.borrow_mut();
             state.0.push_back(path);
-            if let Some(ctx) = &state.1 {
-                ctx.request_repaint();
-            }
+            state.1.clone()
         });
+        if let Some(ctx) = ctx {
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -70,6 +72,9 @@ pub fn run(options: eframe::NativeOptions, creator: eframe::AppCreator<'_>) -> e
     // SAFETY: winit has installed its delegate during EventLoop::build. The
     // callback has Objective-C's void(id, SEL, id, id) ABI, encoded as v@:@@.
     // Its class lives for the process lifetime; registration precedes event delivery.
+    // AppKit calls the delegate on the main thread, which is where OPEN is read. The
+    // callback is a plain `extern "C"` function, so a panic in it aborts and never
+    // unwinds into AppKit. A class that already has the method is left as it is.
     unsafe {
         let delegate = app.delegate().expect("winit application delegate");
         let class: &objc2::runtime::AnyClass = objc2::msg_send![&*delegate, class];
@@ -82,16 +87,15 @@ pub fn run(options: eframe::NativeOptions, creator: eframe::AppCreator<'_>) -> e
             ),
             unsafe extern "C" fn(),
         >(open_urls);
-        assert!(
-            class_addMethod(
-                class,
-                objc2::sel!(application:openURLs:),
-                implementation,
-                c"v@:@@".as_ptr(),
-            )
-            .as_bool(),
-            "could not register Finder document callback"
+        let added = class_addMethod(
+            class,
+            objc2::sel!(application:openURLs:),
+            implementation,
+            c"v@:@@".as_ptr(),
         );
+        if !added.as_bool() {
+            editor_core::complain!("could not register the Finder document callback");
+        }
     }
     let mut native = eframe::create_native("heron-brush", options, creator, &event_loop);
     let result = event_loop.run_app(&mut native);

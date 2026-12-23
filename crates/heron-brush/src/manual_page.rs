@@ -13,6 +13,9 @@ pub struct ManualPage {
     language: Language,
     chapters: Vec<Chapter>,
     query: String,
+    /// The chapters that match, and the language and query they match.
+    shown: Vec<usize>,
+    shown_for: Option<(Language, String)>,
     selected: usize,
     /// The contents sidebar's width, which its edge drags.
     sidebar: f32,
@@ -25,12 +28,29 @@ impl Default for ManualPage {
             language,
             chapters: chapters(language),
             query: String::new(),
+            shown: Vec::new(),
+            shown_for: None,
             selected: 0,
             sidebar: 230.0,
         }
     }
 }
 impl ManualPage {
+    /// Searches the chapters again when the query or the language is another one.
+    fn find_shown(&mut self) {
+        if self
+            .shown_for
+            .as_ref()
+            .is_some_and(|(language, query)| *language == self.language && *query == self.query)
+        {
+            return;
+        }
+        self.shown = (0..self.chapters.len())
+            .filter(|&i| matches(&self.chapters[i], &self.query))
+            .collect();
+        self.shown_for = Some((self.language, self.query.clone()));
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) {
         if !self.open {
             return;
@@ -117,13 +137,8 @@ impl ManualPage {
                     }
                 }
             }
-            let shown: Vec<_> = self
-                .chapters
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| matches(c, &self.query))
-                .map(|(i, _)| i)
-                .collect();
+            self.find_shown();
+            let shown = &self.shown;
             if !shown.contains(&self.selected) {
                 self.selected = shown.first().copied().unwrap_or(0);
             }
@@ -145,7 +160,7 @@ impl ManualPage {
                                 ui.set_width(ui.available_width().min(sidebar));
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 let mut rows = Vec::with_capacity(shown.len());
-                                for &index in &shown {
+                                for &index in shown {
                                     let row = form::sidebar_item(
                                         ui,
                                         &self.chapters[index].title,

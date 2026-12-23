@@ -463,10 +463,12 @@ pub fn update_playtest(ctx: &egui::Context, document: &editor_core::document::Do
             }
             state.in_flight = None;
         }
-        if playtest_export_busy() {
+        let busy = playtest_export_busy();
+        if busy {
             ctx.request_repaint_after(web_time::Duration::from_millis(40));
         }
-        if state.sent == Some(revision) {
+        // The worker takes one export at a time, so a snapshot made now would be thrown away.
+        if busy || state.sent == Some(revision) {
             return;
         }
         let delay = web_time::Duration::from_millis(300);

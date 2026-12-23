@@ -109,6 +109,51 @@ mod tests {
         );
     }
 
+    /// The archive read back with the asset loader's own zip reader, which checks the
+    /// directory, the headers and each CRC.
+    #[test]
+    fn an_archive_reads_back_as_what_went_in() {
+        let dir = std::env::temp_dir().join(format!("heron-zip-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let noise: Vec<u8> = (0..300u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        let files = [
+            ("level.tscn", "a level\n".repeat(200).into_bytes()),
+            ("level/mesh 0.bin", noise),
+            ("level/empty.bin", Vec::new()),
+            ("textures/zeď.txt", b"wall".to_vec()),
+        ];
+        let entries = files.clone().map(|(path, contents)| Entry {
+            path: path.into(),
+            contents,
+        });
+        let archive = write(&entries).unwrap();
+        let local = |n: usize| {
+            let at = archive
+                .windows(4)
+                .enumerate()
+                .filter(|(_, w)| *w == 0x0403_4b50u32.to_le_bytes())
+                .nth(n)
+                .unwrap()
+                .0;
+            u16::from_le_bytes([archive[at + 8], archive[at + 9]])
+        };
+        assert_eq!((local(0), local(1)), (8, 0), "one deflated, one stored");
+        std::fs::write(dir.join("export.pk3"), &archive).unwrap();
+        let mounted = map_model::asset_fs::AssetFileSystem::mount(std::slice::from_ref(&dir));
+        assert!(mounted.warnings().is_empty(), "{:?}", mounted.warnings());
+        for (path, contents) in &files {
+            assert_eq!(mounted.read(path).as_ref(), Some(contents), "{path}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        // Nothing but the end record.
+        let empty = write(&[]).unwrap();
+        assert_eq!(empty.len(), 22);
+        assert_eq!(empty[..4], 0x0605_4b50u32.to_le_bytes());
+    }
+
     /// The archive opens with the system's unzip and gives back what went in.
     #[test]
     fn an_archive_unzips_to_what_went_in() {
@@ -127,10 +172,9 @@ mod tests {
             },
         ])
         .unwrap();
-        let Ok(output) = std::process::Command::new("unzip").arg("-v").output() else {
-            return;
-        };
-        if !output.status.success() {
+        let unzip = std::process::Command::new("unzip").arg("-v").output();
+        if !unzip.is_ok_and(|output| output.status.success()) {
+            eprintln!("skipped: there is no unzip here");
             return;
         }
         let dir = std::env::temp_dir().join(format!("heron-zip-{}", std::process::id()));

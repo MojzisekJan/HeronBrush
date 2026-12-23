@@ -333,8 +333,57 @@ fn fillet_panel_reports_in_the_panel() {
     let work = crate::face_tools::FilletWork::of(&editor);
     assert_eq!(work, crate::face_tools::FilletWork::FaceLoops(1));
     assert_eq!(work.describe(), "The loop around 1 selected face");
-    let mut output = ctx.run_ui(input(), |ui| panel.show(ui, &editor));
-    output.textures_delta.clear();
+    let mut frame = |events: Vec<egui::Event>| {
+        let mut raw = input();
+        raw.events = events;
+        let mut output = ctx.run_ui(raw, |ui| panel.show(ui, &editor));
+        output.textures_delta.clear();
+        painted_text(&output.shapes)
+    };
+    frame(Vec::new());
+    let texts = frame(Vec::new());
+    let button = texts
+        .iter()
+        .find(|(text, _)| text == "Round edges")
+        .expect("the button is drawn")
+        .1;
+    let press = |pressed| egui::Event::PointerButton {
+        pos: button,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let before = editor.document.borrow().content_revision();
+    frame(vec![egui::Event::PointerMoved(button)]);
+    frame(vec![press(true)]);
+    frame(vec![press(false)]);
+    assert_ne!(editor.document.borrow().content_revision(), before);
+    let says = |texts: &[(String, egui::Pos2)]| texts.iter().any(|(t, _)| t == "Rounded 1 brushes");
+    for _ in 0..3 {
+        assert!(says(&frame(Vec::new())), "the result stays");
+    }
+    editor.document.borrow_mut().clear_selection();
+    frame(Vec::new());
+    assert!(!says(&frame(Vec::new())), "and goes with the selection");
+}
+
+/// Each text a frame painted, with the middle of where it is.
+fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Pos2)> {
+    fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+        match shape {
+            egui::Shape::Text(text) => out.push((
+                text.galley.text().to_string(),
+                text.visual_bounding_rect().center(),
+            )),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes
+        .iter()
+        .for_each(|clipped| collect(&clipped.shape, &mut out));
+    out
 }
 
 /// Every inspector tab, with nothing, a brush and a face selected, and every dialog,

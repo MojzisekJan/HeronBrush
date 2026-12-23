@@ -191,9 +191,40 @@ fn tag(config: &Path) -> String {
 pub struct Endpoint {
     /// The socket (Unix) or the file naming the port and token (elsewhere).
     pub path: PathBuf,
+    /// The folder holding the socket that has to be this user's alone.
+    #[cfg(unix)]
+    private: Option<PathBuf>,
+}
+
+/// Makes `dir` a folder only this user can use, or says that it is not one.
+#[cfg(unix)]
+fn claim_private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    // The link itself, not where it leads.
+    let meta = std::fs::symlink_metadata(dir)?;
+    // The owner of this process's own entry in /proc, where there is one. Elsewhere a
+    // folder closed to everybody but its owner cannot be used by anyone else anyway.
+    let foreign = std::fs::metadata("/proc/self").is_ok_and(|own| own.uid() != meta.uid());
+    if !meta.is_dir() || foreign || meta.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is not this user's own folder", dir.display()),
+        ));
+    }
+    Ok(())
 }
 
 impl Endpoint {
+    /// Checks that nobody else can stand in at this endpoint.
+    #[cfg(unix)]
+    fn check(&self) -> io::Result<()> {
+        self.private.as_deref().map_or(Ok(()), claim_private_dir)
+    }
+
     /// The endpoint for the editor using `config` as its config directory.
     pub fn for_config(config: &Path) -> Self {
         let tag = tag(config);
@@ -201,13 +232,33 @@ impl Endpoint {
         {
             // A socket path has to fit in about a hundred bytes, which a config path
             // may not; the per-user runtime or temporary directory is short and private.
+            use std::os::unix::fs::PermissionsExt;
             let user = std::env::var("USER").unwrap_or_default();
-            let dir = std::env::var_os("XDG_RUNTIME_DIR")
+            let name = format!("heron-brush-{user}-{tag}.sock");
+            if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
                 .map(PathBuf::from)
                 .filter(|d| d.is_dir())
-                .unwrap_or_else(std::env::temp_dir);
-            Self {
-                path: dir.join(format!("heron-brush-{user}-{tag}.sock")),
+            {
+                return Self {
+                    path: dir.join(name),
+                    private: None,
+                };
+            }
+            // Where everybody may write, as in /tmp, somebody else could listen under the
+            // name first, so there the socket goes into a folder only this user can use.
+            let dir = std::env::temp_dir();
+            let shared = std::fs::metadata(&dir).is_ok_and(|m| m.permissions().mode() & 0o022 != 0);
+            if shared {
+                let own = dir.join(format!("heron-brush-{user}"));
+                Self {
+                    path: own.join(format!("{tag}.sock")),
+                    private: Some(own),
+                }
+            } else {
+                Self {
+                    path: dir.join(name),
+                    private: None,
+                }
             }
         }
         #[cfg(not(unix))]
@@ -266,6 +317,7 @@ pub fn claim(endpoint: &Endpoint, request: &Request) -> Claim {
 pub fn forward(endpoint: &Endpoint, request: &Request) -> io::Result<bool> {
     #[cfg(unix)]
     {
+        endpoint.check()?;
         let stream = std::os::unix::net::UnixStream::connect(&endpoint.path)?;
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
@@ -351,6 +403,18 @@ impl Server {
         {
             use std::os::unix::fs::PermissionsExt;
             use std::os::unix::net::{UnixListener, UnixStream};
+            endpoint.check()?;
+            // Held until the socket is bound: two launches that both find a dead socket
+            // would otherwise each replace it, and the second would remove the first's.
+            // The file stays, and the OS lets go of it if this process dies.
+            let lock = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(endpoint.path.with_extension("lock"))?;
+            if matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+                return Err(io::ErrorKind::AddrInUse.into());
+            }
             let listener = match UnixListener::bind(&endpoint.path) {
                 Ok(listener) => listener,
                 Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
@@ -423,11 +487,15 @@ impl Server {
                     match listener.accept() {
                         Ok((stream, _)) => {
                             if stream.set_nonblocking(false).is_err()
-                                || stream.set_read_timeout(Some(TIMEOUT)).is_err()
                                 || stream.set_write_timeout(Some(TIMEOUT)).is_err()
                             {
                                 continue;
                             }
+                            let stream = Caller {
+                                stream,
+                                until: web_time::Instant::now() + TIMEOUT,
+                                closed: &closed,
+                            };
                             if let Some(request) = receive(stream, &token) {
                                 deliver(request);
                             }
@@ -449,6 +517,53 @@ impl Server {
             _cleanup: cleanup,
             worker: Some((stop, worker)),
         })
+    }
+}
+
+#[cfg(unix)]
+type Stream = std::os::unix::net::UnixStream;
+#[cfg(not(unix))]
+type Stream = std::net::TcpStream;
+
+/// One caller's connection, which has until `until` for the whole exchange and is given
+/// up as soon as the editor closes, however slowly the caller sends.
+struct Caller<'a> {
+    stream: Stream,
+    until: web_time::Instant,
+    closed: &'a std::sync::mpsc::Receiver<()>,
+}
+
+impl Read for Caller<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        use std::sync::mpsc::TryRecvError;
+        loop {
+            let left = self
+                .until
+                .saturating_duration_since(web_time::Instant::now());
+            if left.is_zero() || !matches!(self.closed.try_recv(), Err(TryRecvError::Empty)) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.stream
+                .set_read_timeout(Some(left.min(Duration::from_millis(125))))?;
+            match self.stream.read(buffer) {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
+                result => return result,
+            }
+        }
+    }
+}
+
+impl Write for Caller<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.stream.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
     }
 }
 
@@ -643,6 +758,85 @@ mod tests {
             panic!("the stale socket is taken over")
         };
         drop(server);
+    }
+
+    /// Launches that all find a dead socket at once leave one editor listening on it.
+    #[cfg(unix)]
+    #[test]
+    fn launches_racing_for_a_dead_socket_make_one_editor() {
+        let endpoint = scratch("race");
+        for _ in 0..20 {
+            drop(std::os::unix::net::UnixListener::bind(&endpoint.path).unwrap());
+            let start = std::sync::Barrier::new(8);
+            let servers: Vec<Server> = std::thread::scope(|scope| {
+                let launches: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            Server::bind(&endpoint).ok()
+                        })
+                    })
+                    .collect();
+                launches
+                    .into_iter()
+                    .filter_map(|launch| launch.join().unwrap())
+                    .collect()
+            });
+            assert_eq!(servers.len(), 1);
+        }
+        let _ = std::fs::remove_file(endpoint.path.with_extension("lock"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_open_to_others_does_not_hold_the_socket() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("heron-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        claim_private_dir(&dir).unwrap();
+        claim_private_dir(&dir).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(claim_private_dir(&link).is_err());
+        let endpoint = Endpoint {
+            path: dir.join("a.sock"),
+            private: Some(dir.clone()),
+        };
+        drop(Server::bind(&endpoint).unwrap());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(forward(&endpoint, &Request::Activate).is_err());
+        assert!(matches!(
+            claim(&endpoint, &Request::Activate),
+            Claim::Alone(_)
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A caller that sends a byte now and then does not keep the editor from closing.
+    #[cfg(unix)]
+    #[test]
+    fn closing_does_not_wait_for_a_slow_caller() {
+        let endpoint = scratch("slow");
+        let listening = Server::bind(&endpoint).unwrap().serve(|_| {}).unwrap();
+        let mut caller = std::os::unix::net::UnixStream::connect(&endpoint.path).unwrap();
+        caller.write_all(b"h").unwrap();
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let slow = std::thread::spawn(move || {
+            for _ in 0..200 {
+                if stopped.recv_timeout(Duration::from_millis(50)).is_ok()
+                    || caller.write_all(b"h").is_err()
+                {
+                    break;
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let start = web_time::Instant::now();
+        drop(listening);
+        let waited = start.elapsed();
+        let _ = stop.send(());
+        slow.join().unwrap();
+        assert!(waited < Duration::from_secs(2), "{waited:?}");
     }
 
     #[cfg(unix)]

@@ -175,6 +175,52 @@ impl ShapeDialogs {
         };
     }
 
+    /// A new preview for options the user has just changed from `old`. An option the
+    /// corner cannot be made with is put back while the ones before it could; once they
+    /// could not either, the change stays, so the user can work back to ones that fit.
+    fn corner_changed(&mut self, editor: &Editor, old: editor_core::corner_join::Rounding) {
+        let result = editor
+            .document
+            .borrow()
+            .preview_corner_join_options(self.corner_rounding());
+        match result {
+            Ok(draft) => {
+                self.corner = Some(draft);
+                self.corner_refusal = None;
+                self.status.clear();
+            }
+            Err(error) => {
+                if self.corner.is_some() {
+                    self.corner_rounded = old.outer.is_some();
+                    self.corner_inner = old.inner.is_some();
+                    if let Some((r, n)) = old.outer {
+                        self.corner_radius = r;
+                        self.corner_segments = n;
+                    }
+                    if let Some((r, n)) = old.inner {
+                        self.corner_inner_radius = r;
+                        self.corner_inner_segments = n;
+                    }
+                    self.corner_concentric = old.concentric;
+                    self.corner_wedges = old.wedges;
+                    self.corner_preserve_thickness = old.preserve_thickness;
+                    self.corner_snap = old.snap.is_some();
+                    self.corner_textures = old.textures;
+                    if let Some(grid) = old.snap {
+                        self.corner_grid = grid;
+                    }
+                } else {
+                    self.corner_refusal = editor
+                        .document
+                        .borrow()
+                        .corner_join_refusal(self.corner_rounding());
+                }
+                self.status = error;
+            }
+        }
+        self.refresh_corner_steps(editor);
+    }
+
     /// The Join corner options, in cards each led by the switch that turns its part on,
     /// then what the corner comes to and why it
     /// cannot be made. Returns whether an option changed.
@@ -441,12 +487,20 @@ impl ShapeDialogs {
                 };
                 let valid = if let Some((radius, segments)) = entry {
                     let delta = if direction == 0 { -1.0 } else { 1.0 };
+                    // Down towards a corner that fits, from one that is too large.
+                    let shrinks = self.corner.is_none()
+                        && direction == 0
+                        && (if field % 2 == 0 {
+                            *radius > 1.0
+                        } else {
+                            *segments > 1
+                        });
                     if field % 2 == 0 {
                         *radius = (*radius + delta).max(0.01);
                     } else {
                         *segments = (*segments as isize + delta as isize).max(0) as usize;
                     }
-                    editor.document.borrow().corner_join_fits(options)
+                    shrinks || editor.document.borrow().corner_join_fits(options)
                 } else {
                     false
                 };
@@ -911,42 +965,7 @@ impl ShapeDialogs {
                             .show(ui, |ui| changed |= self.corner_controls(ui));
                     }
                     if changed {
-                        match editor
-                            .document
-                            .borrow()
-                            .preview_corner_join_options(self.corner_rounding())
-                        {
-                            Ok(draft) => {
-                                self.corner = Some(draft);
-                                self.corner_refusal = None;
-                                self.status.clear();
-                            }
-                            Err(error) => {
-                                // Keep the last valid parameters and preview for invalid text/drag edits.
-                                self.corner_rounded = old_options.outer.is_some();
-                                self.corner_inner = old_options.inner.is_some();
-                                if let Some((r, n)) = old_options.outer {
-                                    self.corner_radius = r;
-                                    self.corner_segments = n;
-                                }
-                                if let Some((r, n)) = old_options.inner {
-                                    self.corner_inner_radius = r;
-                                    self.corner_inner_segments = n;
-                                }
-                                self.corner_concentric = old_options.concentric;
-                                self.corner_wedges = old_options.wedges;
-                                self.corner_preserve_thickness = old_options.preserve_thickness;
-                                self.corner_snap = old_options.snap.is_some();
-                                self.corner_textures = old_options.textures;
-                                if let Some(grid) = old_options.snap {
-                                    self.corner_grid = grid;
-                                }
-                                self.status = error;
-                            }
-                        }
-                    }
-                    if changed {
-                        self.refresh_corner_steps(editor);
+                        self.corner_changed(editor, old_options);
                     }
                 },
             ) && !close;
@@ -2429,6 +2448,26 @@ mod tests {
             corner_segments: 1,
             ..Default::default()
         };
+        // A radius kept from a wider corner can be brought down a step at a time.
+        dialogs.corner_radius = 20.0;
+        dialogs.corner(&editor);
+        assert!(dialogs.corner.is_none());
+        assert_eq!(dialogs.corner_steps[0], [true, false]);
+        let old = dialogs.corner_rounding();
+        dialogs.corner_radius = 19.0;
+        dialogs.corner_changed(&editor, old);
+        assert!(dialogs.corner.is_none() && !dialogs.status.is_empty());
+        assert_eq!(dialogs.corner_radius, 19.0);
+        let old = dialogs.corner_rounding();
+        dialogs.corner_radius = 16.0;
+        dialogs.corner_changed(&editor, old);
+        assert!(dialogs.corner.is_some() && dialogs.status.is_empty());
+        // One that fits is not given up for one that does not.
+        let old = dialogs.corner_rounding();
+        dialogs.corner_radius = 20.0;
+        dialogs.corner_changed(&editor, old);
+        assert!(dialogs.corner.is_some());
+        assert_eq!(dialogs.corner_radius, 16.0);
         dialogs.corner(&editor);
         assert!(dialogs.corner.is_some());
         assert_eq!(
