@@ -70,21 +70,19 @@ pub fn clip_polygon_in_place(
 ) {
     match poly.len() {
         0 => return,
-        3 => return clip_small::<3>(poly, scratch, plane, eps),
-        4 => return clip_small::<4>(poly, scratch, plane, eps),
+        3 => return clip_small::<3>(poly, plane, eps),
+        4 => return clip_small::<4>(poly, plane, eps),
         _ => {}
     }
     // Settle the two whole-sided cases in one pass; recomputing a distance later is
     // five flops, cheaper than keeping them in a heap-allocated list.
+    // Which corner would settle it varies too much to be worth stopping early for.
     let mut all_behind = true;
     let mut all_front = true;
     for p in poly.iter() {
         let d = plane.distance_to(*p);
         all_behind &= d <= eps;
         all_front &= d >= -eps;
-        if !all_behind && !all_front {
-            break;
-        }
     }
     if all_behind {
         return;
@@ -94,61 +92,63 @@ pub fn clip_polygon_in_place(
         return;
     }
 
-    scratch.clear();
+    scratch.resize(2 * poly.len(), Vec3::ZERO);
+    let mut kept = 0;
     let mut di = plane.distance_to(poly[0]);
     for i in 0..poly.len() {
         let j = if i + 1 == poly.len() { 0 } else { i + 1 };
         let dj = plane.distance_to(poly[j]);
 
-        clip_edge(scratch, poly[i], poly[j], di, dj, eps);
+        kept = clip_edge(scratch, kept, poly[i], poly[j], di, dj, eps);
         di = dj;
     }
+    scratch.truncate(kept);
     std::mem::swap(poly, scratch);
 }
 
 // Most clips start with a triangle or quad. A fixed count lets the compiler
 // evaluate distances in parallel and keep them for the edge pass.
 #[inline]
-fn clip_small<const N: usize>(
-    poly: &mut Vec<Vec3>,
-    scratch: &mut Vec<Vec3>,
-    plane: &Plane,
-    eps: f64,
-) {
-    let points = &poly[..N];
-    let distances: [f64; N] = std::array::from_fn(|i| plane.distance_to(points[i]));
-    if distances.iter().all(|&d| d <= eps) {
+fn clip_small<const N: usize>(poly: &mut Vec<Vec3>, plane: &Plane, eps: f64) {
+    let points: [Vec3; N] = std::array::from_fn(|i| poly[i]);
+    let distances = points.map(|p| plane.distance_to(p));
+    if distances.iter().fold(true, |all, &d| all & (d <= eps)) {
         return;
     }
-    if distances.iter().all(|&d| d >= -eps) {
-        poly.clear();
+    poly.clear();
+    if distances.iter().fold(true, |all, &d| all & (d >= -eps)) {
         return;
     }
-    scratch.clear();
+    let mut out = [Vec3::ZERO; 8];
+    let mut kept = 0;
     for i in 0..N {
         let j = if i + 1 == N { 0 } else { i + 1 };
-        clip_edge(
-            scratch,
-            points[i],
-            points[j],
-            distances[i],
-            distances[j],
-            eps,
-        );
+        let (da, db) = (distances[i], distances[j]);
+        kept = clip_edge(&mut out, kept, points[i], points[j], da, db, eps);
     }
-    std::mem::swap(poly, scratch);
+    poly.extend_from_slice(&out[..kept]);
 }
 
+/// Writes what remains of the edge from `a` at `out[kept]` and returns the new count.
+///
+/// Which corners survive follows no pattern a processor can predict, so both points are
+/// always written and only the count depends on the distances.
 #[inline]
-fn clip_edge(out: &mut Vec<Vec3>, a: Vec3, b: Vec3, da: f64, db: f64, eps: f64) {
-    if da <= eps {
-        out.push(a);
-    }
+fn clip_edge(
+    out: &mut [Vec3],
+    mut kept: usize,
+    a: Vec3,
+    b: Vec3,
+    da: f64,
+    db: f64,
+    eps: f64,
+) -> usize {
+    out[kept] = a;
+    kept += usize::from(da <= eps);
     // Split only when the ends sit on opposite sides for real.
-    if (da > eps && db < -eps) || (da < -eps && db > eps) {
-        let t = da / (da - db);
-        out.push(a + (b - a) * t);
-    }
+    let split = (da > eps) & (db < -eps) | (da < -eps) & (db > eps);
+    out[kept] = a + (b - a) * (da / (da - db));
+    kept + usize::from(split)
 }
 
 /// The oversized square a face starts as, centred on the plane.
@@ -210,22 +210,61 @@ pub fn dedup_winding_in_place(winding: &mut Vec<Vec3>, eps: f64) {
 }
 
 /// Sorts a coplanar point set counter-clockwise around its own centroid.
+///
+/// The set may list a point more than once.
 pub fn sort_winding(winding: &mut [Vec3], normal: Vec3) {
     if winding.len() < 3 {
         return;
     }
+    // Two copies of one corner give no direction, or only rounding noise.
+    let first = winding[0];
+    let Some(second) = winding[1..]
+        .iter()
+        .copied()
+        .find(|p| p.distance_squared(first) > VERTEX_EPSILON * VERTEX_EPSILON)
+    else {
+        return;
+    };
     let centroid = winding.iter().copied().fold(Vec3::ZERO, |a, b| a + b) / winding.len() as f64;
-    let u_axis = (winding[1] - winding[0]).normalize();
+    let u_axis = (second - first).normalize();
     let v_axis = u_axis.cross(normal).normalize();
-    winding.sort_by(|a, b| {
-        let da = *a - centroid;
-        let db = *b - centroid;
-        let key_a = angle_key(da.dot(u_axis), da.dot(v_axis));
-        let key_b = angle_key(db.dot(u_axis), db.dot(v_axis));
-        key_a
-            .partial_cmp(&key_b)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    let key = |p: Vec3| {
+        let d = p - centroid;
+        angle_key(d.dot(u_axis), d.dot(v_axis))
+    };
+    let compare = |a: f64, b: f64| a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal);
+    let mut small = [(0.0, Vec3::ZERO); 16];
+    let mut large = Vec::new();
+    let keyed = if winding.len() <= small.len() {
+        &mut small[..winding.len()]
+    } else {
+        large.resize(winding.len(), (0.0, Vec3::ZERO));
+        &mut large[..]
+    };
+    for (slot, p) in keyed.iter_mut().zip(winding.iter()) {
+        *slot = (key(*p), *p);
+    }
+    // A clipped polygon is already in order around its edge, so its keys grow from the
+    // smallest one on and only the start has to move.
+    let count = keyed.len();
+    let lowest = (1..count).fold(0, |low, i| if keyed[i].0 < keyed[low].0 { i } else { low });
+    let at = |i: usize| {
+        if lowest + i < count {
+            lowest + i
+        } else {
+            lowest + i - count
+        }
+    };
+    if (1..count).fold(true, |all, i| all & (keyed[at(i - 1)].0 < keyed[at(i)].0)) {
+        for (i, p) in winding.iter_mut().enumerate() {
+            *p = keyed[at(i)].1;
+        }
+        return;
+    }
+    keyed.sort_by(|a, b| compare(a.0, b.0));
+    for (p, slot) in winding.iter_mut().zip(keyed.iter()) {
+        *p = slot.1;
+    }
 }
 
 /// A stand-in for `atan2(y, x)` that sorts the same but skips the trigonometry: the
@@ -237,15 +276,13 @@ fn angle_key(x: f64, y: f64) -> f64 {
     if d <= 0.0 {
         return 0.0;
     }
-    let p = x / d;
-    if y > 0.0 {
-        1.0 - p // the upper half, 0 at +x rising to 2 at -x, as atan2 rises 0 to pi
-    } else if y < 0.0 {
-        p - 1.0 // the lower half, -2 just past -x rising to 0 at +x
-    } else if x >= 0.0 {
-        0.0 // exactly +x: atan2 says 0
+    // 0 at +x rising to 2 at -x, as atan2 rises from 0 to pi, and its negative for the lower
+    // half. On the axis itself that is 0 for +x and 2 for -x, as atan2 says 0 and pi.
+    let upper = 1.0 - x / d;
+    if y < 0.0 {
+        -upper
     } else {
-        2.0 // exactly -x: atan2 says +pi, the top of its range
+        upper
     }
 }
 
@@ -265,6 +302,11 @@ pub fn snap(v: Vec3, step: f64) -> Vec3 {
 /// Map +Y, +Z, +X become engine +X, +Y, +Z, preserving handedness.
 pub fn to_godot(v: Vec3) -> Vec3 {
     Vec3::new(v.y, v.z, v.x)
+}
+
+/// Undoes [`to_godot`].
+pub fn from_godot(v: Vec3) -> Vec3 {
+    Vec3::new(v.z, v.x, v.y)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -296,6 +338,105 @@ impl Aabb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A repeatable spread of numbers in `-1..1`.
+    fn noise(seed: &mut u64) -> f64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        (*seed >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+    }
+
+    #[test]
+    fn clipping_matches_a_plain_edge_walk() {
+        let eps = 1.0e-5;
+        let mut seed = 0x9e37_79b9_7f4a_7c15;
+        let mut sizes = std::collections::BTreeSet::new();
+        for _ in 0..4000 {
+            let mut poly = base_winding_around(
+                &Plane {
+                    normal: Vec3::Z,
+                    d: 0.0,
+                },
+                Vec3::ZERO,
+                64.0,
+            );
+            for _ in 0..8 {
+                // Whole numbers put many corners exactly on a plane.
+                let normal = Vec3::new(
+                    (noise(&mut seed) * 3.0).round(),
+                    (noise(&mut seed) * 3.0).round(),
+                    0.0,
+                );
+                if normal == Vec3::ZERO {
+                    continue;
+                }
+                let plane = Plane {
+                    normal: normal.normalize(),
+                    d: (noise(&mut seed) * 64.0).round(),
+                };
+                let mut expected = Vec::new();
+                for (i, &a) in poly.iter().enumerate() {
+                    let b = poly[(i + 1) % poly.len()];
+                    let (da, db) = (plane.distance_to(a), plane.distance_to(b));
+                    if da <= eps {
+                        expected.push(a);
+                    }
+                    if (da > eps && db < -eps) || (da < -eps && db > eps) {
+                        expected.push(a + (b - a) * (da / (da - db)));
+                    }
+                }
+                if poly.iter().all(|p| plane.distance_to(*p) >= -eps)
+                    && !poly.iter().all(|p| plane.distance_to(*p) <= eps)
+                {
+                    expected.clear();
+                }
+                poly = clip_polygon(&poly, &plane, eps);
+                assert_eq!(poly, expected);
+                sizes.insert(poly.len());
+                if poly.is_empty() {
+                    break;
+                }
+            }
+        }
+        assert!(
+            sizes.contains(&0) && sizes.contains(&3) && sizes.contains(&6),
+            "{sizes:?}"
+        );
+    }
+
+    #[test]
+    fn sorting_a_winding_matches_a_stable_sort_by_angle() {
+        let mut seed = 0x2545_f491_4f6c_dd1d;
+        for round in 0..4000 {
+            let count = 3 + round % 18;
+            let mut points: Vec<Vec3> = (0..count)
+                .map(|_| {
+                    Vec3::new(
+                        (noise(&mut seed) * 6.0).round(),
+                        (noise(&mut seed) * 6.0).round(),
+                        0.0,
+                    )
+                })
+                .collect();
+            if round % 3 == 0 {
+                // In order already, starting anywhere, as a clipped polygon is.
+                points.sort_by(|a, b| a.y.atan2(a.x).total_cmp(&b.y.atan2(b.x)));
+                points.rotate_left(round % count);
+            }
+            let first = points[0];
+            let mut expected = points.clone();
+            if let Some(second) = points.iter().find(|p| p.distance(first) > VERTEX_EPSILON) {
+                let middle = points.iter().copied().fold(Vec3::ZERO, |a, b| a + b) / count as f64;
+                let u = (*second - first).normalize();
+                let v = u.cross(Vec3::Z).normalize();
+                let key = |p: &Vec3| angle_key((*p - middle).dot(u), (*p - middle).dot(v));
+                expected.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap());
+            }
+            sort_winding(&mut points, Vec3::Z);
+            assert_eq!(points, expected, "round {round}");
+        }
+    }
 
     fn unit_cube_planes() -> Vec<Plane> {
         vec![

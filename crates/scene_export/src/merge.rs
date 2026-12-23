@@ -46,7 +46,7 @@ fn groups_with_corners(
     // cores: a few hundred small clips each.
     let mut corners: Vec<Vec<Vec3>> = planes.par_iter().map(|p| corners_of(p)).collect();
     let mut volumes: Vec<f64> = planes
-        .iter()
+        .par_iter()
         .zip(&corners)
         .map(|(p, c)| volume_of(p, c))
         .collect();
@@ -55,6 +55,10 @@ fn groups_with_corners(
     let mut boxes: Vec<(Vec3, Vec3)> = corners.iter().map(|c| bounds(c)).collect();
     let mut alive = vec![true; planes.len()];
     let mut changed = vec![false; planes.len()];
+    // The number of joins done when a brush last grew, and when it was last compared with
+    // everything in reach. A pair that did not fit cannot fit later unless one of them grew.
+    let mut grown_at = vec![0usize; planes.len()];
+    let mut compared_at: Vec<Option<usize>> = vec![None; planes.len()];
 
     // Sorted by where each brush starts, so the sweep can stop early.
     let mut order: Vec<usize> = (0..planes.len()).collect();
@@ -75,6 +79,7 @@ fn groups_with_corners(
             if !alive[a] || corners[a].len() < 4 || joins >= most_joins {
                 continue;
             }
+            let compared = compared_at[a].replace(joins);
             for &b in order.iter().skip(oa + 1) {
                 if joins >= most_joins {
                     break;
@@ -87,6 +92,9 @@ fn groups_with_corners(
                     break;
                 }
                 if !worth_trying(boxes[a], boxes[b]) {
+                    continue;
+                }
+                if compared.is_some_and(|at| grown_at[a] <= at && grown_at[b] <= at) {
                     continue;
                 }
                 // Two convex solids have a convex union only when one holds the other or
@@ -117,6 +125,7 @@ fn groups_with_corners(
                 changed[a] = true;
                 alive[b] = false;
                 joins += 1;
+                grown_at[a] = joins;
                 // No restart. This brush carries on swallowing whatever else
                 // it touches, and the sweep moves on when it runs out.
                 again = true;
@@ -227,19 +236,20 @@ pub fn volume_of(planes: &[Plane], corners: &[Vec3]) -> f64 {
     }
     let inside = corners.iter().fold(Vec3::ZERO, |a, b| a + *b) / corners.len() as f64;
     let mut total = 0.0;
-    let mut face: Vec<Vec3> = Vec::new();
+    let mut on_plane = vec![Vec3::ZERO; corners.len()];
     for plane in planes {
-        face.clear();
-        face.extend(
-            corners
-                .iter()
-                .copied()
-                .filter(|p| plane.distance_to(*p).abs() < SAME_PLANE_DISTANCE),
-        );
+        // Which corners lie on a face follows no pattern, so each is written and only
+        // the count depends on it.
+        let mut count = 0;
+        for &corner in corners {
+            on_plane[count] = corner;
+            count += usize::from(plane.distance_to(corner).abs() < SAME_PLANE_DISTANCE);
+        }
+        let face = &mut on_plane[..count];
         if face.len() < 3 {
             continue;
         }
-        crate::math::sort_winding(&mut face, plane.normal);
+        crate::math::sort_winding(face, plane.normal);
         // A cone from the middle of the solid out to each triangle of the face.
         for i in 1..face.len() - 1 {
             let a = face[0] - inside;
@@ -398,5 +408,64 @@ mod tests {
             box_planes(Vec3::new(32., 0., 0.), Vec3::new(64., 32., 1023.)),
         ];
         assert_eq!(convex_groups(brushes, 2).len(), 2);
+    }
+
+    fn pyramid(half: f64, bottom: f64, height: f64) -> Vec<Plane> {
+        let slope = |x: f64, y: f64| {
+            let normal = Vec3::new(x * height, y * height, half).normalize();
+            Plane {
+                normal,
+                d: normal.dot(Vec3::new(0.0, 0.0, bottom + height)),
+            }
+        };
+        vec![
+            slope(0.0, -1.0),
+            slope(0.0, 1.0),
+            slope(-1.0, 0.0),
+            slope(1.0, 0.0),
+            Plane {
+                normal: -Vec3::Z,
+                d: -bottom,
+            },
+        ]
+    }
+
+    /// Every order of the five planes.
+    fn orders(planes: &[Plane]) -> Vec<Vec<Plane>> {
+        if planes.is_empty() {
+            return vec![Vec::new()];
+        }
+        let mut out = Vec::new();
+        for i in 0..planes.len() {
+            let mut rest = planes.to_vec();
+            let first = rest.remove(i);
+            for mut order in orders(&rest) {
+                order.push(first);
+                out.push(order);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_corner_shared_by_four_faces_does_not_change_the_volume() {
+        // The apex comes out of several plane triples, so its face lists it twice.
+        let expected = 64.0 * 64.0 * 32.0 / 3.0;
+        for planes in orders(&pyramid(32.0, 0.0, 32.0)) {
+            let got = volume(&planes);
+            assert!((got - expected).abs() < 1.0, "{got} for {planes:?}");
+        }
+    }
+
+    #[test]
+    fn a_pyramid_wider_than_its_post_is_not_joined() {
+        let post = box_planes(Vec3::new(-24.0, -24.0, -2.0), Vec3::new(24.0, 24.0, 0.0));
+        for planes in orders(&pyramid(32.0, 0.0, 32.0)) {
+            assert_eq!(
+                convex_groups(vec![planes.clone(), post.clone()], 16).len(),
+                2,
+                "{planes:?}"
+            );
+        }
     }
 }
