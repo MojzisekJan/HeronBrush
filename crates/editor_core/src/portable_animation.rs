@@ -153,7 +153,10 @@ mod tests {
     use geometry_math::vec::Vec3d;
     #[test]
     fn exports_defold_bevy_unity_players_with_validated_named_clips() {
-        let dir = std::env::temp_dir().join("heron-portable-animation-check");
+        let dir = std::env::temp_dir().join(format!(
+            "heron-portable-animation-check-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let mut d = Document::new(Default::default());
         let brush = map_model::shapes::create_cuboid(

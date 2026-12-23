@@ -501,7 +501,8 @@ mod tests {
         }
         c.push_str("assert(HbPlay(&p,0,\"pingpong\"));HbUpdate(&p,2.5);HbUpdate(&p,.25);assert(fabs(p.time-2.75)<1e-9);HbPause(&p);HbUpdate(&p,1);assert(fabs(p.time-2.75)<1e-9);HbResume(&p);HbUpdate(&p,.25);assert(fabs(p.time-3)<1e-9);HbPlayer old=p;assert(!HbPlay(&p,0,\"missing\"));assert(p.time==old.time);HbMatrix(0,&p,m);HbPoint(0,&p,in,out,0);for(int j=0;j<3;j++)assert(fabs(out[j]-(m[j]*in[0]+m[4+j]*in[1]+m[8+j]*in[2]+m[12+j]))<1e-8);HbPlay(&p,0,\"once\");HbUpdate(&p,10);assert(!p.playing&&p.posed&&p.time==2);HbStop(&p);HbPoint(0,&p,in,out,0);assert(out[0]==1&&out[1]==2&&out[2]==3);assert(HB_TRIGGER_COUNT==1);HbTriggerState states[HB_TRIGGER_COUNT]={{0}};double inside[3]={1,1,9},outside[3]={0,0,0};HbCheckTriggers(states,&p,outside,0);assert(!p.playing);HbCheckTriggers(states,&p,inside,1);assert(p.playing);HbStop(&p);HbCheckTriggers(states,&p,outside,2);HbCheckTriggers(states,&p,inside,3);assert(!p.playing);assert(!HbActivateTrigger(states,&p,0,4));assert(HbAnimationAction(&p,0,\"play\",\"pingpong\"));assert(!strcmp(hb_clips[p.clip].name,\"pingpong\"));assert(HbAnimationAction(&p,0,\"pause\",0));assert(!p.playing);assert(HbAnimationAction(&p,0,\"resume\",0));assert(p.playing);assert(HbAnimationAction(&p,0,\"stop\",0));assert(!p.playing&&!p.posed);assert(!HbAnimationAction(&p,0,\"play\",\"missing\"));{HbTriggerState fresh[HB_TRIGGER_COUNT]={{0}};double feet[3]={1,-1.5,9};HbCheckTriggersSpan(fresh,&p,feet,1,10);assert(!p.playing);HbCheckTriggersSpan(fresh,&p,feet,2,11);assert(p.playing);}puts(\"raylib animation checks passed\");return 0;}\n");
         std::fs::write(dir.join("check.c"), c).unwrap();
-        let output = std::process::Command::new("cc")
+        let compiler = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+        let output = match std::process::Command::new(&compiler)
             .current_dir(&dir)
             .args([
                 "-std=c99",
@@ -514,7 +515,13 @@ mod tests {
                 "check-runtime",
             ])
             .output()
-            .unwrap();
+        {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("Skipped running the exported C: no compiler named {compiler}. Set CC to use another one.");
+                return;
+            }
+            output => output.unwrap(),
+        };
         assert!(
             output.status.success(),
             "{}",
@@ -531,7 +538,7 @@ mod tests {
         if let Ok(root) = std::env::var("HERON_TEST_RAYLIB") {
             let include = format!("-I{root}/include");
             let lib = format!("{root}/lib/libraylib.a");
-            let output = std::process::Command::new("cc")
+            let output = std::process::Command::new(&compiler)
                 .current_dir(&dir)
                 .args([
                     "-std=c99",

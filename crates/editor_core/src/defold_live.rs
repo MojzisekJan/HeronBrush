@@ -37,11 +37,16 @@ pub fn claim_folder(root: &Path) -> Result<(), String> {
     let folder = root.join(FOLDER);
     let marker = folder.join(".heron-brush-live");
     if folder.exists() {
-        if folder.canonicalize().map_err(|e| e.to_string())? != folder || !marker.is_file() {
+        // A folder with nothing in it is one whose marker could not be written last time.
+        let owned = marker.is_file()
+            || std::fs::read_dir(&folder).is_ok_and(|mut entries| entries.next().is_none());
+        if folder.canonicalize().map_err(|e| e.to_string())? != folder || !owned {
             return Err("The heron_brush_live folder already exists and is not owned by this live link. Move it aside first.".into());
         }
     } else {
         std::fs::create_dir(&folder).map_err(|e| e.to_string())?;
+    }
+    if !marker.is_file() {
         crate::godot_live::atomic_write(&marker, b"Heron Brush live preview v1\n")
             .map_err(|e| e.to_string())?;
     }
@@ -62,7 +67,7 @@ pub(crate) fn publication_lock(root: &Path) -> Result<std::fs::File, String> {
         .write(true)
         .open(path)
         .map_err(|e| e.to_string())?;
-    file.try_lock()
+    crate::files::try_lock_briefly(&file)
         .map_err(|e| format!("Defold export is already being published; retry: {e}"))?;
     Ok(file)
 }
@@ -363,6 +368,10 @@ mod tests {
         let owned = Temp::new("owned");
         claim_folder(&owned.0).unwrap();
         claim_folder(&owned.0).unwrap();
+        // The marker of an earlier attempt could not be written.
+        std::fs::remove_file(owned.0.join(FOLDER).join(".heron-brush-live")).unwrap();
+        claim_folder(&owned.0).unwrap();
+        assert!(owned.0.join(FOLDER).join(".heron-brush-live").is_file());
     }
     #[test]
     fn edits_deletion_and_undo_replace_the_collection_and_keep_resource_paths_local() {

@@ -41,11 +41,26 @@ pub fn installed(path: &Path) -> bool {
         .as_deref()
         == Some(MARKER)
 }
+/// Writes the addon's files into its folder. The marker goes first, so an install that
+/// fails later still owns the folder and can be repeated.
+fn write_addon(
+    folder: &Path,
+    files: &[(&str, &str)],
+    write: impl Fn(&Path, &str) -> std::io::Result<()>,
+) -> Result<(), String> {
+    for (name, text) in std::iter::once(&(".heron-brush-addon", MARKER)).chain(files) {
+        write(&folder.join(name), text).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
 /// Install or update owned addon files while preserving the project configuration.
 pub fn install(path: &Path, options: &Options, document: Option<&Document>) -> Result<(), String> {
     let root = root(path)?;
     let folder = root.join(FOLDER);
+    // An empty folder holds nothing of the user's, whoever made it.
+    let empty = std::fs::read_dir(&folder).is_ok_and(|mut entries| entries.next().is_none());
     if folder.exists()
+        && !empty
         && (folder.canonicalize().map_err(|e| e.to_string())? != folder || !installed(&root))
     {
         return Err(
@@ -89,11 +104,9 @@ pub fn install(path: &Path, options: &Options, document: Option<&Document>) -> R
     }
     crate::defold_live::claim_folder(&root)?;
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    for (name, text) in files {
-        crate::files::write_atomic(&folder.join(name), text).map_err(|e| e.to_string())?;
-    }
-    crate::files::write_atomic(&folder.join(".heron-brush-addon"), MARKER)
-        .map_err(|e| e.to_string())?;
+    write_addon(&folder, &files, |path, text| {
+        crate::files::write_atomic(path, text)
+    })?;
     if !root.join(CONFIG).exists() {
         let mut options = options.clone();
         options.target = Target::Defold;
@@ -472,6 +485,27 @@ mod tests {
             std::fs::read_to_string(other.0.join(FOLDER).join("controller.script")).unwrap(),
             "user script"
         );
+    }
+    #[test]
+    fn an_install_that_stopped_halfway_can_be_repeated() {
+        let p = Project::new();
+        let folder = p.0.join(FOLDER);
+        std::fs::create_dir(&folder).unwrap();
+        let files = [("controller.go", "a"), ("controller.script", "b")];
+        assert!(write_addon(&folder, &files, |path, text| {
+            if path.ends_with("controller.script") {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            std::fs::write(path, text)
+        })
+        .is_err());
+        install(&p.0, &Options::default(), None).unwrap();
+        assert!(folder.join("controller.script").is_file());
+        // The folder was made, but nothing was written into it.
+        let other = Project::new();
+        std::fs::create_dir(other.0.join(FOLDER)).unwrap();
+        install(&other.0, &Options::default(), None).unwrap();
+        assert!(installed(&other.0));
     }
     #[test]
     fn partial_settings_are_merged_and_unknown_settings_are_rejected() {

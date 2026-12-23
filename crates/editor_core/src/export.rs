@@ -548,6 +548,18 @@ fn build(
             "Units per metre must be finite and greater than zero".into(),
         ));
     }
+    // The Defold writer names its files with an identifier made from the level name. The
+    // meshes, images and references have to use the same one.
+    let defold_options;
+    let options = if options.target == Target::Defold {
+        defold_options = Options {
+            name: writer::defold::ident(&options.name),
+            ..options.clone()
+        };
+        &defold_options
+    } else {
+        options
+    };
     // A quoted C header name is a literal filename. C string escaping
     // cannot represent a double quote or newline in an #include directive.
     if options.target == Target::Raylib
@@ -747,6 +759,7 @@ fn build(
                 &classes,
             );
             report.triangles = written.triangles;
+            report.warnings.extend(written.warnings);
             return Ok((
                 report,
                 obj_files
@@ -2902,7 +2915,8 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            let path = std::env::temp_dir().join(format!("heron-export-{name}"));
+            let path =
+                std::env::temp_dir().join(format!("heron-export-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir_all(&path).expect("the scratch directory is made");
             Scratch(path)
@@ -3370,6 +3384,52 @@ mod tests {
             names.iter().any(|name| name.ends_with(".collection")),
             "no collection in {names:?}"
         );
+    }
+
+    #[test]
+    fn defold_references_files_it_writes_for_any_level_name() {
+        for name in ["arena", "my level", "v1.2", "Žlutý důl"] {
+            let scratch = Scratch::new("defold-names");
+            let options = Options {
+                target: Target::Defold,
+                name: name.into(),
+                ..Default::default()
+            };
+            let (_, files) = export_files(&one_cube(), &scratch.0, &options).unwrap();
+            let written: std::collections::HashSet<String> = files
+                .iter()
+                .map(|(path, _)| {
+                    let path = path.strip_prefix(&scratch.0).unwrap();
+                    format!("/{}", path.to_string_lossy().replace('\\', "/"))
+                })
+                .collect();
+            let mut checked = 0;
+            for (path, contents) in &files {
+                let Ok(text) = std::str::from_utf8(contents.as_bytes()) else {
+                    continue;
+                };
+                if ![
+                    "collection",
+                    "model",
+                    "collisionobject",
+                    "render",
+                    "material",
+                ]
+                .iter()
+                .any(|kind| path.extension().is_some_and(|e| e == *kind))
+                {
+                    continue;
+                }
+                // Embedded components quote their own strings, so drop the escapes first.
+                for value in text.replace('\\', "").split('"') {
+                    if value.starts_with('/') && !value.starts_with("/builtins/") {
+                        assert!(written.contains(value), "{name}: {value} in {path:?}");
+                        checked += 1;
+                    }
+                }
+            }
+            assert!(checked > 0, "{name}: no references found");
+        }
     }
 
     #[test]

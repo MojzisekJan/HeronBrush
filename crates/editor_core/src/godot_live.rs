@@ -1,16 +1,21 @@
-//! Shared debounced engine live publishing. CPU work runs off the UI thread.
+//! Shared debounced engine live publishing. The build and its file writes run on one
+//! worker thread per link, off the UI thread.
 //!
 //! The frontend calls [`LiveLink::tick`] every 100 ms and shows [`LiveLink::status`]; it
 //! hears about each change through [`LiveLink::set_observer`].
 use crate::{
     document::Document,
     export::{Options, Target},
+    files::same_contents,
 };
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
-    sync::{mpsc, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex, PoisonError,
+    },
 };
 use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,6 +31,76 @@ pub struct Prepared {
     pub scene: String,
     pub warnings: Vec<String>,
 }
+/// What a published update leaves for the UI thread: its revision and the warnings.
+type Published = (String, Vec<String>);
+
+/// Work for a link's own thread.
+type Job = Box<dyn FnOnce() + Send>;
+
+/// One thread for as long as the link runs, since the image caches it fills are kept per
+/// thread. It ends once the sender is dropped and the job at hand is done.
+fn spawn_worker() -> mpsc::Sender<Job> {
+    let (send, jobs) = mpsc::channel::<Job>();
+    std::thread::spawn(move || {
+        for job in jobs {
+            job();
+        }
+    });
+    send
+}
+
+/// Runs `prepare` with the UI thread's preferences, which are kept per thread like the
+/// console. What it complains about joins the warnings, for the UI thread to show.
+fn on_worker(
+    preferences: crate::preferences::Preferences,
+    prepare: impl FnOnce() -> Result<Prepared, String>,
+) -> Result<Prepared, String> {
+    crate::preferences::set_current(preferences);
+    crate::console::take_complaints();
+    let result = prepare();
+    let complaints = crate::console::take_complaints();
+    result.map(|mut prepared| {
+        for complaint in complaints {
+            if !prepared.warnings.contains(&complaint) {
+                prepared.warnings.push(complaint);
+            }
+        }
+        prepared
+    })
+}
+
+/// Only one update at a time writes into a project, also right after a restarted link.
+static PUBLISHING: Mutex<()> = Mutex::new(());
+
+/// What a link and its worker agree on about the files in the project.
+#[derive(Default)]
+struct Publication {
+    /// Set when the link stops. No manifest is written after that.
+    stopped: AtomicBool,
+    /// The revision of the manifest this link wrote last. A failed build leaves it: the
+    /// earlier manifest still belongs to this link until replaced or stopped.
+    owned: Mutex<Option<String>>,
+}
+
+impl Publication {
+    fn check(&self) -> Result<(), String> {
+        if self.stopped.load(Ordering::SeqCst) {
+            Err("Live link stopped".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// What the header indicator says about a running link.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    Waiting,
+    Syncing,
+    Connected,
+    Error,
+}
+
 struct State {
     generation: u64,
     source: String,
@@ -41,11 +116,10 @@ struct State {
     changed: Instant,
     first_change: Instant,
     last_text: Option<Arc<String>>,
-    // A failed build cancels acknowledgement polling, but the prior
-    // manifest still belongs to this link until replaced or stopped.
-    owned_revision: Option<String>,
+    publication: Arc<Publication>,
+    worker: mpsc::Sender<Job>,
     published: String,
-    pending: Option<mpsc::Receiver<Result<Prepared, String>>>,
+    pending: Option<mpsc::Receiver<Result<Published, String>>>,
     defold_pending: Option<mpsc::Receiver<Result<String, String>>>,
     defold_synced: String,
     defold_retry: Instant,
@@ -58,6 +132,7 @@ pub struct LiveLink {
     document: Weak<RefCell<Document>>,
     state: RefCell<Option<State>>,
     message: RefCell<String>,
+    phase: std::cell::Cell<Phase>,
     engine: std::cell::Cell<Target>,
     defold_hot_reload: std::cell::Cell<bool>,
     /// The frontend's indicator and status labels, told about every change.
@@ -147,6 +222,7 @@ impl LiveLink {
             document: Rc::downgrade(document),
             state: RefCell::new(None),
             message: RefCell::new("Live link stopped".into()),
+            phase: std::cell::Cell::new(Phase::Waiting),
             engine: std::cell::Cell::new(Target::Godot),
             defold_hot_reload: std::cell::Cell::new(false),
             observer: RefCell::new(None),
@@ -159,15 +235,11 @@ impl LiveLink {
     }
     /// What to show: the message, and the indicator's label while a link runs.
     pub fn status(&self) -> Status {
-        let message = self.message.borrow().clone();
-        let phase = if message.contains("updated") {
-            "connected"
-        } else if message.contains("failed") || message.contains("Could not") {
-            "error"
-        } else if message.starts_with("Building") {
-            "syncing"
-        } else {
-            "waiting"
+        let phase = match self.phase.get() {
+            Phase::Waiting => "waiting",
+            Phase::Syncing => "syncing",
+            Phase::Connected => "connected",
+            Phase::Error => "error",
         };
         Status {
             indicator: self
@@ -175,7 +247,7 @@ impl LiveLink {
                 .borrow()
                 .is_some()
                 .then(|| format!("{}: {phase}", self.engine.get().name())),
-            message,
+            message: self.message.borrow().clone(),
         }
     }
     /// Whether the Defold link hot-reloads the running game.
@@ -222,6 +294,14 @@ impl LiveLink {
         }
         self.notify();
     }
+    /// Reports where the running link stands.
+    fn report(&self, phase: Phase, message: impl Into<String>) {
+        if self.phase.replace(phase) != phase {
+            self.changed.set(true);
+        }
+        self.say(message);
+    }
+    /// Says something that leaves a running link where it stands.
     fn say(&self, message: impl Into<String>) {
         let message = message.into();
         if *self.message.borrow() == message {
@@ -310,7 +390,7 @@ impl LiveLink {
             root,
             options,
             settings,
-            observed: doc.revision(),
+            observed: doc.content_revision(),
             observed_materials: doc.materials_revision(),
             environment_stamp: environment_stamp(&doc),
             environment_check: now,
@@ -319,14 +399,18 @@ impl LiveLink {
             changed: now,
             first_change: now,
             last_text: None,
-            owned_revision: None,
+            publication: Arc::default(),
+            worker: spawn_worker(),
             published: String::new(),
             pending: None,
             defold_pending: None,
             defold_synced: String::new(),
             defold_retry: now,
         });
-        self.say(format!("Building initial map for {}", target.name()));
+        self.report(
+            Phase::Syncing,
+            format!("Building initial map for {}", target.name()),
+        );
         self.changed.set(true);
         Ok(())
     }
@@ -335,12 +419,21 @@ impl LiveLink {
             ACTIVE_PROJECTS.with(|active| {
                 active.borrow_mut().remove(&state.root);
             });
+            // The worker writes a manifest only while it holds this lock and the link runs,
+            // so the one found here is the last.
+            state.publication.stopped.store(true, Ordering::SeqCst);
+            let owned = state
+                .publication
+                .owned
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
             let path = state.root.join(MANIFEST);
             if let Ok(bytes) = std::fs::read(&path) {
                 if serde_json::from_slice::<serde_json::Value>(&bytes)
                     .ok()
                     .is_some_and(|v| {
-                        state.owned_revision.as_ref().is_some_and(|owned| {
+                        owned.as_ref().is_some_and(|owned| {
                             v["source"] == state.source
                                 && v["revision"].as_str() == Some(owned.as_str())
                         })
@@ -388,10 +481,10 @@ impl LiveLink {
             }
         }
         if environment_changed
-            || doc.revision() != state.observed
+            || doc.content_revision() != state.observed
             || doc.materials_revision() != state.observed_materials
         {
-            state.observed = doc.revision();
+            state.observed = doc.content_revision();
             state.observed_materials = doc.materials_revision();
             state.changed = now;
             if !state.dirty {
@@ -403,12 +496,10 @@ impl LiveLink {
             match receiver.try_recv() {
                 Ok(result) => {
                     state.pending = None;
-                    match result.and_then(|prepared| publish(prepared, &state.root, &state.source))
-                    {
+                    match result {
                         Ok((revision, warnings)) => {
-                            state.owned_revision = Some(revision.clone());
                             state.published = revision;
-                            self.say(if state.options.target == Target::Defold {
+                            let message = if state.options.target == Target::Defold {
                                 format!("Defold files published. {}", warnings.join("; "))
                             } else if warnings.is_empty() {
                                 format!("Sent — waiting for the {} addon", self.engine.get().name())
@@ -418,7 +509,8 @@ impl LiveLink {
                                     self.engine.get().name(),
                                     warnings.join("; ")
                                 )
-                            });
+                            };
+                            self.report(Phase::Waiting, message);
                         }
                         Err(e) => {
                             state.published.clear();
@@ -429,11 +521,12 @@ impl LiveLink {
                                 state.changed = now;
                                 state.first_change = now;
                                 state.last_text = None;
-                                self.say(
+                                self.report(
+                                    Phase::Waiting,
                                     "Defold is publishing another batch. Retrying automatically.",
                                 );
                             } else {
-                                self.say(format!("{} live link failed: {e}. Edit the map or restart the link to retry.", self.engine.get().name()));
+                                self.report(Phase::Error, format!("{} live link failed: {e}. Edit the map or restart the link to retry.", self.engine.get().name()));
                             }
                         }
                     }
@@ -441,10 +534,15 @@ impl LiveLink {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     state.pending = None;
                     state.published.clear();
-                    self.say(format!(
-                        "{} builder stopped. Restart the link to retry.",
-                        self.engine.get().name()
-                    ));
+                    // The thread went down with its job. The next change needs another.
+                    state.worker = spawn_worker();
+                    self.report(
+                        Phase::Error,
+                        format!(
+                            "{} builder stopped. Restart the link to retry.",
+                            self.engine.get().name()
+                        ),
+                    );
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -457,20 +555,26 @@ impl LiveLink {
                         match result {
                             Ok(message) => {
                                 state.defold_synced = state.published.clone();
-                                self.say(message);
+                                self.report(Phase::Connected, message);
                             }
                             Err(error) => {
                                 state.defold_retry = now + Duration::from_secs(3);
-                                self.say(format!(
-                                    "Defold live link failed: {error} Retrying automatically."
-                                ));
+                                self.report(
+                                    Phase::Error,
+                                    format!(
+                                        "Defold live link failed: {error} Retrying automatically."
+                                    ),
+                                );
                             }
                         }
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {
                         state.defold_pending = None;
                         state.defold_retry = now + Duration::from_secs(3);
-                        self.say("Defold refresh worker stopped. Retrying automatically.");
+                        self.report(
+                            Phase::Error,
+                            "Defold refresh worker stopped. Retrying automatically.",
+                        );
                     }
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
@@ -518,11 +622,18 @@ impl LiveLink {
                 let root = state.root.clone();
                 let (send, receive) = mpsc::channel();
                 state.pending = Some(receive);
-                self.say(format!("Building changes for {}", self.engine.get().name()));
-                std::thread::spawn(move || {
-                    let result = if let Some(snapshot) = snapshot {
-                        crate::flax_live::prepare_document(snapshot, &options, &root)
-                    } else {
+                self.report(
+                    Phase::Syncing,
+                    format!("Building changes for {}", self.engine.get().name()),
+                );
+                let preferences = crate::preferences::current();
+                let publication = Arc::clone(&state.publication);
+                let source = state.source.clone();
+                let job = move || {
+                    let result = on_worker(preferences, || {
+                        if let Some(snapshot) = snapshot {
+                            return crate::flax_live::prepare_document(snapshot, &options, &root);
+                        }
                         imported
                             .map(Document::from_export_snapshot)
                             .transpose()
@@ -538,13 +649,15 @@ impl LiveLink {
                                     document.as_ref(),
                                 )
                             })
-                    }
-                    .map(|mut p| {
-                        p.warnings.extend(warnings);
-                        p
+                    })
+                    .and_then(|mut prepared| {
+                        prepared.warnings.extend(warnings);
+                        publish_for(prepared, &root, &source, &publication)
                     });
                     let _ = send.send(result);
-                });
+                };
+                // Without a worker the receiver reports a stopped builder.
+                let _ = state.worker.send(Box::new(job));
             }
         }
         if state.options.target != Target::Defold
@@ -560,17 +673,23 @@ impl LiveLink {
                         let message = ack["message"]
                             .as_str()
                             .unwrap_or("Could not update the map");
-                        self.say(format!(
-                            "{} live link failed: {message}",
-                            self.engine.get().name()
-                        ));
+                        self.report(
+                            Phase::Error,
+                            format!("{} live link failed: {message}", self.engine.get().name()),
+                        );
                     } else if ack["revision"] == state.published && ack["state"] == "updated" {
-                        self.say(format!(
-                            "{} updated — drawing changes will sync automatically",
-                            self.engine.get().name()
-                        ));
+                        self.report(
+                            Phase::Connected,
+                            format!(
+                                "{} updated — drawing changes will sync automatically",
+                                self.engine.get().name()
+                            ),
+                        );
                     } else if ack["revision"] == state.published && ack["state"] == "waiting" {
-                        self.say(ack["message"].as_str().unwrap_or("Waiting for the engine"));
+                        self.report(
+                            Phase::Waiting,
+                            ack["message"].as_str().unwrap_or("Waiting for the engine"),
+                        );
                     }
                 }
             }
@@ -763,7 +882,23 @@ fn prepare_with(
         warnings: built.warnings,
     })
 }
-fn publish(prepared: Prepared, root: &Path, source: &str) -> Result<(String, Vec<String>), String> {
+// The live link calls the `_for` form; tests use this one.
+#[cfg(test)]
+fn publish(prepared: Prepared, root: &Path, source: &str) -> Result<Published, String> {
+    publish_for(prepared, root, source, &Publication::default())
+}
+
+/// Puts an update into the project: every file is written beside its target first, then
+/// all are moved into place, and the manifest that announces them comes last. Gives up
+/// without a manifest once the link has stopped.
+fn publish_for(
+    prepared: Prepared,
+    root: &Path,
+    source: &str,
+    publication: &Publication,
+) -> Result<Published, String> {
+    let _publishing = PUBLISHING.lock().unwrap_or_else(PoisonError::into_inner);
+    publication.check()?;
     let _defold_lock = if prepared.scene.ends_with(".collection") {
         crate::defold_live::claim_folder(root)?;
         Some(crate::defold_live::publication_lock(root)?)
@@ -773,7 +908,7 @@ fn publish(prepared: Prepared, root: &Path, source: &str) -> Result<(String, Vec
     // The addon also checks this sentinel after loading, in case a newer batch
     // arrives during Godot's asynchronous resource scan.
     let busy = root.join(".heron-brush-live-busy");
-    atomic_write(&busy, b"publishing").map_err(|e| e.to_string())?;
+    live_write(&busy, b"publishing").map_err(|e| e.to_string())?;
     struct Busy(std::path::PathBuf);
     impl Drop for Busy {
         fn drop(&mut self) {
@@ -781,8 +916,20 @@ fn publish(prepared: Prepared, root: &Path, source: &str) -> Result<(String, Vec
         }
     }
     let _busy = Busy(busy);
+    let mut staged = Vec::new();
     for (path, bytes) in &prepared.files {
-        atomic_write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        publication.check()?;
+        if let Some(file) =
+            stage_changed(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?
+        {
+            staged.push(file);
+        }
+    }
+    publication.check()?;
+    for file in staged {
+        let target = file.target().to_path_buf();
+        file.commit()
+            .map_err(|e| format!("{}: {e}", target.display()))?;
     }
     let revision = format!(
         "{}-{}",
@@ -793,29 +940,16 @@ fn publish(prepared: Prepared, root: &Path, source: &str) -> Result<(String, Vec
             .as_nanos()
     );
     let manifest = serde_json::json!({"version":1,"revision":revision,"source":source,"scene":prepared.scene,"meshes":prepared.meshes});
-    atomic_write(&root.join(MANIFEST), manifest.to_string().as_bytes())
-        .map_err(|e| e.to_string())?;
+    let mut owned = publication
+        .owned
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    publication.check()?;
+    live_write(&root.join(MANIFEST), manifest.to_string().as_bytes()).map_err(|e| e.to_string())?;
+    *owned = Some(revision.clone());
     Ok((revision, prepared.warnings))
 }
-/// Live updates compare many unchanged meshes. Stop on the first mismatch
-/// and avoid a second copy of the largest file on the UI thread.
-fn same_contents(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
-    if file.metadata()?.len() != bytes.len() as u64 {
-        return Ok(false);
-    }
-    let mut buffer = [0; 16384];
-    for expected in bytes.chunks(buffer.len()) {
-        let chunk = &mut buffer[..expected.len()];
-        file.read_exact(chunk)?;
-        if chunk != expected {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
+/// Writes a file that has to outlast a crash, unless it already holds `bytes`.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if same_contents(path, bytes).unwrap_or(false) {
         return Ok(());
@@ -823,13 +957,24 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let temp = path.with_extension(format!("heron-tmp-{}", std::process::id()));
-    std::fs::write(&temp, bytes)?;
-    if let Err(e) = std::fs::rename(&temp, path) {
-        let _ = std::fs::remove_file(temp);
-        return Err(e);
+    crate::files::write_atomic(path, bytes)
+}
+
+/// [`atomic_write`] for the files of a live update. The engine never sees half a file,
+/// but nobody waits for the disk, since the next edit writes them again.
+fn live_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    stage_changed(path, bytes)?.map_or(Ok(()), crate::files::StagedFile::commit)
+}
+
+/// Writes `bytes` beside `path`, ready to replace it, unless it already holds them.
+fn stage_changed(path: &Path, bytes: &[u8]) -> std::io::Result<Option<crate::files::StagedFile>> {
+    if same_contents(path, bytes).unwrap_or(false) {
+        return Ok(None);
     }
-    Ok(())
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    crate::files::stage_file(path, bytes).map(Some)
 }
 
 #[cfg(test)]
@@ -876,7 +1021,14 @@ mod tests {
             let complete = |result: Option<Result<Prepared, String>>| {
                 let (send, receive) = mpsc::channel();
                 if let Some(result) = result {
-                    assert!(send.send(result).is_ok());
+                    let publication = {
+                        let borrow = link.state.borrow();
+                        let state = borrow.as_ref().unwrap();
+                        (Arc::clone(&state.publication), state.source.clone())
+                    };
+                    let published = result
+                        .and_then(|p| publish_for(p, &root.0, &publication.1, &publication.0));
+                    assert!(send.send(published).is_ok());
                 }
                 drop(send);
                 {
@@ -907,6 +1059,138 @@ mod tests {
             link.stop("done");
             assert_eq!(path.exists(), replacement != "none");
         }
+    }
+
+    /// Ticks until the pending build has been published or has failed.
+    fn settle(link: &LiveLink) {
+        let start = Instant::now();
+        loop {
+            link.tick();
+            let phase = link.phase.get();
+            if phase != Phase::Syncing {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60), "no update");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_stopped_link_publishes_nothing_and_a_failed_update_replaces_no_file() {
+        let root = Temp::new("stopped-publish");
+        let mesh = root.0.join("mesh.obj");
+        std::fs::write(&mesh, b"old").unwrap();
+        let blocked = root.0.join("blocked");
+        std::fs::write(&blocked, b"a file where a folder is needed").unwrap();
+        let update = |second: PathBuf| Prepared {
+            files: vec![(mesh.clone(), b"new".to_vec()), (second, b"x".to_vec())],
+            meshes: vec![],
+            scene: "res://room.tscn".into(),
+            warnings: vec![],
+        };
+        // The second file cannot be written, so the first stays as it was.
+        let link = Publication::default();
+        assert!(publish_for(update(blocked.join("b")), &root.0, "map", &link).is_err());
+        assert_eq!(std::fs::read(&mesh).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 2);
+        // A build that finishes after the link stopped.
+        link.stopped.store(true, Ordering::SeqCst);
+        assert!(publish_for(update(root.0.join("b")), &root.0, "map", &link).is_err());
+        assert_eq!(std::fs::read(&mesh).unwrap(), b"old");
+        assert!(!root.0.join(MANIFEST).exists());
+        publish(update(root.0.join("b")), &root.0, "map").unwrap();
+        assert_eq!(std::fs::read(&mesh).unwrap(), b"new");
+        assert!(root.0.join(MANIFEST).exists());
+    }
+
+    #[test]
+    fn a_link_works_on_one_thread_with_the_callers_preferences() {
+        let worker = spawn_worker();
+        let (send, receive) = mpsc::channel();
+        crate::preferences::edit(|p| p.game_path = "/games/quake".into());
+        for _ in 0..2 {
+            let preferences = crate::preferences::current();
+            let send = send.clone();
+            worker
+                .send(Box::new(move || {
+                    let prepared = on_worker(preferences, || {
+                        crate::complain!("Skipped material source");
+                        Ok(Prepared {
+                            files: vec![],
+                            meshes: vec![],
+                            scene: crate::preferences::pref(|p| p.game_path.clone()),
+                            warnings: vec![],
+                        })
+                    })
+                    .unwrap();
+                    let _ = send.send((
+                        std::thread::current().id(),
+                        prepared.scene,
+                        prepared.warnings,
+                    ));
+                }))
+                .unwrap();
+        }
+        let first = receive.recv().unwrap();
+        assert_eq!(first, receive.recv().unwrap());
+        assert_ne!(first.0, std::thread::current().id());
+        assert_eq!(first.1, "/games/quake");
+        assert_eq!(first.2, ["Skipped material source"]);
+    }
+
+    #[test]
+    fn selecting_does_not_rebuild_and_the_phase_ignores_names_in_messages() {
+        let root = Temp::new("selection-tick");
+        std::fs::write(root.0.join("project.godot"), "config_version=5").unwrap();
+        install(&root.0).unwrap();
+        let mut document = Document::new(WorldBounds::default());
+        document.path = Some(root.0.join("room.map"));
+        document.add_brushes(vec![map_model::shapes::create_cuboid(
+            &document.world_bounds(),
+            &Bbox3d::new(Vec3d::zero(), Vec3d::fill(64.0)),
+            "stone",
+        )
+        .unwrap()]);
+        crate::export_settings::Settings::default().set_in(
+            Target::Godot,
+            Options {
+                target: Target::Godot,
+                directory: root.0.to_string_lossy().into_owned(),
+                project_dir: root.0.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            &root.0.join(".heron-brush/exports.json"),
+        );
+        let document = Rc::new(RefCell::new(document));
+        let link = LiveLink::new(&document);
+        link.start(Target::Godot).unwrap();
+        settle(&link);
+        assert_eq!(
+            link.phase.get(),
+            Phase::Waiting,
+            "{}",
+            link.status().message
+        );
+        assert!(root.0.join("heron_brush_live/room.tscn").is_file());
+        document.borrow_mut().select_all();
+        document.borrow_mut().clear_selection();
+        link.tick();
+        assert!(!link.state.borrow().as_ref().unwrap().dirty);
+        let id = document.borrow().selectable_brushes()[0].0;
+        document.borrow_mut().select_only(id);
+        document.borrow_mut().delete_selection();
+        link.tick();
+        assert!(link.state.borrow().as_ref().unwrap().dirty);
+        link.report(
+            Phase::Waiting,
+            "Sent to Godot. Missing texture updated_wall",
+        );
+        assert!(link.status().indicator.unwrap().ends_with("waiting"));
+        link.report(Phase::Error, "Project updated, but hot reload failed");
+        assert!(link.status().indicator.unwrap().ends_with("error"));
+        link.stop("done");
+        assert!(!root.0.join(MANIFEST).exists());
+        assert_eq!(link.status().indicator, None);
     }
 
     #[test]

@@ -107,6 +107,9 @@ impl Receipt {
     }
 }
 fn read_result(stream: &mut TcpStream, path: &str) -> Result<ResultMessage, String> {
+    // On macOS and Windows an accepted socket inherits the listener's non-blocking mode,
+    // which would make every timeout below zero.
+    stream.set_nonblocking(false).map_err(|e| e.to_string())?;
     stream
         .set_read_timeout(Some(Duration::from_secs(1)))
         .map_err(|e| e.to_string())?;

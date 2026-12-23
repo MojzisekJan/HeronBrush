@@ -49,6 +49,22 @@ pub struct ObjReport {
     pub materials: usize,
     /// Generated images, relative to the OBJ directory.
     pub images: Vec<String>,
+    /// What could not be written, for the person exporting.
+    pub warnings: Vec<String>,
+}
+
+/// The pixels as a PNG, or a warning that `name` goes without them.
+fn png_or_warn(
+    name: &str,
+    (width, height): (u32, u32),
+    pixels: &[u8],
+    warnings: &mut Vec<String>,
+) -> Option<Vec<u8>> {
+    crate::assets::encode_png(width, height, pixels)
+        .map_err(|error| {
+            warnings.push(format!("An image of {name} could not be written: {error}"));
+        })
+        .ok()
 }
 
 /// Writes `<name>.obj` and `<name>.mtl` beside it, returning what went in.
@@ -256,6 +272,7 @@ fn generate_painted_scaled(
     let omitted = |layer: usize| document.tree_world().layers[layer].omit_from_export;
     let mut surfaces = std::collections::BTreeMap::new();
     let mut imported_pbr = std::collections::BTreeMap::new();
+    let mut warnings = Vec::new();
     let mut paint_images = std::collections::BTreeMap::<String, Vec<u8>>::new();
     let paint_dir = format!("{}_paint", mtl_name.trim_end_matches(".mtl"));
     // Texture files go beside the export, so it moves as one folder and opens on another
@@ -519,7 +536,12 @@ fn generate_painted_scaled(
                 imported_pbr.insert(name.clone(), pbr.clone());
             }
             if !paint_images.contains_key(&name) {
-                if let Ok(png) = crate::assets::encode_png(skin.width, skin.height, &skin.pixels) {
+                if let Some(png) = png_or_warn(
+                    &name,
+                    (skin.width, skin.height),
+                    &skin.pixels,
+                    &mut warnings,
+                ) {
                     paint_images.insert(name.clone(), png);
                 }
             }
@@ -595,7 +617,12 @@ fn generate_painted_scaled(
             continue;
         };
         if let Some(pixels) = material.pixels() {
-            if let Ok(png) = crate::assets::encode_png(material.width, material.height, &pixels) {
+            if let Some(png) = png_or_warn(
+                name,
+                (material.width, material.height),
+                &pixels,
+                &mut warnings,
+            ) {
                 paint_images.insert(name.clone(), png);
             }
         }
@@ -628,9 +655,12 @@ fn generate_painted_scaled(
             );
             for (slot, image) in [("normal", &pbr.normal), ("emissive", &pbr.emissive)] {
                 if let Some(image) = image {
-                    if let Ok(png) =
-                        crate::assets::encode_png(image.width, image.height, &image.pixels)
-                    {
+                    if let Some(png) = png_or_warn(
+                        name,
+                        (image.width, image.height),
+                        &image.pixels,
+                        &mut warnings,
+                    ) {
                         let stem = derived.assign(DerivedKind::Auxiliary, format!("{name}.{slot}"));
                         let path = format!("{paint_dir}/{stem}.png");
                         textures.insert(path.clone(), png);
@@ -657,7 +687,9 @@ fn generate_painted_scaled(
                             [v, v, v, 255]
                         })
                         .collect();
-                    if let Ok(png) = crate::assets::encode_png(image.width, image.height, &pixels) {
+                    if let Some(png) =
+                        png_or_warn(name, (image.width, image.height), &pixels, &mut warnings)
+                    {
                         let stem = derived.assign(DerivedKind::Auxiliary, format!("{name}.{slot}"));
                         let path = format!("{paint_dir}/{stem}.png");
                         textures.insert(path.clone(), png);
@@ -685,7 +717,8 @@ fn generate_painted_scaled(
                             p[1] = 255 - p[1];
                         }
                     }
-                    if let Ok(png) = crate::assets::encode_png(normal.width, normal.height, &pixels)
+                    if let Some(png) =
+                        png_or_warn(name, (normal.width, normal.height), &pixels, &mut warnings)
                     {
                         use std::hash::{Hash, Hasher};
                         let mut hash = crate::export_hash::ExportHasher::default();
@@ -749,6 +782,7 @@ fn generate_painted_scaled(
                 .map(|name| format!("{paint_dir}/{name}.png"))
                 .chain(textures.keys().cloned())
                 .collect(),
+            warnings,
         },
         paint_images
             .into_iter()

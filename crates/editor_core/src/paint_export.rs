@@ -5,7 +5,6 @@ use geometry_math::vec::{Vec2f, Vec3d};
 use map_model::brush_face::{BrushFace, FaceColor, SurfaceMaterial};
 use map_model::material::Material;
 use std::collections::HashMap;
-use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 
 pub struct BakedFace {
@@ -291,11 +290,46 @@ fn shared_image(
 }
 
 pub fn image_name(png: &[u8]) -> String {
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    // Slice Hash includes a pointer-sized length, which differs between desktop
-    // and wasm32. Hash the bytes directly so both exports name the same image.
-    hash.write(png);
-    format!("bbpaint_{:016x}", hash.finish())
+    format!("bbpaint_{:016x}", siphash13(png))
+}
+
+/// SipHash-1-3 with a zero key, written out here because it names files: a project that
+/// imported an export must get the same names from the next one, and the standard
+/// library may change what its `DefaultHasher` computes.
+fn siphash13(bytes: &[u8]) -> u64 {
+    fn round(v: &mut [u64; 4]) {
+        v[0] = v[0].wrapping_add(v[1]);
+        v[2] = v[2].wrapping_add(v[3]);
+        v[1] = v[1].rotate_left(13) ^ v[0];
+        v[3] = v[3].rotate_left(16) ^ v[2];
+        v[0] = v[0].rotate_left(32);
+        v[2] = v[2].wrapping_add(v[1]);
+        v[0] = v[0].wrapping_add(v[3]);
+        v[1] = v[1].rotate_left(17) ^ v[2];
+        v[3] = v[3].rotate_left(21) ^ v[0];
+        v[2] = v[2].rotate_left(32);
+    }
+    let mut v = [
+        0x736f_6d65_7073_6575,
+        0x646f_7261_6e64_6f6d,
+        0x6c79_6765_6e65_7261,
+        0x7465_6462_7974_6573,
+    ];
+    let (words, rest) = bytes.as_chunks::<8>();
+    let mut last = [0; 8];
+    last[..rest.len()].copy_from_slice(rest);
+    last[7] = bytes.len() as u8;
+    for word in words.iter().chain([&last]) {
+        let word = u64::from_le_bytes(*word);
+        v[3] ^= word;
+        round(&mut v);
+        v[0] ^= word;
+    }
+    v[2] ^= 0xff;
+    for _ in 0..3 {
+        round(&mut v);
+    }
+    v[0] ^ v[1] ^ v[2] ^ v[3]
 }
 
 /// A material's companion normal map as PNG bytes in the glTF convention: OpenGL
@@ -943,6 +977,16 @@ mod tests {
     use super::*;
     use geometry_math::bbox::Bbox3d;
     use map_model::brush_face::Rgb;
+
+    #[test]
+    fn image_names_never_change() {
+        let png = include_bytes!(
+            "../../../demos/motion_lab/godot/maps/motion_lab_paint/bbpaint_04743d23e6ed148d.png"
+        );
+        assert_eq!(image_name(png), "bbpaint_8f137d58b0da250c");
+        assert_eq!(image_name(b""), "bbpaint_d1fba762150c532c");
+        assert_eq!(image_name(b"heron brush"), "bbpaint_4ade7e41bc0bbab0");
+    }
 
     #[test]
     fn unity_distinguishes_normals_tiling_and_surface_on_identical_albedos() {

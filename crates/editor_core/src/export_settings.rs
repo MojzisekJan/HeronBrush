@@ -692,7 +692,8 @@ mod tests {
 
     #[test]
     fn what_was_written_for_one_engine_comes_back_for_that_engine() {
-        let store = std::env::temp_dir().join("heron-export-settings-test");
+        let store =
+            std::env::temp_dir().join(format!("heron-export-settings-test-{}", std::process::id()));
         std::fs::write(
             &store,
             "godot=64 1 0 1 0|res://gfx|res://mats|noclip|nodraw||\nbevy=1 0 1 1 1\nnonsense=x\n",

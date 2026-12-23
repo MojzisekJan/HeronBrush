@@ -324,7 +324,19 @@ impl Scene<'_> {
             }
             return (id, vec![[0.0, 0.0]; polygon.len()]);
         }
-        let baked = super::paint_export::bake(face, polygon, material).expect("painted polygon");
+        let Some(baked) = super::paint_export::bake(face, polygon, material) else {
+            // UVs too large for a texture coordinate, which the plain material cannot use
+            // either.
+            let warning = format!(
+                "The paint of a face with {} could not be written, because its UV mapping is out of range",
+                face.material_name
+            );
+            if !self.report.warnings.contains(&warning) {
+                self.report.warnings.push(warning);
+            }
+            let id = self.texture_material(&face.material_name, false, face.surface_material);
+            return (id, vec![[0.0, 0.0]; polygon.len()]);
+        };
         let uv = polygon
             .iter()
             .map(|p| {
@@ -842,7 +854,7 @@ pub(super) fn build(
         let json = serde_json::to_vec(&scene.root).unwrap();
         files.push((
             directory.join(format!("{}.glb", options.name)),
-            Contents::Bytes(pack(json, scene.bin)),
+            Contents::Bytes(pack(json, scene.bin)?),
         ));
     } else {
         files.push((
@@ -904,27 +916,42 @@ fn uri(path: &str) -> String {
         })
         .collect()
 }
-fn pack(mut json: Vec<u8>, mut bin: Vec<u8>) -> Vec<u8> {
+
+/// The three lengths in the header of a `.glb`: the whole file, the JSON chunk and the
+/// binary chunk, which is left out when it is empty. The format stores them in 32 bits.
+fn glb_lengths(json: usize, bin: usize) -> Result<[u32; 3], Error> {
+    let total = 20 + json + if bin == 0 { 0 } else { 8 + bin };
+    // The parts are smaller than the whole.
+    match u32::try_from(total) {
+        Ok(total) => Ok([total, json as u32, bin as u32]),
+        Err(_) => Err(Error::Map(
+            "The level is too big for one .glb, which holds at most 4 GiB; export .gltf instead"
+                .into(),
+        )),
+    }
+}
+
+fn pack(mut json: Vec<u8>, mut bin: Vec<u8>) -> Result<Vec<u8>, Error> {
     while !json.len().is_multiple_of(4) {
         json.push(b' ');
     }
     while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
-    let total = 20 + json.len() + if bin.is_empty() { 0 } else { 8 + bin.len() };
-    let mut out = Vec::with_capacity(total);
+    let [total, json_length, bin_length] = glb_lengths(json.len(), bin.len())?;
+    let mut out = Vec::with_capacity(total as usize);
     out.extend_from_slice(b"glTF");
     out.extend(2u32.to_le_bytes());
-    out.extend((total as u32).to_le_bytes());
-    out.extend((json.len() as u32).to_le_bytes());
+    out.extend(total.to_le_bytes());
+    out.extend(json_length.to_le_bytes());
     out.extend(b"JSON");
     out.extend(json);
     if !bin.is_empty() {
-        out.extend((bin.len() as u32).to_le_bytes());
+        out.extend(bin_length.to_le_bytes());
         out.extend(b"BIN\0");
         out.extend(bin);
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -956,6 +983,43 @@ mod tests {
             ..Options::default()
         }
     }
+    #[test]
+    fn a_painted_face_with_an_overflowing_mapping_is_written_without_its_paint() {
+        let mut doc = cube();
+        doc.set_face_color(Some(map_model::brush_face::FaceColor::gradient(
+            Rgb::new(0, 0, 0),
+            Rgb::new(255, 255, 255),
+            30.0,
+        )));
+        // A scale the reader accepts and no texture coordinate can hold.
+        let text = doc.to_map_text().replace(" 0 1 1", " 0 1e-37 1e-37");
+        let dir = std::env::temp_dir().join(format!("heron-gltf-uv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("level.map");
+        std::fs::write(&path, &text).unwrap();
+        let doc = Document::open(&path, WorldBounds::default()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(doc.brush_count(), 1);
+        let (report, files) = build(&doc, Path::new("out"), &options(Target::Glb)).unwrap();
+        assert!(!files.is_empty());
+        let about = |w: &&String| w.contains("UV mapping is out of range");
+        assert_eq!(
+            report.warnings.iter().filter(about).count(),
+            1,
+            "{:?}\n{text}",
+            report.warnings
+        );
+    }
+
+    #[test]
+    fn a_file_whose_length_does_not_fit_its_header_is_refused() {
+        assert_eq!(glb_lengths(8, 0).unwrap(), [28, 8, 0]);
+        assert_eq!(glb_lengths(8, 12).unwrap(), [48, 8, 12]);
+        let limit = u32::MAX as usize - 36;
+        assert!(glb_lengths(8, limit).is_ok());
+        assert!(glb_lengths(8, limit + 1).is_err());
+    }
+
     fn unpack(bytes: &[u8]) -> (Value, &[u8]) {
         assert_eq!(&bytes[..4], b"glTF");
         assert_eq!(
@@ -1053,7 +1117,7 @@ mod tests {
             .iter()
             .flat_map(|mesh| mesh["primitives"].as_array().unwrap())
             .all(|primitive| primitive["attributes"]["TANGENT"].is_number()));
-        let bytes = pack(serde_json::to_vec(&json).unwrap(), bin);
+        let bytes = pack(serde_json::to_vec(&json).unwrap(), bin).unwrap();
         let imported = map_model::glb_model::read(&bytes).unwrap();
         let material = imported
             .pbr

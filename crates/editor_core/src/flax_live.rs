@@ -149,11 +149,16 @@ pub fn claim_folder(root: &Path) -> Result<(), String> {
     let folder = root.join(FOLDER);
     let marker = folder.join(".heron-brush-live");
     if folder.exists() {
-        if folder.canonicalize().map_err(|e| e.to_string())? != folder || !marker.is_file() {
+        // A folder with nothing in it is one whose marker could not be written last time.
+        let owned = marker.is_file()
+            || std::fs::read_dir(&folder).is_ok_and(|mut entries| entries.next().is_none());
+        if folder.canonicalize().map_err(|e| e.to_string())? != folder || !owned {
             return Err("Content/HeronBrushLive already exists and is not owned by the live link. Move it aside first.".into());
         }
     } else {
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    }
+    if !marker.is_file() {
         atomic_write(&marker, b"Heron Brush live v1").map_err(|e| e.to_string())?;
     }
     Ok(())
