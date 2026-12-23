@@ -770,7 +770,8 @@ pub fn animation_length(doc: &Document) -> Option<f64> {
         .reduce(f64::max)
 }
 
-/// An animated GIF filled in a frame at a time, as an animation render finishes them.
+/// An animated GIF filled in a frame at a time, as an animation render finishes them. The
+/// frames go to a file beside the target, which is replaced only by [`Video::finish`].
 pub struct Video {
     /// How many frames the animation has.
     pub frames: u32,
@@ -778,11 +779,12 @@ pub struct Video {
     pub frame: u32,
     fps: u32,
     size: (u16, u16),
-    encoder: gif::Encoder<Vec<u8>>,
+    encoder: gif::Encoder<crate::files::AtomicWriter>,
 }
 impl Video {
-    /// An empty GIF for `settings`' output size, length and frame rate, looping forever.
-    pub fn new(settings: &Settings) -> Result<Self, String> {
+    /// An empty GIF for `settings`' output size, length and frame rate, looping forever,
+    /// that is going to be saved at `path`.
+    pub fn new(settings: &Settings, path: &std::path::Path) -> Result<Self, String> {
         if !(1..=4096).contains(&settings.width)
             || !(1..=4096).contains(&settings.height)
             || !(1..=MAX_VIDEO_FPS).contains(&settings.video_fps)
@@ -791,8 +793,9 @@ impl Video {
             return Err("Invalid video dimensions, duration or frame rate".into());
         }
         let size = (settings.width as u16, settings.height as u16);
+        let file = crate::files::AtomicWriter::create(path).map_err(|e| e.to_string())?;
         let mut encoder =
-            gif::Encoder::new(Vec::new(), size.0, size.1, &[]).map_err(|e| e.to_string())?;
+            gif::Encoder::new(file, size.0, size.1, &[]).map_err(|e| e.to_string())?;
         encoder
             .set_repeat(gif::Repeat::Infinite)
             .map_err(|e| e.to_string())?;
@@ -839,10 +842,10 @@ impl Video {
         Ok(self.frame >= self.frames)
     }
 
-    /// Writes the GIF to `path`, through `files` as [`write_png`] does.
-    pub fn finish(self, path: &std::path::Path) -> Result<(), String> {
-        let gif = self.encoder.into_inner().map_err(|e| e.to_string())?;
-        crate::files::write_atomic(path, gif).map_err(|e| e.to_string())
+    /// Puts the finished GIF at its path.
+    pub fn finish(self) -> Result<(), String> {
+        let file = self.encoder.into_inner().map_err(|e| e.to_string())?;
+        file.commit().map_err(|e| e.to_string())
     }
 }
 
@@ -876,15 +879,21 @@ mod tests {
         assert!(write_png(path, -1, 2, &[]).is_err());
         assert!(write_png(path, 2, 1, &[0; 7]).is_err());
         assert_eq!(opaque_rgb(1, &[1, 2, 3, 4, 5, 6, 7, 8]), [5, 6, 7, 1, 2, 3]);
-        assert!(Video::new(&Settings {
-            width: 0,
-            ..Default::default()
-        })
+        assert!(Video::new(
+            &Settings {
+                width: 0,
+                ..Default::default()
+            },
+            std::path::Path::new("unused.gif")
+        )
         .is_err());
-        assert!(Video::new(&Settings {
-            video_fps: 0,
-            ..Default::default()
-        })
+        assert!(Video::new(
+            &Settings {
+                video_fps: 0,
+                ..Default::default()
+            },
+            std::path::Path::new("unused.gif")
+        )
         .is_err());
         let bad = Settings {
             focus_distance: f32::NAN,
@@ -965,7 +974,13 @@ mod tests {
             ..Settings::default()
         }
         .validated();
-        let mut video = Video::new(&settings).unwrap();
+        let folder = std::env::temp_dir().join(format!("heron-render-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("video.gif");
+        std::fs::write(&path, "before").unwrap();
+        drop(Video::new(&settings, &path).unwrap());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        let mut video = Video::new(&settings, &path).unwrap();
         assert_eq!(video.frames, 30);
         let mut last = false;
         while !last {
@@ -979,11 +994,8 @@ mod tests {
             video.push(&[0; 4]).is_err(),
             "a frame of the wrong size is refused"
         );
-        let path = std::env::temp_dir().join(format!(
-            "heron-render-video-test-{}.gif",
-            std::process::id()
-        ));
-        video.finish(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"before");
+        video.finish().unwrap();
         let mut options = gif::DecodeOptions::new();
         options.set_color_output(gif::ColorOutput::RGBA);
         let mut decoder = options
@@ -997,7 +1009,7 @@ mod tests {
         }
         assert_eq!(delays.len(), 30);
         assert_eq!(delays.iter().map(|d| u32::from(*d)).sum::<u32>(), 100);
-        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// The motion lab demo plays a 16 s ping-pong and a 12 s loop on its own: an animation

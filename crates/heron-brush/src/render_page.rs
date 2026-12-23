@@ -1495,7 +1495,7 @@ impl RenderPage {
         self.finish_navigation(editor);
         let (camera, settings) = self.read();
         let video = if animated {
-            match render_camera::Video::new(&settings) {
+            match render_camera::Video::new(&settings, &path) {
                 Ok(video) => Some(video),
                 Err(error) => {
                     self.status = format!("{}: {error}", tr("Render failed"));
@@ -1637,7 +1637,7 @@ fn finish_frame(job: &mut Job, pixels: &[u8]) -> Option<String> {
         }
         Ok(true) => {
             let video = job.video.take().expect("checked");
-            Some(match video.finish(&job.path) {
+            Some(match video.finish() {
                 Ok(()) => saved(&job.path),
                 Err(error) => format!("{}: {error}", tr("Render failed")),
             })
@@ -1672,6 +1672,7 @@ mod tests {
         doc.add_brushes(vec![brush.clone()]);
         doc.clear_selection();
         let mut page = RenderPage::default();
+        let gif = std::env::temp_dir().join(format!("heron-revisions-{}.gif", std::process::id()));
         let animated = || {
             let settings = Settings {
                 width: 16,
@@ -1680,7 +1681,7 @@ mod tests {
                 video_fps: 2,
                 ..Default::default()
             };
-            let mut video = render_camera::Video::new(&settings).unwrap();
+            let mut video = render_camera::Video::new(&settings, &gif).unwrap();
             assert!(!video.push(&[255; 16 * 16 * 4]).unwrap());
             Job {
                 settings,

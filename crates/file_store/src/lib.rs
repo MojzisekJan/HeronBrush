@@ -245,6 +245,13 @@ fn write_atomic_with(
     private: bool,
     write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
 ) -> io::Result<()> {
+    let (staged, target) = stage_atomic(path, private)?;
+    commit(staged, &target, Durability::Synced, write)
+}
+
+/// An empty file beside the one `path` leads to, with its permissions, and where to put it.
+#[cfg(not(target_arch = "wasm32"))]
+fn stage_atomic(path: &Path, private: bool) -> io::Result<(tempfile::NamedTempFile, PathBuf)> {
     let target = match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => std::fs::canonicalize(path)?,
         _ => path.to_path_buf(),
@@ -263,7 +270,57 @@ fn write_atomic_with(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    commit(staged, &target, Durability::Synced, write)
+    Ok((staged, target))
+}
+
+/// [`write_atomic`] for contents that come a piece at a time: they wait beside the target
+/// until [`AtomicWriter::commit`]. Dropping this removes them and leaves the target as it
+/// was. In a browser they wait in memory, up to 1 GiB.
+pub struct AtomicWriter {
+    #[cfg(not(target_arch = "wasm32"))]
+    staged: io::BufWriter<tempfile::NamedTempFile>,
+    #[cfg(target_arch = "wasm32")]
+    staged: Vec<u8>,
+    target: PathBuf,
+}
+
+impl AtomicWriter {
+    /// Starts the new contents of the file at `path`.
+    pub fn create(path: &Path) -> io::Result<Self> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let (staged, target) = {
+            let (staged, target) = stage_atomic(path, false)?;
+            (io::BufWriter::new(staged), target)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let (staged, target) = (Vec::new(), path.to_path_buf());
+        Ok(Self { staged, target })
+    }
+
+    /// Puts what was written in place of whatever is at the target.
+    pub fn commit(self) -> io::Result<()> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let staged = self.staged.into_inner().map_err(|e| e.into_error())?;
+            commit(staged, &self.target, Durability::Synced, |_| Ok(()))
+        }
+        #[cfg(target_arch = "wasm32")]
+        write(&self.target, self.staged)
+    }
+}
+
+impl io::Write for AtomicWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        #[cfg(target_arch = "wasm32")]
+        if self.staged.len() + bytes.len() > 1 << 30 {
+            return Err(io::Error::other("The file is larger than 1 GiB"));
+        }
+        self.staged.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.staged.flush()
+    }
 }
 
 /// Whether `path` is a file that can be read.
