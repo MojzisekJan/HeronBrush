@@ -267,7 +267,9 @@ impl Document {
         let dissolving: HashSet<_> = groups.iter().map(|n| n.id).collect();
         let mut selected = HashSet::new();
         for group in &groups {
-            selected.extend(node::contents_of(&self.tree.world, group.id));
+            if let NodeKind::Group(group) = &group.kind {
+                selected.extend(node::contents_in(&group.children));
+            }
         }
         if let Some(before) = parent {
             let mut after = before.clone();

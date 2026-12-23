@@ -1520,8 +1520,8 @@ pub fn siblings_of(world: &World, id: NodeId) -> Vec<NodeId> {
     Vec::new()
 }
 
-/// Every brush, patch and entity inside the given node, however deeply.
-pub fn contents_of(world: &World, id: NodeId) -> Vec<NodeId> {
+/// Every brush, patch and entity among `nodes` and inside them, however deeply.
+pub fn contents_in(nodes: &[Node]) -> Vec<NodeId> {
     fn collect(nodes: &[Node], out: &mut Vec<NodeId>) {
         for node in nodes {
             match &node.kind {
@@ -1541,6 +1541,14 @@ pub fn contents_of(world: &World, id: NodeId) -> Vec<NodeId> {
         }
     }
 
+    let mut out = Vec::new();
+    collect(nodes, &mut out);
+    out
+}
+
+/// Every brush, patch and entity inside the given node, however deeply. This looks for the
+/// node in the whole map: with the node at hand, [`contents_in`] its children is enough.
+pub fn contents_of(world: &World, id: NodeId) -> Vec<NodeId> {
     fn find(nodes: &[Node], id: NodeId) -> Option<&Node> {
         for node in nodes {
             if node.id == id {
@@ -1559,21 +1567,11 @@ pub fn contents_of(world: &World, id: NodeId) -> Vec<NodeId> {
         None
     }
 
-    let mut out = Vec::new();
-    for layer in &world.layers {
-        if let Some(node) = find(&layer.children, id) {
-            match &node.kind {
-                NodeKind::Group(group) => collect(&group.children, &mut out),
-                NodeKind::Entity(entity) => {
-                    out.push(node.id);
-                    collect(&entity.children, &mut out);
-                }
-                _ => out.push(node.id),
-            }
-            return out;
-        }
-    }
-    out
+    world
+        .layers
+        .iter()
+        .find_map(|layer| find(&layer.children, id))
+        .map_or_else(Vec::new, |node| contents_in(std::slice::from_ref(node)))
 }
 
 /// Every group in the world with its id and how many objects it holds however deeply
