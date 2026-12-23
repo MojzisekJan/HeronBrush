@@ -488,6 +488,7 @@ fn join_one_group(group: &[(usize, usize)], brushes: &[BrushWinding]) -> (usize,
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
+    let (mut both, mut sorted, mut hull) = (Vec::new(), Vec::new(), Vec::new());
     let mut again = true;
     while again {
         again = false;
@@ -526,9 +527,10 @@ fn join_one_group(group: &[(usize, usize)], brushes: &[BrushWinding]) -> (usize,
                 if !adjacent {
                     continue;
                 }
-                let mut both = one.to_vec();
+                both.clear();
+                both.extend_from_slice(one);
                 both.extend_from_slice(two);
-                let mut hull = convex_hull(&both);
+                convex_hull_into(&both, &mut sorted, &mut hull);
                 if hull.len() < 3 {
                     continue;
                 }
@@ -543,7 +545,7 @@ fn join_one_group(group: &[(usize, usize)], brushes: &[BrushWinding]) -> (usize,
                 if polygon_area(&hull) > together * (1.0 + 1e-9) + 1e-7 {
                     continue;
                 }
-                shapes[a] = Some(SmallVec::from_vec(hull));
+                shapes[a] = Some(SmallVec::from_slice(&hull));
                 shapes[b] = None;
                 grew[a] = true;
                 joined += 1;
@@ -1080,15 +1082,18 @@ fn sits_along(p: Vec3, from: Vec3, to: Vec3) -> bool {
 
 /// Corners of the smallest convex shape holding all the points, by Andrew's
 /// monotone chain.
-fn convex_hull(points: &[Vec2]) -> Vec<Vec2> {
-    let mut sorted: Vec<Vec2> = Vec::with_capacity(points.len());
+///
+/// The hull goes in `hull`. `sorted` is for the points in order.
+fn convex_hull_into(points: &[Vec2], sorted: &mut Vec<Vec2>, hull: &mut Vec<Vec2>) {
+    sorted.clear();
+    hull.clear();
     for p in points {
         if !sorted.iter().any(|q: &Vec2| q.distance_squared(*p) < 1e-8) {
             sorted.push(*p);
         }
     }
     if sorted.len() < 3 {
-        return Vec::new();
+        return;
     }
     sorted.sort_by(|a, b| {
         a.x.partial_cmp(&b.x)
@@ -1102,9 +1107,8 @@ fn convex_hull(points: &[Vec2]) -> Vec<Vec2> {
         (last - before).perp_dot(p - last) <= 1e-9
     };
 
-    let mut hull: Vec<Vec2> = Vec::with_capacity(sorted.len() * 2);
     for p in sorted.iter() {
-        while hull.len() >= 2 && turns_back(&hull, *p) {
+        while hull.len() >= 2 && turns_back(hull, *p) {
             hull.pop();
         }
         hull.push(*p);
@@ -1113,14 +1117,13 @@ fn convex_hull(points: &[Vec2]) -> Vec<Vec2> {
     // where the bottom half ended.
     let floor = hull.len() + 1;
     for p in sorted.iter().rev().skip(1) {
-        while hull.len() >= floor && turns_back(&hull, *p) {
+        while hull.len() >= floor && turns_back(hull, *p) {
             hull.pop();
         }
         hull.push(*p);
     }
     // The walk ends where it started.
     hull.pop();
-    hull
 }
 
 fn polygon_area(points: &[Vec2]) -> f64 {
