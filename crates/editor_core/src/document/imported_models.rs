@@ -134,7 +134,7 @@ impl Document {
         let mut refs = std::collections::BTreeMap::new();
         let mut problems = Vec::new();
         let mut unresolved = std::collections::HashSet::new();
-        let mut resolved: HashMap<std::path::PathBuf, Option<String>> = HashMap::new();
+        let mut resolved: HashMap<std::path::PathBuf, Option<String>> = HashMap::default();
         for (_, entity, _) in entities {
             let Some(reference) = entity.property(PROPERTY) else {
                 continue;
@@ -366,8 +366,8 @@ impl Document {
     /// even if the same model occurs many times. Keep tree order for skin indices.
     pub(super) fn refresh_instance_models(&mut self, include_defaults: bool) {
         let mut wanted = Vec::new();
-        let mut used = HashSet::new();
-        let mut specs = HashSet::new();
+        let mut used = HashSet::default();
+        let mut specs = HashSet::default();
         let mut has_points = false;
         if let Some(definitions) = self.definitions.as_ref().filter(|_| include_defaults) {
             specs.extend(
@@ -378,20 +378,25 @@ impl Document {
                     .filter(|s| !s.path.as_os_str().is_empty()),
             );
         }
-        node::visit_point_entities(&self.tree.world, |_, entity, _| {
-            has_points = true;
+        node::visit_entities(&self.tree.world, |_, entity, _| {
+            // Every edit of an entity comes here, and few classes have a model, so where
+            // the entity is, which has to be parsed, is asked last.
+            if entity.is_brush_entity() {
+                return;
+            }
+            has_points = has_points || entity.origin().is_some();
             if let Some(spec) = self
                 .definitions
                 .as_ref()
                 .and_then(|defs| defs.find(entity.classname()?))
                 .and_then(|d| d.model.as_ref())
                 .and_then(|m| m.resolve(&entity.properties).ok())
-                .filter(|s| !s.path.as_os_str().is_empty())
+                .filter(|s| !s.path.as_os_str().is_empty() && entity.origin().is_some())
             {
                 specs.insert(spec);
             }
             if let Some(key) = key(entity) {
-                if used.contains(&key) {
+                if used.contains(&key) || entity.origin().is_none() {
                     return;
                 }
                 if let Some(path) = self.imported_model_path(entity) {
