@@ -86,7 +86,7 @@ pub(super) fn export_brushes<'a>(
                         d: f.plane.distance,
                     },
                     points: f.points.map(convert),
-                    texture: f.material_name.to_string(),
+                    texture: f.material_name.as_str().into(),
                     format: map::UvFormat::Standard,
                     uv_axes: [Vec3::X, Vec3::Y],
                     offset: Vec2::ZERO,

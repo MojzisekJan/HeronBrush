@@ -7,6 +7,7 @@ use crate::map::{Brush, Entity};
 use crate::math::{self, base_winding_around_into, clip_polygon_in_place, Plane, Vec3};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap as HashMap;
+use smallvec::SmallVec;
 
 /// One face that has something flat against it.
 #[derive(Debug, Clone)]
@@ -66,7 +67,7 @@ struct FaceShape<'a> {
     face: usize,
     texture: &'a str,
     plane: Plane,
-    points: Box<[Vec3]>,
+    points: SmallVec<[Vec3; 4]>,
     area: f64,
 }
 
@@ -146,8 +147,9 @@ pub(crate) fn cull_and_report(
         reports(&shapes, is_tool)
     };
     drop(shapes);
+    let skip: std::sync::Arc<str> = skip.into();
     for &(entity, brush, face) in &skipped {
-        skip.clone_into(&mut entities[entity].brushes[brush].faces[face].texture);
+        entities[entity].brushes[brush].faces[face].texture = skip.clone();
     }
     (skipped.len(), warnings)
 }
@@ -280,26 +282,25 @@ fn shapes_of<'a>(brushes: &'a [Brush], entity: usize, classname: &'a str) -> Vec
     let one_brush = |(brush_index, brush): (usize, &'a Brush)| -> Vec<FaceShape<'a>> {
         let planes = brush.planes();
         let mut out = Vec::with_capacity(brush.faces.len());
-        let mut scratch = Vec::new();
-        let mut points = Vec::new();
-        for (face_index, face) in brush.faces.iter().enumerate() {
-            winding_of(&planes, face_index, &mut points, &mut scratch);
-            // The build drops a face that runs off an open brush, so it covers nothing.
-            if points.len() < 3 || crate::geometry::runs_off_open_brush(&planes, &points) {
-                continue;
+        crate::math::with_cutting_lists(|points, scratch| {
+            for (face_index, face) in brush.faces.iter().enumerate() {
+                winding_of(&planes, face_index, points, scratch);
+                // The build drops a face that runs off an open brush, so it covers nothing.
+                if points.len() < 3 || crate::geometry::runs_off_open_brush(&planes, points) {
+                    continue;
+                }
+                out.push(FaceShape {
+                    entity,
+                    classname,
+                    brush: brush_index,
+                    face: face_index,
+                    texture: &face.texture,
+                    plane: face.plane,
+                    points: SmallVec::from_slice(points),
+                    area: area_of(points),
+                });
             }
-            let area = area_of(&points);
-            out.push(FaceShape {
-                entity,
-                classname,
-                brush: brush_index,
-                face: face_index,
-                texture: &face.texture,
-                plane: face.plane,
-                points: points.as_slice().into(),
-                area,
-            });
-        }
+        });
         out
     };
     // Cutting each face out of its brush is the expensive part and one brush
@@ -524,7 +525,7 @@ mod tests {
                 .map(|((normal, d), texture)| Face {
                     plane: Plane { normal, d },
                     points: [Vec3::ZERO; 3],
-                    texture: texture.to_string(),
+                    texture: texture.into(),
                     format: UvFormat::Valve220,
                     uv_axes: [Vec3::X, Vec3::Y],
                     offset: Vec2::ZERO,
@@ -579,7 +580,7 @@ mod tests {
                 let mut expected = actual.clone();
                 for entity in &mut expected {
                     for (brush, face) in within(&entity.brushes, tools) {
-                        entity.brushes[brush].faces[face].texture = skip.to_owned();
+                        entity.brushes[brush].faces[face].texture = skip.into();
                     }
                 }
                 let reports = find(&expected, tools);
@@ -616,7 +617,7 @@ mod tests {
     fn a_bottom_already_marked_skip_is_left_alone() {
         let mut crate_brush = plain(Vec3::new(0.0, 0.0, 0.0), Vec3::new(32.0, 32.0, 32.0));
         // The last of the six sides is the one facing down.
-        crate_brush.faces[5].texture = "skip".to_string();
+        crate_brush.faces[5].texture = "skip".into();
         let world = entity(
             "worldspawn",
             vec![

@@ -1167,6 +1167,15 @@ impl Brush {
         Some(self.geometry.face_positions(FaceId(geometry_face as u32)))
     }
 
+    /// [`Self::face_polygon`] into a list the caller keeps, which is left empty when the
+    /// face bounds nothing.
+    pub fn face_polygon_into(&self, face_index: usize, out: &mut Vec<Vec3d>) {
+        out.clear();
+        if let Some(face) = self.geometry_face_of(face_index) {
+            self.geometry.face_positions_into(face, out);
+        }
+    }
+
     /// Returns which face of the geometry the face at the given index bounds.
     pub fn geometry_face_of(&self, face_index: usize) -> Option<FaceId> {
         self.face_of_geometry

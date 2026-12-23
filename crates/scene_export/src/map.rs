@@ -7,7 +7,9 @@
 
 use crate::math::{Plane, Vec2, Vec3};
 use indexmap::IndexMap;
+use rustc_hash::FxHashSet;
 use std::fmt;
+use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MapError {
@@ -39,7 +41,8 @@ pub struct Face {
     pub plane: Plane,
     /// The three points as written, kept for round-tripping and diagnostics.
     pub points: [Vec3; 3],
-    pub texture: String,
+    /// Shared by the faces that wear it: a map has far more faces than textures.
+    pub texture: Arc<str>,
     pub format: UvFormat,
     /// U and V axes. Only meaningful for [`UvFormat::Valve220`].
     pub uv_axes: [Vec3; 2],
@@ -63,7 +66,7 @@ pub struct Brush {
 }
 
 impl Brush {
-    pub fn planes(&self) -> Vec<Plane> {
+    pub fn planes(&self) -> smallvec::SmallVec<[Plane; 8]> {
         self.faces.iter().map(|f| f.plane).collect()
     }
 }
@@ -362,6 +365,7 @@ struct Parser<'a> {
     path: &'a str,
     hexen2: bool,
     warnings: Vec<String>,
+    textures: FxHashSet<Arc<str>>,
 }
 
 impl<'a> Parser<'a> {
@@ -383,6 +387,7 @@ impl<'a> Parser<'a> {
             path,
             hexen2,
             warnings: Vec::new(),
+            textures: FxHashSet::default(),
         }
     }
 
@@ -708,14 +713,23 @@ impl<'a> Parser<'a> {
         Ok(Vec3::new(x, y, z))
     }
 
+    fn texture_name(&mut self, name: &str) -> Arc<str> {
+        if let Some(known) = self.textures.get(name) {
+            return known.clone();
+        }
+        let name: Arc<str> = name.into();
+        self.textures.insert(name.clone());
+        name
+    }
+
     fn parse_face(&mut self) -> Result<Option<Face>, MapError> {
         let p0 = self.point()?;
         let p1 = self.point()?;
         let p2 = self.point()?;
 
         let texture = match self.next() {
-            Some(Tok::Bare(s)) => s.to_string(),
-            Some(Tok::Quoted(s)) => unescape(s),
+            Some(Tok::Bare(s)) => self.texture_name(s),
+            Some(Tok::Quoted(s)) => self.texture_name(&unescape(s)),
             Some(t) => return self.err(format!("expected a texture name, found {t}")),
             None => return self.err("expected a texture name"),
         };
@@ -895,7 +909,7 @@ mod tests {
             (r#""foo \"bar\" \\""#, "foo \"bar\" \\"),
         ] {
             let faces = parse(&VALVE.replace("stone", encoded), "test.map").unwrap();
-            assert_eq!(faces.entities[0].brushes[0].faces[0].texture, expected);
+            assert_eq!(&*faces.entities[0].brushes[0].faces[0].texture, expected);
             let patches = parse(&patch.replace("stone", encoded), "test.map").unwrap();
             assert_eq!(patches.entities[0].patches[0].texture, expected);
             assert_eq!(patches.entities[0].patches[0].subdivisions, Some((2, 4)));
@@ -932,7 +946,7 @@ mod tests {
         assert_eq!(world.brushes.len(), 1);
         assert_eq!(world.brushes[0].faces.len(), 6);
         assert_eq!(world.brushes[0].faces[0].format, UvFormat::Valve220);
-        assert_eq!(world.brushes[0].faces[0].texture, "stone");
+        assert_eq!(&*world.brushes[0].faces[0].texture, "stone");
 
         let light = &map.entities[1];
         assert_eq!(light.classname(), "light_omni");
@@ -1061,7 +1075,7 @@ mod tests {
 "#;
         let map = parse(text, "t.map").unwrap();
         assert_eq!(
-            map.entities[0].brushes[0].faces[0].texture,
+            &*map.entities[0].brushes[0].faces[0].texture,
             "my tex/with space"
         );
     }

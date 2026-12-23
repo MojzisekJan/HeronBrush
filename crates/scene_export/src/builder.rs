@@ -385,11 +385,12 @@ fn prepare(
             .map(|v| v != "0" && !v.is_empty() && !v.eq_ignore_ascii_case("false"))
             .unwrap_or(settings.cull_hidden);
         if cull {
+            let skip: std::sync::Arc<str> = settings.skip_texture.as_str().into();
             for (brush, face) in
                 crate::hidden::covered_faces(&entities[0].brushes, |t| settings.is_tool_texture(t))
             {
                 if !settings.is_tool_texture(&entities[0].brushes[brush].faces[face].texture) {
-                    entities[0].brushes[brush].faces[face].texture = settings.skip_texture.clone();
+                    entities[0].brushes[brush].faces[face].texture = skip.clone();
                     stats.buried_faces += 1;
                 }
             }
@@ -2167,7 +2168,7 @@ mod tests {
             .map(|(normal, d)| Face {
                 plane: Plane { normal, d },
                 points: [Vec3::ZERO; 3],
-                texture: format!("paint_{i}"),
+                texture: format!("paint_{i}").into(),
                 format: UvFormat::Standard,
                 uv_axes: [Vec3::X, Vec3::Y],
                 offset: Vec2::ZERO,

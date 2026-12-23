@@ -9,6 +9,7 @@ use crate::settings::{CollisionKind, OriginKind, Settings};
 use indexmap::IndexMap;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap as HashMap;
+use smallvec::{smallvec, SmallVec};
 
 /// Texture dimensions in pixels, needed to normalise UVs.
 #[derive(Debug, Default, Clone)]
@@ -127,6 +128,9 @@ pub struct SolidGeometry {
     pub unbounded_brushes: Vec<usize>,
 }
 
+/// One value for each corner of a face, in the struct itself for the usual four.
+type Ring = SmallVec<[Vec3; 4]>;
+
 /// A face polygon after clipping.
 #[derive(Debug, Clone)]
 struct FaceWinding<'a> {
@@ -137,8 +141,8 @@ struct FaceWinding<'a> {
     /// is an invisible clip brush and the other still needs a visible face.
     internal_collision: bool,
     plane: Plane,
-    vertices: Vec<Vec3>,
-    normals: Vec<Vec3>,
+    vertices: Ring,
+    normals: Ring,
     texture: &'a str,
     uv: UvParams,
 }
@@ -291,75 +295,75 @@ fn brush_windings<'a>(
     settings: &Settings,
     merge_distance: f64,
 ) -> BrushWinding<'a> {
-    let planes: Vec<Plane> = brush.planes();
+    let planes = brush.planes();
     let mut closed = bounded_along_axes(&planes);
     let mut checked_edges = false;
     let mut faces = Vec::with_capacity(brush.faces.len());
     let mut is_origin = !brush.faces.is_empty();
-    let mut scratch: Vec<Vec3> = Vec::new();
-    let mut winding = Vec::new();
 
-    for (i, face) in brush.faces.iter().enumerate() {
-        if !settings.is_origin(&face.texture) {
-            is_origin = false;
-        }
+    math::with_cutting_lists(|winding, scratch| {
+        for (i, face) in brush.faces.iter().enumerate() {
+            if !settings.is_origin(&face.texture) {
+                is_origin = false;
+            }
 
-        math::base_winding_around_into(
-            &mut winding,
-            &face.plane,
-            face.plane.center(),
-            math::DEFAULT_HYPERPLANE_SIZE,
-        );
-        for (j, other) in planes.iter().enumerate() {
-            if i == j || face.plane.is_equivalent(other, 1e-6) {
+            math::base_winding_around_into(
+                winding,
+                &face.plane,
+                face.plane.center(),
+                math::DEFAULT_HYPERPLANE_SIZE,
+            );
+            for (j, other) in planes.iter().enumerate() {
+                if i == j || face.plane.is_equivalent(other, 1e-6) {
+                    continue;
+                }
+                math::clip_polygon_in_place(winding, scratch, other, 1e-5);
+                if winding.is_empty() {
+                    break;
+                }
+            }
+
+            if merge_distance > 0.0 {
+                for v in winding.iter_mut() {
+                    *v = math::snap(*v, merge_distance);
+                }
+            }
+
+            math::dedup_winding_in_place(winding, VERTEX_EPSILON);
+            let far = winding.len() >= 3 && is_runaway(winding);
+            if far && closed && !checked_edges {
+                closed = !has_open_edge(&planes);
+                checked_edges = true;
+            }
+            if winding.len() < 3 || (!closed && far) {
+                // The face was clipped away entirely, which happens on brushes with
+                // redundant planes. Keep the entry so face indices stay aligned.
+                faces.push(FaceWinding {
+                    culled: false,
+                    internal_collision: false,
+                    plane: face.plane,
+                    vertices: Ring::new(),
+                    normals: Ring::new(),
+                    texture: &face.texture,
+                    uv: UvParams::from_face(face),
+                });
                 continue;
             }
-            math::clip_polygon_in_place(&mut winding, &mut scratch, other, 1e-5);
-            if winding.is_empty() {
-                break;
-            }
-        }
+            math::sort_winding(winding, face.plane.normal);
 
-        if merge_distance > 0.0 {
-            for v in &mut winding {
-                *v = math::snap(*v, merge_distance);
-            }
-        }
-
-        math::dedup_winding_in_place(&mut winding, VERTEX_EPSILON);
-        let far = winding.len() >= 3 && is_runaway(&winding);
-        if far && closed && !checked_edges {
-            closed = !has_open_edge(&planes);
-            checked_edges = true;
-        }
-        if winding.len() < 3 || (!closed && far) {
-            // The face was clipped away entirely, which happens on brushes with
-            // redundant planes. Keep the entry so face indices stay aligned.
+            let normals = smallvec![face.plane.normal; winding.len()];
             faces.push(FaceWinding {
                 culled: false,
                 internal_collision: false,
                 plane: face.plane,
-                vertices: Vec::new(),
-                normals: Vec::new(),
+                // Keep both clipping buffers and store only this face's final vertices.
+                vertices: Ring::from_slice(winding),
+                normals,
                 texture: &face.texture,
                 uv: UvParams::from_face(face),
             });
-            continue;
         }
-        math::sort_winding(&mut winding, face.plane.normal);
-
-        let normals = vec![face.plane.normal; winding.len()];
-        faces.push(FaceWinding {
-            culled: false,
-            internal_collision: false,
-            plane: face.plane,
-            // Keep both clipping buffers and store only this face's final vertices.
-            vertices: winding.clone(),
-            normals,
-            texture: &face.texture,
-            uv: UvParams::from_face(face),
-        });
-    }
+    });
 
     BrushWinding {
         faces,
@@ -429,8 +433,9 @@ fn merge_coplanar_faces(brushes: &mut [BrushWinding], settings: &Settings) -> us
                 None => brushes[change.brush].faces[change.face].culled = true,
                 Some(vertices) => {
                     let normal = brushes[change.brush].faces[change.face].plane.normal;
-                    brushes[change.brush].faces[change.face].normals = vec![normal; vertices.len()];
-                    brushes[change.brush].faces[change.face].vertices = vertices;
+                    brushes[change.brush].faces[change.face].normals =
+                        smallvec![normal; vertices.len()];
+                    brushes[change.brush].faces[change.face].vertices = vertices.into();
                 }
             }
         }
@@ -458,7 +463,7 @@ fn join_one_group(group: &[(usize, usize)], brushes: &[BrushWinding]) -> (usize,
 
     // Everything in the group laid out flat, kept here and updated in place
     // rather than read back out of the brushes every time.
-    let mut shapes: Vec<Option<Vec<Vec2>>> = group
+    let mut shapes: Vec<Option<SmallVec<[Vec2; 4]>>> = group
         .iter()
         .map(|(bi, fi)| {
             Some(
@@ -520,7 +525,7 @@ fn join_one_group(group: &[(usize, usize)], brushes: &[BrushWinding]) -> (usize,
                 if !adjacent {
                     continue;
                 }
-                let mut both = one.clone();
+                let mut both = one.to_vec();
                 both.extend_from_slice(two);
                 let mut hull = convex_hull(&both);
                 if hull.len() < 3 {
@@ -537,7 +542,7 @@ fn join_one_group(group: &[(usize, usize)], brushes: &[BrushWinding]) -> (usize,
                 if polygon_area(&hull) > together * (1.0 + 1e-9) + 1e-7 {
                     continue;
                 }
-                shapes[a] = Some(hull);
+                shapes[a] = Some(SmallVec::from_vec(hull));
                 shapes[b] = None;
                 grew[a] = true;
                 joined += 1;
@@ -641,7 +646,7 @@ fn weld_stray_corners(brushes: &mut [BrushWinding], settings: &Settings) -> usiz
             // zero or more points after it. Preserve its smoothing and interpolate
             // only the normals of new points along the original edge.
             let mut edge = 0;
-            let mut normals = Vec::with_capacity(corners.len());
+            let mut normals = Ring::with_capacity(corners.len());
             for &point in &corners {
                 let next = (edge + 1) % face.vertices.len();
                 if point == face.vertices[next] {
@@ -662,7 +667,7 @@ fn weld_stray_corners(brushes: &mut [BrushWinding], settings: &Settings) -> usiz
                 }
             }
             face.normals = normals;
-            face.vertices = corners;
+            face.vertices = corners.into();
         }
     }
     welded
@@ -718,10 +723,13 @@ fn weld_one_plane(
         sort_along(&mut corners, axis);
     }
 
+    let mut grown: Vec<Vec3> = Vec::new();
+    let mut found: Vec<(usize, Vec3)> = Vec::new();
+    let mut sitting: Vec<Vec3> = Vec::new();
     for slot in group.iter() {
         let (bi, fi) = live[*slot];
         let mine = &brushes[bi].faces[fi].vertices;
-        let mut grown: Vec<Vec3> = Vec::with_capacity(mine.len());
+        grown.clear();
 
         for corner in 0..mine.len() {
             let from = mine[corner];
@@ -731,7 +739,7 @@ fn weld_one_plane(
             let high = from.max(to) + Vec3::splat(VERTEX_EPSILON);
 
             let first = corners.partition_point(|(p, _, _)| p[axis] < low[axis]);
-            let mut found: Vec<(usize, Vec3)> = Vec::new();
+            found.clear();
             for (p, owner, rank) in corners[first..].iter() {
                 if p[axis] > high[axis] {
                     break;
@@ -744,8 +752,8 @@ fn weld_one_plane(
                 }
             }
             found.sort_unstable_by_key(|(rank, _)| *rank);
-            let mut sitting: Vec<Vec3> = Vec::new();
-            for (_, p) in found {
+            sitting.clear();
+            for &(_, p) in &found {
                 if !sitting.iter().any(|q| q.distance_squared(p) < 1e-8) {
                     sitting.push(p);
                 }
@@ -755,11 +763,11 @@ fn weld_one_plane(
                     .partial_cmp(&from.distance_squared(*b))
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
-            grown.extend(sitting);
+            grown.extend_from_slice(&sitting);
         }
 
         if grown.len() != mine.len() {
-            out.push((bi, fi, grown));
+            out.push((bi, fi, grown.clone()));
         }
     }
     out
@@ -1658,7 +1666,7 @@ pub fn build_solid(
             }
             let count = plane_sets.len();
             let mut add_hull = |corners: Vec<Vec3>| {
-                let mut points: Vec<Vec3> = Vec::new();
+                let mut points: Vec<Vec3> = Vec::with_capacity(corners.len());
                 for corner in corners {
                     let p = to_local(corner);
                     if !points.iter().any(|q| q.distance_squared(p) < 1e-12) {

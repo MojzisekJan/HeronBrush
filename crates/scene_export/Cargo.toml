@@ -21,6 +21,8 @@ rayon = "1"
 # FxHash for the geometry passes' grouping maps, as in `map_model`: the keys are little
 # arrays of quantised integers, where SipHash showed up in the profile.
 rustc-hash = "2"
+# The corners of a face and the planes of a brush: four and six of them, mostly.
+smallvec = "1"
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false }

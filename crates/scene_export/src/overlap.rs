@@ -54,7 +54,7 @@ impl std::fmt::Display for Overlap {
 struct Solid {
     place: Where,
     points: Vec<Vec3>,
-    planes: Vec<Plane>,
+    planes: smallvec::SmallVec<[Plane; 8]>,
     edges: Vec<Vec3>,
     bounds: Aabb,
 }
@@ -182,24 +182,25 @@ fn clipped_corners(
     let around = (min + max) * 0.5;
     // Half the box diagonal, with room to spare, so the square always covers the face.
     let size = ((max - min).length() * 0.75).max(1.0);
-    let mut points: Vec<Vec3> = Vec::new();
-    let mut winding: Vec<Vec3> = Vec::new();
-    let mut scratch: Vec<Vec3> = Vec::new();
-    for (i, plane) in planes.iter().enumerate() {
-        math::base_winding_around_into(&mut winding, plane, around, size);
-        for (j, other) in planes.iter().enumerate() {
-            if i == j {
-                continue;
+    // Four corners to a face, which is what a box has.
+    let mut points: Vec<Vec3> = Vec::with_capacity(planes.len() * 4);
+    math::with_cutting_lists(|winding, scratch| {
+        for (i, plane) in planes.iter().enumerate() {
+            math::base_winding_around_into(winding, plane, around, size);
+            for (j, other) in planes.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                math::clip_polygon_in_place(winding, scratch, other, 1.0e-4);
+                if winding.is_empty() {
+                    break;
+                }
             }
-            math::clip_polygon_in_place(&mut winding, &mut scratch, other, 1.0e-4);
-            if winding.is_empty() {
-                break;
-            }
+            math::dedup_winding_in_place(winding, 1.0e-3);
+            visit(winding);
+            points.extend_from_slice(winding);
         }
-        math::dedup_winding_in_place(&mut winding, 1.0e-3);
-        visit(&winding);
-        points.extend_from_slice(&winding);
-    }
+    });
     points
 }
 
@@ -269,7 +270,7 @@ mod tests {
                 .map(|(normal, d)| Face {
                     plane: Plane { normal, d },
                     points: [Vec3::ZERO; 3],
-                    texture: texture.to_string(),
+                    texture: texture.into(),
                     format: UvFormat::Valve220,
                     uv_axes: [Vec3::X, Vec3::Y],
                     offset: Vec2::ZERO,
@@ -407,7 +408,7 @@ mod tests {
         let all = find(std::slice::from_ref(&world), |_, _| false);
         assert_eq!(all.len(), 1, "without a filter both brushes count");
         let filtered = find(&[world], |_, brush| {
-            brush.faces.iter().all(|f| f.texture == "clip")
+            brush.faces.iter().all(|f| &*f.texture == "clip")
         });
         assert!(filtered.is_empty(), "a clip volume is meant to sit inside");
     }

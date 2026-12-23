@@ -167,6 +167,19 @@ pub fn base_winding_around(plane: &Plane, around: Vec3, size: f64) -> Vec<Vec3> 
     out
 }
 
+/// Lends the two lists that cutting a face out of a brush needs. An export cuts every
+/// face several times over, each time on whichever thread the brush fell to.
+pub(crate) fn with_cutting_lists<R>(cut: impl FnOnce(&mut Vec<Vec3>, &mut Vec<Vec3>) -> R) -> R {
+    thread_local! {
+        static LISTS: std::cell::RefCell<(Vec<Vec3>, Vec<Vec3>)> = Default::default();
+    }
+    let (mut winding, mut scratch) = LISTS.take();
+    winding.clear();
+    let result = cut(&mut winding, &mut scratch);
+    LISTS.set((winding, scratch));
+    result
+}
+
 /// [`base_winding_around`] into a buffer the caller keeps, so a loop over many faces
 /// starts each square in the same allocation.
 pub fn base_winding_around_into(out: &mut Vec<Vec3>, plane: &Plane, around: Vec3, size: f64) {

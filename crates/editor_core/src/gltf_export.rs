@@ -3,9 +3,13 @@ use super::{Contents, Document, Error, Options, Report, Target};
 use geometry_math::vec::Vec3d;
 use map_model::brush_face::FaceColor;
 use map_model::node::{Node, NodeKind};
+use rustc_hash::FxHashMap;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
+
+/// A texture coordinate for each corner of a face.
+type FaceUvs = smallvec::SmallVec<[[f32; 2]; 8]>;
 
 struct Scene<'a> {
     document: &'a Document,
@@ -21,6 +25,12 @@ struct Scene<'a> {
     texture_cache: HashMap<(usize, bool), usize>,
     paint_materials: HashMap<(usize, Option<map_model::brush_face::SurfaceMaterial>), usize>,
     materials: HashMap<String, usize>,
+    /// Materials made of a texture: by its name, for each sidedness and surface. Asked for
+    /// every face, so asking must not build a key.
+    texture_materials:
+        FxHashMap<(bool, Option<map_model::brush_face::SurfaceMaterial>), FxHashMap<String, usize>>,
+    /// Positions, normals and texture coordinates of the face being written.
+    corner_lists: [Vec<f32>; 3],
     /// Materials given a `normalTexture`, whose primitives also get `TANGENT`.
     normal_materials: std::collections::HashSet<usize>,
     report: Report,
@@ -251,8 +261,8 @@ impl Scene<'_> {
         double: bool,
         surface: Option<map_model::brush_face::SurfaceMaterial>,
     ) -> usize {
-        let key = format!("{name}:{double}:{surface:?}");
-        if let Some(id) = self.materials.get(&key) {
+        let made = self.texture_materials.entry((double, surface)).or_default();
+        if let Some(id) = made.get(name) {
             return *id;
         }
         let document = self.document;
@@ -369,7 +379,8 @@ impl Scene<'_> {
                     json!(pbr.occlusion_strength);
             }
         }
-        self.materials.insert(key, id);
+        let made = self.texture_materials.entry((double, surface)).or_default();
+        made.insert(name.to_owned(), id);
         id
     }
     fn tool(&self, name: &str) -> bool {
@@ -379,7 +390,7 @@ impl Scene<'_> {
         &mut self,
         face: &map_model::brush_face::BrushFace,
         polygon: &[Vec3d],
-    ) -> (usize, Vec<[f32; 2]>) {
+    ) -> (usize, FaceUvs) {
         let material = self.document.materials().get(&face.material_name);
         let size = material
             .map(|m| [m.width.max(1) as f32, m.height.max(1) as f32])
@@ -419,7 +430,7 @@ impl Scene<'_> {
             {
                 return (id, normalized_uvs());
             }
-            return (id, vec![[0.0, 0.0]; polygon.len()]);
+            return (id, smallvec::smallvec![[0.0, 0.0]; polygon.len()]);
         }
         let Some(baked) = super::paint_export::bake(face, polygon, material) else {
             // UVs too large for a texture coordinate, which the plain material cannot use
@@ -432,7 +443,7 @@ impl Scene<'_> {
                 self.report.warnings.push(warning);
             }
             let id = self.texture_material(&face.material_name, false, face.surface_material);
-            return (id, vec![[0.0, 0.0]; polygon.len()]);
+            return (id, smallvec::smallvec![[0.0, 0.0]; polygon.len()]);
         };
         let uv = polygon
             .iter()
@@ -488,9 +499,16 @@ impl Scene<'_> {
         material: usize,
     ) -> Primitive {
         let count = points.len().saturating_sub(2) * 3;
-        let mut positions = Vec::with_capacity(count * 3);
-        let mut normals = Vec::with_capacity(count * 3);
-        let mut texcoords = Vec::with_capacity(count * 2);
+        let mut lists = std::mem::take(&mut self.corner_lists);
+        let [positions, normals, texcoords] = &mut lists;
+        for (list, each) in [
+            (&mut *positions, 3),
+            (&mut *normals, 3),
+            (&mut *texcoords, 2),
+        ] {
+            list.clear();
+            list.reserve(count * each);
+        }
         for i in 1..points.len() - 1 {
             let cross = geometry_math::vec::cross(points[i] - points[0], points[i + 1] - points[0]);
             let backwards = geometry_math::vec::dot(cross, normal) < 0.0;
@@ -517,9 +535,9 @@ impl Scene<'_> {
             }
             self.report.triangles += 1;
         }
-        let p = self.data(&positions, 3, true);
-        let n = self.data(&normals, 3, false);
-        let uv = self.data(&texcoords, 2, false);
+        let p = self.data(positions, 3, true);
+        let n = self.data(normals, 3, false);
+        let uv = self.data(texcoords, 2, false);
         let mut primitive = Primitive {
             attributes: Attributes {
                 normal: n,
@@ -545,6 +563,7 @@ impl Scene<'_> {
             let flat: Vec<f32> = tangents.into_iter().flatten().collect();
             primitive.attributes.tangent = Some(self.data(&flat, 4, false));
         }
+        self.corner_lists = lists;
         primitive
     }
     /// The brushes of a volume that draws nothing, or only its water surface, so a game
@@ -782,7 +801,8 @@ impl Scene<'_> {
                 (name, children, primitives, extras, translation)
             }
             NodeKind::Brush(brush) => {
-                let mut primitives = Vec::new();
+                let mut primitives = Vec::with_capacity(brush.faces().len());
+                let mut polygon = Vec::new();
                 for (i, face) in brush.faces().iter().enumerate() {
                     if face.export_hidden || (self.water_top && face.plane.normal.z() <= 0.5) {
                         continue;
@@ -790,9 +810,7 @@ impl Scene<'_> {
                     if self.tool(&face.material_name) {
                         continue;
                     }
-                    let Some(polygon) = brush.face_polygon(i) else {
-                        continue;
-                    };
+                    brush.face_polygon_into(i, &mut polygon);
                     if polygon.len() < 3 {
                         continue;
                     }
@@ -892,6 +910,8 @@ pub(super) fn build(
         texture_cache: HashMap::new(),
         paint_materials: HashMap::new(),
         materials: HashMap::new(),
+        texture_materials: Default::default(),
+        corner_lists: Default::default(),
         normal_materials: Default::default(),
         report: Report::default(),
         water_top: false,
