@@ -10,7 +10,11 @@ use std::path::Path;
 struct Scene<'a> {
     document: &'a Document,
     options: &'a Options,
+    /// Everything but the three lists below.
     root: Value,
+    accessors: Vec<Accessor>,
+    views: Vec<View>,
+    meshes: Vec<Mesh>,
     bin: Vec<u8>,
     images: scene_export::indexmap::IndexSet<Vec<u8>>,
     model_meshes: HashMap<String, (usize, usize)>,
@@ -34,7 +38,86 @@ fn linear(v: f32) -> f32 {
     }
 }
 
+/// The lists with an entry or more per brush face. As `Value`s, each entry was a map with
+/// an allocation for every key. The fields are in the order of their names, as in the
+/// maps of the rest of the file.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Accessor {
+    buffer_view: usize,
+    component_type: u32,
+    count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min: Option<[f64; 3]>,
+    #[serde(rename = "type")]
+    kind: &'static str,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct View {
+    buffer: u32,
+    byte_length: usize,
+    byte_offset: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<u32>,
+}
+
+#[derive(serde::Serialize)]
+struct Mesh {
+    name: String,
+    primitives: Vec<Primitive>,
+}
+
+#[derive(serde::Serialize)]
+struct Primitive {
+    attributes: Attributes,
+    material: usize,
+    mode: u32,
+}
+
+#[derive(serde::Serialize)]
+struct Attributes {
+    #[serde(rename = "NORMAL")]
+    normal: usize,
+    #[serde(rename = "POSITION")]
+    position: usize,
+    #[serde(rename = "TANGENT", skip_serializing_if = "Option::is_none")]
+    tangent: Option<usize>,
+    #[serde(rename = "TEXCOORD_0")]
+    texcoord: usize,
+}
+
+/// One top-level entry of the file.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Part<'a> {
+    Value(&'a Value),
+    Accessors(&'a [Accessor]),
+    Views(&'a [View]),
+    Meshes(&'a [Mesh]),
+}
+
 impl Scene<'_> {
+    /// The whole file, in the order of the keys.
+    fn parts(&self) -> std::collections::BTreeMap<&str, Part<'_>> {
+        let values = self.root.as_object().into_iter().flatten();
+        let mut parts: std::collections::BTreeMap<_, _> = values
+            .map(|(key, value)| (key.as_str(), Part::Value(value)))
+            .collect();
+        if !self.accessors.is_empty() {
+            parts.insert("accessors", Part::Accessors(&self.accessors));
+        }
+        if !self.views.is_empty() {
+            parts.insert("bufferViews", Part::Views(&self.views));
+        }
+        if !self.meshes.is_empty() {
+            parts.insert("meshes", Part::Meshes(&self.meshes));
+        }
+        parts
+    }
     fn push(&mut self, key: &str, value: Value) -> usize {
         let list = self.root[key].as_array_mut().unwrap();
         let index = list.len();
@@ -47,24 +130,38 @@ impl Scene<'_> {
         for v in values {
             self.bin.extend_from_slice(&v.to_le_bytes());
         }
-        let view = self.push(
-            "bufferViews",
-            json!({"buffer":0,"byteOffset":start,"byteLength":values.len()*4,"target":34962}),
-        );
-        let mut accessor = json!({"bufferView":view,"componentType":5126,"count":values.len()/width,"type":format!("VEC{width}")});
+        let mut accessor = Accessor {
+            buffer_view: self.views.len(),
+            component_type: 5126,
+            count: values.len() / width,
+            max: None,
+            min: None,
+            kind: match width {
+                2 => "VEC2",
+                3 => "VEC3",
+                _ => "VEC4",
+            },
+        };
+        self.views.push(View {
+            buffer: 0,
+            byte_length: values.len() * 4,
+            byte_offset: start,
+            target: Some(34962),
+        });
         if bounds {
-            let mut min = vec![f32::INFINITY; width];
-            let mut max = vec![f32::NEG_INFINITY; width];
-            for v in values.chunks_exact(width) {
+            let mut min = [f32::INFINITY; 3];
+            let mut max = [f32::NEG_INFINITY; 3];
+            for v in values.as_chunks::<3>().0 {
                 for (i, &component) in v.iter().enumerate() {
                     min[i] = min[i].min(component);
                     max[i] = max[i].max(component);
                 }
             }
-            accessor["min"] = json!(min);
-            accessor["max"] = json!(max);
+            accessor.min = Some(min.map(f64::from));
+            accessor.max = Some(max.map(f64::from));
         }
-        self.push("accessors", accessor)
+        self.accessors.push(accessor);
+        self.accessors.len() - 1
     }
     fn image(&mut self, width: u32, height: u32, pixels: &[u8], repeat: bool) -> usize {
         // Editor images, including textures loaded from WADs, are all 8-bit RGBA.
@@ -378,7 +475,7 @@ impl Scene<'_> {
         normal: Vec3d,
         uv: &[[f32; 2]],
         material: usize,
-    ) -> Value {
+    ) -> Primitive {
         self.primitive_with_normals(points, normal, None, uv, material)
     }
 
@@ -389,7 +486,7 @@ impl Scene<'_> {
         corner_normals: Option<[Vec3d; 3]>,
         uv: &[[f32; 2]],
         material: usize,
-    ) -> Value {
+    ) -> Primitive {
         let count = points.len().saturating_sub(2) * 3;
         let mut positions = Vec::with_capacity(count * 3);
         let mut normals = Vec::with_capacity(count * 3);
@@ -423,7 +520,16 @@ impl Scene<'_> {
         let p = self.data(&positions, 3, true);
         let n = self.data(&normals, 3, false);
         let uv = self.data(&texcoords, 2, false);
-        let mut primitive = json!({"attributes":{"POSITION":p,"NORMAL":n,"TEXCOORD_0":uv},"material":material,"mode":4});
+        let mut primitive = Primitive {
+            attributes: Attributes {
+                normal: n,
+                position: p,
+                tangent: None,
+                texcoord: uv,
+            },
+            material,
+            mode: 4,
+        };
         if self.normal_materials.contains(&material)
             || self.root["materials"][material]["extensions"]["KHR_materials_anisotropy"]
                 .is_object()
@@ -437,7 +543,7 @@ impl Scene<'_> {
                 self.options.flip_uv_v,
             );
             let flat: Vec<f32> = tangents.into_iter().flatten().collect();
-            primitive["attributes"]["TANGENT"] = json!(self.data(&flat, 4, false));
+            primitive.attributes.tangent = Some(self.data(&flat, 4, false));
         }
         primitive
     }
@@ -739,7 +845,8 @@ impl Scene<'_> {
             value["mesh"] = json!(mesh);
             self.report.triangles += triangles;
         } else if !primitives.is_empty() {
-            let mesh = self.push("meshes", json!({"name":name,"primitives":primitives}));
+            let mesh = self.meshes.len();
+            self.meshes.push(Mesh { name, primitives });
             value["mesh"] = json!(mesh);
             if let Some(key) = model_key {
                 self.model_meshes
@@ -775,7 +882,10 @@ pub(super) fn build(
     let mut scene = Scene {
         document,
         options,
-        root: json!({"asset":{"version":"2.0","generator":"Heron Brush"},"scene":0,"scenes":[],"nodes":[],"meshes":[],"materials":[],"accessors":[],"bufferViews":[],"buffers":[],"images":[],"textures":[],"samplers":[{"wrapS":10497,"wrapT":10497,"magFilter":9729,"minFilter":9729},{"wrapS":33071,"wrapT":33071,"magFilter":9729,"minFilter":9729}]}),
+        root: json!({"asset":{"version":"2.0","generator":"Heron Brush"},"scene":0,"scenes":[],"nodes":[],"materials":[],"buffers":[],"images":[],"textures":[],"samplers":[{"wrapS":10497,"wrapT":10497,"magFilter":9729,"minFilter":9729},{"wrapS":33071,"wrapT":33071,"magFilter":9729,"minFilter":9729}]}),
+        accessors: vec![],
+        views: vec![],
+        meshes: vec![],
         bin: vec![],
         images: Default::default(),
         model_meshes: HashMap::new(),
@@ -819,11 +929,14 @@ pub(super) fn build(
             }
             let start = scene.bin.len();
             scene.bin.extend_from_slice(&image);
-            let view = scene.push(
-                "bufferViews",
-                json!({"buffer":0,"byteOffset":start,"byteLength":image.len()}),
-            );
-            scene.root["images"][i] = json!({"bufferView":view,"mimeType":"image/png"});
+            scene.root["images"][i] =
+                json!({"bufferView":scene.views.len(),"mimeType":"image/png"});
+            scene.views.push(View {
+                buffer: 0,
+                byte_length: image.len(),
+                byte_offset: start,
+                target: None,
+            });
         } else {
             let path = format!("{}_textures/{i}.png", options.name);
             scene.root["images"][i] = json!({"uri":uri(&path)});
@@ -836,22 +949,13 @@ pub(super) fn build(
             scene.root["buffers"][0]["uri"] = json!(uri(&format!("{}.bin", options.name)));
         }
     }
-    for key in [
-        "nodes",
-        "meshes",
-        "materials",
-        "accessors",
-        "bufferViews",
-        "buffers",
-        "images",
-        "textures",
-    ] {
+    for key in ["nodes", "materials", "buffers", "images", "textures"] {
         if scene.root[key].as_array().is_some_and(|a| a.is_empty()) {
             scene.root.as_object_mut().unwrap().remove(key);
         }
     }
     if options.target == Target::Glb {
-        let json = serde_json::to_vec(&scene.root).unwrap();
+        let json = serde_json::to_vec(&scene.parts()).unwrap();
         files.push((
             directory.join(format!("{}.glb", options.name)),
             Contents::Bytes(pack(json, scene.bin)?),
@@ -859,7 +963,7 @@ pub(super) fn build(
     } else {
         files.push((
             directory.join(format!("{}.gltf", options.name)),
-            Contents::Text(serde_json::to_string_pretty(&scene.root).unwrap()),
+            Contents::Text(serde_json::to_string_pretty(&scene.parts()).unwrap()),
         ));
         if !scene.bin.is_empty() {
             files.push((
