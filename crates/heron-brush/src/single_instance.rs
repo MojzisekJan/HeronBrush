@@ -782,7 +782,16 @@ mod tests {
                     .filter_map(|launch| launch.join().unwrap())
                     .collect()
             });
-            assert_eq!(servers.len(), 1);
+            assert!(servers.len() <= 1);
+            // A program that another test starts holds a copy of the lock until it runs, and
+            // then nobody may get it. As in `claim`, trying again helps.
+            if servers.is_empty() {
+                let started = web_time::Instant::now();
+                while Server::bind(&endpoint).is_err() {
+                    assert!(started.elapsed() < TIMEOUT);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
         }
         let _ = std::fs::remove_file(endpoint.path.with_extension("lock"));
     }
