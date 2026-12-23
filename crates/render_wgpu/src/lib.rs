@@ -2040,16 +2040,16 @@ impl Renderer {
             shaded && s.reflections && s.reflection_strength > 0.0 && s.reflection_samples >= 1.0;
         // While shadows are off the maps are kept as they are: nothing draws into them,
         // so their cache keys still say what they hold when shadows come back on.
+        let colored_shadows = shadows_on && self.scene.has_transmission();
         if shadows_on {
             self.ensure_shadows(shadow_size(s));
-        }
-        let colored_shadows = shadows_on && self.scene.has_transmission();
-        if self
-            .shadows
-            .as_mut()
-            .is_some_and(|shadows| shadows.set_colored(&self.device, colored_shadows))
-        {
-            self.shadow_generation += 1;
+            if self
+                .shadows
+                .as_mut()
+                .is_some_and(|shadows| shadows.set_colored(&self.device, colored_shadows))
+            {
+                self.shadow_generation += 1;
+            }
         }
 
         let mut projection = projection(view.camera, size.0, size.1);
@@ -2671,18 +2671,29 @@ impl Renderer {
 
         stats.light_shadow_draws = stats.draws - stats.sun_shadow_draws;
 
-        let visible: Vec<&scene::Chunk> = self
+        // Nearest first, which lets the depth test drop what is hidden; blended surfaces
+        // are drawn from the far end. The key settles ties, so the picture never depends
+        // on the order of the hash map.
+        let mut visible: Vec<(f64, scene::ChunkKey, &scene::Chunk)> = self
             .scene
             .chunks
-            .values()
-            .filter(|c| {
+            .iter()
+            .filter(|(_, c)| {
                 let out = outside(&planes, c.bounds);
                 if out {
                     stats.chunks_culled += 1;
                 }
                 !out && c.vertex_buffer.is_some()
             })
+            .map(|(key, c)| {
+                let (lo, hi) = c.bounds;
+                let middle = |axis: usize| (f64::from(lo[axis]) + f64::from(hi[axis])) / 2.0;
+                let centre = Vec3d::new(middle(0), middle(1), middle(2));
+                (geometry_math::vec::dot(centre - eye, forward), *key, c)
+            })
             .collect();
+        visible.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let visible: Vec<&scene::Chunk> = visible.into_iter().map(|(_, _, c)| c).collect();
         stats.chunks_drawn = visible.len() as u32;
         if shaded {
             self.scene
@@ -2757,7 +2768,13 @@ impl Renderer {
                     bound = Some(group);
                 }
             };
-            for chunk in &visible {
+            let blended = phases.contains(&Phase::Blended);
+            for index in 0..visible.len() {
+                let chunk = visible[if blended {
+                    visible.len() - 1 - index
+                } else {
+                    index
+                }];
                 let (Some(vb), Some(ib)) = (&chunk.vertex_buffer, &chunk.index_buffer) else {
                     continue;
                 };

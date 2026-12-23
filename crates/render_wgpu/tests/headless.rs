@@ -9,12 +9,26 @@ use editor_core::view_filters::ViewFilters;
 use render::camera3d::Camera3d;
 use render_wgpu::{DisplayMode, Renderer, Tonemapper, ViewParams};
 
+/// The device every test here draws with. A machine without an adapter fails them, unless
+/// `HERON_ALLOW_NO_GPU=1` asks for them to be skipped; an adapter that gives no device is a
+/// failure either way.
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
     let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-            .ok()?;
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()));
+    let adapter = match adapter {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            assert_eq!(
+                std::env::var("HERON_ALLOW_NO_GPU").as_deref(),
+                Ok("1"),
+                "no GPU adapter ({error}); HERON_ALLOW_NO_GPU=1 skips the tests that need one"
+            );
+            eprintln!("skipped: no GPU adapter");
+            return None;
+        }
+    };
     if std::env::var("HERON_REQUIRE_SOFTWARE_GPU").as_deref() == Ok("1") {
         let info = adapter.get_info();
         assert_eq!(
@@ -33,11 +47,11 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     }
     // Timestamps when the adapter has them, so the profiling path is exercised too.
     let required_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let made = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features,
         ..Default::default()
-    }))
-    .ok()
+    }));
+    Some(made.expect("the adapter gives a device"))
 }
 
 fn open(name: &str) -> Document {
@@ -117,7 +131,9 @@ fn view<'a>(
 #[test]
 #[ignore = "requires a GPU and HERON_PROFILE_MAP"]
 fn bench_viewport_interactions() {
-    let (device, queue) = device().expect("benchmark needs a GPU adapter");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut doc = Document::open(
         std::env::var_os("HERON_PROFILE_MAP").unwrap(),
         Default::default(),
@@ -180,7 +196,6 @@ fn bench_viewport_interactions() {
 #[test]
 fn draws_every_mode_and_selects_by_state() {
     let Some((device, queue)) = device() else {
-        eprintln!("no GPU adapter; skipping");
         return;
     };
     let mut document = open("assets/crate.map");
@@ -304,7 +319,6 @@ fn draws_every_mode_and_selects_by_state() {
 #[test]
 fn effects_and_tone_maps_change_the_picture() {
     let Some((device, queue)) = device() else {
-        eprintln!("no GPU adapter; skipping");
         return;
     };
     let document = open("assets/crate.map");
@@ -394,7 +408,6 @@ fn effects_and_tone_maps_change_the_picture() {
 #[test]
 fn accumulates_samples_with_depth_of_field() {
     let Some((device, queue)) = device() else {
-        eprintln!("no GPU adapter; skipping");
         return;
     };
     let document = open("assets/crate.map");
@@ -489,7 +502,6 @@ fn accumulates_samples_with_depth_of_field() {
 #[test]
 fn draws_point_entity_sprites() {
     let Some((device, queue)) = device() else {
-        eprintln!("no GPU adapter; skipping");
         return;
     };
     let game = std::env::temp_dir().join(format!("render-wgpu-sprite-{}", std::process::id()));
@@ -839,7 +851,6 @@ fn bench() {
 #[test]
 fn temporal_filter_converges_for_a_still_view() {
     let Some((device, queue)) = device() else {
-        eprintln!("no GPU adapter; skipping");
         return;
     };
     let document = open("assets/crate.map");
@@ -999,7 +1010,6 @@ fn lit_room() -> (Document, map_model::node::NodeId) {
 #[test]
 fn reflections_show_the_pillar_in_a_smooth_floor() {
     let Some((device, queue)) = device() else {
-        eprintln!("no GPU adapter; skipping");
         return;
     };
     let (document, _) = lit_room();
@@ -1060,7 +1070,6 @@ fn reflections_show_the_pillar_in_a_smooth_floor() {
 #[test]
 fn light_entities_light_the_scene_and_cache_their_shadows() {
     let Some((device, queue)) = device() else {
-        eprintln!("no GPU adapter; skipping");
         return;
     };
     let (mut document, point) = lit_room();
@@ -1232,7 +1241,6 @@ fn light_entities_light_the_scene_and_cache_their_shadows() {
 #[test]
 fn textures_stream_in_and_are_evicted_over_budget() {
     let Some((device, queue)) = device() else {
-        eprintln!("no GPU adapter; skipping");
         return;
     };
     let dir = std::env::temp_dir().join(format!("render-wgpu-streaming-{}", std::process::id()));
@@ -1376,7 +1384,9 @@ fn textures_stream_in_and_are_evicted_over_budget() {
 #[ignore]
 fn bench_big_maps() {
     use editor_core::bench_support::{self as bench, MapSpec};
-    let (device, queue) = device().expect("Large-map benchmark requires a GPU adapter");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let profiling = std::env::var("RENDER_WGPU_PROFILE").as_deref() == Ok("1");
     assert!(
         !profiling || device.features().contains(wgpu::Features::TIMESTAMP_QUERY),
@@ -1654,7 +1664,6 @@ fn screen_rect(
 #[test]
 fn an_animation_stays_quiet_and_leaves_no_trail() {
     let Some((device, queue)) = device() else {
-        eprintln!("no GPU adapter; skipping");
         return;
     };
     let document = shuttle_yard();
@@ -1790,7 +1799,7 @@ fn an_animation_stays_quiet_and_leaves_no_trail() {
 fn imported_pbr_maps_change_the_rendered_material() {
     use editor_core::render_scene::SceneSink;
     let Some((device, queue)) = device() else {
-        panic!("PBR verification requires a GPU adapter")
+        return;
     };
     let mut document = Document::new(editor_core::world::WorldBounds::default());
     let source = format!(
@@ -1905,7 +1914,9 @@ fn imported_pbr_maps_change_the_rendered_material() {
 #[test]
 fn imported_mask_cutoff_changes_rendered_coverage() {
     use editor_core::render_scene::SceneSink;
-    let (device, queue) = device().expect("Mask cutoff verification requires a GPU adapter");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut document = Document::new(editor_core::world::WorldBounds::default());
     let source = format!(
         "{}/../../examples/editor-checks/fixtures/material_modes.glb",
@@ -1975,7 +1986,9 @@ fn imported_mask_cutoff_changes_rendered_coverage() {
 #[test]
 fn imported_face_rules_control_front_and_back_coverage() {
     use editor_core::render_scene::SceneSink;
-    let (device, queue) = device().expect("Face-rule verification requires a GPU adapter");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut document = Document::new(editor_core::world::WorldBounds::default());
     let source = format!(
         "{}/../../examples/editor-checks/fixtures/pbr.glb",
@@ -2068,7 +2081,9 @@ fn imported_face_rules_control_front_and_back_coverage() {
 fn imported_single_sided_back_does_not_cast_a_sun_shadow() {
     use editor_core::render_scene::SceneSink;
     use geometry_math::{bbox::Bbox3d, vec::Vec3d};
-    let (device, queue) = device().expect("Shadow sidedness verification requires a GPU adapter");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut document = Document::new(editor_core::world::WorldBounds::default());
     let floor = map_model::shapes::create_cuboid(
         &document.world_bounds(),
@@ -2159,7 +2174,9 @@ fn imported_single_sided_back_does_not_cast_a_sun_shadow() {
 fn imported_opaque_back_does_not_occlude_the_receiver() {
     use editor_core::render_scene::SceneSink;
     use geometry_math::{bbox::Bbox3d, vec::Vec3d};
-    let (device, queue) = device().expect("Prepass sidedness verification requires a GPU adapter");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut document = Document::new(editor_core::world::WorldBounds::default());
     let receiver = map_model::shapes::create_cuboid(
         &document.world_bounds(),
@@ -2268,7 +2285,9 @@ fn imported_opaque_back_does_not_occlude_the_receiver() {
 /// Exposure and the display transform must not be baked into accumulated samples.
 #[test]
 fn hdr_accumulation_applies_the_latest_display_transform_to_all_samples() {
-    let (device, queue) = device().expect("HDR validation requires a GPU adapter");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut renderer = Renderer::new(&device, &queue);
     let camera = Camera3d::default();
     let mut settings = single_frame_settings();
@@ -2350,7 +2369,9 @@ fn hdr_accumulation_applies_the_latest_display_transform_to_all_samples() {
 
 #[test]
 fn lens_effects_change_display_without_baking_into_hdr() {
-    let (device, queue) = device().expect("lens validation requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let document = open("assets/crate.map");
     let mut renderer = Renderer::new(&device, &queue);
     SceneTracker::new().sync(
@@ -2431,7 +2452,9 @@ fn minified_normal_details_match_a_broader_specular_reference() {
     use geometry_math::bbox::Bbox3d;
     use geometry_math::vec::Vec3d;
     use map_model::material::{Material, NormalMap};
-    let (device, queue) = device().expect("specular validation requires a GPU adapter");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut document = Document::new(Default::default());
     document.add_brushes(vec![map_model::shapes::create_cuboid(
         &document.world_bounds(),
@@ -2573,7 +2596,9 @@ fn minified_normal_details_match_a_broader_specular_reference() {
 fn hdr_panorama_controls_background_rotation_intensity_and_cache() {
     use render::environment::{Environment, EnvironmentImage};
     use std::sync::Arc;
-    let (device, queue) = device().expect("environment validation requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut renderer = Renderer::new(&device, &queue);
     let camera = Camera3d::default();
     let mut settings = single_frame_settings();
@@ -2659,7 +2684,9 @@ fn hdr_panorama_controls_background_rotation_intensity_and_cache() {
 fn hidden_hdr_environment_still_lights_materials_and_offline_samples() {
     use render::environment::{Environment, EnvironmentImage};
     use std::sync::Arc;
-    let (device, queue) = device().expect("environment lighting requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut renderer = Renderer::new(&device, &queue);
     let document = open("assets/crate.map");
     SceneTracker::new().sync(
@@ -2746,7 +2773,9 @@ fn hidden_hdr_environment_still_lights_materials_and_offline_samples() {
 #[test]
 fn camera_grading_changes_display_without_baking_it_into_linear_hdr() {
     use render::environment::{Environment, EnvironmentImage};
-    let (device, queue) = device().expect("HDR and grading validation requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut renderer = Renderer::new(&device, &queue);
     assert!(renderer.read_hdr().is_none());
     let camera = Camera3d::default();
@@ -2837,7 +2866,9 @@ fn camera_grading_changes_display_without_baking_it_into_linear_hdr() {
 }
 #[test]
 fn asynchronous_frame_timing_does_not_stall_or_break_rendering() {
-    let (device, queue) = device().expect("timing validation requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let timestamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
     let mut renderer = Renderer::new(&device, &queue);
     renderer.set_frame_timing(true);
@@ -2870,7 +2901,9 @@ fn asynchronous_frame_timing_does_not_stall_or_break_rendering() {
 #[test]
 fn directional_indirect_occlusion_reduces_environment_light_in_recesses() {
     use geometry_math::vec::Vec3d;
-    let (device, queue) = device().expect("occlusion validation requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let (document, _) = lit_room();
     let mut renderer = Renderer::new(&device, &queue);
     SceneTracker::new().sync(
@@ -2932,7 +2965,9 @@ fn directional_indirect_occlusion_reduces_environment_light_in_recesses() {
 #[test]
 fn pcss_softness_changes_shadow_edges_without_redrawing_cached_cascades() {
     use geometry_math::vec::Vec3d;
-    let (device, queue) = device().expect("soft shadow validation requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let (document, _) = lit_room();
     let mut renderer = Renderer::new(&device, &queue);
     SceneTracker::new().sync(
@@ -2993,7 +3028,9 @@ fn pcss_softness_changes_shadow_edges_without_redrawing_cached_cascades() {
 fn shadow_penumbra_grows_with_blocker_distance_and_planes_stay_lit() {
     use editor_core::render_scene::SceneSink;
     use geometry_math::{bbox::Bbox3d, vec::Vec3d};
-    let (device, queue) = device().expect("penumbra validation requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut document = Document::new(Default::default());
     let world = document.world_bounds();
     let cube = |min, max| {
@@ -3100,7 +3137,9 @@ fn perturbed_normals_do_not_reflect_environment_through_the_geometric_face() {
     };
     use map_model::material::{Material, NormalMap};
     use render::environment::{Environment, EnvironmentImage};
-    let (device, queue) = device().expect("normal horizon validation requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut document = Document::new(Default::default());
     document.add_brushes(vec![map_model::shapes::create_cuboid(
         &document.world_bounds(),
@@ -3184,7 +3223,9 @@ fn perturbed_normals_do_not_reflect_environment_through_the_geometric_face() {
 #[test]
 #[ignore = "measures navigation GPU cost at native and reduced resolution"]
 fn navigation_resolution_benchmark() {
-    let (device, queue) = device().expect("navigation benchmark requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     assert!(device.features().contains(wgpu::Features::TIMESTAMP_QUERY));
     let document = open("demos/lantern_lane/lantern_lane.map");
     let mut renderer = Renderer::new(&device, &queue);
@@ -3279,7 +3320,9 @@ fn local_reflections_and_diffuse_light_work_without_screen_space_hits_and_fade_o
     use editor_core::render_scene::SceneSink;
     use geometry_math::{bbox::Bbox3d, vec::Vec3d};
     use render::environment::{Environment, EnvironmentImage};
-    let (device, queue) = device().expect("local lighting validation requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut document = Document::new(Default::default());
     document.add_brushes(vec![map_model::shapes::create_cuboid(
         &document.world_bounds(),
@@ -3387,7 +3430,9 @@ fn clearcoat_and_anisotropy_change_the_brdf_and_rotation_changes_its_direction()
         vec::{Vec2f, Vec3d},
     };
     use map_model::brush_face::SurfaceMaterial;
-    let (device, queue) = device().expect("layered material validation requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut renderer = Renderer::new(&device, &queue);
     let mut document = Document::new(Default::default());
     document.add_brushes(vec![map_model::shapes::create_cuboid(
@@ -3501,7 +3546,9 @@ fn clearcoat_and_anisotropy_change_the_brdf_and_rotation_changes_its_direction()
 #[test]
 fn progressive_hdr_keeps_small_contributions_at_4096_samples() {
     use render::environment::{Environment, EnvironmentImage};
-    let (device, queue) = device().expect("progressive precision validation requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut renderer = Renderer::new(&device, &queue);
     let camera = Camera3d::default();
     let mut settings = single_frame_settings();
@@ -3546,7 +3593,9 @@ fn baked_emissive_geometry_lights_a_receiver_without_being_visible_in_the_camera
     use editor_core::light_probes::{self, Probe, Settings};
     use geometry_math::{bbox::Bbox3d, vec::Vec3d};
     use map_model::brush_face::{FaceColor, Rgb, SurfaceMaterial};
-    let (device, queue) = device().expect("baked diffuse transport requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut document = Document::new(Default::default());
     let world = document.world_bounds();
     let cuboid = |lo: [f64; 3], hi: [f64; 3]| {
@@ -3651,7 +3700,9 @@ fn baked_emissive_geometry_lights_a_receiver_without_being_visible_in_the_camera
 #[test]
 fn imported_sheen_renders_in_viewport_and_offline() {
     use editor_core::render_scene::SceneSink;
-    let (device, queue) = device().expect("sheen validation requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let source = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../examples/editor-checks/fixtures/pbr.glb"
@@ -3829,7 +3880,9 @@ fn glass_refracts_grid_in_viewport_and_still() {
     use map_model::{material::Material, model_pbr::ModelPbr};
     use std::sync::Arc;
 
-    let (device, queue) = device().expect("glass validation requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut doc = Document::new(Default::default());
     let mut add_box = |min, max| {
         doc.add_brushes(vec![map_model::shapes::create_cuboid(
@@ -4062,7 +4115,9 @@ fn sun_shadows_transmit_glass_tint() {
     use geometry_math::{bbox::Bbox3d, vec::Vec3d};
     use map_model::{material::Material, model_pbr::ModelPbr};
 
-    let (device, queue) = device().expect("colored shadows require a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut document = Document::new(Default::default());
     let world = document.world_bounds();
     let cube = |min, max| {
@@ -4179,6 +4234,16 @@ fn sun_shadows_transmit_glass_tint() {
     );
     let restored = draw([255, 45, 45], 1., "shadow-red-returned", Some(&triangles));
     assert_eq!(restored, red, "moving glass back must restore the shadow");
+
+    // A mode without shadows leaves the maps, coloured ones too, as they are.
+    let mut cascades = |mode| {
+        renderer.render(&view(&camera, &settings, mode, Tonemapper::Agx, (320, 240)));
+        renderer.stats.cascades_drawn
+    };
+    cascades(DisplayMode::Material);
+    assert_eq!(cascades(DisplayMode::Material), 0);
+    assert_eq!(cascades(DisplayMode::Solid), 0);
+    assert_eq!(cascades(DisplayMode::Material), 0);
 }
 
 /// Render one shared glTF scene per process so RSS is attributable to that scene.
@@ -4192,7 +4257,9 @@ fn shared_glb_benchmark() {
         .import_model(std::path::Path::new(&source), Vec3d::zero())
         .unwrap();
     document.clear_selection();
-    let (device, queue) = device().expect("benchmark requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut renderer = Renderer::new(&device, &queue);
     SceneTracker::new().sync(
         &document,
@@ -4255,7 +4322,6 @@ fn shared_glb_benchmark() {
 #[test]
 fn cavity_distinguishes_ridges_from_valleys() {
     let Some((device, queue)) = device() else {
-        eprintln!("no GPU adapter; skipping");
         return;
     };
     let (document, _) = lit_room();
@@ -4576,7 +4642,9 @@ fn viewport_inspection_section_clips_without_rebuilding_geometry() {
 fn surface_grid_follows_world_planes_and_survives_distance() {
     use geometry_math::{bbox::Bbox3d, vec::Vec3d};
     use render::surface_grid::SurfaceGrid;
-    let (device, queue) = device().expect("surface grid checks require a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut renderer = Renderer::new(&device, &queue);
     let mut settings = single_frame_settings();
     settings.show_axes = false;
@@ -4707,7 +4775,9 @@ fn surface_grid_follows_world_planes_and_survives_distance() {
 #[ignore = "manual first-frame profiling on a local GPU"]
 fn profile_first_frame_stages() {
     use std::time::Instant;
-    let (device, queue) = device().expect("first-frame profiling requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     // Optionally model another window while the first renderer stays alive.
     let keep_first = std::env::var_os("HERON_PROFILE_KEEP_FIRST_RENDERER").is_some();
     let mut first_renderer = None;
@@ -4760,7 +4830,9 @@ fn profile_first_frame_stages() {
 
 #[test]
 fn additional_renderers_keep_independent_scenes_and_survive_owner_drop() {
-    let (device, queue) = device().expect("renderer isolation test requires a GPU");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let (document, _) = lit_room();
     let mut camera = Camera3d::default();
     camera.frame(&document.bounds().unwrap());
@@ -4831,7 +4903,9 @@ fn additional_renderers_keep_independent_scenes_and_survive_owner_drop() {
 
 #[test]
 fn wgpu_audit_resized_preview_drops_stale_sample_bindings() {
-    let (device, queue) = device().expect("HDR validation requires a GPU adapter");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut renderer = Renderer::new(&device, &queue);
     let camera = Camera3d::default();
     let mut settings = single_frame_settings();
@@ -4919,7 +4993,9 @@ fn audit_solid_view() -> (Camera3d, render::RenderSettings) {
 fn wgpu_audit_glass_is_visible_in_solid_mode() {
     use editor_core::render_scene::SceneSink;
     use map_model::{material::Material, model_pbr::ModelPbr};
-    let (device, queue) = device().expect("solid glass validation requires a GPU adapter");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut renderer = Renderer::new(&device, &queue);
     let (camera, settings) = audit_solid_view();
     let mut glass = Material::rgba("glass".into(), Default::default(), 1, 1, vec![255; 4]);
@@ -4949,7 +5025,9 @@ fn wgpu_audit_glass_is_visible_in_solid_mode() {
 #[test]
 fn wgpu_audit_partial_coverage_matches_offline_display() {
     use editor_core::render_scene::SceneSink;
-    let (device, queue) = device().expect("coverage validation requires a GPU adapter");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut renderer = Renderer::new(&device, &queue);
     let (camera, settings) = audit_solid_view();
     let mut triangle = audit_front_triangle();
@@ -4978,9 +5056,121 @@ fn wgpu_audit_partial_coverage_matches_offline_display() {
     );
 }
 
+/// What is blended is drawn from the far end, whichever way the scene came in. The
+/// renderer is made anew each time, since hash maps order themselves differently.
+#[test]
+fn blended_faces_are_drawn_in_a_fixed_order() {
+    use editor_core::render_scene::SceneSink;
+    use geometry_math::vec::Vec3d;
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let (mut camera, settings) = audit_solid_view();
+    let face = |x: f64, color: [f32; 3], surface: Option<u8>| {
+        let mut triangle = audit_front_triangle();
+        for point in &mut triangle.positions {
+            *point += Vec3d::new(x, 0.0, 0.0);
+        }
+        triangle.alpha = 0.5;
+        triangle.color = color;
+        triangle.surface_material =
+            surface.map(|roughness| map_model::brush_face::SurfaceMaterial {
+                roughness,
+                ..Default::default()
+            });
+        triangle
+    };
+    let (red, green) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let draw = |camera: &Camera3d, faces: &[(u64, render::Triangle)]| {
+        let mut renderer = Renderer::new(&device, &queue);
+        for (key, triangle) in faces {
+            renderer
+                .scene
+                .upsert(*key, std::slice::from_ref(triangle), Default::default());
+        }
+        renderer.scene.finish();
+        renderer.render(&view(
+            camera,
+            &settings,
+            DisplayMode::Solid,
+            Tonemapper::Aces,
+            (64, 64),
+        ));
+        let (_, _, pixels) = renderer.read_output().expect("solid view");
+        let centre = (32 * 64 + 32) * 4;
+        [pixels[centre], pixels[centre + 1]]
+    };
+    for round in 0..8 {
+        // Two chunks, from both sides: the nearer colour is the stronger one.
+        let apart = [(1, face(1000.0, red, None)), (2, face(1100.0, green, None))];
+        camera.position = Vec3d::new(900.0, 0.0, 0.0);
+        camera.yaw = 0.0;
+        let [r, g] = draw(&camera, &apart);
+        assert!(r > g && g > 0, "round {round}: red is in front: {r} {g}");
+        camera.position = Vec3d::new(1200.0, 0.0, 0.0);
+        camera.yaw = std::f64::consts::PI;
+        let [r, g] = draw(&camera, &apart);
+        assert!(g > r && r > 0, "round {round}: green is in front: {r} {g}");
+        // One chunk, with one material and with two.
+        camera.position = Vec3d::new(-64.0, 0.0, 0.0);
+        camera.yaw = 0.0;
+        for surfaces in [[None, None], [Some(20), Some(80)]] {
+            let mut together = [
+                (1, face(0.0, red, surfaces[0])),
+                (2, face(8.0, green, surfaces[1])),
+            ];
+            let first = draw(&camera, &together);
+            together.reverse();
+            assert_eq!(draw(&camera, &together), first, "round {round}");
+        }
+    }
+}
+
+/// Dragging a surface value sends the object again and again, each time with another
+/// material; the table holds only what is in use.
+#[test]
+fn the_material_table_does_not_grow_with_every_edit() {
+    use editor_core::render_scene::SceneSink;
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut renderer = Renderer::new(&device, &queue);
+    let face = |step: u32| {
+        let surface = map_model::brush_face::SurfaceMaterial {
+            roughness: (step % 100) as u8,
+            metallic: (step / 100) as u8,
+            ..Default::default()
+        };
+        let mut triangle = audit_front_triangle();
+        triangle.surface_material = Some(surface);
+        triangle
+    };
+    renderer.scene.upsert(1, &[face(5)], Default::default());
+    for step in 0..1000 {
+        renderer
+            .scene
+            .upsert(0, &[face(step), face(step + 1)], Default::default());
+    }
+    renderer.scene.finish();
+    assert!(
+        renderer.scene.material_slots() <= 8,
+        "{} rows",
+        renderer.scene.material_slots()
+    );
+    renderer.scene.remove(0);
+    renderer.scene.remove(1);
+    renderer
+        .scene
+        .upsert(2, &[face(7), face(8), face(9)], Default::default());
+    renderer.scene.finish();
+    assert!(renderer.scene.material_slots() <= 8);
+}
+
 #[test]
 fn wgpu_audit_wireframe_does_not_display_previous_radiance() {
-    let (device, queue) = device().expect("requires GPU adapter");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut renderer = Renderer::new(&device, &queue);
     let camera = Camera3d::default();
     let mut settings = single_frame_settings();
@@ -5028,7 +5218,9 @@ fn wgpu_audit_wireframe_does_not_display_previous_radiance() {
 #[test]
 fn wgpu_audit_bloom_keeps_a_bright_panorama_finite() {
     use render::environment::{Environment, EnvironmentImage};
-    let (device, queue) = device().expect("requires GPU adapter");
+    let Some((device, queue)) = device() else {
+        return;
+    };
     let mut renderer = Renderer::new(&device, &queue);
     let mut settings = single_frame_settings();
     let camera = Camera3d::default();

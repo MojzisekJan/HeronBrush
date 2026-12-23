@@ -3,7 +3,7 @@
 //! GPU writes happen in [`RenderScene::finish`], touching only dirty chunks and object
 //! slots.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use bytemuck::{Pod, Zeroable};
 use editor_core::render_scene::{
@@ -149,7 +149,7 @@ const SLOT_SKIP: u32 = 1;
 /// The side of a chunk's grid cell, in map units.
 pub const CHUNK_SIZE: f64 = 1024.0;
 
-type ChunkKey = (i32, i32, i32);
+pub(crate) type ChunkKey = (i32, i32, i32);
 
 struct Object {
     index_count: usize,
@@ -185,7 +185,8 @@ pub struct Draw {
 
 /// A spatial chunk with its own vertex and index buffers.
 pub struct Chunk {
-    objects: HashSet<ObjectKey>,
+    /// In key order, so what is blended in a chunk is drawn in the same order every time.
+    objects: BTreeSet<ObjectKey>,
     pub(crate) vertex_buffer: Option<wgpu::Buffer>,
     pub(crate) index_buffer: Option<wgpu::Buffer>,
     pub(crate) wire_buffer: Option<wgpu::Buffer>,
@@ -233,6 +234,15 @@ const MATERIAL_SHEEN_MAP: u32 = 64;
 
 /// Target bytes per frame. A single oversized material still needs to progress.
 const UPLOAD_BUDGET: u64 = 48 << 20;
+
+/// Decodes asked for and not yet taken back, at most: enough to keep the workers busy
+/// from one frame to the next.
+const DECODE_QUEUE: usize = 16;
+
+/// Whether `done` is of the current collection, `epoch`, and still waited for.
+fn awaited(textures: &[Residency], epoch: u64, done: &Decoded) -> bool {
+    done.generation == epoch && matches!(textures.get(done.index), Some(Residency::Queued))
+}
 
 fn defer_upload(uploaded: u64, next: u64) -> bool {
     uploaded != 0 && next > UPLOAD_BUDGET.saturating_sub(uploaded)
@@ -338,6 +348,9 @@ pub struct RenderScene {
     // Material instances and their table.
     instances: HashMap<InstanceKey, u32>,
     instance_base: Vec<Option<usize>>,
+    /// How many objects use each instance slot, and the slots none does.
+    instance_users: Vec<u32>,
+    free_instances: Vec<u32>,
     // The reverse mapping avoids scanning every instance on every texture upload.
     slots_by_material: HashMap<usize, Vec<u32>>,
     has_transmission: bool,
@@ -520,6 +533,8 @@ impl RenderScene {
             object_buffer: storage_buffer(device, "render_wgpu objects", 256),
             instances: HashMap::new(),
             instance_base: Vec::new(),
+            instance_users: Vec::new(),
+            free_instances: Vec::new(),
             slots_by_material: HashMap::new(),
             has_transmission: false,
             instance_surface: Vec::new(),
@@ -568,6 +583,8 @@ impl RenderScene {
         self.slots_by_material.clear();
         self.instance_base = vec![None, None];
         self.instance_surface = vec![None, None];
+        self.instance_users = vec![0, 0];
+        self.free_instances.clear();
         self.material_table = vec![
             MaterialGpu {
                 size: [1.0, 1.0],
@@ -608,17 +625,57 @@ impl RenderScene {
         if let Some(slot) = self.instances.get(&key) {
             return *slot;
         }
-        let slot = self.material_table.len() as u32;
-        self.material_table
-            .push(self.material_entry(material, triangle.surface_material));
-        self.instance_base.push(material);
+        let entry = self.material_entry(material, triangle.surface_material);
+        let slot = if let Some(slot) = self.free_instances.pop() {
+            let at = slot as usize;
+            self.material_table[at] = entry;
+            self.instance_base[at] = material;
+            self.instance_surface[at] = triangle.surface_material;
+            slot
+        } else {
+            self.material_table.push(entry);
+            self.instance_base.push(material);
+            self.instance_surface.push(triangle.surface_material);
+            self.instance_users.push(0);
+            (self.material_table.len() - 1) as u32
+        };
         if let Some(base) = material {
             self.slots_by_material.entry(base).or_default().push(slot);
         }
-        self.instance_surface.push(triangle.surface_material);
         self.instances.insert(key, slot);
         self.dirty_material_slots.push(slot);
         slot
+    }
+
+    /// Counts an object that has come to use the instance slots of `batches`.
+    fn use_instances(&mut self, batches: &[((bool, u32), Vec<u32>)]) {
+        for ((_, slot), _) in batches {
+            self.instance_users[*slot as usize] += 1;
+        }
+    }
+
+    /// Counts it off again. A slot nothing uses any more is free for another instance.
+    fn leave_instances(&mut self, batches: &[((bool, u32), Vec<u32>)]) {
+        for &((_, slot), _) in batches {
+            let at = slot as usize;
+            self.instance_users[at] -= 1;
+            if self.instance_users[at] > 0 || slot == SLOT_NONE || slot == SLOT_SKIP {
+                continue;
+            }
+            let base = self.instance_base[at].take();
+            let surface = self.instance_surface[at].take();
+            self.instances.remove(&(base, surface));
+            if let Some(slots) = base.and_then(|base| self.slots_by_material.get_mut(&base)) {
+                slots.retain(|other| *other != slot);
+            }
+            self.free_instances.push(slot);
+        }
+    }
+
+    /// Rows in the material table: the two fixed ones, and one for each texture and
+    /// surface pair in use or free to be used again.
+    pub fn material_slots(&self) -> usize {
+        self.material_table.len()
     }
 
     /// The material-table entry of an instance, from what is known of its base material
@@ -845,7 +902,7 @@ impl RenderScene {
 
     fn mark_chunk(&mut self, key: ChunkKey) -> &mut Chunk {
         let chunk = self.chunks.entry(key).or_insert_with(|| Chunk {
-            objects: HashSet::new(),
+            objects: BTreeSet::new(),
             vertex_buffer: None,
             index_buffer: None,
             wire_buffer: None,
@@ -1010,6 +1067,13 @@ impl RenderScene {
         let mut indices: Vec<u32> = Vec::with_capacity(index_count);
         let mut draws = Vec::new();
         let (mut opaque, mut plain) = (0..0, 0..0);
+        // Slots are numbered in the order the materials arrived. Blended draws follow the
+        // objects instead, since their order shows in the picture.
+        let mut grouped: Vec<_> = grouped.into_iter().collect();
+        grouped.sort_by_key(|((phase, ..), list)| {
+            let first = if *phase == Phase::Blended { list[0] } else { 0 };
+            (*phase, first)
+        });
         for ((phase, prepass_material, material), list) in grouped {
             let start = indices.len() as u32;
             indices.extend_from_slice(&list);
@@ -1403,6 +1467,7 @@ impl SceneSink for RenderScene {
                     ..Default::default()
                 },
             );
+            self.leave_instances(&object.batches);
             let chunk = self.mark_chunk(object.chunk);
             chunk.objects.remove(&key);
         }
@@ -1501,7 +1566,9 @@ impl SceneSink for RenderScene {
             self.moving.remove(&key);
         }
         let moved = self.sync_epoch;
-        self.objects.insert(
+        // Before the old object lets go, so an instance both use keeps its slot.
+        self.use_instances(&batches);
+        let old = self.objects.insert(
             key,
             Object {
                 index_count: triangles.len() * 3,
@@ -1513,6 +1580,9 @@ impl SceneSink for RenderScene {
                 moved,
             },
         );
+        if let Some(old) = old {
+            self.leave_instances(&old.batches);
+        }
     }
 
     fn set_state(&mut self, key: ObjectKey, state: ObjectState) {
@@ -1687,18 +1757,8 @@ impl RenderScene {
         self.frame += 1;
         let mut stats = TextureStats::default();
         for &m in used {
-            let Some(state) = self.textures.get(m) else {
-                continue;
-            };
-            self.last_used[m] = self.frame;
-            if matches!(state, Residency::Pending) {
-                let workers = self.workers.get_or_insert_with(Workers::new);
-                self.textures[m] =
-                    if workers.request(self.texture_epoch, m, self.materials[m].clone()) {
-                        Residency::Queued
-                    } else {
-                        Residency::Failed
-                    };
+            if let Some(last) = self.last_used.get_mut(m) {
+                *last = self.frame;
             }
         }
         let mut changed = false;
@@ -1706,9 +1766,7 @@ impl RenderScene {
             let Some(done) = self.workers.as_mut().and_then(Workers::next) else {
                 break;
             };
-            if done.generation != self.texture_epoch
-                || !matches!(self.textures.get(done.index), Some(Residency::Queued))
-            {
+            if !awaited(&self.textures, self.texture_epoch, &done) {
                 continue;
             }
             let bytes = done.bytes(self.device.limits().max_texture_dimension_2d);
@@ -1724,6 +1782,24 @@ impl RenderScene {
                 stats.uploaded += 1;
                 changed = true;
             }
+        }
+        // Only a few at a time wait for a worker: the rest are asked for by the frames
+        // that still draw them, so what the camera has left does not hold up what it
+        // sees now.
+        for &m in used {
+            if !matches!(self.textures.get(m), Some(Residency::Pending)) {
+                continue;
+            }
+            let workers = self.workers.get_or_insert_with(Workers::new);
+            if workers.in_flight >= DECODE_QUEUE {
+                break;
+            }
+            self.textures[m] = if workers.request(self.texture_epoch, m, self.materials[m].clone())
+            {
+                Residency::Queued
+            } else {
+                Residency::Failed
+            };
         }
         if !offline {
             changed |= self.evict(&mut stats);
@@ -1869,6 +1945,9 @@ impl RenderScene {
                 }
             }
             while let Some(done) = self.workers.as_mut().and_then(Workers::wait_next) {
+                if !awaited(&self.textures, epoch, &done) {
+                    continue;
+                }
                 let bytes = done.bytes(self.device.limits().max_texture_dimension_2d);
                 self.make_resident(done, bytes);
             }
@@ -1902,6 +1981,25 @@ impl RenderScene {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_decode_of_another_collection_or_not_waited_for_is_refused() {
+        let done = |generation, index| Decoded {
+            generation,
+            index,
+            albedo: None,
+            normal: None,
+            pbr: None,
+            sheen: None,
+            info: None,
+        };
+        let textures = [Residency::Pending, Residency::Queued, Residency::Failed];
+        assert!(awaited(&textures, 2, &done(2, 1)));
+        assert!(!awaited(&textures, 2, &done(1, 1)));
+        for index in [0, 2, 3] {
+            assert!(!awaited(&textures, 2, &done(2, index)));
+        }
+    }
+
     #[test]
     fn shadow_cache_pins_offscreen_masks_and_redraws_when_residency_changes() {
         let mut deps = ShadowTextures(vec![(7, false), (1, true), (7, false)]);
