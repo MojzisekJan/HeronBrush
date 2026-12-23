@@ -367,38 +367,42 @@ impl Document {
             .center();
         let transforms = array_transforms(parameters, centre)?;
         let linked = parameters.linked && linkable;
-        let mark = self.history.mark();
-        let made = self.run_as_one_edit(|document| {
-            let mut selected = originals.clone();
-            for transform in &transforms {
-                document.selection.clone_from(originals);
-                let copied = if linked {
-                    document.create_linked_duplicate(0.0).is_some()
-                } else {
-                    document.duplicate_selection_by_mode(Vec3d::zero(), false) > 0
-                };
-                if !copied {
-                    return Err(translation_key("The selection could not be copied."));
-                }
-                if !document.transform_selection(transform) {
-                    return Err(translation_key(
-                        "A copy would leave the map's bounds or break a brush.",
-                    ));
-                }
-                selected.extend(document.selection.iter().copied());
-            }
-            document.selection = selected;
-            Ok(transforms.len())
-        });
-        if made.is_err() && self.history.mark() > mark {
-            self.undo();
+        // Every copy is made before the first one goes into the map.
+        let (edit, selections) = if linked {
+            let (change, copies) = self
+                .linked_copies_edit(Vec3d::zero(), transforms.len())
+                .ok_or(translation_key("The selection could not be copied."))?;
+            let mut copies: Vec<Vec<Node>> = copies.into_iter().map(|copy| vec![copy]).collect();
+            let selections = self.place_copies(&mut copies, &transforms)?;
+            let copies = copies.into_iter().flatten().collect();
+            (groups::linked_copies_batch(change, copies), selections)
+        } else {
+            self.array_edit(&transforms)?
+        };
+        let made = if linked {
+            self.apply_group_edit(edit)
+        } else {
+            self.apply_and_record(edit)
+        };
+        if !made {
+            return Err(translation_key("The selection could not be copied."));
         }
-        if made.is_err() {
-            self.selection.clone_from(originals);
+        // Repeat makes the last copy again, as if it had been duplicated and moved by hand.
+        self.selection = selections.last().cloned().unwrap_or_default();
+        if !linked {
+            self.remember_repeatable(Repeatable::Duplicate {
+                delta: Vec3d::zero(),
+                keep_links: false,
+            });
         }
+        if let Some(transform) = transforms.last() {
+            self.remember_repeatable(Repeatable::Transform(*transform));
+        }
+        self.selection = originals.clone();
+        self.selection.extend(selections.into_iter().flatten());
         self.face_selection.clear();
         self.mark_selection_changed();
-        made
+        Ok(transforms.len())
     }
 }
 
@@ -594,5 +598,180 @@ mod tests {
         d.sync_linked_groups();
         assert_eq!(centres(&d), placed);
         assert_eq!(placed.len(), 4);
+    }
+
+    /// The lines of the map text without the ids, which are never the same twice.
+    fn without_ids(document: &Document) -> Vec<String> {
+        document
+            .to_map_text()
+            .lines()
+            .filter(|line| {
+                !line.starts_with("// heron_brush id")
+                    && !line.starts_with("\"_tb_id\"")
+                    && !line.starts_with("\"_tb_group\"")
+                    && !line.starts_with("\"_tb_linked_group_id\"")
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn assert_same(made: &[String], by_hand: &[String]) {
+        for (at, (a, b)) in made.iter().zip(by_hand).enumerate() {
+            assert_eq!(a, b, "line {at}");
+        }
+        assert_eq!(made.len(), by_hand.len());
+    }
+
+    /// The array made one duplicate and one transform at a time.
+    fn step_by_step(d: &mut Document, transforms: &[Mat4x4d], linked: bool) {
+        let originals = d.selection.clone();
+        let mut selected = originals.clone();
+        for transform in transforms {
+            d.selection.clone_from(&originals);
+            if linked {
+                d.create_linked_duplicate(0.0).unwrap();
+            } else {
+                assert!(d.duplicate_selection_by_mode(Vec3d::zero(), false) > 0);
+            }
+            assert!(d.transform_selection(transform));
+            selected.extend(d.selection.iter().copied());
+        }
+        d.selection = selected;
+    }
+
+    /// A cube, a group with a linked group and a light inside, a door of two brushes and
+    /// a light, everything selected.
+    fn mixed() -> Document {
+        let mut d = Document::new(Default::default());
+        let box_at = |d: &mut Document, x: f64| {
+            d.add_brushes(vec![map_model::shapes::create_cuboid(
+                &d.world_bounds(),
+                &Bbox3d::new(Vec3d::new(x, 0.0, 0.0), Vec3d::new(x + 32.0, 48.0, 64.0)),
+                "stone",
+            )
+            .unwrap()]);
+            *d.selection.iter().next().unwrap()
+        };
+        box_at(&mut d, 0.0);
+        let inner = box_at(&mut d, 64.0);
+        d.select_only(inner);
+        d.group_selection("inner").unwrap();
+        d.create_linked_duplicate(32.0).unwrap();
+        let light = d.create_point_entity("light", Vec3d::new(80.0, 8.0, 96.0));
+        d.selection.insert(light);
+        d.group_selection("outer").unwrap();
+        let door = [box_at(&mut d, 256.0), box_at(&mut d, 320.0)];
+        d.selection = door.into_iter().collect();
+        d.create_brush_entity("func_door");
+        d.create_point_entity("light_spot", Vec3d::new(-64.0, 8.0, 16.0));
+        d.select_all();
+        d
+    }
+
+    #[test]
+    fn an_array_is_what_duplicating_and_transforming_one_by_one_makes() {
+        let ring = ArrayParameters {
+            kind: ArrayKind::Radial,
+            count: [5, 1, 1],
+            radius: 300.0,
+            ..Default::default()
+        };
+        // Everything; one brush of the door; the open group's own members.
+        for case in 0..3 {
+            let mut d = mixed();
+            match case {
+                0 => {}
+                1 => {
+                    let (_, door) = node::entities_with_ids(d.tree_world())
+                        .into_iter()
+                        .find(|(_, e)| !e.children.is_empty())
+                        .unwrap();
+                    d.selection = std::iter::once(door.children[0].id).collect();
+                }
+                _ => {
+                    let outer = node::groups_with_ids(d.tree_world())
+                        .into_iter()
+                        .find(|(_, group)| group.name == "outer")
+                        .unwrap()
+                        .0;
+                    d.open_group = Some(outer);
+                    d.selection = node::contents_of(d.tree_world(), outer)
+                        .into_iter()
+                        .collect();
+                }
+            }
+            let start = d.to_map_text();
+            let selection = d.selection.clone();
+            let centre = d.selection_bounds().unwrap().center();
+            let transforms = array_transforms(&ring, centre).unwrap();
+
+            assert_eq!(d.begin_array_preview(ring).unwrap(), 4, "case {case}");
+            let (made, count) = (without_ids(&d), d.selection_count());
+            let repeat = format!("{:?}", d.repeat_stack);
+            assert!(d.cancel_array_preview());
+            assert_eq!(d.to_map_text(), start);
+
+            d.selection = selection;
+            step_by_step(&mut d, &transforms, false);
+            assert_same(&made, &without_ids(&d));
+            assert_eq!(count, d.selection_count());
+            assert_eq!(repeat, format!("{:?}", d.repeat_stack));
+        }
+    }
+
+    #[test]
+    fn a_linked_array_is_what_linking_one_by_one_makes() {
+        let line = ArrayParameters {
+            count: [4, 1, 1],
+            step: Vec3d::new(0.0, 256.0, 0.0),
+            turn: 30.0,
+            linked: true,
+            ..Default::default()
+        };
+        let mut d = mixed();
+        let outer = node::groups_with_ids(d.tree_world())
+            .into_iter()
+            .find(|(_, group)| group.name == "outer")
+            .unwrap()
+            .0;
+        d.selection = node::contents_of(d.tree_world(), outer)
+            .into_iter()
+            .collect();
+        let selection = d.selection.clone();
+        let centre = d.selection_bounds().unwrap().center();
+        let transforms = array_transforms(&line, centre).unwrap();
+        assert_eq!(d.begin_array_preview(line).unwrap(), 3);
+        let made = without_ids(&d);
+        assert!(d.cancel_array_preview());
+        d.selection = selection;
+        step_by_step(&mut d, &transforms, true);
+        assert_same(&made, &without_ids(&d));
+    }
+
+    #[test]
+    fn an_array_that_does_not_fit_leaves_history_and_redo_alone() {
+        let mut d = Document::new(Default::default());
+        cube(&mut d);
+        assert!(d.translate_selection(Vec3d::new(16.0, 0.0, 0.0)));
+        d.undo().unwrap();
+        let (text, mark) = (d.to_map_text(), d.history_mark());
+        let edits = std::rc::Rc::new(std::cell::Cell::new(0));
+        let sent = edits.clone();
+        d.set_on_edit(std::rc::Rc::new(move |_, _| sent.set(sent.get() + 1)));
+        // The first copies fit, a later one is outside the world.
+        let step = d.world_bounds().max.x() / 3.0;
+        let line = ArrayParameters {
+            count: [8, 1, 1],
+            step: Vec3d::new(step, 0.0, 0.0),
+            ..Default::default()
+        };
+        assert!(d.begin_array_preview(line).is_err());
+        assert_eq!(edits.get(), 0, "nothing was sent to the others");
+        assert_eq!(d.to_map_text(), text);
+        assert_eq!(d.history_mark(), mark);
+        assert_eq!(d.selection_count(), 1);
+        d.redo().expect("the earlier redo is still there");
+        assert_ne!(d.to_map_text(), text);
+        assert_eq!(d.brush_count(), 1);
     }
 }

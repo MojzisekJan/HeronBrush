@@ -141,6 +141,51 @@ pub fn frame_new_document(state: &mut ViewportState, document: &Document, viewpo
     state.framed_generation = Some(document.generation());
 }
 
+/// What a [`kept`] value was worked out from: the document's generation and revision, and
+/// whatever else it depends on.
+pub(crate) type KeptKey<K> = (u64, u64, K);
+/// Where [`kept`] leaves its value between frames.
+pub(crate) type KeptSlot<K, V> = RefCell<Option<(KeptKey<K>, Rc<V>)>>;
+
+/// The value `make` works out from the document and `also`, made again only when one of
+/// them has changed. Every view of the document shares it, so a frame that only moves a
+/// camera or the pointer walks nothing.
+pub(crate) fn kept<K: PartialEq, V>(
+    slot: &'static std::thread::LocalKey<KeptSlot<K, V>>,
+    document: &Document,
+    also: K,
+    make: impl FnOnce() -> V,
+) -> Rc<V> {
+    let key = (document.generation(), document.revision(), also);
+    let ready = slot.with_borrow(|slot| {
+        slot.as_ref()
+            .filter(|(old, _)| *old == key)
+            .map(|(_, value)| Rc::clone(value))
+    });
+    ready.unwrap_or_else(|| {
+        let value = Rc::new(make());
+        slot.set(Some((key, Rc::clone(&value))));
+        value
+    })
+}
+
+/// [`Document::entity_links`], kept while the document stays the same.
+pub(crate) fn entity_links(document: &Document) -> Rc<Vec<crate::view_filters::EntityLink>> {
+    thread_local! {
+        static LINKS: KeptSlot<(), Vec<crate::view_filters::EntityLink>> =
+            const { RefCell::new(None) };
+    }
+    kept(&LINKS, document, (), || document.entity_links())
+}
+
+/// [`Document::linked_group_links`], kept while the document stays the same.
+pub(crate) fn linked_group_links(document: &Document) -> Rc<Vec<(Vec3d, Vec3d)>> {
+    thread_local! {
+        static LINKS: KeptSlot<(), Vec<(Vec3d, Vec3d)>> = const { RefCell::new(None) };
+    }
+    kept(&LINKS, document, (), || document.linked_group_links())
+}
+
 pub fn draw(
     state: &ViewportState,
     grid: &Grid,
@@ -197,9 +242,9 @@ pub fn measurement_snap(
 }
 
 /// What the bottom of the picture depends on: the camera, the view's size, the grid, the
-/// preferences, the filters that decide whether brush edges are drawn, and the
-/// unselected brushes' edges. A view that keeps the picture [`draw_base`] made can draw
-/// it again unchanged while this stays the same.
+/// preferences, the filters that decide whether brush edges are drawn, the unselected
+/// brushes' edges and the colours of the other participants. A view that keeps the
+/// picture [`draw_base`] made can draw it again unchanged while this stays the same.
 pub fn base_key(
     state: &ViewportState,
     grid: &Grid,
@@ -230,6 +275,10 @@ pub fn base_key(
     if edges {
         document.generation().hash(&mut h);
         document.static_edges_generation().hash(&mut h);
+        // A participant can choose another colour without changing the map.
+        for peer in document.peer_edges().keys() {
+            (*peer, crate::collab::peer_color_bytes(*peer)).hash(&mut h);
+        }
     }
     h.finish()
 }
@@ -753,19 +802,7 @@ pub fn begin_extrude_2d(
             });
         }
     }
-    // The nearest silhouette edge of any selected brush.
-    let (brush, edge) = document
-        .selected_brushes()
-        .into_iter()
-        .filter_map(|brush| {
-            extrude_tool::find_closest_horizon_edge(brush, ray).map(|edge| (brush, edge))
-        })
-        .min_by(|(_, a), (_, b)| {
-            a.from_ray
-                .partial_cmp(&b.from_ray)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })?;
-
+    let (brush, edge) = nearest_horizon_edge(document, ray)?;
     let polygon = brush.face_polygon(edge.face_index)?;
     let face = brush.geometry_face_of(edge.face_index)?;
 
@@ -779,6 +816,43 @@ pub fn begin_extrude_2d(
         picker: extrude_tool::horizon_picker(&edge, view_direction, ray),
         mode: extrude_tool::mode_for(ctrl, alt),
     })
+}
+
+/// The nearest silhouette edge of any selected brush.
+fn nearest_horizon_edge<'a>(
+    document: &'a Document,
+    ray: &geometry_math::ray::Ray3d,
+) -> Option<(&'a Brush, extrude_tool::HorizonEdge)> {
+    document
+        .selected_brushes()
+        .into_iter()
+        .filter_map(|brush| {
+            extrude_tool::find_closest_horizon_edge(brush, ray).map(|edge| (brush, edge))
+        })
+        .min_by(|(_, a), (_, b)| {
+            a.from_ray
+                .partial_cmp(&b.from_ray)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+}
+
+/// The handle [`begin_extrude_2d`] would take hold of and the one or two faces it would
+/// move, without the copy of the brush a drag keeps.
+fn extrude_target_2d(
+    document: &Document,
+    ray: &geometry_math::ray::Ray3d,
+    ctrl: bool,
+    alt: bool,
+) -> Option<(Vec3d, Vec<Vec<Vec3d>>)> {
+    if !ctrl && !alt {
+        if let Some((brush, corner)) = document.extrude_corner_2d(ray) {
+            let polygons =
+                [corner.faces[0].0, corner.faces[1].0].map(|face| brush.face_polygon(face));
+            return Some((corner.handle, polygons.into_iter().collect::<Option<_>>()?));
+        }
+    }
+    let (brush, edge) = nearest_horizon_edge(document, ray)?;
+    Some((edge.handle, vec![brush.face_polygon(edge.face_index)?]))
 }
 
 /// Returns the scale handle nearest the cursor, within reach.
@@ -1129,6 +1203,33 @@ pub fn draw_sweep(
     }
 }
 
+/// The edges of the halves a cut would keep and throw away.
+#[derive(Default)]
+struct ClipHalves {
+    kept: Vec<(Vec3d, Vec3d)>,
+    removed: Vec<(Vec3d, Vec3d)>,
+}
+
+/// Cuts the selected brushes, again only when they or the clip tool have changed.
+fn clip_halves(document: &Document, clip: &ClipTool) -> Rc<ClipHalves> {
+    thread_local! {
+        static HALVES: KeptSlot<ClipTool, ClipHalves> = const { RefCell::new(None) };
+    }
+    kept(&HALVES, document, clip.clone(), || {
+        let bounds = document.world_bounds();
+        let mut halves = ClipHalves::default();
+        for brush in document.selected_brushes() {
+            for half in clip.clip_brush(&bounds, brush) {
+                halves.kept.extend(half.iter_edge_positions());
+            }
+            for half in clip.clipped_away(brush) {
+                halves.removed.extend(half.iter_edge_positions());
+            }
+        }
+        halves
+    })
+}
+
 /// Draws the clip points, the line the cut would follow, and the outlines of the halves
 /// it would keep and throw away.
 pub fn draw_clip(
@@ -1141,20 +1242,24 @@ pub fn draw_clip(
 ) {
     // The halves, before the points, so the cut line and the handles sit on top.
     if clip.can_clip() {
-        let bounds = document.world_bounds();
-        let mut kept = Vec::new();
-        let mut removed = Vec::new();
-        for brush in document.selected_brushes() {
-            for half in clip.clip_brush(&bounds, brush) {
-                kept.extend(half.edge_positions());
-            }
-            for half in clip.clipped_away(brush) {
-                removed.extend(half.edge_positions());
-            }
-        }
+        let halves = clip_halves(document, clip);
         let colour = pref(|p| p.clip_handle_color);
-        stroke_edges(state, &removed, cr, viewport, colour.with_alpha(0.25), 1.0);
-        stroke_edges(state, &kept, cr, viewport, colour.with_alpha(0.9), 1.5);
+        stroke_edges(
+            state,
+            &halves.removed,
+            cr,
+            viewport,
+            colour.with_alpha(0.25),
+            1.0,
+        );
+        stroke_edges(
+            state,
+            &halves.kept,
+            cr,
+            viewport,
+            colour.with_alpha(0.9),
+            1.5,
+        );
     }
 
     if let Some(point) = clip_preview_point(state, grid, document, clip, viewport) {
@@ -1456,8 +1561,8 @@ pub fn lassoed(
 
     let mut caught = Vec::new();
     for (id, brush) in document.selectable_brushes() {
-        let inside = brush.vertex_positions().iter().all(|corner| {
-            let on_screen = camera.world_to_screen(*corner, viewport);
+        let inside = brush.geometry().vertices().iter().all(|corner| {
+            let on_screen = camera.world_to_screen(corner.position, viewport);
             on_screen.x() >= left
                 && on_screen.x() <= right
                 && on_screen.y() >= top
@@ -1866,7 +1971,11 @@ pub fn draw_group_bounds(
     cr: &mut dyn Canvas,
     viewport: (f64, f64),
 ) {
-    for group in document.group_bounds() {
+    thread_local! {
+        static BOUNDS: KeptSlot<(), Vec<crate::document::GroupBounds>> =
+            const { RefCell::new(None) };
+    }
+    for group in kept(&BOUNDS, document, (), || document.group_bounds()).iter() {
         let min = state.camera.world_to_screen(group.bounds.min, viewport);
         let max = state.camera.world_to_screen(group.bounds.max, viewport);
 
@@ -1901,7 +2010,11 @@ pub fn draw_brush_entity_bounds(
     cr: &mut dyn Canvas,
     viewport: (f64, f64),
 ) {
-    for (bounds, selected) in document.brush_entity_bounds() {
+    thread_local! {
+        static BOUNDS: KeptSlot<(), Vec<(Bbox3d, bool)>> = const { RefCell::new(None) };
+    }
+    for &(bounds, selected) in kept(&BOUNDS, document, (), || document.brush_entity_bounds()).iter()
+    {
         let min = state.camera.world_to_screen(bounds.min, viewport);
         let max = state.camera.world_to_screen(bounds.max, viewport);
 
@@ -2029,13 +2142,13 @@ pub fn draw_linked_group_links(
     cr: &mut dyn Canvas,
     viewport: (f64, f64),
 ) {
-    let links = document.linked_group_links();
+    let links = linked_group_links(document);
     if links.is_empty() {
         return;
     }
     set_colour(cr, pref(|p| p.linked_group_color));
     cr.set_line_width(1.0);
-    for (from, to) in links {
+    for &(from, to) in links.iter() {
         let from = state.camera.world_to_screen(from, viewport);
         let to = state.camera.world_to_screen(to, viewport);
         cr.move_to(from.x(), from.y());
@@ -2069,8 +2182,8 @@ pub fn draw_entity_links(
     }
 
     cr.set_line_width(1.0);
-    for link in document.entity_links() {
-        if !filters.entity_links.shows(&link) {
+    for link in entity_links(document).iter() {
+        if !filters.entity_links.shows(link) {
             continue;
         }
 
@@ -2079,7 +2192,7 @@ pub fn draw_entity_links(
 
         // `addLink`: a link with a selected end is drawn in the other colour, since that
         // is the one being looked at.
-        set_colour(cr, link_colour(&link));
+        set_colour(cr, link_colour(link));
         cr.move_to(from.x(), from.y());
         cr.line_to(to.x(), to.y());
         let delta = to - from;
@@ -2561,11 +2674,7 @@ impl SelectAndMove {
             // Ctrl adds to what is picked, as it does for objects.
             let add_to_selection = modifiers.control;
             let mut handles = handles.borrow_mut();
-            if kind == HandleKind::ControlPoint {
-                handles.collect_control_points(document.borrow().selected_patches().into_iter());
-            } else {
-                handles.collect(kind, document.borrow().selected_brushes().into_iter());
-            }
+            handles.follow(kind, &document.borrow());
 
             // Fillet pins a preview edge without dragging or editing the source.
             if *tool.borrow() == Tool::Fillet {
@@ -2965,7 +3074,7 @@ impl SelectAndMove {
         }
 
         if drag.mode == DragMode::Extruding {
-            let Some(extruding) = drag.extruding.clone() else {
+            let Some(extruding) = &drag.extruding else {
                 return;
             };
             let camera = state.borrow().camera;
@@ -3917,25 +4026,19 @@ impl FlatView {
         let outlines = if modifiers.shift && self.document.borrow().selection_count() > 0 {
             let document = self.document.borrow();
             let inside = document.pick_selected_flat(&ray).is_some();
-            begin_extrude_2d(
-                &document,
-                &ray,
-                camera.direction(),
-                modifiers.control,
-                modifiers.alt,
-            )
-            .filter(|extruding| {
-                !inside
-                    || vec::distance(camera.world_to_screen(extruding.handle, viewport), cursor)
-                        <= handle_radius() + 2.0
-            })
-            .map(|extruding| {
-                std::iter::once(&extruding.polygon)
-                    .chain(extruding.second_polygon.as_ref())
-                    .flat_map(|polygon| document.faces_dragged_with(polygon))
-                    .collect()
-            })
-            .unwrap_or_default()
+            extrude_target_2d(&document, &ray, modifiers.control, modifiers.alt)
+                .filter(|(handle, _)| {
+                    !inside
+                        || vec::distance(camera.world_to_screen(*handle, viewport), cursor)
+                            <= handle_radius() + 2.0
+                })
+                .map(|(_, polygons)| {
+                    polygons
+                        .iter()
+                        .flat_map(|polygon| document.faces_dragged_with(polygon))
+                        .collect()
+                })
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -4339,13 +4442,9 @@ impl FlatView {
         }
         if let Some(kind) = HandleKind::of(*tool.borrow()) {
             // The handles follow the selection and the brushes' own shape, both of
-            // which change under the tool, so they are gathered afresh each frame.
+            // which change under the tool.
             let mut handles = handles.borrow_mut();
-            if kind == HandleKind::ControlPoint {
-                handles.collect_control_points(document.selected_patches().into_iter());
-            } else {
-                handles.collect(kind, document.selected_brushes().into_iter());
-            }
+            handles.follow(kind, &document);
             let hovered = state
                 .borrow()
                 .cursor
@@ -4377,6 +4476,150 @@ mod tests {
     use super::*;
     use crate::camera2d::ViewPlane;
     use crate::world::WorldBounds;
+
+    fn cube(document: &Document, min: Vec3d, max: Vec3d) -> Brush {
+        map_model::shapes::create_cuboid(&document.world_bounds(), &Bbox3d::new(min, max), "stone")
+            .unwrap()
+    }
+
+    #[test]
+    fn kept_values_follow_the_document_and_nothing_else() {
+        thread_local! {
+            static COUNT: KeptSlot<u8, usize> = const { RefCell::new(None) };
+        }
+        let made = std::cell::Cell::new(0);
+        let count = |document: &Document, also| {
+            *kept(&COUNT, document, also, || {
+                made.set(made.get() + 1);
+                document.selection_count()
+            })
+        };
+        let mut document = Document::new(WorldBounds::default());
+        document.add_brushes(vec![cube(&document, Vec3d::zero(), Vec3d::fill(64.0))]);
+        document.select_all();
+        assert_eq!([count(&document, 0), count(&document, 0)], [1, 1]);
+        assert_eq!(made.get(), 1);
+        document.clear_selection();
+        assert_eq!(count(&document, 0), 0);
+        assert_eq!(made.get(), 2);
+        count(&document, 1);
+        assert_eq!(made.get(), 3);
+        count(&Document::new(WorldBounds::default()), 1);
+        assert_eq!(made.get(), 4, "another document has its own values");
+    }
+
+    #[test]
+    fn kept_entity_links_change_with_the_selection_and_the_map() {
+        let mut document = Document::new(WorldBounds::default());
+        let button = document.create_point_entity("info_null", Vec3d::zero());
+        let door = document.create_point_entity("info_null", Vec3d::fill(64.0));
+        document.set_entity_property(button, "target", "door");
+        assert!(entity_links(&document).is_empty());
+        document.set_entity_property(door, "targetname", "door");
+        document.clear_selection();
+        assert_eq!(*entity_links(&document), document.entity_links());
+        assert!(!entity_links(&document)[0].touches_selection);
+        document.select_only(door);
+        assert!(entity_links(&document)[0].touches_selection);
+        document.undo();
+        assert_eq!(*entity_links(&document), document.entity_links());
+    }
+
+    #[test]
+    fn a_participants_new_colour_moves_the_base_picture() {
+        let mut document = Document::new(WorldBounds::default());
+        document.add_brushes(vec![cube(&document, Vec3d::zero(), Vec3d::fill(64.0))]);
+        document.select_all();
+        let ids = document.selection_ids().clone();
+        document.clear_selection();
+        document.set_peer_selection(7, ids);
+        let state = ViewportState {
+            camera: Camera2d::new(ViewPlane::Top, 8192.),
+            cursor: None,
+            bounds: Default::default(),
+            framed_generation: None,
+            creating: None,
+            creating_elsewhere: None,
+            lasso: None,
+            scaling: None,
+            rotating: false,
+            moving: false,
+            dragging_handle: None,
+            entity_drop: None,
+        };
+        let key = |document: &Document| {
+            base_key(
+                &state,
+                &Grid::default(),
+                document,
+                &ViewFilters::default(),
+                (640.0, 480.0),
+            )
+        };
+        crate::collab::set_peer_color(7, None);
+        let before = key(&document);
+        assert_eq!(key(&document), before);
+        crate::collab::set_peer_color(7, Some([1, 2, 3]));
+        assert_ne!(key(&document), before);
+        crate::collab::set_peer_color(7, None);
+        assert_eq!(key(&document), before);
+    }
+
+    #[test]
+    fn kept_clip_halves_match_a_fresh_cut() {
+        let mut document = Document::new(WorldBounds::default());
+        document.add_brushes(vec![cube(&document, Vec3d::zero(), Vec3d::fill(64.0))]);
+        document.select_all();
+        let mut clip = ClipTool::new();
+        for point in [
+            Vec3d::new(32.0, 0.0, 0.0),
+            Vec3d::new(32.0, 64.0, 0.0),
+            Vec3d::new(32.0, 0.0, 64.0),
+        ] {
+            clip.add_point(point, Vec::new());
+        }
+        assert!(clip.can_clip());
+        let bounds = document.world_bounds();
+        for _ in 0..3 {
+            let halves = clip_halves(&document, &clip);
+            assert!(Rc::ptr_eq(&halves, &clip_halves(&document, &clip)));
+            let brush = document.selected_brushes()[0];
+            let edges = |halves: Vec<Brush>| -> Vec<_> {
+                halves.iter().flat_map(Brush::edge_positions).collect()
+            };
+            assert_eq!(halves.kept, edges(clip.clip_brush(&bounds, brush)));
+            assert_eq!(halves.removed, edges(clip.clipped_away(brush)));
+            assert!(clip.toggle_side());
+        }
+    }
+
+    #[test]
+    fn the_hover_outline_names_the_faces_a_shift_press_would_drag() {
+        let mut document = Document::new(WorldBounds::default());
+        document.add_brushes(vec![cube(&document, Vec3d::zero(), Vec3d::fill(64.0))]);
+        document.select_all();
+        let camera = Camera2d::new(ViewPlane::Top, 8192.);
+        let viewport = (640.0, 480.0);
+        for at in [
+            Vec3d::new(66.0, 32.0, 0.0),
+            Vec3d::new(32.0, -2.0, 0.0),
+            Vec3d::new(65.0, 65.0, 0.0),
+        ] {
+            let ray =
+                camera.ray_through(camera.world_to_screen(at, viewport), viewport, PICK_REACH);
+            for (ctrl, alt) in [(false, false), (true, false), (false, true)] {
+                let drag =
+                    begin_extrude_2d(&document, &ray, camera.direction(), ctrl, alt).map(|e| {
+                        (
+                            e.handle,
+                            std::iter::once(e.polygon).chain(e.second_polygon).collect(),
+                        )
+                    });
+                assert!(drag.is_some());
+                assert_eq!(extrude_target_2d(&document, &ray, ctrl, alt), drag);
+            }
+        }
+    }
 
     #[test]
     fn fast_projection_preserves_crossings_margins_and_all_planes() {

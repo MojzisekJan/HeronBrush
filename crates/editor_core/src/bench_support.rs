@@ -16,6 +16,8 @@ use geometry_math::vec::Vec3d;
 use map_model::io::map_reader::{Brush as MapBrush, Entity, MapFile};
 use map_model::shapes::{create_arch, create_cuboid, create_cylinder, CircleShape};
 
+use crate::document::{Document, SelectionSnapshot};
+
 /// A small, fast, deterministic generator (xorshift64*).
 #[derive(Clone)]
 pub struct Rng(u64);
@@ -482,6 +484,28 @@ pub fn point_entity_map(entities: usize, brushes: usize) -> String {
     write(all)
 }
 
+/// A map of `entities` lights, each targeting the next, and `brushes` boxes.
+pub fn targeting_map(entities: usize, brushes: usize) -> String {
+    let mut placer = Placer::new();
+    let mut worldspawn = entity(&[("classname", "worldspawn".into())]);
+    for i in 0..brushes {
+        worldspawn
+            .brushes
+            .push(boxed(placer.next(), 64.0, &material_name(i % 64)));
+    }
+    let mut all = vec![worldspawn];
+    for i in 0..entities {
+        let at = placer.next() + Vec3d::new(32.0, 32.0, 32.0);
+        all.push(entity(&[
+            ("classname", "light".into()),
+            ("origin", format!("{} {} {}", at.x(), at.y(), at.z())),
+            ("targetname", format!("e{i}")),
+            ("target", format!("e{}", (i + 1) % entities)),
+        ]));
+    }
+    write(all)
+}
+
 /// A map of `brushes` boxes spread over `layers` layers (the default one included).
 pub fn layered_map(layers: usize, brushes: usize) -> String {
     let mut placer = Placer::new();
@@ -502,6 +526,31 @@ pub fn layered_map(layers: usize, brushes: usize) -> String {
             .push(boxed(placer.next(), 64.0, &material_name(i % 64)));
     }
     write(all)
+}
+
+/// Adds a box over each of the `count` brushes nearest the middle of the map, reaching
+/// into its neighbours, and returns the selection of them: something for a subtraction to
+/// cut with, since the brushes of the generated maps stand apart. One undo removes them.
+pub fn add_cutters(document: &mut Document, count: usize) -> SelectionSnapshot {
+    let centre = document.bounds().map(|b| b.center()).unwrap_or_default();
+    let mut bounds: Vec<Bbox3d> = document
+        .selectable_brushes()
+        .into_iter()
+        .map(|(_, brush)| brush.bounds())
+        .collect();
+    let distance = |b: &Bbox3d| geometry_math::vec::length(b.center() - centre);
+    bounds.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+    let reach = Vec3d::new(96.0, 8.0, 0.0);
+    let cutters = bounds
+        .iter()
+        .take(count)
+        .filter_map(|b| {
+            let bounds = Bbox3d::new(b.min - reach, b.max + reach);
+            create_cuboid(&world(), &bounds, &material_name(0)).ok()
+        })
+        .collect();
+    document.add_brushes(cutters);
+    document.selection_snapshot()
 }
 
 /// Writes `count` PNG textures named after [`material_name`] into `dir`, sized 64 to 512

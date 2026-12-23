@@ -73,6 +73,32 @@ impl SculptStroke {
 /// A vertex position as a key, so the corner several brushes share moves once.
 type Key = [i64; 3];
 
+/// For each of `items`, the average of a value over all of `others`, given with its
+/// weight by `value`; `None` where nothing has any weight. Every pair is looked at, so
+/// a big dab spreads the work over the cores. Each sum runs in the order of `others`.
+fn averages_round<A: Sync, B: Sync>(
+    items: &[A],
+    others: &[B],
+    value: impl Fn(&A, &B) -> (f64, f64) + Sync,
+) -> Vec<Option<f64>> {
+    use rayon::prelude::*;
+    let average = |item: &A| {
+        let (sum, total) = others
+            .iter()
+            .map(|other| value(item, other))
+            .filter(|(_, weight)| *weight > 0.0)
+            .fold((0.0, 0.0), |(sum, total), (value, weight)| {
+                (sum + value * weight, total + weight)
+            });
+        (total > 0.0).then_some(sum / total)
+    };
+    if items.len().saturating_mul(others.len()) >= 1 << 16 {
+        items.par_iter().map(average).collect()
+    } else {
+        items.iter().map(average).collect()
+    }
+}
+
 fn key(p: Vec3d) -> Key {
     [p.x(), p.y(), p.z()].map(|v| (v * 1024.0).round() as i64)
 }
@@ -555,30 +581,40 @@ impl Document {
         drop(around);
 
         // How far along the stroke each corner in reach moves.
-        let neighbours = radius * 0.5;
+        let reached: Vec<(Key, Vec3d, f64)> = surface
+            .iter()
+            .filter_map(|(&k, &p)| {
+                let weight = falloff(reach_distance(p, centre, along, ball), radius);
+                (weight > 0.0 && !fixed.contains(&k)).then_some((k, p, weight))
+            })
+            .collect();
+        // For Smooth, the average height round each of them.
+        let averages = if parameters.mode == SculptMode::Smooth {
+            let neighbours = radius * 0.5;
+            // In a fixed order, so the sums come out the same in every run.
+            let mut corners: Vec<(Key, Vec3d, f64)> = surface
+                .iter()
+                .map(|(&k, &q)| (k, q, vec::dot(q, along)))
+                .collect();
+            corners.sort_unstable_by_key(|(k, ..)| *k);
+            averages_round(&reached, &corners, |(_, p, _), (_, q, height)| {
+                (
+                    *height,
+                    falloff(reach_distance(*q, *p, along, ball), neighbours),
+                )
+            })
+        } else {
+            Vec::new()
+        };
         let mut lift: HashMap<Key, f64> = HashMap::new();
         let mut settled: Vec<Key> = Vec::new();
-        for (&k, &p) in &surface {
-            let weight = falloff(reach_distance(p, centre, along, ball), radius);
-            if weight <= 0.0 || fixed.contains(&k) {
-                continue;
-            }
+        for (at, &(k, p, weight)) in reached.iter().enumerate() {
             let height = vec::dot(p, along);
             let target = match parameters.mode {
                 SculptMode::Raise => height + radius * 0.1 * strength,
                 SculptMode::Lower => height - radius * 0.1 * strength,
                 SculptMode::Flatten => height + (level - height) * strength,
-                SculptMode::Smooth => {
-                    let (sum, total) = surface
-                        .values()
-                        .map(|q| (q, falloff(reach_distance(*q, p, along, ball), neighbours)))
-                        .filter(|(_, w)| *w > 0.0)
-                        .fold((0.0, 0.0), |(sum, total), (q, w)| {
-                            (sum + vec::dot(*q, along) * w, total + w)
-                        });
-                    let average = if total > 0.0 { sum / total } else { height };
-                    height + (average - height) * strength
-                }
+                SculptMode::Smooth => height + (averages[at].unwrap_or(height) - height) * strength,
             };
             let amount = ((target - height) * weight + carried(&k)).max(floor[&k] - height);
             if amount.abs() <= 1e-6 {
@@ -641,11 +677,14 @@ impl Document {
             // What each corner the dab reached still owes, under the key it now has: all
             // of it when nothing landed on a new grid line yet. At most a step is kept,
             // so a corner the geometry holds back does not store up a jump.
-            for k in &settled {
+            // Every old key goes before a new one is stored: a corner may land where
+            // another one stood.
+            for k in settled.iter().chain(lift.keys()) {
                 stroke.snap_left.0.remove(k);
             }
-            for (k, amount) in &lift {
-                stroke.snap_left.0.remove(k);
+            let mut lifted: Vec<(&Key, &f64)> = lift.iter().collect();
+            lifted.sort_unstable_by_key(|(k, _)| **k);
+            for (k, amount) in lifted {
                 let from = surface[k];
                 let to = if scale > 0.0 {
                     place(from, amount * scale)
@@ -959,6 +998,53 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_corner_landing_where_another_stood_keeps_what_it_is_owed() {
+        // The hash maps order their keys differently every time.
+        for _ in 0..24 {
+            let mut d = Document::new(Default::default());
+            for (x, top) in [(0.0, 32.0), (64.0, 48.0)] {
+                d.add_brushes(vec![map_model::shapes::create_cuboid(
+                    &d.world_bounds(),
+                    &Bbox3d::new(Vec3d::new(x, 0.0, 0.0), Vec3d::new(x + 64.0, 64.0, top)),
+                    "stone",
+                )
+                .unwrap()]);
+            }
+            d.select_all();
+            let mut stroke = d.begin_sculpt_stroke();
+            let parameters = SculptParameters {
+                radius: 180.0,
+                strength: 1.0,
+                snap: true,
+                snap_grid: 16.0,
+                ..Default::default()
+            };
+            // Both corners at x 64 move by 18, a step of 16 with 2 left over.
+            assert!(d.sculpt_dab(Vec3d::new(64.0, 0.0, 48.0), &parameters, &mut stroke));
+            for z in [48.0, 64.0] {
+                let left = stroke.snap_left.0.get(&key(Vec3d::new(64.0, 0.0, z)));
+                assert!(
+                    left.is_some_and(|left| (left - 2.0).abs() < 1e-6),
+                    "{z}: {left:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn averages_are_the_same_spread_over_threads() {
+        let at: Vec<f64> = (0..400).map(|n| f64::from(n * 7919 % 400) * 0.37).collect();
+        let value = |a: &f64, b: &f64| (b.sin(), 20.0 - (a - b).abs());
+        let whole = averages_round(&at, &at, value);
+        let one_by_one: Vec<_> = at
+            .iter()
+            .flat_map(|a| averages_round(std::slice::from_ref(a), &at, value))
+            .collect();
+        assert_eq!(whole, one_by_one);
+        assert_eq!(averages_round(&[1000.0], &at, value), [None]);
+    }
 
     /// A 128 × 128 box, 32 tall, selected.
     pub(super) fn slab() -> Document {

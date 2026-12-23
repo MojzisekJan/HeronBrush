@@ -834,7 +834,7 @@ impl Document {
             material: self.current_material.as_str().into(),
             visited: Default::default(),
             mark: self.history.mark(),
-            revision: self.revision(),
+            revision: self.local_revision(),
         }
     }
 
@@ -844,7 +844,9 @@ impl Document {
         faces: &[FaceRef],
         stroke: &mut super::MaterialStroke,
     ) -> usize {
-        if self.revision() != stroke.revision {
+        // An edit or an undo here ends the stroke. What other participants select or
+        // change meanwhile does not.
+        if self.local_revision() != stroke.revision {
             return 0;
         }
         let targets: Vec<_> = faces
@@ -863,7 +865,7 @@ impl Document {
             })
         });
         if changed > 0 {
-            stroke.revision = self.revision();
+            stroke.revision = self.local_revision();
         }
         changed
     }

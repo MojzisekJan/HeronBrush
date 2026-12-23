@@ -448,9 +448,10 @@ impl Document {
     }
 }
 
-/// Walks `node` for the groups and entities that hold nodes in `moving` directly: each as
-/// it is and as it will be without them, into `changed`, and the nodes themselves into
-/// `taken`. A container that is itself moving is left whole.
+/// Walks `node` for the outermost groups and entities that hold nodes in `moving`
+/// directly: each as it is and as it will be without them and without what moves out of
+/// the containers inside it, into `changed`, and the nodes themselves into `taken`. A
+/// container that is itself moving is left whole.
 fn collect_containers_losing(
     node: &Node,
     moving: &HashSet<NodeId>,
@@ -463,19 +464,31 @@ fn collect_containers_losing(
         _ => return,
     };
     if children.iter().any(|child| moving.contains(&child.id)) {
-        taken.extend(children.iter().filter(|c| moving.contains(&c.id)).cloned());
         let mut after = node.clone();
-        match &mut after.kind {
-            NodeKind::Group(group) => group.children.retain(|c| !moving.contains(&c.id)),
-            NodeKind::Entity(entity) => entity.children.retain(|c| !moving.contains(&c.id)),
-            _ => {}
-        }
+        take_moving(&mut after, moving, taken);
         changed.push((node.clone(), after));
         return;
     }
     for child in children {
         collect_containers_losing(child, moving, changed, taken);
     }
+}
+
+/// Takes every node in `moving` out of `node` at any depth, into `taken`.
+fn take_moving(node: &mut Node, moving: &HashSet<NodeId>, taken: &mut Vec<Node>) {
+    let children = match &mut node.kind {
+        NodeKind::Group(group) => &mut group.children,
+        NodeKind::Entity(entity) => &mut entity.children,
+        _ => return,
+    };
+    children.retain_mut(|child| {
+        if moving.contains(&child.id) {
+            taken.push(child.clone());
+            return false;
+        }
+        take_moving(child, moving, taken);
+        true
+    });
 }
 
 #[cfg(test)]
@@ -580,6 +593,23 @@ mod tests {
             Some(vec![grouped]),
             "back inside its group"
         );
+        assert_eq!(layer_of(&d, grouped), Some(0));
+    }
+    #[test]
+    fn moving_a_closed_group_takes_what_is_in_its_subgroup_too() {
+        let (mut d, plain, grouped) = two_boxes();
+        // The plain box and the group with the other box, in a group of their own.
+        d.select_all();
+        d.group_selection("Outer");
+        let index = d.add_layer("Props");
+        let before = d.to_map_text();
+        d.select_all();
+        assert_eq!(d.selection_count(), 2);
+        assert_eq!(d.move_selection_to_layer(index), 2);
+        assert_eq!(layer_of(&d, plain), Some(index));
+        assert_eq!(layer_of(&d, grouped), Some(index));
+        assert!(d.undo().is_some());
+        assert_eq!(d.to_map_text(), before);
         assert_eq!(layer_of(&d, grouped), Some(0));
     }
     #[test]

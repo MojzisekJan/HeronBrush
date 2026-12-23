@@ -6,6 +6,9 @@
 //! working on into two lists -- points to mark, and line segments to draw -- which is all
 //! the renderer needs to know about tools.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use geometry_math::bbox::Bbox3d;
 use geometry_math::vec::Vec3d;
 
@@ -40,6 +43,48 @@ const SWEEP_PREVIEW_COLOR: [f32; 4] = [0.4, 0.9, 0.5, 0.8];
 
 /// How many segments a rotation ring is drawn with.
 const RING_SEGMENTS: usize = 64;
+
+/// The document, its revision and the clip a preview was made for, and the preview.
+type CachedClip = (u64, u64, ClipTool, Rc<[Marked]>);
+thread_local! { static CLIP_CACHE: RefCell<Option<CachedClip>> = const { RefCell::new(None) }; }
+
+/// The edges of what `clip` keeps of the selected brushes and of what it throws away.
+///
+/// Cutting every selected brush twice is too much to repeat for each frame and viewport,
+/// so the last preview is kept until the document, the selection or the clip changes.
+fn clip_preview(document: &Document, clip: &ClipTool) -> Rc<[Marked]> {
+    let (generation, revision) = (document.generation(), document.revision());
+    CLIP_CACHE.with(|cache| {
+        if let Some((for_generation, for_revision, for_clip, lines)) = &*cache.borrow() {
+            if (*for_generation, *for_revision) == (generation, revision) && for_clip == clip {
+                return Rc::clone(lines);
+            }
+        }
+        let lines: Rc<[Marked]> = clip_preview_uncached(document, clip).into();
+        *cache.borrow_mut() = Some((generation, revision, clip.clone(), Rc::clone(&lines)));
+        lines
+    })
+}
+
+fn clip_preview_uncached(document: &Document, clip: &ClipTool) -> Vec<Marked> {
+    let bounds = document.world_bounds();
+    let mut lines = Vec::new();
+    for brush in document.selected_brushes() {
+        for kept in clip.clip_brush(&bounds, brush) {
+            for (a, b) in kept.edge_positions() {
+                lines.push((a, CLIP_KEPT_COLOR));
+                lines.push((b, CLIP_KEPT_COLOR));
+            }
+        }
+        for removed in clip.clipped_away(brush) {
+            for (a, b) in removed.edge_positions() {
+                lines.push((a, CLIP_REMOVED_COLOR));
+                lines.push((b, CLIP_REMOVED_COLOR));
+            }
+        }
+    }
+    lines
+}
 
 /// Everything the active tool wants drawn: the points to mark, and the lines to draw.
 ///
@@ -131,21 +176,7 @@ pub fn build(
             // What the clip would keep, in the outline colour, and what it would throw
             // away in the same colour faded, so the chosen side reads before it is cut.
             if clip.can_clip() {
-                let bounds = document.world_bounds();
-                for brush in document.selected_brushes() {
-                    for kept in clip.clip_brush(&bounds, brush) {
-                        for (a, b) in kept.edge_positions() {
-                            lines.push((a, CLIP_KEPT_COLOR));
-                            lines.push((b, CLIP_KEPT_COLOR));
-                        }
-                    }
-                    for removed in clip.clipped_away(brush) {
-                        for (a, b) in removed.edge_positions() {
-                            lines.push((a, CLIP_REMOVED_COLOR));
-                            lines.push((b, CLIP_REMOVED_COLOR));
-                        }
-                    }
-                }
+                lines.extend_from_slice(&clip_preview(document, clip));
             }
         }
 
@@ -358,6 +389,42 @@ mod tests {
         document.add_brushes(vec![brush]);
         document.select_all();
         document
+    }
+
+    #[test]
+    fn the_clip_preview_is_cut_once_and_follows_every_change() {
+        let mut document = document_with_a_cube();
+        let mut clip = ClipTool::new();
+        let plane = |x: f64| {
+            [
+                Vec3d::new(x, 0.0, 0.0),
+                Vec3d::new(x, 1.0, 0.0),
+                Vec3d::new(x, 0.0, 1.0),
+            ]
+        };
+        clip.set_face(plane(0.0));
+        let first = clip_preview(&document, &clip);
+        assert!(!first.is_empty());
+        assert!(Rc::ptr_eq(&first, &clip_preview(&document, &clip)));
+        // Every state is drawn as if it had never been kept.
+        let check = |document: &Document, clip: &ClipTool| {
+            let lines = clip_preview(document, clip);
+            assert_eq!(*lines, *clip_preview_uncached(document, clip));
+            lines
+        };
+        clip.toggle_side();
+        assert_ne!(*check(&document, &clip), *first);
+        clip.set_face(plane(16.0));
+        let moved_plane = check(&document, &clip);
+        assert!(document.translate_selection(Vec3d::new(0.0, 8.0, 0.0)));
+        assert_ne!(*check(&document, &clip), *moved_plane);
+        document.undo();
+        check(&document, &clip);
+        document.clear_selection();
+        assert!(check(&document, &clip).is_empty());
+        document.select_all();
+        assert!(!check(&document, &clip).is_empty());
+        assert!(!check(&document_with_a_cube(), &clip).is_empty());
     }
 
     #[test]

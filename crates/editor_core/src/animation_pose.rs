@@ -10,16 +10,22 @@ pub struct Pose {
     pub pivot: Vec3d,
     pub time: f64,
 }
-impl Pose {
-    pub fn selected(d: &Document, time: f64) -> Result<Self, String> {
+/// An entity's clip and pivot, which are the same at every time of its poses.
+struct Animated {
+    entity: NodeId,
+    clip: Clip,
+    pivot: Result<Vec3d, String>,
+}
+impl Animated {
+    fn selected(d: &Document) -> Result<Self, String> {
         let entity = crate::animation_editor::selection_owner(d)?
             .map(|(id, _)| id)
             .ok_or(crate::i18n::translation_key(
                 "Select brushes from one animated entity.",
             ))?;
-        Self::read(d, entity, time)
+        Self::read(d, entity)
     }
-    pub fn read(d: &Document, entity: NodeId, time: f64) -> Result<Self, String> {
+    fn read(d: &Document, entity: NodeId) -> Result<Self, String> {
         let e = crate::animation_editor::entity_by_id(d, entity)
             .filter(|e| e.is_brush_entity())
             .ok_or(crate::i18n::translation_key("Expected a brush entity"))?;
@@ -33,28 +39,55 @@ impl Pose {
                 mode,
             )?)
         };
-        if !time.is_finite() || time < 0.0 || time > clip.duration {
-            return Err(crate::i18n::translation_key("Frame outside animation duration").into());
-        }
-        let pivot = if let Some(text) = e.property("animation_pivot") {
-            let values = text
-                .split_whitespace()
-                .map(str::parse::<f64>)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| crate::i18n::translation_key("Invalid pivot"))?;
-            if values.len() != 3 || values.iter().any(|v| !v.is_finite()) {
-                return Err(crate::i18n::translation_key("Invalid pivot").into());
-            }
-            Vec3d::new(values[0], values[1], values[2])
-        } else {
-            crate::animation_editor::implicit_pivot(e).unwrap_or_else(Vec3d::zero)
+        let pivot = match e.property("animation_pivot") {
+            Some(text) => stored_pivot(text),
+            None => Ok(crate::animation_editor::implicit_pivot(e).unwrap_or_else(Vec3d::zero)),
         };
         Ok(Self {
             entity,
             clip,
             pivot,
+        })
+    }
+    fn at(&self, time: f64) -> Result<Pose, String> {
+        if !time.is_finite() || time < 0.0 || time > self.clip.duration {
+            return Err(crate::i18n::translation_key("Frame outside animation duration").into());
+        }
+        Ok(Pose {
+            entity: self.entity,
+            pivot: self.pivot.clone()?,
+            clip: self.clip.clone(),
             time,
         })
+    }
+}
+fn stored_pivot(text: &str) -> Result<Vec3d, String> {
+    let values = text
+        .split_whitespace()
+        .map(str::parse::<f64>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| crate::i18n::translation_key("Invalid pivot"))?;
+    if values.len() != 3 || values.iter().any(|v| !v.is_finite()) {
+        return Err(crate::i18n::translation_key("Invalid pivot").into());
+    }
+    Ok(Vec3d::new(values[0], values[1], values[2]))
+}
+impl Pose {
+    /// The pose of the one animated entity the selection belongs to. Every view asks for
+    /// it on each redraw, so the entity is looked up and its clip parsed only after the
+    /// document or the selection has changed.
+    pub fn selected(d: &Document, time: f64) -> Result<Self, String> {
+        thread_local! {
+            static SELECTED: crate::view2d::KeptSlot<(), Result<Animated, String>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        match crate::view2d::kept(&SELECTED, d, (), || Animated::selected(d)).as_ref() {
+            Ok(animated) => animated.at(time),
+            Err(error) => Err(error.clone()),
+        }
+    }
+    pub fn read(d: &Document, entity: NodeId, time: f64) -> Result<Self, String> {
+        Animated::read(d, entity)?.at(time)
     }
     pub fn centre(&self) -> Vec3d {
         self.pivot

@@ -308,7 +308,8 @@ pub mod tests {
 
     #[test]
     fn a_model_beside_the_game_is_found_and_read() {
-        let game = std::env::temp_dir().join("heron-model-store-loose");
+        let game =
+            std::env::temp_dir().join(format!("heron-model-store-loose-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&game);
         std::fs::create_dir_all(game.join("id1/progs")).expect("a game directory");
         std::fs::write(game.join("id1/progs/thing.mdl"), one_triangle_model())
@@ -323,7 +324,8 @@ pub mod tests {
 
     #[test]
     fn a_model_inside_a_pak_is_found_too() {
-        let game = std::env::temp_dir().join("heron-model-store-pak");
+        let game =
+            std::env::temp_dir().join(format!("heron-model-store-pak-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&game);
         std::fs::create_dir_all(game.join("id1")).expect("a game directory");
         std::fs::write(
@@ -340,7 +342,8 @@ pub mod tests {
 
     #[test]
     fn md2_and_its_pcx_skin_are_identical_loose_pak_and_pk3() {
-        let root = std::env::temp_dir().join("heron-md2-model-store");
+        let root =
+            std::env::temp_dir().join(format!("heron-md2-model-store-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut expected = None;
         for container in ["loose", "pak", "pk3"] {
@@ -507,7 +510,8 @@ pub mod tests {
 
     #[test]
     fn an_obj_beside_its_material_and_texture_is_read() {
-        let game = std::env::temp_dir().join("heron-model-store-obj");
+        let game =
+            std::env::temp_dir().join(format!("heron-model-store-obj-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&game);
         std::fs::create_dir_all(game.join("id1/props")).expect("the directory");
         std::fs::write(

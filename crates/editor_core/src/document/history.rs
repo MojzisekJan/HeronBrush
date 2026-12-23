@@ -163,8 +163,9 @@ impl Document {
         let mut previous = HashMap::new();
         collect_before(&edit, &mut previous);
         match self.linked_sync_edit(&touched, pre, Some(&previous)) {
-            Some(prop) => {
+            Some((prop, hidden)) => {
                 self.apply(&prop);
+                self.hidden_nodes.extend(hidden);
                 Edit::Batch(vec![edit, prop])
             }
             None => edit,
@@ -363,20 +364,10 @@ impl Document {
         } else {
             let after = self.transaction_nodes();
             let unchanged = before.len() == after.len()
-                && before.iter().zip(&after).all(|(was, now)| {
-                    was.id == now.id
-                        && match (was.as_brush(), now.as_brush()) {
-                            (Some(a), Some(b)) => {
-                                a.faces() == b.faces()
-                                    && a.geometry().vertices().iter().map(|v| v.position).eq(b
-                                        .geometry()
-                                        .vertices()
-                                        .iter()
-                                        .map(|v| v.position))
-                            }
-                            _ => same_unless_brush(was, now),
-                        }
-                });
+                && before
+                    .iter()
+                    .zip(&after)
+                    .all(|(was, now)| same_node(was, now));
             if unchanged {
                 self.gesture_repeat.clear();
                 self.cancel_copy_preview();
@@ -838,6 +829,7 @@ impl Document {
     /// message arrived first, and the console says what moved.
     pub fn apply_remote_to(&mut self, edit: &Edit, targets: &[Option<String>]) {
         self.history.invalidate_saved();
+        let revision = self.revision;
         if self.transaction.is_some() {
             self.transaction_was_modified = true;
         }
@@ -853,6 +845,9 @@ impl Document {
         self.clear_leak_trace();
         self.note_modification();
         self.mark_changed();
+        self.remote_change_count = self
+            .remote_change_count
+            .wrapping_add(self.revision.wrapping_sub(revision));
         self.forget_vanished_selection();
     }
 
@@ -1010,19 +1005,88 @@ fn collect_before<'a>(edit: &'a Edit, into: &mut HashMap<NodeId, &'a Node>) {
     }
 }
 
-/// Whether two snapshots of a node that is not a brush are the same; brushes are compared
-/// by their vertices and faces instead.
-fn same_unless_brush(was: &Node, now: &Node) -> bool {
-    match (&was.kind, &now.kind) {
-        (node::NodeKind::Brush(_), node::NodeKind::Brush(_)) => true,
-        _ => format!("{:?}", was.kind) == format!("{:?}", now.kind),
-    }
+/// Whether two snapshots of a node hold the same thing, everything under it included.
+/// Brushes are compared by their vertices and faces.
+fn same_node(was: &Node, now: &Node) -> bool {
+    use node::NodeKind;
+    let same_children = |was: &[Node], now: &[Node]| {
+        was.len() == now.len() && was.iter().zip(now).all(|(a, b)| same_node(a, b))
+    };
+    // Taken apart by name, so a new field cannot be left out of the comparison.
+    was.id == now.id
+        && match (&was.kind, &now.kind) {
+            (NodeKind::Brush(a), NodeKind::Brush(b)) => {
+                let corners = |brush: &map_model::brush::Brush| {
+                    let vertices = brush.geometry().vertices().iter();
+                    vertices.map(|v| v.position).collect::<Vec<_>>()
+                };
+                a.faces() == b.faces() && corners(a) == corners(b)
+            }
+            (NodeKind::Patch(a), NodeKind::Patch(b)) => a == b,
+            (NodeKind::Entity(a), NodeKind::Entity(b)) => {
+                let node::EntityNode {
+                    properties,
+                    children,
+                } = a;
+                *properties == b.properties && same_children(children, &b.children)
+            }
+            (NodeKind::Group(a), NodeKind::Group(b)) => {
+                let node::Group {
+                    id,
+                    name,
+                    linked_group_id,
+                    transformation,
+                    children,
+                } = a;
+                *id == b.id
+                    && *name == b.name
+                    && *linked_group_id == b.linked_group_id
+                    && *transformation == b.transformation
+                    && same_children(children, &b.children)
+            }
+            // A layer is never part of a drag's snapshot.
+            _ => false,
+        }
 }
 
 #[cfg(test)]
 mod adopt_tests {
     use super::*;
     use geometry_math::{bbox::Bbox3d, vec::Vec3d};
+    #[test]
+    fn a_difference_at_any_depth_makes_two_snapshots_differ() {
+        let d = Document::new(Default::default());
+        let brush = |to| {
+            let bounds = Bbox3d::from_scalars(0., to);
+            let brush = map_model::shapes::create_cuboid(&d.world_bounds(), &bounds, "stone");
+            Node::new(node::NodeKind::Brush(brush.unwrap()))
+        };
+        let (leaf, wider) = (brush(8.), brush(16.));
+        let (door, group) = (Node::new(leaf.kind.clone()).id, wider.id);
+        let nested = |name: &str, speed: &str, leaf: &Node| {
+            let entity = node::NodeKind::Entity(node::EntityNode {
+                properties: vec![("speed".into(), speed.into())],
+                children: vec![leaf.clone()],
+            });
+            let nested = node::NodeKind::Group(node::Group {
+                id: "1".into(),
+                name: name.into(),
+                linked_group_id: None,
+                transformation: None,
+                children: vec![Node::with_id(door, entity)],
+            });
+            Node::with_id(group, nested)
+        };
+        let was = nested("a", "100", &leaf);
+        assert!(same_node(&was, &nested("a", "100", &leaf)));
+        assert!(!same_node(&was, &nested("b", "100", &leaf)));
+        assert!(!same_node(&was, &nested("a", "200", &leaf)));
+        let reshaped = Node::with_id(leaf.id, wider.kind.clone());
+        assert!(!same_node(&was, &nested("a", "100", &reshaped)));
+        let renumbered = Node::new(leaf.kind.clone());
+        assert!(!same_node(&was, &nested("a", "100", &renumbered)));
+    }
+
     #[test]
     fn adopting_world_discards_transaction_snapshot() {
         let mut d = Document::new(Default::default());

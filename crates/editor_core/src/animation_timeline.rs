@@ -1034,15 +1034,20 @@ impl State {
             }) => {
                 let (_, start_y) = s.pointer_start;
                 let mut draft = before;
-                let channel = s.active;
-                let keys = &draft.tracks[channel];
-                let index = keys.iter().position(|k| k.id == id).unwrap();
-                let key = &keys[index];
-                let dt = if incoming {
-                    (key.time - keys[index - 1].time) / 3.0
-                } else {
-                    (keys[index + 1].time - key.time) / 3.0
+                // The active channel can change during the drag; the key's own cannot.
+                let Some((channel, key)) = draft.key(id) else {
+                    return;
                 };
+                let keys = &draft.tracks[channel];
+                let neighbour = if incoming {
+                    keys.iter().rev().find(|k| k.time < key.time)
+                } else {
+                    keys.iter().find(|k| k.time > key.time)
+                };
+                let Some(neighbour) = neighbour else {
+                    return;
+                };
+                let dt = (key.time - neighbour.time).abs() / 3.0;
                 let value = s.value_at(start_y + dy, h);
                 let slope = if incoming {
                     (key.value - value) / dt
@@ -1257,6 +1262,36 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_handle_drag_keeps_its_key_when_the_active_channel_changes() {
+        let mut clip = State::new(
+            Clip::parse(r#"{"version":1,"duration":2.0,"fps":30,"tracks":[[],[],[],[],[],[]]}"#)
+                .unwrap(),
+            "loop".into(),
+            [0.0; 3],
+        )
+        .clip;
+        let first = clip.insert(3, 0.0, 0.0).unwrap();
+        clip.insert(3, 1.0, 10.0).unwrap();
+        let before = clip.clone();
+        let mut state = State::new(clip, "loop".into(), [0.0; 3]);
+        state.active = 0;
+        for (id, incoming, moves) in [
+            (first, false, true),
+            (first, true, false),
+            (99, false, false),
+        ] {
+            state.clip = before.clone();
+            state.drag = Some(Drag::Handle {
+                before: before.clone(),
+                id,
+                incoming,
+            });
+            state.update(0.0, -20.0, 400.0, 200.0);
+            assert_eq!(state.clip != before, moves);
+        }
+    }
     /// The drawing as it was before styles, kept to check the classic style against.
     fn old_draw(s: &State, cr: &mut dyn Canvas, w: f64, h: f64, fg: [f64; 3]) {
         let dark = fg.iter().sum::<f64>() > 1.5;

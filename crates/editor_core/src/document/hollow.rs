@@ -5,15 +5,16 @@ impl Document {
         &mut self,
         replacements: HashMap<NodeId, Vec<Brush>>,
     ) -> bool {
-        self.replace_brushes(replacements, false)
+        self.replace_brushes(replacements, false).is_some()
     }
 
     /// Sculpting with an empty selection continues to reach everything. Otherwise
     /// retain the untouched selection along with all pieces of the affected brushes.
+    /// Returns the ids of the brushes that took the old ones' place.
     pub(super) fn replace_sculpt_geometry(
         &mut self,
         replacements: HashMap<NodeId, Vec<Brush>>,
-    ) -> bool {
+    ) -> Option<Vec<NodeId>> {
         self.replace_brushes(replacements, true)
     }
 
@@ -21,10 +22,11 @@ impl Document {
         &mut self,
         mut replacements: HashMap<NodeId, Vec<Brush>>,
         preserve_selection: bool,
-    ) -> bool {
+    ) -> Option<Vec<NodeId>> {
         if replacements.is_empty() {
-            return false;
+            return None;
         }
+        let mut pieces = Vec::with_capacity(replacements.len());
         let select_pieces = !preserve_selection || !self.selection.is_empty();
         let mut selected = HashSet::new();
         if select_pieces {
@@ -45,6 +47,7 @@ impl Document {
             let mut after = Vec::with_capacity(replacements.len());
             node::visit_brushes(&self.tree.world, |id, original, _| {
                 if let Some(mut changed) = replacements.remove(&id) {
+                    pieces.push(id);
                     if select_pieces {
                         selected.insert(id);
                     }
@@ -53,7 +56,7 @@ impl Document {
                 }
             });
             if !replacements.is_empty() || after.is_empty() {
-                return false;
+                return None;
             }
             Edit::Changed { before, after }
         } else {
@@ -66,6 +69,7 @@ impl Document {
                         .enumerate()
                         .map(|(i, b)| {
                             let child = if i == 0 { id } else { NodeId::next() };
+                            pieces.push(child);
                             if select_pieces {
                                 selected.insert(child);
                             }
@@ -75,13 +79,10 @@ impl Document {
                     (id, copies)
                 })
                 .collect();
-            let Some(edit) = self.object_replacement_edit(&nodes, None) else {
-                return false;
-            };
-            edit
+            self.object_replacement_edit(&nodes, None)?
         };
         if !self.apply_and_record(edit) {
-            return false;
+            return None;
         }
         if self.selection != selected || !self.face_selection.is_empty() {
             self.selection = selected;
@@ -91,7 +92,7 @@ impl Document {
             self.edges_stale_selected_only.set(false);
             self.remember_selection_bounds();
         }
-        true
+        Some(pieces)
     }
 
     pub fn hollow_selection_options(

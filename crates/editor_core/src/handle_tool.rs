@@ -14,6 +14,7 @@ use geometry_math::scalar::Float;
 use geometry_math::vec::{self, Vec2d, Vec3d};
 use map_model::brush::Brush;
 
+use crate::document::Document;
 use crate::tool::Tool;
 
 /// What a handle sits on.
@@ -189,6 +190,8 @@ impl PositionIndex {
 #[derive(Debug, Clone, Default)]
 pub struct HandleManager {
     kind: Option<HandleKind>,
+    /// The document generation and revision [`HandleManager::follow`] gathered from.
+    source: Option<(u64, u64)>,
     handles: Vec<Handle>,
     handle_index: PositionIndex,
     selection_index: PositionIndex,
@@ -203,12 +206,32 @@ impl HandleManager {
         Self::default()
     }
 
+    /// Gathers the handles of what is selected in the document, unless they already are
+    /// the ones of its present revision.
+    ///
+    /// Every view calls this for each frame it draws, on one manager they share.
+    pub fn follow(&mut self, kind: HandleKind, document: &Document) {
+        let source = Some((document.generation(), document.revision()));
+        if self.kind == Some(kind) && self.source == source {
+            // The selected handles can still have been moved or picked since.
+            self.forget_handles_that_are_gone();
+            return;
+        }
+        if kind == HandleKind::ControlPoint {
+            self.collect_control_points(document.selected_patches().into_iter());
+        } else {
+            self.collect(kind, document.selected_brushes().into_iter());
+        }
+        self.source = source;
+    }
+
     /// Collects the handles of the given brushes.
     ///
     /// Keeps whichever handles were selected before, matched by position, so that
     /// rebuilding mid-drag does not drop the selection.
     pub fn collect<'a>(&mut self, kind: HandleKind, brushes: impl Iterator<Item = &'a Brush>) {
         self.kind = Some(kind);
+        self.source = None;
         self.handles.clear();
         self.handle_index.clear();
 
@@ -269,6 +292,7 @@ impl HandleManager {
         patches: impl Iterator<Item = &'a map_model::io::map_reader::Patch>,
     ) {
         self.kind = Some(HandleKind::ControlPoint);
+        self.source = None;
         self.handles.clear();
         self.handle_index.clear();
 
@@ -347,6 +371,7 @@ impl HandleManager {
     /// Forgets everything, which is what leaving the tool does.
     pub fn clear(&mut self) {
         self.kind = None;
+        self.source = None;
         self.handles.clear();
         self.handle_index.clear();
         self.selected.clear();
@@ -375,9 +400,14 @@ impl HandleManager {
 
     /// Returns whether the handle at the given position is selected.
     pub fn is_selected(&self, position: Vec3d) -> bool {
+        self.selected_index(position).is_some()
+    }
+
+    /// Which of the selected handles is at the given position, counting in the order they
+    /// were picked.
+    pub(crate) fn selected_index(&self, position: Vec3d) -> Option<usize> {
         self.selection_index
             .find(position, self.selected.len(), |i| self.selected[i])
-            .is_some()
     }
 
     /// Returns how many handles are selected.
@@ -653,6 +683,42 @@ pub const DRAG_EPSILON: f64 = f64::ALMOST_ZERO;
 mod tests {
     use super::*;
     use geometry_math::bbox::Bbox3d;
+
+    #[test]
+    fn following_a_document_gathers_only_after_it_changed() {
+        let mut document = Document::new(Default::default());
+        let bounds = document.world_bounds();
+        let brush = |min: f64, max: f64| {
+            map_model::shapes::create_cuboid(&bounds, &Bbox3d::from_scalars(min, max), "stone")
+                .unwrap()
+        };
+        document.add_brushes(vec![brush(0.0, 64.0), brush(64.0, 128.0)]);
+        document.select_all();
+        let fresh = |kind, document: &Document| {
+            let mut manager = HandleManager::new();
+            manager.collect(kind, document.selected_brushes().into_iter());
+            manager.handles
+        };
+        let mut manager = HandleManager::new();
+        manager.follow(HandleKind::Vertex, &document);
+        assert_eq!(manager.handles, fresh(HandleKind::Vertex, &document));
+        // A mark that only a new collection would remove.
+        manager.handles[0].splits = true;
+        manager.select(manager.handles[1].position, false);
+        manager.select(Vec3d::fill(-500.0), true);
+        manager.follow(HandleKind::Vertex, &document);
+        assert!(manager.handles[0].splits);
+        assert_eq!(manager.selected_count(), 1, "nothing is at that position");
+        manager.follow(HandleKind::Edge, &document);
+        assert_eq!(manager.handles, fresh(HandleKind::Edge, &document));
+        document.clear_selection();
+        manager.follow(HandleKind::Edge, &document);
+        assert!(manager.handles().is_empty());
+        document.undo();
+        document.select_all();
+        manager.follow(HandleKind::Edge, &document);
+        assert_eq!(manager.handles, fresh(HandleKind::Edge, &document));
+    }
 
     fn world() -> Bbox3d {
         Bbox3d::from_scalars(-16384.0, 16384.0)

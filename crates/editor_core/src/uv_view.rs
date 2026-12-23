@@ -294,6 +294,9 @@ pub struct UvCanvas {
     grid_hit: Option<Vec2f>,
     // Shear snapping must use the original axes throughout the drag.
     shear_axes: Option<(Vec3d, Vec3d)>,
+    /// The shown material's pixels. A material forgets a very large image as soon as
+    /// nobody holds it, and would read and decode the file again for the next frame.
+    pixels: Option<map_model::material::PixelBytes>,
 }
 
 impl UvCanvas {
@@ -342,6 +345,10 @@ impl UvCanvas {
     pub fn draw(&mut self, document: &Document, cr: &mut dyn Canvas, width: f64, height: f64) {
         self.prepare(document, width, height);
         let view = self.view;
+        self.pixels = document
+            .face_to_edit()
+            .and_then(|(_, face)| document.materials().get(&face.material_name))
+            .and_then(|material| material.pixels());
         draw(document, cr, width, height, view);
         if document
             .face_to_edit()
@@ -1909,8 +1916,8 @@ pub fn draw(document: &Document, cr: &mut dyn Canvas, width: f64, height: f64, v
 
     // The material, tiled across the canvas the way it tiles across the face.
     if let Some(material) = material {
-        // Decoded on demand; the canvas keeps its own copy (keyed by name), so this
-        // decodes once, not per frame, while the canvas has it.
+        // Decoded on demand. `UvCanvas` holds on to the pixels it showed last, so this
+        // decodes once, not per frame.
         if let Some(pixels) = (material.width > 0 && material.height > 0)
             .then(|| material.pixels())
             .flatten()
@@ -2050,6 +2057,31 @@ mod tests {
     use crate::canvas::Raster;
     use crate::world::WorldBounds;
     use geometry_math::bbox::Bbox3d;
+
+    #[test]
+    fn the_canvas_holds_a_texture_too_large_to_be_kept_elsewhere() {
+        let folder = std::env::temp_dir().join(format!("heron-uv-large-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("large.png");
+        // Just over 64 MiB as RGBA.
+        image::GrayImage::new(4104, 4104).save(&file).unwrap();
+        let mut document = cube_with_a_selected_face();
+        document.load_materials(&folder).unwrap();
+        document.set_current_material("large");
+        assert_eq!(document.apply_current_material(), 6);
+        let material = document.materials().get("large").unwrap().clone();
+        let mut canvas = UvCanvas::default();
+        let mut raster = Raster::new(8, 8).unwrap();
+        canvas.draw(&document, &mut raster, 8.0, 8.0);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(material.pixels().is_some(), "the next frame reads no file");
+        document.clear_selection();
+        canvas.draw(&document, &mut raster, 8.0, 8.0);
+        assert!(
+            material.pixels().is_none(),
+            "and nothing is held after that"
+        );
+    }
 
     fn cube_with_a_selected_face() -> Document {
         let mut document = Document::new(WorldBounds::default());

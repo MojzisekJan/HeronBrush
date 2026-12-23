@@ -383,10 +383,74 @@ pub fn create_brushes(
     Ok(brushes)
 }
 
+type Edges = std::rc::Rc<[(geometry_math::vec::Vec3d, geometry_math::vec::Vec3d)]>;
+/// The boxes and settings a shape was made from, and its edges.
+type CachedPreview = (Bbox3d, Bbox3d, ShapeParameters, Edges);
+thread_local! {
+    static PREVIEW: std::cell::RefCell<Option<CachedPreview>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The edges of the brushes [`create_brushes`] would make, or none where it refuses.
+///
+/// Kept until the box or the settings change: a view draws the shape again for every
+/// frame, and checking a snapped shape for overlaps compares all of its cells.
+pub fn preview_edges(
+    world_bounds: &Bbox3d,
+    bounds: &Bbox3d,
+    parameters: &ShapeParameters,
+) -> Edges {
+    PREVIEW.with_borrow_mut(|cache| {
+        if let Some((world, box_, settings, edges)) = cache {
+            if world == world_bounds && box_ == bounds && settings == parameters {
+                return edges.clone();
+            }
+        }
+        let edges: Edges =
+            create_brushes(world_bounds, bounds, parameters, shapes::DEFAULT_MATERIAL)
+                .unwrap_or_default()
+                .iter()
+                .flat_map(|brush| brush.iter_edge_positions())
+                .collect();
+        *cache = Some((*world_bounds, *bounds, *parameters, edges.clone()));
+        edges
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use geometry_math::vec::Vec3d;
+
+    #[test]
+    fn preview_edges_are_kept_until_the_shape_changes() {
+        let mut parameters = ShapeParameters {
+            kind: ShapeKind::HollowSphere,
+            snap_to_grid: true,
+            grid_size: 1.0,
+            ..Default::default()
+        };
+        let made = |parameters: &ShapeParameters| -> Vec<_> {
+            create_brushes(&world(), &bounds(), parameters, shapes::DEFAULT_MATERIAL)
+                .unwrap_or_default()
+                .iter()
+                .flat_map(Brush::edge_positions)
+                .collect()
+        };
+        let edges = preview_edges(&world(), &bounds(), &parameters);
+        assert_eq!(edges[..], made(&parameters)[..]);
+        assert!(std::rc::Rc::ptr_eq(
+            &edges,
+            &preview_edges(&world(), &bounds(), &parameters)
+        ));
+        parameters.kind = ShapeKind::Cylinder;
+        let edges = preview_edges(&world(), &bounds(), &parameters);
+        assert!(!edges.is_empty());
+        assert_eq!(edges[..], made(&parameters)[..]);
+        // A refused shape has no preview.
+        parameters.grid_size = f64::NAN;
+        assert!(preview_edges(&world(), &bounds(), &parameters).is_empty());
+    }
 
     fn world() -> Bbox3d {
         Bbox3d::from_scalars(-16384.0, 16384.0)

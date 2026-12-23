@@ -43,6 +43,8 @@ impl Document {
             near.clear();
             let region = bounds[current].expand(1e-3);
             index.query(&region, &mut near);
+            #[cfg(test)]
+            CANDIDATES.with(|n| n.set(n.get() + near.len()));
             near.sort_unstable();
             for &other in &near {
                 if seen[other]
@@ -72,6 +74,12 @@ impl Document {
         }
         self.selection.len()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many brushes the walk has looked at as possible neighbours.
+    static CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether two brushes whose bounds meet are joined: they share volume, or a joint's
@@ -267,11 +275,13 @@ mod tests {
         ]);
         let d = boxes(&list);
         let all = ids(&d);
-        let started = std::time::Instant::now();
+        CANDIDATES.set(0);
         assert_eq!(d.loop_of(all[all.len() - 1]).len(), 4);
         assert_eq!(d.loop_of(all[0]).len(), 1);
-        // Two cells' worth of neighbours each, not every pair of 3604 brushes.
-        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        // A few cells' worth of neighbours for each of the five brushes reached. Looking
+        // at every brush for each would come to 18020.
+        let candidates = CANDIDATES.get();
+        assert!((5..500).contains(&candidates), "{candidates}");
     }
 
     #[test]

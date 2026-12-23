@@ -102,10 +102,19 @@ impl Document {
         self.import_model(&copied, origin)
     }
 
+    /// Copies the imported models a map saved at `path` needs, and returns the new
+    /// reference for each old one, with a message for every model that was not copied.
+    ///
+    /// A model that cannot be copied never stops the map from being written. Its
+    /// reference then names the file where it was last known to be.
+    ///
+    /// Backups go to one folder every few minutes, so for them `copies` leaves out the
+    /// models whose files, there and here, are as the last backup left them.
     pub(super) fn imported_references_for(
         &self,
         path: &Path,
-    ) -> std::io::Result<std::collections::BTreeMap<String, String>> {
+        copies: BundleCheck,
+    ) -> std::io::Result<(std::collections::BTreeMap<String, String>, Vec<String>)> {
         let entities = node::point_entities_by_layer(&self.tree.world);
         if entities.is_empty() {
             return Ok(Default::default());
@@ -123,37 +132,108 @@ impl Document {
             .and_then(|p| p.canonicalize().ok())
             .is_some_and(|p| folder.canonicalize().is_ok_and(|f| f == p));
         let mut refs = std::collections::BTreeMap::new();
-        let mut resolved = HashMap::new();
+        let mut problems = Vec::new();
+        let mut unresolved = std::collections::HashSet::new();
+        let mut resolved: HashMap<std::path::PathBuf, Option<String>> = HashMap::new();
         for (_, entity, _) in entities {
             let Some(reference) = entity.property(PROPERTY) else {
                 continue;
             };
-            if refs.contains_key(reference) || (same_folder && !Path::new(reference).is_absolute())
+            if refs.contains_key(reference)
+                || unresolved.contains(reference)
+                || (same_folder && !Path::new(reference).is_absolute())
             {
                 continue;
             }
-            let source = self
-                .imported_model_path(entity)
-                .ok_or_else(|| std::io::Error::other("Imported model path is unresolved"))?;
-            let source = source.canonicalize()?;
-            let relative = match resolved.entry(source) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    let copied =
-                        copy_model_bundle(e.key(), &folder).map_err(std::io::Error::other)?;
-                    e.insert(
+            let Some(named) = self.imported_model_path(entity) else {
+                // A relative reference in a map that has no folder yet.
+                unresolved.insert(reference);
+                problems.push(crate::i18n::fill(
+                    "Could not load {}: {}",
+                    &[reference, "Imported model path is unresolved"],
+                ));
+                continue;
+            };
+            let source = named.canonicalize();
+            let key = source.as_ref().unwrap_or(&named).clone();
+            let copied = resolved.entry(key).or_insert_with(|| {
+                let copy =
+                    source
+                        .map_err(|error| error.to_string())
+                        .and_then(|source| match copies {
+                            BundleCheck::Contents => copy_model_bundle(&source, &folder),
+                            BundleCheck::Stamps => self.back_up_model_bundle(&source, &folder),
+                        });
+                match copy {
+                    Ok(copied) => Some(
                         copied
                             .strip_prefix(&folder)
                             .unwrap()
                             .to_string_lossy()
                             .replace('\\', "/"),
-                    )
+                    ),
+                    Err(error) => {
+                        problems.push(crate::i18n::fill(
+                            "Could not load {}: {}",
+                            &[&named.display().to_string(), &error],
+                        ));
+                        None
+                    }
                 }
+            });
+            let replacement = match copied {
+                Some(copied) => copied.clone(),
+                None => std::path::absolute(&named)
+                    .unwrap_or(named)
+                    .to_string_lossy()
+                    .into_owned(),
             };
-            refs.insert(reference.to_owned(), relative.clone());
+            refs.insert(reference.to_owned(), replacement);
         }
-        Ok(refs)
+        Ok((refs, problems))
     }
+
+    /// [`copy_model_bundle`], without reading a model again whose files are all as they
+    /// were after the last time.
+    fn back_up_model_bundle(
+        &self,
+        source: &Path,
+        folder: &Path,
+    ) -> Result<std::path::PathBuf, String> {
+        let key = (source.to_owned(), folder.to_owned());
+        let mut known = self.backed_up_models.borrow_mut();
+        if let Some(copy) = known.get(&key) {
+            if copy
+                .files
+                .iter()
+                .all(|(path, stamp)| file_stamp(path).as_ref() == Some(stamp))
+            {
+                return Ok(copy.model.clone());
+            }
+        }
+        known.remove(&key);
+        let (model, sources) = copy_model_files(source, folder)?;
+        let (Some(from), Some(to)) = (source.parent(), model.parent()) else {
+            return Ok(model);
+        };
+        let files: Option<Vec<_>> = sources
+            .into_iter()
+            .flat_map(|(name, stamp)| {
+                let copy = to.join(&name);
+                let copied = file_stamp(&copy);
+                [
+                    stamp.map(|stamp| (from.join(name), stamp)),
+                    copied.map(|stamp| (copy, stamp)),
+                ]
+            })
+            .collect();
+        if let Some(files) = files {
+            let model = model.clone();
+            known.insert(key, BackedUpModel { model, files });
+        }
+        Ok(model)
+    }
+
     pub(super) fn adopt_imported_references(
         &mut self,
         refs: &std::collections::BTreeMap<String, String>,
@@ -439,7 +519,40 @@ thread_local! {
     static BUNDLE_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// How to tell that a model already copied is still the same.
+#[derive(Clone, Copy)]
+pub(super) enum BundleCheck {
+    /// By reading every file on both sides, for a save.
+    Contents,
+    /// By the length and time of every file on both sides, for a backup.
+    Stamps,
+}
+
+/// The length and modification time of a file.
+type FileStamp = (u64, std::time::SystemTime);
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
+/// Where a backup put a model, and every file of it on both sides as it was then.
+pub(super) struct BackedUpModel {
+    model: std::path::PathBuf,
+    files: Vec<(std::path::PathBuf, FileStamp)>,
+}
+
 fn copy_model_bundle(source: &Path, folder: &Path) -> Result<std::path::PathBuf, String> {
+    copy_model_files(source, folder).map(|(model, _)| model)
+}
+
+/// A file of a model, named relative to its folder, as it was before it was read.
+type SourceFile = (std::path::PathBuf, Option<FileStamp>);
+
+fn copy_model_files(
+    source: &Path,
+    folder: &Path,
+) -> Result<(std::path::PathBuf, Vec<SourceFile>), String> {
     #[cfg(test)]
     BUNDLE_COPIES.with(|n| n.set(n.get() + 1));
     let source = source.canonicalize().map_err(|e| e.to_string())?;
@@ -447,9 +560,11 @@ fn copy_model_bundle(source: &Path, folder: &Path) -> Result<std::path::PathBuf,
     if std::fs::metadata(&source).map_err(|e| e.to_string())?.len() > 256 * 1024 * 1024 {
         return Err("Model exceeds 256 MiB".into());
     }
+    let stamp = file_stamp(&source);
     let bytes = std::fs::read(&source).map_err(|e| e.to_string())?;
     let file = source.file_name().ok_or("Model has no file name")?;
     let mut files = std::collections::BTreeMap::new();
+    let mut stamps = vec![(std::path::PathBuf::from(file), stamp)];
     let mut missing = None;
     if source
         .extension()
@@ -464,9 +579,12 @@ fn copy_model_bundle(source: &Path, folder: &Path) -> Result<std::path::PathBuf,
                 ));
                 return None;
             };
+            let stamp = file_stamp(&path);
             match std::fs::read(&path) {
                 Ok(data) => {
-                    files.insert(path.strip_prefix(parent).unwrap().to_owned(), data.clone());
+                    let name = path.strip_prefix(parent).unwrap().to_owned();
+                    stamps.push((name.clone(), stamp));
+                    files.insert(name, data.clone());
                     Some(data)
                 }
                 Err(e) => {
@@ -496,7 +614,14 @@ fn copy_model_bundle(source: &Path, folder: &Path) -> Result<std::path::PathBuf,
         .join(format!("{:016x}", hasher.finish()));
     if destination.exists() {
         for (name, bytes) in &files {
-            let matches = std::fs::File::open(destination.join(name)).is_ok_and(|mut existing| {
+            let path = destination.join(name);
+            // A copy that was interrupted, or a file someone deleted: the folder is named
+            // after its contents, so what belongs there is known.
+            if !path.exists() {
+                crate::godot_live::atomic_write(&path, bytes).map_err(|e| e.to_string())?;
+                continue;
+            }
+            let matches = std::fs::File::open(path).is_ok_and(|mut existing| {
                 use std::io::Read;
                 let mut scratch = [0u8; 16384];
                 for chunk in bytes.chunks(scratch.len()) {
@@ -514,20 +639,13 @@ fn copy_model_bundle(source: &Path, folder: &Path) -> Result<std::path::PathBuf,
             }
         }
     } else {
-        let copied = (|| -> Result<(), String> {
-            for (name, bytes) in &files {
-                let path = destination.join(name);
-                std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-                crate::godot_live::atomic_write(&path, bytes).map_err(|e| e.to_string())?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = copied {
-            let _ = std::fs::remove_dir_all(&destination);
-            return Err(error);
+        // Every file arrives whole, and a missing one is filled in next time.
+        for (name, bytes) in &files {
+            crate::godot_live::atomic_write(&destination.join(name), bytes)
+                .map_err(|e| e.to_string())?;
         }
     }
-    Ok(destination.join(file))
+    Ok((destination.join(file), stamps))
 }
 
 /// Replaces each `_heron_model` reference under `nodes` that `rewrite` has a new value for.
@@ -818,6 +936,128 @@ mod tests {
         } else {
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn a_missing_model_does_not_stop_the_map_from_being_saved() {
+        let root = std::env::temp_dir().join(format!("heron-missing-model-{}", std::process::id()));
+        for folder in ["a", "b", "models"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let obj = "v 0 0 0\nv 32 0 0\nv 0 32 0\nf 1 2 3\n";
+        let (gone, kept) = (root.join("models/gone.obj"), root.join("models/kept.obj"));
+        std::fs::write(&gone, obj).unwrap();
+        std::fs::write(&kept, obj).unwrap();
+        let references = |doc: &Document| {
+            node::point_entities_by_layer(&doc.tree.world)
+                .iter()
+                .map(|(_, e, _)| e.property(PROPERTY).unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        // An unsaved map holds absolute references.
+        let mut d = Document::new(Default::default());
+        d.import_model(&gone, Vec3d::zero()).unwrap();
+        d.import_model(&kept, Vec3d::zero()).unwrap();
+        std::fs::remove_file(&gone).unwrap();
+        d.save_as(root.join("a/level.map")).unwrap();
+        assert_eq!(d.save_warnings().len(), 1);
+        assert!(d.save_warnings()[0].contains("gone.obj"));
+        let after = references(&d);
+        assert_eq!(Path::new(&after[0]), gone);
+        assert!(root.join("a").join(&after[1]).is_file(), "{after:?}");
+
+        // Saved elsewhere with its copied model gone, a relative reference still names
+        // the place the model was in, so putting the file back repairs the map.
+        let copied = root.join("a").join(&after[1]);
+        std::fs::remove_file(&copied).unwrap();
+        d.save_as(root.join("b/level.map")).unwrap();
+        let after = references(&d);
+        assert_eq!(Path::new(&after[1]), copied);
+        let reopened = Document::open(root.join("b/level.map"), Default::default()).unwrap();
+        assert_eq!(references(&reopened), after);
+
+        // The numbered backups go through the same step.
+        assert!(d.backup_snapshot(&root.join("models/backup.map")).is_ok());
+
+        // With the files back, the next save elsewhere copies both and has nothing to say.
+        std::fs::write(&gone, obj).unwrap();
+        std::fs::write(&copied, obj).unwrap();
+        std::fs::create_dir(root.join("c")).unwrap();
+        d.save_as(root.join("c/level.map")).unwrap();
+        assert!(d.save_warnings().is_empty());
+        for reference in references(&d) {
+            assert!(root.join("c").join(reference).is_file());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_model_copy_is_completed() {
+        let root = std::env::temp_dir().join(format!("heron-half-model-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("map")).unwrap();
+        let source = root.join("box.obj");
+        std::fs::write(
+            &source,
+            "mtllib box.mtl\nv 0 0 0\nv 32 0 0\nv 0 32 0\nf 1 2 3\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("box.mtl"), "newmtl plain\n").unwrap();
+        let copied = copy_model_bundle(&source, &root.join("map")).unwrap();
+        let library = copied.with_file_name("box.mtl");
+        std::fs::remove_file(&library).unwrap();
+        assert_eq!(
+            copy_model_bundle(&source, &root.join("map")).unwrap(),
+            copied
+        );
+        assert_eq!(std::fs::read(&library).unwrap(), b"newmtl plain\n");
+        // A file with other contents is still someone's, and is kept.
+        std::fs::write(&library, b"edited").unwrap();
+        assert!(copy_model_bundle(&source, &root.join("map")).is_err());
+        assert_eq!(std::fs::read(&library).unwrap(), b"edited");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_backup_reads_a_model_again_only_when_a_file_of_it_changed() {
+        let root = super::super::tests::FixtureFolder::new("backup-models");
+        let backups = root.join("backups");
+        std::fs::create_dir(&backups).unwrap();
+        let source = root.join("box.obj");
+        let library = root.join("box.mtl");
+        let shape = "mtllib box.mtl\nv 0 0 0\nv 32 0 0\nv 0 32 0\nf 1 2 3\n";
+        std::fs::write(&source, shape).unwrap();
+        std::fs::write(&library, "newmtl plain\n").unwrap();
+        let mut d = Document::new(Default::default());
+        d.import_model(&source, Vec3d::zero()).unwrap();
+        let back_up = |name: &str| {
+            BUNDLE_COPIES.set(0);
+            let path = backups.join(name);
+            d.save_copy_to(&path).unwrap();
+            let saved = Document::open(&path, Default::default()).unwrap();
+            let (_, entity, _) = node::point_entities_by_layer(saved.tree_world())[0];
+            let model = saved.imported_model_path(entity).unwrap();
+            assert!(model.is_file());
+            (BUNDLE_COPIES.get(), model)
+        };
+        let (copies, first) = back_up("1.map");
+        assert_eq!(copies, 1);
+        assert_eq!(back_up("2.map"), (0, first.clone()));
+
+        // A file of the copy that is gone is put back.
+        let copied_library = first.with_file_name("box.mtl");
+        std::fs::remove_file(&copied_library).unwrap();
+        assert_eq!(back_up("3.map"), (1, first.clone()));
+        assert!(copied_library.is_file());
+        assert_eq!(back_up("4.map").0, 0);
+
+        // A changed material library is a new model beside the old one.
+        std::fs::write(&library, "newmtl plain\nKd 1 0 0\n").unwrap();
+        let (copies, second) = back_up("5.map");
+        assert_eq!(copies, 1);
+        assert_ne!(second, first);
+        assert_eq!(back_up("6.map"), (0, second));
     }
 
     #[test]

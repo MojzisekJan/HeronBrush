@@ -42,20 +42,143 @@ struct Joins {
     /// What [`CornerDraft::left`] says.
     left: Vec<String>,
 }
+
+/// A refusal kept with what it was worked out for: a preview asks for the join, then for
+/// why there is none, and finding the radii that fit is the slow part of both.
+pub(super) struct RememberedRefusal {
+    revision: u64,
+    rounding: crate::corner_join::Rounding,
+    message: String,
+    place: Option<Bbox3d>,
+}
+
+/// The brushes a join is worked out against, gathered once: a refusal tries the join
+/// with more than a dozen roundings on the same map.
+struct Surroundings<'a> {
+    /// The selected brushes, by id.
+    ids: Vec<NodeId>,
+    brushes: Vec<map_model::brush::Brush>,
+    uneditable: bool,
+    /// Every other brush in the map, in tree order.
+    others: Vec<&'a map_model::brush::Brush>,
+    /// Whether one of `others` overlaps a selected brush as it is, for those asked about.
+    overlapped: RefCell<HashMap<usize, bool>>,
+}
+
+/// Overlaps below this volume are rounding.
+const OVERLAP_LIMIT: f64 = 1e-4;
+
+impl Surroundings<'_> {
+    fn overlaps_originals(&self, other: usize) -> bool {
+        *self
+            .overlapped
+            .borrow_mut()
+            .entry(other)
+            .or_insert_with(|| {
+                self.brushes.iter().any(|original| {
+                    crate::corner_join::shared_volume(original, self.others[other]) > OVERLAP_LIMIT
+                })
+            })
+    }
+}
+
+fn same_rounding(a: &crate::corner_join::Rounding, b: &crate::corner_join::Rounding) -> bool {
+    // Taken apart by name, so a new field cannot be left out of the comparison.
+    let crate::corner_join::Rounding {
+        outer,
+        inner,
+        concentric,
+        wedges,
+        preserve_thickness,
+        snap,
+        textures,
+    } = *a;
+    outer == b.outer
+        && inner == b.inner
+        && concentric == b.concentric
+        && wedges == b.wedges
+        && preserve_thickness == b.preserve_thickness
+        && snap == b.snap
+        && textures == b.textures
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times a join was checked for overlaps, and the map's brushes gathered.
+    static OVERLAP_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static GATHERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Document {
+    fn join_surroundings(&self) -> Surroundings<'_> {
+        #[cfg(test)]
+        GATHERED.with(|n| n.set(n.get() + 1));
+        let open = self.open_group_contents();
+        let mut selected = Vec::with_capacity(self.selection.len());
+        let mut others = Vec::new();
+        let mut uneditable = false;
+        node::visit_brushes(&self.tree.world, |id, brush, layer| {
+            if self.selection.contains(&id) {
+                uneditable |= !self.is_editable_on(id, layer, &open);
+                selected.push((id, brush.clone()));
+            } else {
+                others.push(brush);
+            }
+        });
+        selected.sort_unstable_by_key(|&(id, _)| id);
+        let (ids, brushes) = selected.into_iter().unzip();
+        Surroundings {
+            ids,
+            brushes,
+            uneditable,
+            others,
+            overlapped: RefCell::default(),
+        }
+    }
+
+    /// The refusal last remembered, when it was for this map, selection and rounding.
+    fn remembered_refusal(
+        &self,
+        rounding: &crate::corner_join::Rounding,
+        place: &mut Option<Bbox3d>,
+    ) -> Option<String> {
+        let remembered = self.corner_refusal.borrow();
+        let known = remembered.as_ref().filter(|known| {
+            known.revision == self.revision() && same_rounding(&known.rounding, rounding)
+        })?;
+        *place = known.place;
+        Some(known.message.clone())
+    }
+
+    fn remember_refusal(
+        &self,
+        rounding: crate::corner_join::Rounding,
+        message: &str,
+        place: Option<Bbox3d>,
+    ) {
+        *self.corner_refusal.borrow_mut() = Some(RememberedRefusal {
+            revision: self.revision(),
+            rounding,
+            message: message.to_string(),
+            place,
+        });
+    }
+
     /// The first overlap among `pieces` (each with the corner, an index into `blocks`,
     /// that made or last cut it), or between one of them and an unselected brush near
-    /// the selection that did not overlap the selected `originals` before: why, and
+    /// the selection that did not overlap the selected brushes before: why, and
     /// what to mark. Two corners whose roundings meet are named with the brush between
     /// them.
     fn overlap_in(
         &self,
         pieces: &[(&map_model::brush::Brush, Option<usize>)],
-        selected: &[NodeId],
-        originals: &[map_model::brush::Brush],
+        around: &Surroundings,
         blocks: &[Bbox3d],
     ) -> Option<(String, Bbox3d)> {
-        const LIMIT: f64 = 1e-4;
+        #[cfg(test)]
+        OVERLAP_CHECKS.with(|n| n.set(n.get() + 1));
+        const LIMIT: f64 = OVERLAP_LIMIT;
+        let originals = &around.brushes;
         let at = |bounds: &Bbox3d| {
             let c = bounds.center();
             format!("({:.0} {:.0} {:.0})", c.x(), c.y(), c.z())
@@ -128,15 +251,8 @@ impl Document {
                 ));
             }
         }
-        for (id, other) in node::brushes_with_ids(self.tree_world()) {
-            // Both the two-brush and multi-brush callers sort the IDs.
-            if !other.bounds().intersects(&reach) || selected.binary_search(&id).is_ok() {
-                continue;
-            }
-            if originals
-                .iter()
-                .any(|o| crate::corner_join::shared_volume(o, other) > LIMIT)
-            {
+        for (at_other, other) in around.others.iter().enumerate() {
+            if !other.bounds().intersects(&reach) || around.overlaps_originals(at_other) {
                 continue;
             }
             near.clear();
@@ -459,7 +575,8 @@ impl Document {
     /// would fit when it would not: what the window's −/+ steps ask, eight at a time.
     pub fn corner_join_fits(&self, rounding: crate::corner_join::Rounding) -> bool {
         if self.selection.len() > 2 {
-            self.raw_joins(rounding, &mut None, &mut false).is_ok()
+            self.raw_joins(&self.join_surroundings(), rounding, &mut None, &mut false)
+                .is_ok()
         } else {
             self.pair_draft(rounding, &mut None, false).is_ok()
         }
@@ -474,6 +591,9 @@ impl Document {
         place: &mut Option<Bbox3d>,
         explain: bool,
     ) -> Result<CornerDraft, String> {
+        if let Some(message) = self.remembered_refusal(&rounding, place) {
+            return Err(message);
+        }
         if self.selection.len() != 2 {
             return Err("Select exactly two brushes.".into());
         }
@@ -509,7 +629,8 @@ impl Document {
             block.min[axis] = aa.min[axis].max(bb.min[axis]);
             block.max[axis] = aa.max[axis].min(bb.max[axis]).max(block.min[axis]);
         }
-        if let Some((why, at)) = self.overlap_in(&pieces, &ids, &[a.clone(), b.clone()], &[block]) {
+        let around = self.join_surroundings();
+        if let Some((why, at)) = self.overlap_in(&pieces, &around, &[block]) {
             *place = Some(at);
             let fit = if explain {
                 fit_note(rounding, |smaller| {
@@ -520,14 +641,15 @@ impl Document {
                             .chain(&join.added)
                             .map(|brush| (brush, Some(0)))
                             .collect();
-                        self.overlap_in(&pieces, &ids, &[a.clone(), b.clone()], &[block])
-                            .is_none()
+                        self.overlap_in(&pieces, &around, &[block]).is_none()
                     })
                 })
             } else {
-                String::new()
+                return Err(why);
             };
-            return Err(compose(&why, &fit));
+            let message = compose(&why, &fit);
+            self.remember_refusal(rounding, &message, *place);
+            return Err(message);
         }
         let mut left = Vec::new();
         if rounding.textures {
@@ -592,14 +714,19 @@ impl Document {
         rounding: crate::corner_join::Rounding,
         place: &mut Option<Bbox3d>,
     ) -> Result<Joins, String> {
+        if let Some(message) = self.remembered_refusal(&rounding, place) {
+            return Err(message);
+        }
         let mut overlap = false;
-        self.raw_joins(rounding, place, &mut overlap)
+        let around = self.join_surroundings();
+        self.raw_joins(&around, rounding, place, &mut overlap)
             .map_err(|why| {
                 if !overlap {
                     return why;
                 }
                 let fit = fit_note(rounding, |smaller| {
                     self.raw_joins(
+                        &around,
                         crate::corner_join::Rounding {
                             textures: false,
                             ..smaller
@@ -609,7 +736,9 @@ impl Document {
                     )
                     .is_ok()
                 });
-                compose(&why, &fit)
+                let message = compose(&why, &fit);
+                self.remember_refusal(rounding, &message, *place);
+                message
             })
     }
 
@@ -617,27 +746,18 @@ impl Document {
     /// is set when the refusal is that the result would overlap.
     fn raw_joins(
         &self,
+        around: &Surroundings,
         rounding: crate::corner_join::Rounding,
         place: &mut Option<Bbox3d>,
         overlap: &mut bool,
     ) -> Result<Joins, String> {
-        let open = self.open_group_contents();
-        let mut selected = Vec::with_capacity(self.selection.len());
-        let mut uneditable = false;
-        node::visit_brushes(&self.tree.world, |id, b, layer| {
-            if self.selection.contains(&id) {
-                uneditable |= !self.is_editable_on(id, layer, &open);
-                selected.push((id, b.clone()));
-            }
-        });
-        if uneditable {
+        if around.uneditable {
             return Err("All the brushes must be editable.".into());
         }
-        if selected.len() != self.selection.len() {
+        if around.ids.len() != self.selection.len() {
             return Err("Select brushes, not groups or entities.".into());
         }
-        selected.sort_unstable_by_key(|&(id, _)| id);
-        let (ids, brushes): (Vec<_>, Vec<_>) = selected.into_iter().unzip();
+        let (ids, brushes) = (&around.ids, &around.brushes);
         let at = |bounds: &Bbox3d| {
             let c = bounds.center();
             format!("({:.0} {:.0} {:.0})", c.x(), c.y(), c.z())
@@ -668,7 +788,7 @@ impl Document {
         if overlaps.is_empty() {
             return Err("None of the selected brushes overlap another.".into());
         }
-        let mut left = missed_corners(&index, &brushes, &at);
+        let mut left = missed_corners(&index, brushes, &at);
         for (n, (_, _, first)) in overlaps.iter().enumerate() {
             for (_, _, second) in &overlaps[n + 1..] {
                 let shared = (0..3).all(|axis| {
@@ -813,7 +933,7 @@ impl Document {
             .map(|piece| (&piece.brush, piece.corner))
             .collect();
         let blocks: Vec<Bbox3d> = overlaps.iter().map(|(_, _, block)| *block).collect();
-        if let Some((why, at)) = self.overlap_in(&made, &ids, &brushes, &blocks) {
+        if let Some((why, at)) = self.overlap_in(&made, around, &blocks) {
             *place = Some(at);
             *overlap = true;
             return Err(why);
@@ -1422,6 +1542,37 @@ mod many_tests {
         d.select_only(a);
         d.toggle_selected(b);
         join_all(d);
+    }
+
+    #[test]
+    fn a_refusal_is_worked_out_once_over_one_look_at_the_map() {
+        let (d, _) = boxes(&GATE);
+        let rounding = crate::corner_join::Rounding {
+            inner: Some((15.0, 6)),
+            snap: Some(32.0),
+            ..Default::default()
+        };
+        GATHERED.set(0);
+        let message = d.preview_corner_join_options(rounding).err().unwrap();
+        assert!(message.contains(" fit"), "{message}");
+        assert_eq!(GATHERED.get(), 1);
+        let checks = OVERLAP_CHECKS.replace(0);
+        assert!(checks > 1, "{checks}");
+        let refusal = d.corner_join_refusal(rounding).unwrap();
+        assert_eq!(refusal.message, message);
+        assert!(refusal.place.is_some());
+        assert_eq!((GATHERED.get(), OVERLAP_CHECKS.get()), (1, 0));
+        // Another rounding, or the same after a change, is worked out for itself.
+        let other = crate::corner_join::Rounding {
+            snap: Some(16.0),
+            ..rounding
+        };
+        let _ = d.corner_join_refusal(other);
+        assert_eq!(GATHERED.get(), 2);
+        let mut d = d;
+        d.mark_changed();
+        let _ = d.corner_join_refusal(other);
+        assert_eq!(GATHERED.get(), 3);
     }
 
     #[test]

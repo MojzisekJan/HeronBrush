@@ -158,9 +158,7 @@ fn basic_workflow_transform_duplicate_delete_save_reopen_and_undo_redo_chain() {
     // Persist the transformed copies too, rather than testing an empty/unchanged map.
     d.undo().unwrap();
     let saved = d.to_map_text();
-    let directory =
-        std::env::temp_dir().join(format!("heron-basic-workflow-save-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = super::tests::FixtureFolder::new("basic-workflow-save");
     let path = directory.join("roundtrip.map");
     d.save_as(&path).unwrap();
     assert!(!d.is_modified());
@@ -172,7 +170,6 @@ fn basic_workflow_transform_duplicate_delete_save_reopen_and_undo_redo_chain() {
         !d.is_modified(),
         "no-op controls must not dirty a saved map"
     );
-    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

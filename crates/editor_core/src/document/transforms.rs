@@ -1,5 +1,6 @@
 //! Document operations for transforms.
 
+use crate::i18n::translation_key;
 use map_model::brush::Brush;
 use map_model::material::MaterialCollection;
 
@@ -98,6 +99,20 @@ fn transform_imported_entity(
         format!("{} {} {}", lengths[0], lengths[1], lengths[2]),
     );
     Some(moved)
+}
+
+/// Moves a linked group's own record of where it stands. Returns whether it has one.
+fn place_group(group: &mut node::Group, matrix: &Mat4x4d) -> bool {
+    let linked = group.linked_group_id.is_some() || group.transformation.is_some();
+    if linked {
+        let old = group
+            .transformation
+            .as_deref()
+            .and_then(super::parse_transformation)
+            .unwrap_or_else(Mat4x4d::identity);
+        group.transformation = Some(super::write_transformation(&(*matrix * old)));
+    }
+    linked
 }
 
 impl Document {
@@ -216,18 +231,28 @@ impl Document {
             .into_iter()
             .filter(|(id, _, _)| self.selection.contains(id))
             .map(|(id, patch, _)| {
-                let mut moved = patch.clone();
-                for point in &mut moved.control_points {
-                    point.position = *transform * point.position;
-                    if !point.position.v.iter().all(|n| n.is_finite())
-                        || !self.world_bounds.contains_point(point.position)
-                    {
-                        return None;
-                    }
-                }
+                let moved = self.transformed_patch(patch, transform)?;
                 Some((patch_node(id, patch.clone()), patch_node(id, moved)))
             })
             .collect()
+    }
+
+    /// `patch` transformed, or `None` when a point of it would leave the world.
+    fn transformed_patch(
+        &self,
+        patch: &map_model::io::map_reader::Patch,
+        transform: &Mat4x4d,
+    ) -> Option<map_model::io::map_reader::Patch> {
+        let mut moved = patch.clone();
+        for point in &mut moved.control_points {
+            point.position = *transform * point.position;
+            if !point.position.v.iter().all(|n| n.is_finite())
+                || !self.world_bounds.contains_point(point.position)
+            {
+                return None;
+            }
+        }
+        Some(moved)
     }
 
     /// Update placement metadata for closed linked instances before their geometry.
@@ -235,14 +260,7 @@ impl Document {
     fn transformed_group_placements(&self, matrix: &Mat4x4d) -> Vec<(Node, Node)> {
         fn update(node: &mut Node, matrix: &Mat4x4d) {
             if let NodeKind::Group(group) = &mut node.kind {
-                if group.linked_group_id.is_some() || group.transformation.is_some() {
-                    let old = group
-                        .transformation
-                        .as_deref()
-                        .and_then(super::parse_transformation)
-                        .unwrap_or_else(Mat4x4d::identity);
-                    group.transformation = Some(super::write_transformation(&(*matrix * old)));
-                }
+                place_group(group, matrix);
                 for child in &mut group.children {
                     update(child, matrix);
                 }
@@ -286,16 +304,7 @@ impl Document {
     }
 
     /// Every selected entity, before and after the given transformation.
-    ///
-    /// `Entity::transform`: a point entity's origin moves with the middle of the box it
-    /// is drawn as rather than with the origin itself, since that is what a person sees
-    /// being moved. The facing follows in whichever property the class writes it in --
-    /// see [`map_model::entity_rotation`] -- and only when there is a rotation to apply, since
-    /// writing one has side effects even when it changes nothing.
     fn transformed_entities(&self, transform: &Mat4x4d) -> Option<Vec<(Node, Node)>> {
-        let rotation = mat_ext::strip_translation(transform);
-        let turning = rotation != Mat4x4d::identity();
-
         node::entities_with_ids(&self.tree.world)
             .into_iter()
             .filter(|(id, entity)| {
@@ -307,70 +316,83 @@ impl Document {
                             .all(|n| self.selection.contains(&n.id)))
             })
             .map(|(id, entity)| {
-                if entity.property("_heron_model").is_some() {
-                    let moved = transform_imported_entity(entity, transform)?;
-                    let position = moved.origin()?;
-                    if !position.v.iter().all(|v| v.is_finite())
-                        || !self.world_bounds.contains_point(position)
-                    {
-                        return None;
-                    }
-                    return Some(
-                        (moved.properties != entity.properties)
-                            .then(|| (entity_node(id, entity.clone()), entity_node(id, moved))),
-                    );
-                }
-                let definition = entity
-                    .classname()
-                    .and_then(|name| self.definitions.as_ref()?.find(name));
-                let point_entity = !entity.is_brush_entity();
-                let mut moved = entity.clone();
-                let mut changed = false;
-
-                if let Some(origin) = entity.origin().filter(|_| point_entity) {
-                    let offset = definition
-                        .and_then(|d| d.bounds)
-                        .map_or_else(Vec3d::zero, |bounds| bounds.center());
-                    let new_origin = *transform * (origin + offset) - offset;
-                    if new_origin != origin {
-                        if !new_origin.v.iter().all(|v| v.is_finite())
-                            || !self.world_bounds.contains_point(new_origin)
-                        {
-                            return None;
-                        }
-                        moved.set_origin(new_origin);
-                        changed = true;
-                    }
-                }
-
-                if turning {
-                    let declared: Vec<String> = definition
-                        .map(|d| d.properties.iter().map(|p| p.key.clone()).collect())
-                        .unwrap_or_default();
-                    let facts = map_model::entity_rotation::EntityFacts {
-                        classname: entity.classname().unwrap_or(""),
-                        point_entity,
-                        definition_bounds_center: definition
-                            .and_then(|d| d.bounds)
-                            .map_or_else(Vec3d::zero, |bounds| bounds.center()),
-                        has_target: self.entity_has_target(entity, definition),
-                        definition_keys: &declared,
-                    };
-                    let info = map_model::entity_rotation::rotation_info(&moved.properties, &facts);
-                    if let Some((key, value)) = map_model::entity_rotation::apply_rotation(
-                        &moved.properties,
-                        &info,
-                        &rotation,
-                    ) {
-                        moved.set_property(&key, &value);
-                        changed = true;
-                    }
-                }
-
-                Some(changed.then(|| (entity_node(id, entity.clone()), entity_node(id, moved))))
+                let moved = self.transformed_entity(entity, transform)?;
+                Some(moved.map(|moved| (entity_node(id, entity.clone()), entity_node(id, moved))))
             })
             .collect::<Option<Vec<_>>>()
             .map(|changes| changes.into_iter().flatten().collect())
+    }
+
+    /// `entity` with its own properties transformed, its brushes as they were:
+    /// `Some(None)` when nothing about it changes, `None` when it would leave the world.
+    ///
+    /// `Entity::transform`: a point entity's origin moves with the middle of the box it
+    /// is drawn as rather than with the origin itself, since that is what a person sees
+    /// being moved. The facing follows in whichever property the class writes it in --
+    /// see [`map_model::entity_rotation`] -- and only when there is a rotation to apply, since
+    /// writing one has side effects even when it changes nothing.
+    fn transformed_entity(
+        &self,
+        entity: &map_model::node::EntityNode,
+        transform: &Mat4x4d,
+    ) -> Option<Option<map_model::node::EntityNode>> {
+        let rotation = mat_ext::strip_translation(transform);
+        let turning = rotation != Mat4x4d::identity();
+        if entity.property("_heron_model").is_some() {
+            let moved = transform_imported_entity(entity, transform)?;
+            let position = moved.origin()?;
+            if !position.v.iter().all(|v| v.is_finite())
+                || !self.world_bounds.contains_point(position)
+            {
+                return None;
+            }
+            return Some((moved.properties != entity.properties).then_some(moved));
+        }
+        let definition = entity
+            .classname()
+            .and_then(|name| self.definitions.as_ref()?.find(name));
+        let point_entity = !entity.is_brush_entity();
+        let mut moved = entity.clone();
+        let mut changed = false;
+
+        if let Some(origin) = entity.origin().filter(|_| point_entity) {
+            let offset = definition
+                .and_then(|d| d.bounds)
+                .map_or_else(Vec3d::zero, |bounds| bounds.center());
+            let new_origin = *transform * (origin + offset) - offset;
+            if new_origin != origin {
+                if !new_origin.v.iter().all(|v| v.is_finite())
+                    || !self.world_bounds.contains_point(new_origin)
+                {
+                    return None;
+                }
+                moved.set_origin(new_origin);
+                changed = true;
+            }
+        }
+
+        if turning {
+            let declared: Vec<String> = definition
+                .map(|d| d.properties.iter().map(|p| p.key.clone()).collect())
+                .unwrap_or_default();
+            let facts = map_model::entity_rotation::EntityFacts {
+                classname: entity.classname().unwrap_or(""),
+                point_entity,
+                definition_bounds_center: definition
+                    .and_then(|d| d.bounds)
+                    .map_or_else(Vec3d::zero, |bounds| bounds.center()),
+                has_target: self.entity_has_target(entity, definition),
+                definition_keys: &declared,
+            };
+            let info = map_model::entity_rotation::rotation_info(&moved.properties, &facts);
+            if let Some((key, value)) =
+                map_model::entity_rotation::apply_rotation(&moved.properties, &info, &rotation)
+            {
+                moved.set_property(&key, &value);
+                changed = true;
+            }
+        }
+        Some(changed.then_some(moved))
     }
 
     /// Whether the entity points at another one.
@@ -513,6 +535,53 @@ impl Document {
         if self.selection.is_empty() || !delta.v.iter().all(|v| v.is_finite()) {
             return 0;
         }
+        let CopySources {
+            roots,
+            entity_members,
+        } = self.copy_sources();
+        let mut selected = HashSet::new();
+        let edit = self.insert_copies(&roots, &mut |source| {
+            copy_node(
+                self,
+                source,
+                delta,
+                &mut selected,
+                &entity_members,
+                keep_links,
+            )
+            .map(|copy| vec![copy])
+        });
+        let Some(edit) = edit else {
+            return 0;
+        };
+        let count = selected.len();
+        if count == 0 || !self.fits_session(&edit) {
+            return 0;
+        }
+        let previous = (!preview && self.on_edit.is_some()).then(|| self.selection_snapshot());
+        let original = preview.then(|| self.selection_snapshot());
+        self.selection = selected;
+        self.face_selection.clear();
+        if let Some(original) = original {
+            let modified = self.modified;
+            self.apply(&edit);
+            self.begin_transaction();
+            self.transaction_was_modified = modified;
+            self.pending_duplicate = Some((edit, original));
+        } else {
+            if !self.apply_and_record(edit) {
+                if let Some(snapshot) = previous {
+                    self.restore_selection(&snapshot);
+                }
+                return 0;
+            }
+            self.remember_repeatable(Repeatable::Duplicate { delta, keep_links });
+        }
+        count
+    }
+
+    /// What a duplicate of the selection copies.
+    fn copy_sources(&self) -> CopySources {
         // Resolve all selected objects' groups in one walk. A lookup per selected
         // brush makes duplicating a large selection quadratic in the map size.
         let mut roots: HashSet<NodeId> = if self.selection.len() <= 2 {
@@ -551,207 +620,30 @@ impl Document {
             .collect();
         roots.retain(|child| !member_ids.contains(child));
         roots.extend(entity_members.keys().copied());
-        let mut selected = HashSet::new();
-
-        fn copy_node(
-            document: &Document,
-            source: &Node,
-            delta: Vec3d,
-            selected: &mut HashSet<NodeId>,
-            entity_members: &HashMap<NodeId, HashSet<NodeId>>,
-            keep_links: bool,
-        ) -> Option<Node> {
-            let id = NodeId::next();
-            let kind = match &source.kind {
-                NodeKind::Brush(brush) => {
-                    let moved = brush.translate(&document.world_bounds, delta).ok()?;
-                    selected.insert(id);
-                    NodeKind::Brush(moved)
-                }
-                NodeKind::Patch(patch) => {
-                    let mut moved = patch.clone();
-                    for point in &mut moved.control_points {
-                        point.position += delta;
-                        if !document.world_bounds.contains_point(point.position) {
-                            return None;
-                        }
-                    }
-                    selected.insert(id);
-                    NodeKind::Patch(moved)
-                }
-                NodeKind::Entity(entity) => {
-                    let mut moved = node::EntityNode {
-                        properties: entity.properties.clone(),
-                        children: Vec::new(),
-                    };
-                    if let Some(origin) = moved.origin().filter(|_| !entity.is_brush_entity()) {
-                        let origin = origin + delta;
-                        if !document.world_bounds.contains_point(origin) {
-                            return None;
-                        }
-                        moved.set_origin(origin);
-                    }
-                    moved.children = entity
-                        .children
-                        .iter()
-                        .filter(|child| {
-                            entity_members
-                                .get(&source.id)
-                                .is_none_or(|members| members.contains(&child.id))
-                        })
-                        .map(|child| {
-                            copy_node(document, child, delta, selected, entity_members, keep_links)
-                        })
-                        .collect::<Option<_>>()?;
-                    selected.insert(id);
-                    NodeKind::Entity(moved)
-                }
-                NodeKind::Group(group) => {
-                    // Copy children once; cloning the group first would clone its
-                    // whole subtree again at every nesting level.
-                    let transformation = if keep_links
-                        && (group.linked_group_id.is_some() || group.transformation.is_some())
-                    {
-                        let matrix = match group.transformation.as_deref() {
-                            Some(text) => super::parse_transformation(text)?,
-                            None => Mat4x4d::identity(),
-                        };
-                        Some(super::write_transformation(
-                            &(mat_ext::translation_matrix(delta) * matrix),
-                        ))
-                    } else {
-                        None
-                    };
-                    NodeKind::Group(node::Group {
-                        id: document.fresh_id(),
-                        name: group.name.clone(),
-                        linked_group_id: if keep_links {
-                            group.linked_group_id.clone()
-                        } else {
-                            None
-                        },
-                        transformation,
-                        children: group
-                            .children
-                            .iter()
-                            .map(|child| {
-                                copy_node(
-                                    document,
-                                    child,
-                                    delta,
-                                    selected,
-                                    entity_members,
-                                    keep_links,
-                                )
-                            })
-                            .collect::<Option<_>>()?,
-                    })
-                }
-                NodeKind::Layer(_) => return None,
-            };
-            Some(Node::with_id(id, kind))
+        CopySources {
+            roots,
+            entity_members,
         }
+    }
 
-        fn duplicate_children(
-            document: &Document,
-            source: &Node,
-            roots: &HashSet<NodeId>,
-            delta: Vec3d,
-            selected: &mut HashSet<NodeId>,
-            entity_members: &HashMap<NodeId, HashSet<NodeId>>,
-            keep_links: bool,
-        ) -> Option<Option<Node>> {
-            let children = match &source.kind {
-                NodeKind::Group(g) => &g.children,
-                NodeKind::Entity(e) => &e.children,
-                NodeKind::Layer(l) => &l.children,
-                _ => return Some(None),
-            };
-            // Leave unrelated containers borrowed. Copy the unchanged prefix only
-            // after finding the first selected descendant.
-            let mut updated: Option<Vec<Node>> = None;
-            for (index, child) in children.iter().enumerate() {
-                if roots.contains(&child.id) {
-                    let copy =
-                        copy_node(document, child, delta, selected, entity_members, keep_links)?;
-                    let out = updated.get_or_insert_with(|| children[..index].to_vec());
-                    out.push(child.clone());
-                    out.push(copy);
-                } else if let Some(replacement) = duplicate_children(
-                    document,
-                    child,
-                    roots,
-                    delta,
-                    selected,
-                    entity_members,
-                    keep_links,
-                )? {
-                    updated
-                        .get_or_insert_with(|| children[..index].to_vec())
-                        .push(replacement);
-                } else if let Some(out) = &mut updated {
-                    out.push(child.clone());
-                }
-            }
-            let Some(children) = updated else {
-                return Some(None);
-            };
-            let kind = match &source.kind {
-                NodeKind::Group(group) => NodeKind::Group(node::Group {
-                    id: group.id.clone(),
-                    name: group.name.clone(),
-                    linked_group_id: group.linked_group_id.clone(),
-                    transformation: group.transformation.clone(),
-                    children,
-                }),
-                NodeKind::Entity(entity) => NodeKind::Entity(node::EntityNode {
-                    properties: entity.properties.clone(),
-                    children,
-                }),
-                NodeKind::Layer(layer) => NodeKind::Layer(node::Layer {
-                    id: layer.id.clone(),
-                    name: layer.name.clone(),
-                    sort_index: layer.sort_index,
-                    hidden: layer.hidden,
-                    locked: layer.locked,
-                    omit_from_export: layer.omit_from_export,
-                    color: layer.color.clone(),
-                    children,
-                }),
-                _ => unreachable!(),
-            };
-            Some(Some(Node::with_id(source.id, kind)))
-        }
-
+    /// The edit that puts what `copy` makes of each of `roots` into the map: behind
+    /// everything else on a layer, right after the original inside a group or entity,
+    /// the last copy first. `None` when `copy` refuses one or there is nothing to copy.
+    fn insert_copies(
+        &self,
+        roots: &HashSet<NodeId>,
+        copy: &mut dyn FnMut(&Node) -> Option<Vec<Node>>,
+    ) -> Option<Edit> {
         let mut edits = Vec::new();
         for (layer, source_layer) in self.tree.world.layers.iter().enumerate() {
+            // Each root's copies, to go in turn by turn: a copy of everything, then the
+            // next.
             let mut additions = Vec::new();
             for source in &source_layer.children {
                 if roots.contains(&source.id) {
-                    let Some(copy) = copy_node(
-                        self,
-                        source,
-                        delta,
-                        &mut selected,
-                        &entity_members,
-                        keep_links,
-                    ) else {
-                        return 0;
-                    };
-                    additions.push(copy);
+                    additions.push(copy(source)?.into_iter());
                 } else {
-                    let Some(changed) = duplicate_children(
-                        self,
-                        source,
-                        &roots,
-                        delta,
-                        &mut selected,
-                        &entity_members,
-                        keep_links,
-                    ) else {
-                        return 0;
-                    };
-                    if let Some(after) = changed {
+                    if let Some(after) = duplicate_children(source, roots, copy)? {
                         edits.push(Edit::Changed {
                             before: vec![source.clone()],
                             after: vec![after],
@@ -759,44 +651,349 @@ impl Document {
                     }
                 }
             }
-            if !additions.is_empty() {
-                edits.push(Edit::Added {
-                    layer,
-                    nodes: additions,
-                });
-            }
-        }
-        if edits.is_empty() {
-            return 0;
-        }
-        let count = selected.len();
-        let edit = if edits.len() == 1 {
-            edits.pop().unwrap()
-        } else {
-            Edit::Batch(edits)
-        };
-        if count == 0 || !self.fits_session(&edit) {
-            return 0;
-        }
-        let previous = (!preview && self.on_edit.is_some()).then(|| self.selection_snapshot());
-        let original = preview.then(|| self.selection_snapshot());
-        self.selection = selected;
-        self.face_selection.clear();
-        if let Some(original) = original {
-            let modified = self.modified;
-            self.apply(&edit);
-            self.begin_transaction();
-            self.transaction_was_modified = modified;
-            self.pending_duplicate = Some((edit, original));
-        } else {
-            if !self.apply_and_record(edit) {
-                if let Some(snapshot) = previous {
-                    self.restore_selection(&snapshot);
+            let mut nodes = Vec::new();
+            loop {
+                let before = nodes.len();
+                nodes.extend(additions.iter_mut().filter_map(Iterator::next));
+                if nodes.len() == before {
+                    break;
                 }
-                return 0;
             }
-            self.remember_repeatable(Repeatable::Duplicate { delta, keep_links });
+            if !nodes.is_empty() {
+                edits.push(Edit::Added { layer, nodes });
+            }
         }
-        count
+        if edits.len() > 1 {
+            Some(Edit::Batch(edits))
+        } else {
+            edits.pop()
+        }
     }
+
+    /// The edit that copies the selection to every place in `transforms`, with the ids
+    /// each copy selects, or why there is none. Each copy is what duplicating the
+    /// selection and transforming the duplicate makes, linked groups made independent.
+    pub(super) fn array_edit(
+        &self,
+        transforms: &[Mat4x4d],
+    ) -> Result<(Edit, Vec<HashSet<NodeId>>), &'static str> {
+        fn find<'a>(nodes: &'a [Node], roots: &HashSet<NodeId>, out: &mut Vec<&'a Node>) {
+            for node in nodes {
+                if roots.contains(&node.id) {
+                    out.push(node);
+                    continue;
+                }
+                match &node.kind {
+                    NodeKind::Group(group) => find(&group.children, roots, out),
+                    NodeKind::Entity(entity) => find(&entity.children, roots, out),
+                    _ => {}
+                }
+            }
+        }
+        const NOT_COPIED: &str = translation_key("The selection could not be copied.");
+        let CopySources {
+            roots,
+            entity_members,
+        } = self.copy_sources();
+        let mut sources = Vec::new();
+        for layer in &self.tree.world.layers {
+            find(&layer.children, &roots, &mut sources);
+        }
+        let mut unused = HashSet::new();
+        let first: Vec<Node> = sources
+            .iter()
+            .map(|source| {
+                copy_node(
+                    self,
+                    source,
+                    Vec3d::zero(),
+                    &mut unused,
+                    &entity_members,
+                    false,
+                )
+            })
+            .collect::<Option<_>>()
+            .ok_or(NOT_COPIED)?;
+        let mut copies: Vec<Vec<Node>> = transforms
+            .iter()
+            .map(|_| {
+                first
+                    .iter()
+                    .map(|node| super::deep_renumber(node.clone(), &self.ids))
+                    .collect()
+            })
+            .collect();
+        let selected = self.place_copies(&mut copies, transforms)?;
+        let mut by_root: HashMap<NodeId, Vec<Node>> = HashMap::new();
+        for copy in copies {
+            for (source, node) in sources.iter().zip(copy) {
+                by_root.entry(source.id).or_default().push(node);
+            }
+        }
+        let edit = self
+            .insert_copies(&roots, &mut |source| by_root.remove(&source.id))
+            .ok_or(NOT_COPIED)?;
+        Ok((edit, selected))
+    }
+
+    /// Transforms each of `copies`, not in the map yet, by the transform beside it, as
+    /// [`Document::transform_selection`] would with the copy selected. Returns what each
+    /// would have selected: its brushes, patches and entities.
+    pub(super) fn place_copies(
+        &self,
+        copies: &mut [Vec<Node>],
+        transforms: &[Mat4x4d],
+    ) -> Result<Vec<HashSet<NodeId>>, &'static str> {
+        /// Transforms all but the brushes, which are gathered in `brushes`.
+        fn place<'a>(
+            document: &Document,
+            node: &'a mut Node,
+            transform: &'a Mat4x4d,
+            changed: &mut bool,
+            selected: &mut HashSet<NodeId>,
+            brushes: &mut Vec<(&'a mut Brush, &'a Mat4x4d)>,
+        ) -> Option<()> {
+            if !matches!(node.kind, NodeKind::Group(_)) {
+                selected.insert(node.id);
+            }
+            let children = match &mut node.kind {
+                NodeKind::Brush(brush) => {
+                    *changed = true;
+                    brushes.push((brush, transform));
+                    return Some(());
+                }
+                NodeKind::Patch(patch) => {
+                    *changed = true;
+                    *patch = document.transformed_patch(patch, transform)?;
+                    return Some(());
+                }
+                NodeKind::Entity(entity) => {
+                    if let Some(moved) = document.transformed_entity(entity, transform)? {
+                        *changed = true;
+                        entity.properties = moved.properties;
+                    }
+                    &mut entity.children
+                }
+                NodeKind::Group(group) => {
+                    *changed |= place_group(group, transform);
+                    &mut group.children
+                }
+                NodeKind::Layer(_) => return None,
+            };
+            for child in children {
+                place(document, child, transform, changed, selected, brushes)?;
+            }
+            Some(())
+        }
+
+        const REFUSED: &str =
+            translation_key("A copy would leave the map's bounds or break a brush.");
+        if !transforms.iter().all(|m| {
+            m.v.iter()
+                .all(|column| column.v.iter().all(|n| n.is_finite()))
+        }) {
+            return Err(REFUSED);
+        }
+        let mut brushes = Vec::new();
+        let mut selections = Vec::with_capacity(copies.len());
+        for (copy, transform) in copies.iter_mut().zip(transforms) {
+            let mut selected = HashSet::new();
+            let mut changed = false;
+            for node in copy {
+                place(
+                    self,
+                    node,
+                    transform,
+                    &mut changed,
+                    &mut selected,
+                    &mut brushes,
+                )
+                .ok_or(REFUSED)?;
+            }
+            if !changed {
+                return Err(REFUSED);
+            }
+            selections.push(selected);
+        }
+
+        let (world_bounds, lock, materials) =
+            (self.world_bounds, self.alignment_lock(), &self.materials);
+        let transform = |(brush, transform): (&mut Brush, &Mat4x4d)| {
+            *brush = brush
+                .transform_with_alignment(&world_bounds, transform, lock, |name| {
+                    material_size_in(materials, name)
+                })
+                .ok()?;
+            Some(())
+        };
+        let placed: Option<()> = if brushes.len() >= 256 {
+            use rayon::prelude::*;
+            brushes.into_par_iter().map(transform).collect()
+        } else {
+            brushes.into_iter().map(transform).collect()
+        };
+        placed.ok_or(REFUSED)?;
+        Ok(selections)
+    }
+}
+
+/// What a duplicate of the selection copies: whole nodes, and of an entity only some of
+/// whose brushes are selected, those brushes under an entity of their own.
+struct CopySources {
+    roots: HashSet<NodeId>,
+    entity_members: HashMap<NodeId, HashSet<NodeId>>,
+}
+
+/// A copy of `source` moved by `delta`, with fresh ids; what of it can be selected goes
+/// into `selected`.
+fn copy_node(
+    document: &Document,
+    source: &Node,
+    delta: Vec3d,
+    selected: &mut HashSet<NodeId>,
+    entity_members: &HashMap<NodeId, HashSet<NodeId>>,
+    keep_links: bool,
+) -> Option<Node> {
+    let id = NodeId::next();
+    let kind = match &source.kind {
+        NodeKind::Brush(brush) => {
+            let moved = brush.translate(&document.world_bounds, delta).ok()?;
+            selected.insert(id);
+            NodeKind::Brush(moved)
+        }
+        NodeKind::Patch(patch) => {
+            let mut moved = patch.clone();
+            for point in &mut moved.control_points {
+                point.position += delta;
+                if !document.world_bounds.contains_point(point.position) {
+                    return None;
+                }
+            }
+            selected.insert(id);
+            NodeKind::Patch(moved)
+        }
+        NodeKind::Entity(entity) => {
+            let mut moved = node::EntityNode {
+                properties: entity.properties.clone(),
+                children: Vec::new(),
+            };
+            if let Some(origin) = moved.origin().filter(|_| !entity.is_brush_entity()) {
+                let origin = origin + delta;
+                if !document.world_bounds.contains_point(origin) {
+                    return None;
+                }
+                moved.set_origin(origin);
+            }
+            moved.children = entity
+                .children
+                .iter()
+                .filter(|child| {
+                    entity_members
+                        .get(&source.id)
+                        .is_none_or(|members| members.contains(&child.id))
+                })
+                .map(|child| {
+                    copy_node(document, child, delta, selected, entity_members, keep_links)
+                })
+                .collect::<Option<_>>()?;
+            selected.insert(id);
+            NodeKind::Entity(moved)
+        }
+        NodeKind::Group(group) => {
+            // Copy children once; cloning the group first would clone its
+            // whole subtree again at every nesting level.
+            let transformation = if keep_links
+                && (group.linked_group_id.is_some() || group.transformation.is_some())
+            {
+                let matrix = match group.transformation.as_deref() {
+                    Some(text) => super::parse_transformation(text)?,
+                    None => Mat4x4d::identity(),
+                };
+                Some(super::write_transformation(
+                    &(mat_ext::translation_matrix(delta) * matrix),
+                ))
+            } else {
+                None
+            };
+            NodeKind::Group(node::Group {
+                id: document.fresh_id(),
+                name: group.name.clone(),
+                linked_group_id: if keep_links {
+                    group.linked_group_id.clone()
+                } else {
+                    None
+                },
+                transformation,
+                children: group
+                    .children
+                    .iter()
+                    .map(|child| {
+                        copy_node(document, child, delta, selected, entity_members, keep_links)
+                    })
+                    .collect::<Option<_>>()?,
+            })
+        }
+        NodeKind::Layer(_) => return None,
+    };
+    Some(Node::with_id(id, kind))
+}
+
+/// `source` with the copies of the nodes in `roots` inside it, or `Some(None)` when none
+/// of them is.
+fn duplicate_children(
+    source: &Node,
+    roots: &HashSet<NodeId>,
+    copy: &mut dyn FnMut(&Node) -> Option<Vec<Node>>,
+) -> Option<Option<Node>> {
+    let children = match &source.kind {
+        NodeKind::Group(g) => &g.children,
+        NodeKind::Entity(e) => &e.children,
+        NodeKind::Layer(l) => &l.children,
+        _ => return Some(None),
+    };
+    // Leave unrelated containers borrowed. Copy the unchanged prefix only
+    // after finding the first selected descendant.
+    let mut updated: Option<Vec<Node>> = None;
+    for (index, child) in children.iter().enumerate() {
+        if roots.contains(&child.id) {
+            let copies = copy(child)?;
+            let out = updated.get_or_insert_with(|| children[..index].to_vec());
+            out.push(child.clone());
+            out.extend(copies.into_iter().rev());
+        } else if let Some(replacement) = duplicate_children(child, roots, copy)? {
+            updated
+                .get_or_insert_with(|| children[..index].to_vec())
+                .push(replacement);
+        } else if let Some(out) = &mut updated {
+            out.push(child.clone());
+        }
+    }
+    let Some(children) = updated else {
+        return Some(None);
+    };
+    let kind = match &source.kind {
+        NodeKind::Group(group) => NodeKind::Group(node::Group {
+            id: group.id.clone(),
+            name: group.name.clone(),
+            linked_group_id: group.linked_group_id.clone(),
+            transformation: group.transformation.clone(),
+            children,
+        }),
+        NodeKind::Entity(entity) => NodeKind::Entity(node::EntityNode {
+            properties: entity.properties.clone(),
+            children,
+        }),
+        NodeKind::Layer(layer) => NodeKind::Layer(node::Layer {
+            id: layer.id.clone(),
+            name: layer.name.clone(),
+            sort_index: layer.sort_index,
+            hidden: layer.hidden,
+            locked: layer.locked,
+            omit_from_export: layer.omit_from_export,
+            color: layer.color.clone(),
+            children,
+        }),
+        _ => unreachable!(),
+    };
+    Some(Some(Node::with_id(source.id, kind)))
 }

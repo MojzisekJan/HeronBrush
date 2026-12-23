@@ -94,10 +94,7 @@ pub fn select_brush(
         }
         None => {}
     }
-    handles.collect(
-        crate::handle_tool::HandleKind::Edge,
-        document.selected_brushes().into_iter(),
-    );
+    handles.follow(crate::handle_tool::HandleKind::Edge, document);
 }
 
 /// Handles a press on an edge handle with the fillet tool active.
@@ -261,28 +258,20 @@ pub fn edges_between_picked_vertices(
     }
 
     let mut edges = Vec::new();
+    // Brushes that share an edge name it once, whichever way round each runs it.
+    let mut seen = rustc_hash::FxHashSet::default();
     for brush in document.selected_brushes() {
-        for (from, to) in brush.edge_positions() {
-            if handles.is_selected(from)
-                && handles.is_selected(to)
-                && !edges.iter().any(|(a, b)| same_edge((*a, *b), (from, to)))
-            {
+        for (from, to) in brush.iter_edge_positions() {
+            let (Some(a), Some(b)) = (handles.selected_index(from), handles.selected_index(to))
+            else {
+                continue;
+            };
+            if seen.insert((a.min(b), a.max(b))) {
                 edges.push((from, to));
             }
         }
     }
     edges
-}
-
-/// Whether two edges are the same one, whichever way round each is given.
-fn same_edge(
-    one: (geometry_math::vec::Vec3d, geometry_math::vec::Vec3d),
-    other: (geometry_math::vec::Vec3d, geometry_math::vec::Vec3d),
-) -> bool {
-    let same = |a: geometry_math::vec::Vec3d, b: geometry_math::vec::Vec3d| {
-        geometry_math::vec::is_zero(a - b, 0.001)
-    };
-    (same(one.0, other.0) && same(one.1, other.1)) || (same(one.0, other.1) && same(one.1, other.0))
 }
 
 /// The outline a fillet would leave: the edges of the brushes it would make.
@@ -419,6 +408,30 @@ mod vertex_tests {
     use geometry_math::bbox::Bbox3d;
     use geometry_math::vec::Vec3d;
 
+    #[test]
+    fn an_edge_two_brushes_share_is_named_once() {
+        let mut document = Document::new(Default::default());
+        let bounds = document.world_bounds();
+        let cube = |x: f64| {
+            map_model::shapes::create_cuboid(
+                &bounds,
+                &Bbox3d::new(Vec3d::new(x, 0.0, 0.0), Vec3d::new(x + 64.0, 64.0, 64.0)),
+                "stone",
+            )
+            .unwrap()
+        };
+        document.add_brushes(vec![cube(0.0), cube(64.0)]);
+        document.select_all();
+        let mut handles = HandleManager::new();
+        handles.follow(HandleKind::Vertex, &document);
+        handles.select_all();
+        let edges = edges_between_picked_vertices(&document, &handles);
+        // Twelve of each, less the four round the face they share.
+        assert_eq!(edges.len(), 20);
+        let first = document.selected_brushes()[0].edge_positions();
+        assert_eq!(edges[..12], first[..]);
+    }
+
     /// One cube from -32 to 32, selected, with its vertex handles collected.
     fn cube_with_vertex_handles() -> (Document, HandleManager) {
         let mut document = Document::new(WorldBounds::default());
@@ -516,6 +529,13 @@ mod tests {
         let mut handles = HandleManager::new();
         handles.collect(HandleKind::Edge, document.selected_brushes().into_iter());
         (Rc::new(RefCell::new(document)), handles)
+    }
+
+    /// Whether two edges are the same one, whichever way round each is given.
+    fn same_edge(one: (Vec3d, Vec3d), other: (Vec3d, Vec3d)) -> bool {
+        let same = |a: Vec3d, b: Vec3d| geometry_math::vec::is_zero(a - b, 0.001);
+        (same(one.0, other.0) && same(one.1, other.1))
+            || (same(one.0, other.1) && same(one.1, other.0))
     }
 
     #[test]

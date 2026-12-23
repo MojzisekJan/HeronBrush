@@ -548,9 +548,9 @@ pub fn lassoed(
         .selectable_brushes()
         .into_iter()
         .filter(|(_, brush)| {
-            brush.vertex_positions().iter().all(|corner| {
+            brush.geometry().vertices().iter().all(|corner| {
                 camera
-                    .project(*corner, width, height)
+                    .project(corner.position, width, height)
                     .is_some_and(|on_screen| {
                         on_screen.x() >= left
                             && on_screen.x() <= right
@@ -822,7 +822,7 @@ pub enum AttrStroke {
     /// and lower when it began, and how long the pointer has rested since that dab, in
     /// seconds.
     Sculpt {
-        state: crate::document::SculptStroke,
+        state: Box<crate::document::SculptStroke>,
         last: Vec3d,
         inverted: bool,
         rested: f64,
@@ -1620,7 +1620,7 @@ impl Scene3d {
             return None;
         }
         let mut handles = self.handles.borrow_mut();
-        handles.collect(HandleKind::Edge, document.selected_brushes().into_iter());
+        handles.follow(HandleKind::Edge, document);
         let (x, y) = *self.pointer.borrow();
         let camera = self.camera.borrow();
         let hovered = self
@@ -2272,17 +2272,13 @@ impl Scene3d {
         let render_aspect = crate::render_camera::view_aspect(camera);
         let mut hud_changed = false;
         // The overlay follows the tool and what it has hold of, both of which change
-        // between frames without the document changing, so it is rebuilt every frame.
+        // between frames without the document changing, so it is rebuilt every frame. The
+        // handles themselves are gathered again only when the document has changed.
         let active = *tool.borrow();
         // A missing surface may mean that nothing is pinned. Fillet still
         // collected the available handles before that decision.
         if let Some(kind) = HandleKind::of(active).filter(|_| active != Tool::Fillet) {
-            let mut handles = handles.borrow_mut();
-            if kind == HandleKind::ControlPoint {
-                handles.collect_control_points(document.selected_patches().into_iter());
-            } else {
-                handles.collect(kind, document.selected_brushes().into_iter());
-            }
+            handles.borrow_mut().follow(kind, document);
         }
         // The rotate rings are drawn at a constant size on screen, as
         // `RotateHandle::majorRadius` times the camera's perspective scaling --
@@ -2577,19 +2573,24 @@ impl Scene3d {
                 }) {
                     continue;
                 }
-                if let Some(brush) = document.brush(selected.node) {
-                    brush.for_each_geometry_face(|index, face, polygon| {
-                        if index == selected.face
-                            && current_filters.animation_frame.is_none()
-                            && (face.color.is_some() || pref(|p| p.selection_outline))
-                            && (current_filters.show_export_hidden || !face.export_hidden)
-                        {
-                            for i in 0..polygon.len() {
-                                guides.push((polygon[i], colour));
-                                guides.push((polygon[(i + 1) % polygon.len()], colour));
-                            }
-                        }
-                    });
+                let Some(brush) = document.brush(selected.node) else {
+                    continue;
+                };
+                let Some(source) = brush.source_face_index(selected.face) else {
+                    continue;
+                };
+                let face = &brush.faces()[source];
+                if current_filters.animation_frame.is_none()
+                    && (face.color.is_some() || pref(|p| p.selection_outline))
+                    && (current_filters.show_export_hidden || !face.export_hidden)
+                {
+                    let polygon = brush
+                        .geometry()
+                        .face_positions(map_model::polyhedron::FaceId(selected.face as u32));
+                    for i in 0..polygon.len() {
+                        guides.push((polygon[i], colour));
+                        guides.push((polygon[(i + 1) % polygon.len()], colour));
+                    }
                 }
             }
         }
@@ -2599,19 +2600,15 @@ impl Scene3d {
         // stairs shows what it is. The drag happens in another
         // view; this one only draws what it has been handed.
         if let Some(bounds) = *pending_shape.borrow() {
-            let preview = crate::shape_tool::create_brushes(
+            let preview = crate::shape_tool::preview_edges(
                 &document.world_bounds(),
                 &bounds,
                 &shape_parameters.borrow(),
-                map_model::shapes::DEFAULT_MATERIAL,
-            )
-            .unwrap_or_default();
+            );
             let colour = pref(|p| p.resize_handle_color).rgba_f32();
-            for brush in &preview {
-                for (from, to) in brush.edge_positions() {
-                    guides.push((from, colour));
-                    guides.push((to, colour));
-                }
+            for &(from, to) in preview.iter() {
+                guides.push((from, colour));
+                guides.push((to, colour));
             }
         }
 
@@ -2672,11 +2669,11 @@ impl Scene3d {
 
         // Draws links between entities and their targets in the 3D view.
         if current_filters.entity_links != crate::view_filters::EntityLinkMode::None {
-            for link in document.entity_links() {
-                if !current_filters.entity_links.shows(&link) {
+            for link in crate::view2d::entity_links(document).iter() {
+                if !current_filters.entity_links.shows(link) {
                     continue;
                 }
-                let colour = crate::view2d::link_colour(&link).rgba_f32();
+                let colour = crate::view2d::link_colour(link).rgba_f32();
                 // What the link does, by the links touching the selection (see view2d).
                 if link.touches_selection {
                     world_labels.push((link.label(), (link.from + link.to) / 2.0));
@@ -2708,7 +2705,7 @@ impl Scene3d {
         // `GroupLinkRenderer`.
         {
             let colour = pref(|p| p.linked_group_color).rgba_f32();
-            for (from, to) in document.linked_group_links() {
+            for &(from, to) in crate::view2d::linked_group_links(document).iter() {
                 guides.push((from, colour));
                 guides.push((to, colour));
             }
@@ -2947,10 +2944,7 @@ impl Scene3d {
         // Fillet pins edge previews; clicks away from handles select source brushes.
         if *tool.borrow() == Tool::Fillet {
             let mut handles = handles.borrow_mut();
-            handles.collect(
-                HandleKind::Edge,
-                document.borrow().selected_brushes().into_iter(),
-            );
+            handles.follow(HandleKind::Edge, &document.borrow());
             let hit = document.borrow().pick(&ray).map(|hit| hit.node);
             // A foreground unselected brush must not be intercepted by a selected edge behind it.
             let positions: Vec<Vec3d> = if hit.is_none_or(|id| document.borrow().is_selected(id)) {
@@ -4243,7 +4237,7 @@ impl Scene3d {
                 render();
             }
             *stroke.borrow_mut() = Some(AttrStroke::Sculpt {
-                state,
+                state: Box::new(state),
                 last: at,
                 inverted: modifiers.shift,
                 rested: 0.0,

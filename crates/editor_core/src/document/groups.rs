@@ -9,7 +9,7 @@ use super::{
 impl Document {
     // This is the linked-group machinery itself, so no propagation pass
     // should run on top of it.
-    fn apply_group_edit(&mut self, edit: Edit) -> bool {
+    pub(super) fn apply_group_edit(&mut self, edit: Edit) -> bool {
         if !self.fits_session(&edit) {
             return false;
         }
@@ -568,7 +568,8 @@ impl Document {
     ///
     /// Returns whether one was opened.
     pub fn open_selected_group(&mut self) -> bool {
-        let Some(first) = self.selection.iter().next().copied() else {
+        // With members of several groups selected, the same one opens every time.
+        let Some(first) = self.selection.iter().min().copied() else {
             return false;
         };
         let Some(group) = node::outermost_group_of(&self.tree.world, first, self.open_group) else {
@@ -764,6 +765,28 @@ impl Document {
     ///
     /// Content edits propagate between members while each instance keeps its placement.
     pub fn create_linked_duplicate(&mut self, grid_size: f64) -> Option<NodeId> {
+        let (edit, copies) = self.linked_copies_edit(Vec3d::new(grid_size, 0.0, 0.0), 1)?;
+        let copy_id = copies[0].id;
+        if !self.apply_group_edit(linked_copies_batch(edit, copies)) {
+            return None;
+        }
+
+        self.selection = node::contents_of(&self.tree.world, copy_id)
+            .into_iter()
+            .collect();
+        self.face_selection.clear();
+        self.mark_changed();
+        Some(copy_id)
+    }
+
+    /// `count` linked copies of the one selected group, each moved by `delta` and not in
+    /// the map yet, with the layer they go on and the change that makes the group itself
+    /// a member of the linked set.
+    pub(super) fn linked_copies_edit(
+        &self,
+        delta: Vec3d,
+        count: usize,
+    ) -> Option<((usize, Edit), Vec<Node>)> {
         let (source_id, layer, source_node) = node::groups_with_contents(&self.tree.world)
             .into_iter()
             .find(|entry| wholly_selected(entry.node, &self.selection))
@@ -777,12 +800,10 @@ impl Document {
             .linked_group_id
             .clone()
             .unwrap_or_else(|| format!("link_{n}"));
-        let delta = Vec3d::new(grid_size, 0.0, 0.0);
 
         // The copy: the same group with a fresh subtree, shifted, and its transformation
         // composed with the source instance's existing placement.
         let mut copy_group = source_group.clone();
-        copy_group.id = n;
         copy_group.linked_group_id = Some(link_id.clone());
         let source_matrix = match source_group.transformation.as_deref() {
             Some(value) => parse_transformation(value)?,
@@ -791,16 +812,14 @@ impl Document {
         copy_group.transformation = Some(super::write_transformation(
             &(mat_ext::translation_matrix(delta) * source_matrix),
         ));
-        copy_group.children = std::mem::take(&mut copy_group.children)
-            .into_iter()
-            .map(|child| deep_renumber(child, &self.ids))
-            .collect();
         let world_bounds = self.world_bounds;
         let mut copy_node = Node::new(NodeKind::Group(copy_group));
         if !translate_paste(&mut copy_node, delta, &world_bounds) {
             return None;
         }
-        let copy_id = copy_node.id;
+        let copies = (0..count)
+            .map(|_| deep_renumber(copy_node.clone(), &self.ids))
+            .collect();
 
         // The original keeps its contents; it only gains the link id, and an identity
         // transformation if it had none, so it is the set's reference.
@@ -814,28 +833,11 @@ impl Document {
             kind: NodeKind::Group(updated_source),
         };
 
-        // Recorded directly rather than through `apply_and_record`: this call *is* the
-        // linked-group machinery, and does not want its own propagation pass on top.
-        let edit = Edit::Batch(vec![
-            Edit::Changed {
-                before: vec![source_node],
-                after: vec![after_source],
-            },
-            Edit::Added {
-                layer,
-                nodes: vec![copy_node],
-            },
-        ]);
-        if !self.apply_group_edit(edit) {
-            return None;
-        }
-
-        self.selection = node::contents_of(&self.tree.world, copy_id)
-            .into_iter()
-            .collect();
-        self.face_selection.clear();
-        self.mark_changed();
-        Some(copy_id)
+        let change = Edit::Changed {
+            before: vec![source_node],
+            after: vec![after_source],
+        };
+        Some(((layer, change), copies))
     }
 
     /// Pulls the selected objects out of the linked group they are in and into a new
@@ -1176,26 +1178,33 @@ impl Document {
     /// each member's contents from before the edit, so a removed node still ties the
     /// change to its set. The siblings take the source's contents transformed by where
     /// their own `_tb_transformation` sits relative to it, geometry and entity facings
-    /// alike. Returns `None` when nothing needs bringing into line.
+    /// alike. Returns `None` when nothing needs bringing into line, and with the edit the
+    /// rebuilt nodes to hide, whose predecessors in the copy were hidden.
     pub(super) fn linked_sync_edit(
         &self,
         signal: &HashSet<NodeId>,
         pre: Option<&HashMap<NodeId, HashSet<NodeId>>>,
         previous: Option<&HashMap<NodeId, &Node>>,
-    ) -> Option<Edit> {
-        self.linked_sync_plan(signal, pre, previous).1
+    ) -> Option<(Edit, Vec<NodeId>)> {
+        let mut hidden = Vec::new();
+        let (_, edit) = self.linked_sync_plan(signal, pre, previous, &mut hidden);
+        Some((edit?, hidden))
     }
 
     /// The menu counts synced groups, even if a copy is already up to date.
-    /// Automatic propagation only needs the actual edit.
+    /// Automatic propagation only needs the actual edit. A copy with a brush that cannot
+    /// be made at its place, such as outside the world, is left whole as it was. What
+    /// [`Document::linked_sync_edit`] says of nodes to hide goes into `hidden`.
     fn linked_sync_plan(
         &self,
         signal: &HashSet<NodeId>,
         pre: Option<&HashMap<NodeId, HashSet<NodeId>>>,
         previous: Option<&HashMap<NodeId, &Node>>,
+        hidden: &mut Vec<NodeId>,
     ) -> (usize, Option<Edit>) {
         let manual = pre.is_none() && previous.is_none();
         let mut synced = 0;
+        let mut refused = 0;
         let world_bounds = self.world_bounds;
         let mut before = Vec::new();
         let mut after = Vec::new();
@@ -1377,8 +1386,7 @@ impl Document {
                         incremental && matches(sibling, relative)
                     }
                 });
-            synced += piecewise.len() + work.len();
-            let copy = |(_, _, sibling, relative): &(NodeId, &Node, &Group, Mat4x4d)| -> Vec<(Node, Node)> {
+            let copy = |(_, _, sibling, relative): &(NodeId, &Node, &Group, Mat4x4d)| -> Option<Vec<(Node, Node)>> {
                 if manual {
                     return linked_leaf_changes(source_group, sibling, relative, &world_bounds);
                 }
@@ -1387,12 +1395,12 @@ impl Document {
                     .map(|&at| {
                         let mut copy = source_group.children[at].clone();
                         copy.id = sibling.children[at].id;
-                        transform_node(&mut copy, relative, &world_bounds);
-                        (sibling.children[at].clone(), copy)
+                        transform_node(&mut copy, relative, &world_bounds)
+                            .then(|| (sibling.children[at].clone(), copy))
                     })
                     .collect()
             };
-            let copied: Vec<Vec<(Node, Node)>> = {
+            let copied: Vec<Option<Vec<(Node, Node)>>> = {
                 use rayon::prelude::*;
                 if piecewise.len() >= 8 {
                     piecewise.par_iter().map(copy).collect()
@@ -1400,24 +1408,31 @@ impl Document {
                     piecewise.iter().map(copy).collect()
                 }
             };
-            for (was, now) in copied.into_iter().flatten() {
-                before.push(was);
-                after.push(now);
+            for changes in copied {
+                let Some(changes) = changes else {
+                    refused += 1;
+                    continue;
+                };
+                synced += 1;
+                for (was, now) in changes {
+                    before.push(was);
+                    after.push(now);
+                }
             }
             let ids = &self.ids;
-            let build = |relative: &Mat4x4d| -> Vec<Node> {
+            let build = |relative: &Mat4x4d| -> Option<Vec<Node>> {
                 let mut children: Vec<Node> = source_group
                     .children
                     .iter()
                     .cloned()
                     .map(|child| deep_renumber(child, ids))
                     .collect();
-                for child in &mut children {
-                    transform_node(child, relative, &world_bounds);
-                }
                 children
+                    .iter_mut()
+                    .all(|child| transform_node(child, relative, &world_bounds))
+                    .then_some(children)
             };
-            let built: Vec<Vec<Node>> = {
+            let built: Vec<Option<Vec<Node>>> = {
                 use rayon::prelude::*;
                 if work.len() >= 8 {
                     work.par_iter()
@@ -1433,6 +1448,11 @@ impl Document {
             for ((sibling_id, sibling_node, sibling_group, relative), children) in
                 work.into_iter().zip(built)
             {
+                let Some(children) = children else {
+                    refused += 1;
+                    continue;
+                };
+                synced += 1;
                 let mut rebuilt = Group {
                     id: sibling_group.id.clone(),
                     name: sibling_group.name.clone(),
@@ -1465,6 +1485,16 @@ impl Document {
                     &source_before.children,
                     &sibling_group.children,
                 );
+                if !self.hidden_nodes.is_empty() {
+                    let mut copies = HashMap::new();
+                    corresponding_ids(
+                        &source_before.children,
+                        &sibling_group.children,
+                        &mut copies,
+                    );
+                    copies.retain(|_, copy| self.is_hidden(*copy));
+                    hidden_counterparts(&rebuilt.children, &source_group.children, &copies, hidden);
+                }
 
                 before.push(sibling_node.clone());
                 after.push(Node {
@@ -1474,6 +1504,13 @@ impl Document {
             }
         }
 
+        if refused > 0 {
+            crate::complain!(
+                "{}: {}",
+                crate::i18n::tr("Linked groups"),
+                crate::i18n::tr("A copy would leave the map's bounds or break a brush.")
+            );
+        }
         let edit = (!before.is_empty()).then_some(Edit::Changed { before, after });
         (synced, edit)
     }
@@ -1485,7 +1522,8 @@ impl Document {
     /// selection -- after something the automatic pass does not see, such as a manual
     /// regroup. Returns how many groups were brought into line.
     pub fn sync_linked_groups(&mut self) -> usize {
-        let (count, edit) = self.linked_sync_plan(&self.selection, None, None);
+        let mut hidden = Vec::new();
+        let (count, edit) = self.linked_sync_plan(&self.selection, None, None, &mut hidden);
         let Some(edit) = edit else {
             // An already synchronized set needs neither a history entry nor
             // invalidation of the selection or draw caches.
@@ -1499,6 +1537,7 @@ impl Document {
         self.face_selection.clear();
         // Already checked before clearing the selection.
         self.apply(&edit);
+        self.hidden_nodes.extend(hidden);
         if !self.record_edit(edit) {
             return 0;
         }
@@ -1506,31 +1545,90 @@ impl Document {
     }
 }
 
+/// The one edit out of what [`Document::linked_copies_edit`] gives. It is applied
+/// directly rather than through `apply_and_record`: it is the linked-group machinery
+/// itself, and does not want a propagation pass on top.
+pub(super) fn linked_copies_batch((layer, change): (usize, Edit), copies: Vec<Node>) -> Edit {
+    Edit::Batch(vec![
+        change,
+        Edit::Added {
+            layer,
+            nodes: copies,
+        },
+    ])
+}
+
+/// Pairs the id of every node under `source` with that of the node in its place under
+/// `copy`, as far as the two are built alike.
+fn corresponding_ids(source: &[Node], copy: &[Node], out: &mut HashMap<NodeId, NodeId>) {
+    if source.len() != copy.len() {
+        return;
+    }
+    for (source, copy) in source.iter().zip(copy) {
+        out.insert(source.id, copy.id);
+        match (&source.kind, &copy.kind) {
+            (NodeKind::Entity(a), NodeKind::Entity(b)) => {
+                corresponding_ids(&a.children, &b.children, out)
+            }
+            (NodeKind::Group(a), NodeKind::Group(b)) => {
+                corresponding_ids(&a.children, &b.children, out)
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The ids of the nodes under `rebuilt`, made from `source` child by child, whose source
+/// is among the keys of `hidden`.
+fn hidden_counterparts(
+    rebuilt: &[Node],
+    source: &[Node],
+    hidden: &HashMap<NodeId, NodeId>,
+    out: &mut Vec<NodeId>,
+) {
+    for (rebuilt, source) in rebuilt.iter().zip(source) {
+        if hidden.contains_key(&source.id) {
+            out.push(rebuilt.id);
+        }
+        match (&rebuilt.kind, &source.kind) {
+            (NodeKind::Entity(a), NodeKind::Entity(b)) => {
+                hidden_counterparts(&a.children, &b.children, hidden, out)
+            }
+            (NodeKind::Group(a), NodeKind::Group(b)) => {
+                hidden_counterparts(&a.children, &b.children, hidden, out)
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Compare authored faces in order, including their UVs, paint, export flags
 /// and PBR overrides. Patch equality covers the grid, UVs and subdivisions.
-/// Each instance has its own persistent node IDs and diagnostic line numbers.
+/// Each instance has its own persistent node IDs and diagnostic line numbers. `None`
+/// when a child cannot be made where the copy stands.
 fn linked_leaf_changes(
     source: &Group,
     sibling: &Group,
     relative: &Mat4x4d,
     world_bounds: &geometry_math::bbox::Bbox3d,
-) -> Vec<(Node, Node)> {
-    source
-        .children
-        .iter()
-        .zip(&sibling.children)
-        .filter_map(|(child, old)| {
-            let mut copy = child.clone();
-            copy.id = old.id;
-            transform_node(&mut copy, relative, world_bounds);
-            let same = match (&copy.kind, &old.kind) {
-                (NodeKind::Brush(a), NodeKind::Brush(b)) => a.faces() == b.faces(),
-                (NodeKind::Patch(a), NodeKind::Patch(b)) => a == b,
-                _ => unreachable!("only matching geometric children are compared"),
-            };
-            (!same).then(|| (old.clone(), copy))
-        })
-        .collect()
+) -> Option<Vec<(Node, Node)>> {
+    let mut changes = Vec::new();
+    for (child, old) in source.children.iter().zip(&sibling.children) {
+        let mut copy = child.clone();
+        copy.id = old.id;
+        if !transform_node(&mut copy, relative, world_bounds) {
+            return None;
+        }
+        let same = match (&copy.kind, &old.kind) {
+            (NodeKind::Brush(a), NodeKind::Brush(b)) => a.faces() == b.faces(),
+            (NodeKind::Patch(a), NodeKind::Patch(b)) => a == b,
+            _ => unreachable!("only matching geometric children are compared"),
+        };
+        if !same {
+            changes.push((old.clone(), copy));
+        }
+    }
+    Some(changes)
 }
 
 /// A selected brush entity or closed group is a whole object only when all its
@@ -1600,7 +1698,7 @@ mod sync_tests {
             vec![Node::with_id(ids[1], NodeKind::Brush(stale))],
         );
         let (count, Some(Edit::Changed { before, after })) =
-            d.linked_sync_plan(&d.selection, None, None)
+            d.linked_sync_plan(&d.selection, None, None, &mut Vec::new())
         else {
             panic!("expected a targeted face repair");
         };

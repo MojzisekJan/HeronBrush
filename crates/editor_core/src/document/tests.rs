@@ -2234,6 +2234,231 @@ fn select_siblings_takes_the_rest_of_a_group() {
 }
 
 #[test]
+fn siblings_leave_out_what_is_hidden_and_take_a_group_as_its_contents() {
+    let mut document = Document::new(WorldBounds::default());
+    let ids: Vec<NodeId> = (0..5)
+        .map(|n| {
+            let x = f64::from(n) * 64.0;
+            add_box(
+                &mut document,
+                Vec3d::new(x, 0.0, 0.0),
+                Vec3d::new(x + 32.0, 32.0, 32.0),
+            )
+        })
+        .collect();
+    let [seed, plain, hidden, inside, hidden_inside] = ids[..] else {
+        unreachable!()
+    };
+    document.selection = [inside, hidden_inside].into_iter().collect();
+    document.group_selection("Beside");
+    document.selection = [hidden, hidden_inside].into_iter().collect();
+    document.hide_selection();
+
+    let expected: HashSet<NodeId> = [seed, plain, inside].into_iter().collect();
+    document.selection = std::iter::once(seed).collect();
+    document.select_siblings();
+    assert_eq!(document.selection, expected);
+    // Asked again of the result, it adds nothing outside the containers reached.
+    document.select_siblings();
+    assert_eq!(document.selection, expected);
+
+    document.selection = std::iter::once(hidden).collect();
+    let hit = Picked {
+        node: seed,
+        face: None,
+        distance: 0.0,
+    };
+    assert!(document.double_click(Some(hit), false, false, false));
+    assert_eq!(document.selection, expected);
+}
+
+#[test]
+fn a_peers_selection_is_no_change_of_content() {
+    let mut document = one_box();
+    let id = node::brushes_with_ids(&document.tree.world)[0].0;
+    let plain = document.edges().len();
+    let content = document.content_revision();
+    let revision = document.revision();
+    for (peer, edges) in [(3, 0), (1, 0), (2, 0)] {
+        document.set_peer_selection(peer, HashSet::from([id]));
+        assert_eq!(document.edges().len(), edges);
+    }
+    assert_eq!(document.content_revision(), content);
+    assert_ne!(document.revision(), revision, "the views draw it");
+    // Of three peers on one brush, the lowest number gives the colour.
+    assert_eq!(document.peer_edges().keys().collect::<Vec<_>>(), [&1]);
+    document.remove_peer(1);
+    assert_eq!(document.peer_edges().keys().collect::<Vec<_>>(), [&2]);
+    document.clear_peers();
+    assert_eq!(document.edges().len(), plain);
+    assert_eq!(document.content_revision(), content);
+    document.select_all();
+    assert!(document.translate_selection(Vec3d::new(16.0, 0.0, 0.0)));
+    assert_ne!(document.content_revision(), content);
+}
+
+#[test]
+fn a_material_stroke_goes_on_while_others_work_and_ends_with_an_edit_here() {
+    let mut document = two_boxes();
+    let ids: Vec<NodeId> = node::brushes_with_ids(&document.tree.world)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let face = |face| FaceRef { node: ids[0], face };
+    document.clear_selection();
+    document.set_current_material("painted");
+    let mark = document.history_mark();
+    let mut stroke = document.begin_material_stroke();
+    assert_eq!(document.paint_material_stroke(&[face(0)], &mut stroke), 1);
+    document.set_peer_selection(1, HashSet::from([ids[1]]));
+    assert_eq!(document.paint_material_stroke(&[face(1)], &mut stroke), 1);
+    let other = node::find_node(&document.tree.world, ids[1])
+        .unwrap()
+        .clone();
+    document.apply_remote(&Edit::Changed {
+        before: vec![other.clone()],
+        after: vec![other],
+    });
+    assert_eq!(document.paint_material_stroke(&[face(2)], &mut stroke), 1);
+    assert_eq!(document.history_mark(), mark + 1, "one step to undo");
+    document.undo().unwrap();
+    assert_eq!(document.paint_material_stroke(&[face(3)], &mut stroke), 0);
+}
+
+#[test]
+fn a_drag_that_ends_where_it_began_is_seen_through_groups_and_entities() {
+    let mut document = two_boxes();
+    document.create_brush_entity("func_door").unwrap();
+    document.group_selection("Group").unwrap();
+    let mark = document.history_mark();
+    for (there, back, steps) in [(16.0, -16.0, 0), (16.0, 0.0, 1)] {
+        document.begin_transaction();
+        for x in [there, back] {
+            document.translate_selection(Vec3d::new(x, 0.0, 0.0));
+        }
+        document.commit_transaction();
+        assert_eq!(document.history_mark(), mark + steps);
+    }
+}
+
+#[test]
+fn the_same_group_opens_every_time_when_members_of_several_are_selected() {
+    for _ in 0..12 {
+        let mut document = two_boxes();
+        let ids: Vec<NodeId> = node::brushes_with_ids(&document.tree.world)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let groups: Vec<NodeId> = ids
+            .iter()
+            .map(|id| {
+                document.selection = std::iter::once(*id).collect();
+                document.group_selection("Group").unwrap()
+            })
+            .collect();
+        document.selection = ids.iter().copied().collect();
+        assert!(document.open_selected_group());
+        let lowest = usize::from(ids[1] < ids[0]);
+        assert_eq!(document.open_group, Some(groups[lowest]));
+    }
+}
+
+#[test]
+fn a_failed_save_leaves_the_document_and_the_old_file_alone() {
+    let folder = FixtureFolder::new("failed-save");
+    let mut document = one_box();
+    let path = folder.join("level.map");
+    document.save_as(&path).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    document.select_all();
+    assert!(document.translate_selection(Vec3d::new(16.0, 0.0, 0.0)));
+    assert!(document.translate_selection(Vec3d::new(16.0, 0.0, 0.0)));
+    document.undo().unwrap();
+    let text = document.to_map_text();
+    let mark = document.history_mark();
+
+    // A folder stands where the file would go, so the write itself fails.
+    let taken = folder.join("taken.map");
+    std::fs::create_dir(&taken).unwrap();
+    assert!(document.save_as(&taken).is_err());
+    assert_eq!(document.path.as_deref(), Some(path.as_path()));
+    assert!(document.is_modified());
+    assert_eq!(document.history_mark(), mark);
+    assert_eq!(document.to_map_text(), text);
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    assert!(document.redo().is_some());
+    assert!(document.undo().is_some());
+    assert!(
+        document.is_modified(),
+        "no savepoint was set by the failure"
+    );
+
+    document.save().unwrap();
+    assert!(!document.is_modified());
+    assert_ne!(std::fs::read(&path).unwrap(), saved);
+}
+
+#[test]
+fn a_linked_copy_that_cannot_follow_an_edit_stays_whole_as_it_was() {
+    let mut document = Document::new(WorldBounds::default());
+    let edge = document.world_bounds().max.x();
+    let box_id = add_box(
+        &mut document,
+        Vec3d::new(0.0, 0.0, 0.0),
+        Vec3d::new(32.0, 32.0, 32.0),
+    );
+    document.selection = std::iter::once(box_id).collect();
+    let source = document.group_selection("Source").unwrap();
+    let near = document.create_linked_duplicate(64.0).unwrap();
+    document.selection = node::contents_of(&document.tree.world, source)
+        .into_iter()
+        .collect();
+    // Close enough to the edge of the world that a move of 64 has no room there.
+    let far = document.create_linked_duplicate(edge - 48.0).unwrap();
+    let bounds = |document: &Document, group| {
+        let id = node::contents_of(&document.tree.world, group)[0];
+        document.brush(id).unwrap().bounds()
+    };
+    let (near_was, far_was) = (bounds(&document, near), bounds(&document, far));
+
+    document.open_group = Some(source);
+    document.selection = std::iter::once(box_id).collect();
+    let delta = Vec3d::new(64.0, 0.0, 0.0);
+    assert!(document.translate_selection(delta));
+    let near_now = bounds(&document, near);
+    assert!(vec::length(near_now.min - near_was.min - delta) < 1e-6);
+    assert_eq!(bounds(&document, far), far_was);
+    let (kind, message) = crate::console::last_line().unwrap();
+    assert_eq!(kind, crate::console::Kind::Complaint);
+    assert!(message.contains(crate::i18n::tr("Linked groups")));
+}
+
+#[test]
+fn a_hidden_part_of_a_linked_copy_stays_hidden_when_the_copy_is_rebuilt() {
+    let mut document = two_boxes();
+    document.select_all();
+    let source = document.group_selection("Source").unwrap();
+    let copy = document.create_linked_duplicate(1024.0).unwrap();
+    let old = node::contents_of(&document.tree.world, copy);
+    document.selection = std::iter::once(old[1]).collect();
+    assert_eq!(document.hide_selection(), 1);
+
+    // Another brush in the source gives the copy's children new ids.
+    let first = node::contents_of(&document.tree.world, source)[0];
+    document.open_group = Some(source);
+    document.selection = std::iter::once(first).collect();
+    assert!(document.duplicate_selection_by(Vec3d::new(0.0, 256.0, 0.0)) > 0);
+    let new = node::contents_of(&document.tree.world, copy);
+    assert_eq!(new.len(), 3);
+    assert!(new.iter().all(|id| !old.contains(id)));
+    let hidden: Vec<bool> = new.iter().map(|id| document.is_hidden(*id)).collect();
+    // The duplicate stands right after the brush it was made from.
+    assert_eq!(hidden, [false, false, true]);
+    document.undo().unwrap();
+    assert!(document.is_hidden(old[1]));
+}
+
+#[test]
 fn adding_a_face_to_a_brush_selection_keeps_what_was_picked() {
     // `convertToFaceSelection`: with brushes selected, adding a face turns them into
     // all their faces rather than throwing them away.
@@ -5528,22 +5753,28 @@ fn the_peers_selection_draws_in_its_own_edge_set() {
     );
 }
 
+/// A host and the guest that joined it over TCP on this machine. The host listens before
+/// it gives out its address, on a port the system picks.
+fn connected_sessions() -> (crate::collab::Session, crate::collab::Session) {
+    use crate::collab::Session;
+    let (invitation, inbox) = Session::host_on_this_network(0).unwrap();
+    let (address, secret) = invitation.split_once('#').unwrap();
+    let port = address.rsplit(':').next().unwrap();
+    let guest = Session::join(&format!("127.0.0.1:{port}#{secret}")).unwrap();
+    let host = inbox
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the guest gets in")
+        .unwrap();
+    (host, guest)
+}
+
 #[test]
 fn a_peer_selection_message_round_trips_through_a_session() {
-    use crate::collab::{Session, SessionEvent};
+    use crate::collab::SessionEvent;
     use std::collections::HashSet;
-    use std::net::TcpListener;
     use std::time::{Duration, Instant};
 
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let host_thread = std::thread::spawn(move || Session::host(port).unwrap());
-    std::thread::sleep(Duration::from_millis(50));
-    let guest = Session::join(&format!("127.0.0.1:{port}")).unwrap();
-    let host = host_thread.join().unwrap();
+    let (host, guest) = connected_sessions();
 
     let ids: HashSet<NodeId> = HashSet::from([NodeId(11), NodeId(22)]);
     host.send_selection(&ids);
@@ -5568,8 +5799,7 @@ fn a_peer_selection_message_round_trips_through_a_session() {
 
 #[test]
 fn edits_made_while_apart_replay_onto_the_rejoined_world() {
-    use crate::collab::{Session, SessionEvent};
-    use std::net::TcpListener;
+    use crate::collab::SessionEvent;
     use std::time::{Duration, Instant};
 
     // Two documents in sync, then the link drops. The guest keeps working: its
@@ -5607,15 +5837,7 @@ fn edits_made_while_apart_replay_onto_the_rejoined_world() {
 
     // The rejoin: a fresh link, the host re-sends its world, the guest adopts it
     // and replays what it held -- the exact sequence main.rs runs.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let host_thread = std::thread::spawn(move || Session::host(port).unwrap());
-    std::thread::sleep(Duration::from_millis(50));
-    let guest_session = Session::join(&format!("127.0.0.1:{port}")).unwrap();
-    let host_session = host_thread.join().unwrap();
+    let (host_session, guest_session) = connected_sessions();
     host_session.send_world(&host.tree.world);
 
     let bounds = world;
@@ -5670,20 +5892,11 @@ fn edits_made_while_apart_replay_onto_the_rejoined_world() {
 
 #[test]
 fn a_guest_joins_a_real_session_and_follows_the_host() {
-    use crate::collab::{Session, SessionEvent};
-    use std::net::TcpListener;
+    use crate::collab::SessionEvent;
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let host_thread = std::thread::spawn(move || Session::host(port).unwrap());
-    std::thread::sleep(Duration::from_millis(50));
-    let guest_session = Session::join(&format!("127.0.0.1:{port}")).unwrap();
-    let host_session = host_thread.join().unwrap();
+    let (host_session, guest_session) = connected_sessions();
 
     let mut host = one_box();
     let mut guest = Document::new(WorldBounds::default());

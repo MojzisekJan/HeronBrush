@@ -41,7 +41,18 @@ pub const BUDGET: usize = 256 * 1024 * 1024;
 /// that scale with the map -- a brush's faces and the winged-edge mesh under them, which
 /// is the bulk of a brush -- and takes the rest at the size of the struct.
 fn weigh(nodes: &[Node]) -> usize {
-    nodes.iter().map(weigh_node).sum()
+    weigh_beside(nodes, &[])
+}
+
+/// [`weigh`] for nodes kept in one step with `counted`, whose weight is already taken: a
+/// brush sharing its buffers with the one in its place there holds nothing more. Renaming
+/// a group or setting a property leaves every brush inside as it was.
+fn weigh_beside(nodes: &[Node], counted: &[Node]) -> usize {
+    nodes
+        .iter()
+        .enumerate()
+        .map(|(at, node)| weigh_node(node, counted.get(at).filter(|was| was.id == node.id)))
+        .sum()
 }
 
 fn properties_weight(properties: &[(String, String)]) -> usize {
@@ -57,11 +68,24 @@ fn layer_weight(layer: &Layer) -> usize {
         + layer.color.as_ref().map_or(0, String::capacity)
         + weigh(&layer.children)
 }
-fn weigh_node(node: &Node) -> usize {
+fn weigh_node(node: &Node, counted: Option<&Node>) -> usize {
+    let counted_children = match counted.map(|node| &node.kind) {
+        Some(NodeKind::Group(group)) => group.children.as_slice(),
+        Some(NodeKind::Entity(entity)) => &entity.children,
+        _ => &[],
+    };
     let inside = match &node.kind {
+        NodeKind::Brush(brush)
+            if counted.and_then(Node::as_brush).is_some_and(|was| {
+                std::ptr::eq(was.faces(), brush.faces())
+                    && std::ptr::eq(was.geometry(), brush.geometry())
+            }) =>
+        {
+            0
+        }
         NodeKind::Brush(brush) => {
             let geometry = brush.geometry();
-            // Charge a full private copy to each snapshot. A shared buffer
+            // Charge a full private copy to each step. A shared buffer
             // can outlive every other reference while this step is retained.
             std::mem::size_of_val(geometry)
                 + std::mem::size_of::<Vec<map_model::brush_face::BrushFace>>()
@@ -89,13 +113,15 @@ fn weigh_node(node: &Node) -> usize {
                     .sum::<usize>()
         }
         NodeKind::Group(group) => {
-            weigh(&group.children)
+            weigh_beside(&group.children, counted_children)
                 + group.id.capacity()
                 + group.name.capacity()
                 + group.linked_group_id.as_ref().map_or(0, String::capacity)
                 + group.transformation.as_ref().map_or(0, String::capacity)
         }
-        NodeKind::Entity(entity) => weigh(&entity.children) + properties_weight(&entity.properties),
+        NodeKind::Entity(entity) => {
+            weigh_beside(&entity.children, counted_children) + properties_weight(&entity.properties)
+        }
         NodeKind::Layer(layer) => layer_weight(layer),
         NodeKind::Patch(patch) => {
             std::mem::size_of_val(patch.control_points.as_slice()) + patch.material_name.capacity()
@@ -181,7 +207,7 @@ impl Edit {
     /// Roughly what this edit holds, in bytes. See [`weigh`].
     pub fn weight(&self) -> usize {
         match self {
-            Edit::Changed { before, after } => weigh(before) + weigh(after),
+            Edit::Changed { before, after } => weigh(before) + weigh_beside(after, before),
             Edit::Added { nodes, .. } | Edit::Removed { nodes, .. } => weigh(nodes),
             Edit::Reordered { before, after, .. } => {
                 (before.len() + after.len()) * std::mem::size_of::<NodeId>()
@@ -583,6 +609,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use map_model::node::EntityNode;
 
     #[test]
     fn repeated_coalescing_retains_endpoints_without_nested_batches() {
@@ -841,6 +868,39 @@ mod tests {
             weight > 6 * std::mem::size_of::<map_model::brush_face::BrushFace>(),
             "a cube weighed {weight}, which is less than its faces"
         );
+    }
+
+    #[test]
+    fn a_change_counts_the_brushes_both_sides_share_once() {
+        let entity = |value: &str, children: Vec<Node>| {
+            NodeKind::Entity(EntityNode {
+                properties: vec![("message".into(), value.into())],
+                children,
+            })
+        };
+        let brushes: Vec<Node> = (0..20).map(|_| a_brush_node()).collect();
+        let was = Node::new(entity("a", brushes.clone()));
+        let now = Node::with_id(was.id, entity("b", brushes.clone()));
+        let one = weigh(std::slice::from_ref(&was));
+        let renamed = Edit::Changed {
+            before: vec![was.clone()],
+            after: vec![now],
+        };
+        assert!(
+            renamed.weight() < one + one / 4,
+            "{} of {one}",
+            renamed.weight()
+        );
+        // Brushes built again are held twice.
+        let rebuilt = brushes
+            .iter()
+            .map(|node| Node::with_id(node.id, a_brush_node().kind))
+            .collect();
+        let moved = Edit::Changed {
+            after: vec![Node::with_id(was.id, entity("a", rebuilt))],
+            before: vec![was],
+        };
+        assert_eq!(moved.weight(), 2 * one);
     }
 
     #[test]

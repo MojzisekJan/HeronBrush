@@ -507,7 +507,6 @@ impl Document {
         if !self.apply_and_record(Edit::Changed { before, after }) {
             return 0;
         }
-        self.mark_changed();
         changed
     }
 
@@ -710,7 +709,6 @@ impl Document {
         if !self.apply_and_record(Edit::Changed { before, after }) {
             return 0;
         }
-        self.mark_changed();
         changed
     }
 

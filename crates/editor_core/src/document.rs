@@ -110,6 +110,7 @@ pub struct MaterialStroke {
     material: map_model::brush_face::MaterialName,
     visited: HashSet<FaceRef>,
     mark: usize,
+    /// [`Document::local_revision`] after the stroke's own last change.
     revision: u64,
 }
 
@@ -364,6 +365,7 @@ pub struct Document {
     game_asset_key: Option<(String, String, String)>,
     game_materials: Vec<map_model::material::Material>,
     game_asset_warnings: Vec<String>,
+    save_warnings: Vec<String>,
     /// The model each class is drawn as, by classname, once it has been loaded.
     ///
     /// A class whose definition names no model, or whose model is not on this machine, is
@@ -488,6 +490,12 @@ pub struct Document {
     /// Bumped whenever the geometry or the selection changes.
     revision: u64,
     selection_change_count: u64,
+    /// How many steps of `revision` came from other participants' edits.
+    remote_change_count: u64,
+    /// Why the last Join corner was refused, so asking again does not work it out again.
+    corner_refusal: RefCell<Option<corner_join::RememberedRefusal>>,
+    /// The imported models backups have copied, by model and backup folder.
+    backed_up_models: RefCell<HashMap<(PathBuf, PathBuf), imported_models::BackedUpModel>>,
     /// Whether the document has changed since it was opened or last saved.
     modified: bool,
     /// Counts edits made to the document.
@@ -1151,37 +1159,42 @@ fn write_transformation(matrix: &Mat4x4d) -> String {
         .join(" ")
 }
 
-/// Transforms a node and everything under it by an affine matrix.
-fn transform_node(node: &mut Node, matrix: &Mat4x4d, world_bounds: &Bbox3d) {
+/// Transforms a node and everything under it by an affine matrix. Returns false, with
+/// the node only partly transformed, when a brush cannot be, such as one that would
+/// leave the world.
+#[must_use]
+fn transform_node(node: &mut Node, matrix: &Mat4x4d, world_bounds: &Bbox3d) -> bool {
     match &mut node.kind {
-        NodeKind::Brush(brush) => {
-            if let Ok(transformed) = brush.transform(world_bounds, matrix) {
+        NodeKind::Brush(brush) => match brush.transform(world_bounds, matrix) {
+            Ok(transformed) => {
                 *brush = transformed;
+                true
             }
-        }
+            Err(_) => false,
+        },
         NodeKind::Patch(patch) => {
             for point in &mut patch.control_points {
                 point.position = *matrix * point.position;
             }
+            true
         }
         NodeKind::Entity(entity) => {
             if let Some(origin) = entity.origin().filter(|_| !entity.is_brush_entity()) {
                 entity.set_origin(*matrix * origin);
             }
-            for child in &mut entity.children {
-                transform_node(child, matrix, world_bounds);
-            }
+            entity
+                .children
+                .iter_mut()
+                .all(|child| transform_node(child, matrix, world_bounds))
         }
-        NodeKind::Group(group) => {
-            for child in &mut group.children {
-                transform_node(child, matrix, world_bounds);
-            }
-        }
-        NodeKind::Layer(layer) => {
-            for child in &mut layer.children {
-                transform_node(child, matrix, world_bounds);
-            }
-        }
+        NodeKind::Group(group) => group
+            .children
+            .iter_mut()
+            .all(|child| transform_node(child, matrix, world_bounds)),
+        NodeKind::Layer(layer) => layer
+            .children
+            .iter_mut()
+            .all(|child| transform_node(child, matrix, world_bounds)),
     }
 }
 
@@ -1542,6 +1555,7 @@ impl Document {
             game_asset_key: None,
             game_materials: Vec::new(),
             game_asset_warnings: Vec::new(),
+            save_warnings: Vec::new(),
             models: HashMap::new(),
             sprites: HashMap::new(),
             repeat_stack: Vec::new(),
@@ -1585,6 +1599,9 @@ impl Document {
             on_edit: None,
             revision: 0,
             selection_change_count: 0,
+            remote_change_count: 0,
+            corner_refusal: RefCell::default(),
+            backed_up_models: RefCell::default(),
             modified: false,
             modification_count: 0,
             history: History::new(),
@@ -2636,7 +2653,7 @@ impl Document {
         } else {
             self.peer_selection.insert(peer, ids);
         }
-        self.mark_changed();
+        self.mark_selection_changed();
     }
 
     /// Forgets one participant wholesale -- their selection and their camera -- e.g.
@@ -2645,7 +2662,7 @@ impl Document {
         self.peer_names.remove(&peer);
         self.peer_cameras.remove(&peer);
         if self.peer_selection.remove(&peer).is_some() {
-            self.mark_changed();
+            self.mark_selection_changed();
         }
     }
 
@@ -2655,7 +2672,7 @@ impl Document {
         self.peer_cameras.clear();
         if !self.peer_selection.is_empty() {
             self.peer_selection.clear();
-            self.mark_changed();
+            self.mark_selection_changed();
         }
     }
 
@@ -2890,6 +2907,23 @@ impl Document {
     /// Changes on edits and resource updates, but not selection-only notifications.
     pub fn content_revision(&self) -> u64 {
         self.revision.wrapping_sub(self.selection_change_count)
+    }
+
+    /// [`Document::content_revision`] without the edits other participants made: what a
+    /// held stroke checks, since those neither end it nor touch the undo history.
+    pub(super) fn local_revision(&self) -> u64 {
+        self.content_revision()
+            .wrapping_sub(self.remote_change_count)
+    }
+
+    /// Who has the brush `id` selected, the lowest number when several do. Its outline
+    /// is drawn in that participant's colour.
+    fn peer_selecting(&self, id: NodeId) -> Option<u32> {
+        self.peer_selection
+            .iter()
+            .filter(|(_, ids)| ids.contains(&id))
+            .map(|(peer, _)| *peer)
+            .min()
     }
 
     /// Returns the number of brushes in the document. Part of the document's public
@@ -3164,12 +3198,7 @@ impl Document {
             }
             if self.selection.contains(&id) {
                 cache.selected.extend(edges);
-            } else if let Some(peer) = self
-                .peer_selection
-                .iter()
-                .find(|(_, ids)| ids.contains(&id))
-                .map(|(peer, _)| *peer)
-            {
+            } else if let Some(peer) = self.peer_selecting(id) {
                 cache.peer.entry(peer).or_default().extend(edges);
             } else {
                 cache.plain.extend(edges);
@@ -3285,7 +3314,7 @@ impl Document {
         let text = self
             .export_quake3_map_text()
             .map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidInput, why))?;
-        crate::files::write(path.as_ref(), text)
+        self.write_exported_map(path.as_ref(), text)
     }
 
     /// Doom 3 Version 2 export with local brush planes and literal strings.
@@ -3308,7 +3337,7 @@ impl Document {
         let text = self
             .export_doom3_map_text()
             .map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidInput, why))?;
-        crate::files::write(path.as_ref(), text)
+        self.write_exported_map(path.as_ref(), text)
     }
 
     /// Missing dimensions and Heron-only metadata relevant to native Quake III export.
@@ -3342,13 +3371,31 @@ impl Document {
         notes
     }
 
+    /// A dialect export drops what the dialect cannot hold, so it never goes over the
+    /// map it was made from.
+    fn write_exported_map(&self, path: &Path, text: String) -> std::io::Result<()> {
+        let own = self.path.as_deref().is_some_and(|own| {
+            own == path
+                || own
+                    .canonicalize()
+                    .is_ok_and(|own| path.canonicalize().is_ok_and(|path| path == own))
+        });
+        if own {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Export Map must use a different path than the source map",
+            ));
+        }
+        crate::files::write_atomic(path, text)
+    }
+
     /// Writes that text to a file.
     pub fn export_map_to(
         &self,
         path: impl AsRef<Path>,
         format: map_model::map_format::MapFormat,
     ) -> std::io::Result<()> {
-        crate::files::write(path.as_ref(), self.export_map_text(format))
+        self.write_exported_map(path.as_ref(), self.export_map_text(format))
     }
 
     /// What a map would lose by being written in `format`, or nothing where it would
@@ -3499,9 +3546,12 @@ impl Document {
             ))));
         }
         let path = path.into();
-        let imported_refs = self.imported_references_for(&path).map_err(SaveError::Io)?;
+        let (imported_refs, warnings) = self
+            .imported_references_for(&path, imported_models::BundleCheck::Contents)
+            .map_err(SaveError::Io)?;
         self.write_with_references(&path, &imported_refs)
             .map_err(SaveError::Io)?;
+        self.save_warnings = warnings;
         let previous_path = self.path.replace(path);
         self.adopt_imported_references(&imported_refs, previous_path.as_deref());
         self.modified = false;
@@ -3516,13 +3566,19 @@ impl Document {
         Ok(())
     }
 
+    /// What the last successful save could not take along, such as an imported model
+    /// whose file is missing. The map itself was written in full.
+    pub fn save_warnings(&self) -> &[String] {
+        &self.save_warnings
+    }
+
     /// Writes the document to a path without adopting it as the document's own.
     ///
     /// `Map::saveTo`: the plain write the autosaver's numbered backups use. The document
     /// keeps pointing at the file it was opened from and stays marked modified.
     pub fn save_copy_to(&self, path: impl AsRef<Path>) -> std::io::Result<()> {
         let path = path.as_ref();
-        let refs = self.imported_references_for(path)?;
+        let (refs, _) = self.imported_references_for(path, imported_models::BundleCheck::Stamps)?;
         self.write_with_references(path, &refs)
     }
 
@@ -3539,7 +3595,7 @@ impl Document {
         &self,
         path: &Path,
     ) -> std::io::Result<impl FnOnce() -> String + Send + 'static> {
-        let refs = self.imported_references_for(path)?;
+        let (refs, _) = self.imported_references_for(path, imported_models::BundleCheck::Stamps)?;
         Ok(self.snapshot_with_references(path, &refs))
     }
 

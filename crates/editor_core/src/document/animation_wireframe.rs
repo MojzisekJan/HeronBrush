@@ -82,11 +82,7 @@ impl Document {
                 }
                 let selected = self.selection.contains(&id);
                 let locked = !self.layer_is_editable(layer);
-                let peer = self
-                    .peer_selection
-                    .iter()
-                    .find(|(_, ids)| ids.contains(&id))
-                    .map(|(p, _)| *p);
+                let peer = self.peer_selecting(id);
                 let target = frame.edges(selected, locked, peer);
                 let start = target.len();
                 target.extend(filters.visible_edges(brush));

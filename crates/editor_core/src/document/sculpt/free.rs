@@ -18,6 +18,8 @@ pub(super) struct Free {
     samples: HashMap<[i64; 3], f32>,
     /// The box round the grids of the dabs so far, where the stroke built brushes.
     reached: Option<Bbox3d>,
+    /// The brushes the dabs so far built or cut. Some may be gone again.
+    built: HashSet<NodeId>,
     /// A held pointer can retry the same refused dab many times.
     warned_mixed_parents: bool,
 }
@@ -279,6 +281,7 @@ impl Document {
                 step: step.max(MIN_CELL),
                 samples: HashMap::new(),
                 reached: None,
+                built: HashSet::new(),
                 warned_mixed_parents: false,
             }),
             along: vec::normalize(along),
@@ -286,12 +289,17 @@ impl Document {
         }
     }
 
-    /// Ends a free stroke: the brushes it built merge with their neighbours wherever
-    /// the two together are convex and look alike. A dab merges only the pieces it made
-    /// and the brushes it cut, so pieces of neighbouring dabs stay apart until now. The
-    /// shape is exactly as it was, and the merge is part of the stroke's undo step.
+    /// Ends a free stroke: the brushes it built or cut merge with each other wherever
+    /// two together are convex and look alike. A dab merges only the pieces it made
+    /// and the brushes it cut, so pieces of neighbouring dabs stay apart until now.
+    /// Brushes no dab changed stay as they are, however close. The shape is exactly as
+    /// it was, and the merge is part of the stroke's undo step.
     pub fn end_free_stroke(&mut self, stroke: &mut SculptStroke) {
-        let Some(reached) = stroke.free.as_mut().and_then(|free| free.reached.take()) else {
+        let Some(free) = stroke.free.as_mut() else {
+            return;
+        };
+        let built = std::mem::take(&mut free.built);
+        let Some(reached) = free.reached.take() else {
             return;
         };
         // An edit since the last dab ended the stroke already.
@@ -303,7 +311,8 @@ impl Document {
         let brushes: Vec<(NodeId, Brush)> = node::brushes_by_layer(&self.tree.world)
             .iter()
             .filter(|(id, brush, layer)| {
-                (everything || self.selection.contains(id))
+                built.contains(id)
+                    && (everything || self.selection.contains(id))
                     && brush.bounds().intersects(&reached)
                     && self.is_editable_on(*id, *layer, &open)
             })
@@ -314,7 +323,10 @@ impl Document {
         if replacements.is_empty() {
             return;
         }
-        if self.grouped_since(stroke.mark, |doc| doc.replace_sculpt_geometry(replacements)) {
+        if self
+            .grouped_since(stroke.mark, |doc| doc.replace_sculpt_geometry(replacements))
+            .is_some()
+        {
             stroke.revision = self.revision();
         }
     }
@@ -474,26 +486,20 @@ impl Document {
         // Surface queries also protect the back of thin walls throughout the dab.
         let exact = radius + 2.0 * step;
         let query_reach = reach.max(exact);
-        // The faces by where they reach, in cells two steps wide.
+        // How far each face reaches, in cells two steps wide. A list of faces per cell
+        // would hold nearly every face in nearly every cell of the ball, which on a fine
+        // grid is hundreds of thousands of entries a face.
         let size = step * 2.0;
         let bucket = |p: Vec3d| [0, 1, 2].map(|a| (p[a] / size).floor() as i64);
-        let mut buckets: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
-        for (index, face) in faces.iter().enumerate() {
-            let Some(bounds) = Bbox3d::merge_all(face.samples.iter().copied()) else {
-                continue;
-            };
-            let (lo, hi) = (
-                bucket(bounds.min - Vec3d::new(query_reach, query_reach, query_reach)),
-                bucket(bounds.max + Vec3d::new(query_reach, query_reach, query_reach)),
-            );
-            for x in lo[0]..=hi[0] {
-                for y in lo[1]..=hi[1] {
-                    for z in lo[2]..=hi[2] {
-                        buckets.entry([x, y, z]).or_default().push(index);
-                    }
-                }
-            }
-        }
+        let cells: Vec<([i64; 3], [i64; 3])> = faces
+            .iter()
+            .map(|face| {
+                let bounds = Bbox3d::merge_all(face.samples.iter().copied())
+                    .expect("a face is kept only with samples")
+                    .expand(query_reach);
+                (bucket(bounds.min), bucket(bounds.max))
+            })
+            .collect();
         // The closest exposed surface, including its direction. The query extends
         // throughout the brush radius so a large dab cannot start adding again beyond
         // the narrow distance-field range on the back of a thin wall.
@@ -503,11 +509,12 @@ impl Document {
             if let Some(cached) = surface_cache.borrow().get(&at).copied() {
                 return cached;
             }
-            let mut near: Vec<(f64, usize)> = buckets
-                .get(&bucket(p))
-                .into_iter()
-                .flatten()
-                .map(|&index| (box_distance(p, &faces[index].bounds), index))
+            let cell = bucket(p);
+            let mut near: Vec<(f64, usize)> = cells
+                .iter()
+                .enumerate()
+                .filter(|(_, (lo, hi))| (0..3).all(|a| lo[a] <= cell[a] && cell[a] <= hi[a]))
+                .map(|(index, _)| (box_distance(p, &faces[index].bounds), index))
                 .filter(|(d, _)| *d < query_reach)
                 .collect();
             near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
@@ -721,6 +728,8 @@ impl Document {
         replacements[0].1 = merge(pool, super::super::merge_columns::Effort::Quick);
 
         // A face against another piece is left out of exports; one on the outside shows.
+        // The brushes that only show faces again keep their shape.
+        let mut only_shown = Vec::new();
         {
             // With whether the dab may change each, as it may the brushes it reshapes.
             let mut others = Vec::new();
@@ -767,14 +776,15 @@ impl Document {
             for (i, j, brush) in marked {
                 replacements[i].1[j] = brush;
             }
+            only_shown.extend(uncovered.iter().map(|(id, _)| *id));
             replacements.extend(uncovered.into_iter().map(|(id, brush)| (id, vec![brush])));
         }
 
-        if !self.grouped_since(stroke.mark, |doc| {
+        let Some(built) = self.grouped_since(stroke.mark, |doc| {
             doc.replace_sculpt_geometry(replacements.into_iter().collect())
-        }) {
+        }) else {
             return false;
-        }
+        };
         // A rejected edit must not change the next landing or the region
         // considered for the final merge.
         stroke.level = Some(level);
@@ -783,6 +793,8 @@ impl Document {
                 free.reached
                     .map_or(region, |reached| reached.merged(&region)),
             );
+            free.built
+                .extend(built.into_iter().filter(|id| !only_shown.contains(id)));
             for &[i, j, k] in &changed {
                 for n in 0..8 {
                     let at = [i + (n & 1), j + ((n >> 1) & 1), k + (n >> 2)];
@@ -1163,6 +1175,53 @@ mod tests {
         assert!(d.undo().is_some());
         assert_eq!(brushes(&d).len(), before);
         assert!(d.selection_count() == 0, "the selection stays empty");
+    }
+
+    #[test]
+    fn a_stroke_merges_nothing_it_did_not_change() {
+        // Floor tiles side by side. The stroke runs along a diagonal, so the box round
+        // its dabs covers tiles that no ball reaches.
+        let mut d = Document::new(Default::default());
+        let tiles = 6;
+        for x in 0..tiles {
+            for y in 0..tiles {
+                let min = Vec3d::new(f64::from(x), f64::from(y), 0.0) * 128.0;
+                d.add_brushes(vec![map_model::shapes::create_cuboid(
+                    &d.world_bounds(),
+                    &Bbox3d::new(min, min + Vec3d::new(128.0, 128.0, 32.0)),
+                    "stone",
+                )
+                .unwrap()]);
+            }
+        }
+        d.clear_selection();
+        let before: HashMap<NodeId, Bbox3d> = node::brushes_with_ids(d.tree_world())
+            .into_iter()
+            .map(|(id, brush)| (id, brush.bounds()))
+            .collect();
+        let params = SculptParameters {
+            radius: 40.0,
+            strength: 1.0,
+            ..Default::default()
+        };
+        let mut stroke = d.begin_free_stroke(16.0, Vec3d::new(0.0, 0.0, 1.0));
+        for n in 0..tiles {
+            let at = f64::from(n) * 128.0 + 64.0;
+            assert!(d.sculpt_dab(Vec3d::new(at, at, 32.0), &params, &mut stroke));
+        }
+        d.end_free_stroke(&mut stroke);
+        let after: HashMap<NodeId, Bbox3d> = node::brushes_with_ids(d.tree_world())
+            .into_iter()
+            .map(|(id, brush)| (id, brush.bounds()))
+            .collect();
+        let off_the_diagonal = before
+            .iter()
+            .filter(|(_, bounds)| bounds.min.x() != bounds.min.y());
+        for (id, bounds) in off_the_diagonal {
+            assert_eq!(after.get(id), Some(bounds), "a tile no dab reached");
+        }
+        assert!(d.undo().is_some());
+        assert_eq!(d.brush_count(), before.len());
     }
 
     /// A box from the origin to `size`, nothing selected.

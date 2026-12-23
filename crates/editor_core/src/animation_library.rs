@@ -39,10 +39,19 @@ impl Library {
         } else {
             serde_json::from_str(text).map_err(|e| e.to_string())?
         };
-        library.validate()?;
+        library.check_clips()?;
         Ok(library)
     }
+    /// Checks the clips and the size of the text they are stored as.
     pub fn validate(&self) -> Result<(), String> {
+        self.check_clips()?;
+        if serde_json::to_vec(self).map_err(|e| e.to_string())?.len() > 8_000_000 {
+            return Err(crate::i18n::translation_key("Animation library is too large").into());
+        }
+        Ok(())
+    }
+    /// [`Library::validate`] without the size, which is known where a stored text is read.
+    fn check_clips(&self) -> Result<(), String> {
         if self.version != 1 || self.clips.len() > 32 {
             return Err(crate::i18n::translation_key(
                 "Use at most 32 named animations (library version 1)",
@@ -55,9 +64,6 @@ impl Library {
             if !["once", "loop", "pingpong"].contains(&entry.mode.as_str()) {
                 return Err(crate::i18n::translation_key("Invalid animation mode").into());
             }
-        }
-        if serde_json::to_vec(self).map_err(|e| e.to_string())?.len() > 8_000_000 {
-            return Err(crate::i18n::translation_key("Animation library is too large").into());
         }
         Ok(())
     }
@@ -80,7 +86,7 @@ impl Library {
         )?;
         let clip: Clip = track.into_clip();
         library.clips.insert(name.clone(), Entry { clip, mode });
-        library.validate()?;
+        library.check_clips()?;
         Ok((library, name))
     }
     pub fn write(&self, d: &mut Document, id: NodeId, name: &str) {

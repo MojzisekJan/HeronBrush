@@ -88,27 +88,27 @@ impl Document {
                 .copied()
                 .unwrap_or(brush.bounds().max.z())
         };
-        let neighbours = radius * 0.5;
+        // For Smooth, the average height round each of them.
+        let averages = if parameters.mode == SculptMode::Smooth {
+            let neighbours = radius * 0.5;
+            let tops: Vec<(Vec3d, f64)> = columns
+                .iter()
+                .map(|(id, brush, _)| (middle(&brush.bounds()), height(*id, brush)))
+                .collect();
+            averages_round(&tops, &tops, |(at, _), (other, h)| {
+                (*h, falloff(across(*other, *at), neighbours))
+            })
+        } else {
+            Vec::new()
+        };
         let mut heights = Vec::with_capacity(columns.len());
-        for (id, brush, weight) in &columns {
+        for (at, (id, brush, weight)) in columns.iter().enumerate() {
             let h = height(*id, brush);
             let target = match parameters.mode {
                 SculptMode::Raise => h + radius * 0.1 * strength,
                 SculptMode::Lower => h - radius * 0.1 * strength,
                 SculptMode::Flatten => h + (level - h) * strength,
-                SculptMode::Smooth => {
-                    let at = middle(&brush.bounds());
-                    let (sum, total) = columns
-                        .iter()
-                        .map(|(other, other_brush, _)| {
-                            let w = falloff(across(middle(&other_brush.bounds()), at), neighbours);
-                            (height(*other, other_brush), w)
-                        })
-                        .filter(|(_, w)| *w > 0.0)
-                        .fold((0.0, 0.0), |(sum, total), (h, w)| (sum + h * w, total + w));
-                    let average = if total > 0.0 { sum / total } else { h };
-                    h + (average - h) * strength
-                }
+                SculptMode::Smooth => h + (averages[at].unwrap_or(h) - h) * strength,
             };
             let lowest = brush.bounds().min.z() + step;
             heights.push((*id, (h + (target - h) * weight).max(lowest)));

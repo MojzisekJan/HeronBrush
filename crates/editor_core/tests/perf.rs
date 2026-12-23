@@ -392,22 +392,28 @@ fn perf_geometry_tools() {
             &mut document,
             |d| select_middle(d, 50),
             |document| {
-                let r = document.run_as_one_edit(|d| d.hollow_selection(8.0));
+                // The arches are 8 units thick, and one brush that cannot be hollowed
+                // refuses the whole selection.
+                let r = document.run_as_one_edit(|d| d.hollow_selection(2.0));
+                assert!(r > 0, "something was hollowed");
                 document.undo();
                 r
             },
         ));
+        let cutters = bench::add_cutters(&mut document, 5);
         rows.push(bench::measure_on(
             &format!("{n}: subtract 5 selected from the rest"),
             runs,
             &mut document,
-            |d| select_middle(d, 5),
+            |d| d.restore_selection(&cutters),
             |document| {
                 let r = document.run_as_one_edit(|d| d.subtract_selection());
+                assert!(r > 0, "the cutters touched something");
                 document.undo();
                 r
             },
         ));
+        document.undo();
         rows.push(bench::measure_on(
             &format!("{n}: merge 20 selected"),
             runs,
@@ -415,6 +421,7 @@ fn perf_geometry_tools() {
             |d| select_middle(d, 20),
             |document| {
                 let r = document.run_as_one_edit(|d| d.merge_selection());
+                assert!(r, "the selection was merged");
                 document.undo();
                 r
             },
@@ -556,7 +563,7 @@ fn perf_scene_build_and_views() {
             eprintln!("{n}: {} view asks for {segments} segments", plane.name());
         }
         rows.push(bench::measure(
-            &format!("{n}: overlay (selection outline, 100 selected)"),
+            &format!("{n}: selection outline edges, 100 selected"),
             runs,
             || (),
             |_| {
@@ -592,6 +599,103 @@ fn perf_scene_build_and_views() {
         }
     }
     bench::print_table("3D scene build, flat views, validation, export", &rows);
+}
+
+/// What is drawn over the scene in every frame: tool guides, handles and entity links.
+#[test]
+#[ignore]
+fn perf_overlays() {
+    let scratch = Scratch::new("overlays");
+    let mut rows: Vec<Stats> = Vec::new();
+    let runs = runs();
+    let path = scratch.0.join("targets.map");
+    std::fs::write(&path, bench::targeting_map(5_000, 5_000)).unwrap();
+    let mut document = open(&path);
+    select_middle(&mut document, 500);
+    let filters = ViewFilters::default();
+    let links = document.entity_links().len();
+    assert!(links > 0, "the map has links to draw");
+    rows.push(bench::measure(
+        &format!("{links} entity links"),
+        runs,
+        || (),
+        |_| document.entity_links().len(),
+    ));
+    let bounds = WorldBounds::default();
+    let viewport = (1200.0, 800.0);
+    let plane = editor_core::camera2d::ViewPlane::Top;
+    let mut state = editor_core::view2d::ViewportState {
+        camera: editor_core::camera2d::Camera2d::new(plane, bounds.half_extent()),
+        cursor: None,
+        bounds,
+        framed_generation: None,
+        creating: None,
+        creating_elsewhere: None,
+        lasso: None,
+        scaling: None,
+        rotating: false,
+        moving: false,
+        dragging_handle: None,
+        entity_drop: None,
+    };
+    editor_core::view2d::frame_new_document(&mut state, &document, viewport);
+    let grid = editor_core::grid::Grid::new(4);
+    let mut drawn = Vec::new();
+    rows.push(bench::measure(
+        "flat view of the linked entities",
+        runs,
+        || (),
+        |_| {
+            let mut canvas = Counting::default();
+            editor_core::view2d::draw(&state, &grid, &document, &filters, &mut canvas, viewport);
+            drawn.push(canvas.segments);
+        },
+    ));
+    drawn.dedup();
+    assert_eq!(drawn.len(), 1, "an unchanged map asks for the same work");
+    let c = document.selection_bounds().unwrap().center();
+    let mut clip = editor_core::clip_tool::ClipTool::new();
+    clip.set_face([
+        c,
+        c + Vec3d::new(0.0, 1.0, 0.0),
+        c + Vec3d::new(0.3, 0.0, 1.0),
+    ]);
+    let document = std::rc::Rc::new(std::cell::RefCell::new(document));
+    for tool in [
+        editor_core::tool::Tool::Select,
+        editor_core::tool::Tool::Vertex,
+        editor_core::tool::Tool::Clip,
+    ] {
+        let scene = editor_core::view3d::Scene3d::new(editor_core::view3d::Scene3dParts {
+            document: std::rc::Rc::clone(&document),
+            tool: std::rc::Rc::new(std::cell::RefCell::new(tool)),
+            handles: Default::default(),
+            rotate: Default::default(),
+            camera: Default::default(),
+            fillet: Default::default(),
+            pending_shape: Default::default(),
+            shape_parameters: Default::default(),
+            clip: std::rc::Rc::new(std::cell::RefCell::new(clip.clone())),
+            assemble: Default::default(),
+            grid: Default::default(),
+            filters: Default::default(),
+            sweep: Default::default(),
+            paste_target: Default::default(),
+            refresh_panels: std::rc::Rc::new(|| {}),
+            redraw: std::rc::Rc::new(|| {}),
+            render: std::rc::Rc::new(|| {}),
+            focus: std::rc::Rc::new(|| {}),
+        });
+        rows.push(bench::measure(
+            &format!("3D overlay, 500 selected, {tool:?}"),
+            runs,
+            || (),
+            |_| {
+                scene.build_overlay(&document.borrow(), viewport.0, viewport.1, false);
+            },
+        ));
+    }
+    bench::print_table("Overlays", &rows);
 }
 
 #[test]

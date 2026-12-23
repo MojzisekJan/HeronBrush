@@ -268,7 +268,7 @@ pub fn write_exr(
         image::ImageFormat::OpenExr,
     )
     .map_err(|e| e.to_string())?;
-    crate::files::write(path, encoded.into_inner()).map_err(|e| e.to_string())
+    crate::files::write_atomic(path, encoded.into_inner()).map_err(|e| e.to_string())
 }
 
 /// Camera-local environment controls. Older maps inherit editor preferences until saved.
@@ -509,6 +509,34 @@ pub fn pose(c: Camera3d) -> [f64; 5] {
         c.pitch,
     ]
 }
+/// Reads a camera's stored settings. A value this build does not know, such as a tone
+/// mapper a later one added, leaves that setting at its default and not all of them.
+fn stored_settings(text: &str) -> Settings {
+    use serde_json::{Map, Value};
+    fn readable<T: Default + serde::de::DeserializeOwned>(stored: &Map<String, Value>) -> T {
+        let mut kept = Map::new();
+        for (key, value) in stored {
+            kept.insert(key.clone(), value.clone());
+            if T::deserialize(&Value::Object(kept.clone())).is_err() {
+                kept.remove(key);
+            }
+        }
+        serde_json::from_value(Value::Object(kept)).unwrap_or_default()
+    }
+    serde_json::from_str(text).unwrap_or_else(|_| {
+        let Ok(Value::Object(stored)) = serde_json::from_str(text) else {
+            return Settings::default();
+        };
+        let mut settings: Settings = readable(&stored);
+        if let Some(Value::Object(imaging)) = stored.get("imaging") {
+            settings.imaging = readable(imaging);
+        }
+        if let Some(Value::Object(lens_effects)) = stored.get("lens_effects") {
+            settings.lens_effects = readable(lens_effects);
+        }
+        settings
+    })
+}
 type CameraEntry = (NodeId, Camera3d, Settings);
 struct CameraCache {
     key: (u64, u64),
@@ -551,9 +579,7 @@ fn camera_cache(doc: &Document) -> Rc<CameraCache> {
                 .clamp(-89., 89.)
                 .to_radians();
             let yaw = angles.next().unwrap_or_default().to_radians();
-            let settings = serde_json::from_str::<Settings>(e.property(KEY).unwrap_or("{}"))
-                .unwrap_or_default()
-                .validated();
+            let settings = stored_settings(e.property(KEY).unwrap_or("{}")).validated();
             let camera = Camera3d {
                 position: p,
                 yaw,
@@ -728,7 +754,7 @@ pub fn write_png(
         image::ImageFormat::Png,
     )
     .map_err(|e| e.to_string())?;
-    crate::files::write(path, png).map_err(|e| e.to_string())
+    crate::files::write_atomic(path, png).map_err(|e| e.to_string())
 }
 
 /// The highest animation frame rate: GIF frame delays are whole hundredths of a second,
@@ -816,13 +842,32 @@ impl Video {
     /// Writes the GIF to `path`, through `files` as [`write_png`] does.
     pub fn finish(self, path: &std::path::Path) -> Result<(), String> {
         let gif = self.encoder.into_inner().map_err(|e| e.to_string())?;
-        crate::files::write(path, gif).map_err(|e| e.to_string())
+        crate::files::write_atomic(path, gif).map_err(|e| e.to_string())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_unknown_setting_leaves_the_others_as_they_were_saved() {
+        let mut settings = Settings {
+            width: 800,
+            samples: 64,
+            fov: 70.0,
+            ..Default::default()
+        };
+        settings.imaging.contrast = 1.5;
+        settings.lens_effects.vignette = 0.5;
+        let mut stored = serde_json::to_value(&settings).unwrap();
+        stored["imaging"]["tone_map"] = "FromALaterVersion".into();
+        stored["height"] = "tall".into();
+        assert_eq!(stored_settings(&stored.to_string()), settings);
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(stored_settings(&text), settings);
+        assert_eq!(stored_settings("not settings"), Settings::default());
+    }
 
     #[test]
     fn invalid_frames_are_refused_and_rgba_rows_are_flipped() {
@@ -934,7 +979,10 @@ mod tests {
             video.push(&[0; 4]).is_err(),
             "a frame of the wrong size is refused"
         );
-        let path = std::env::temp_dir().join("heron-render-video-test.gif");
+        let path = std::env::temp_dir().join(format!(
+            "heron-render-video-test-{}.gif",
+            std::process::id()
+        ));
         video.finish(&path).unwrap();
         let mut options = gif::DecodeOptions::new();
         options.set_color_output(gif::ColorOutput::RGBA);

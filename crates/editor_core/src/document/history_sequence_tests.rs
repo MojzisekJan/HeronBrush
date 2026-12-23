@@ -18,8 +18,7 @@ fn scene() -> Document {
 
 #[test]
 fn cancelling_a_gesture_preserves_the_savepoint_and_redo() {
-    let dir = std::env::temp_dir().join(format!("heron-save-drag-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::tests::FixtureFolder::new("save-drag");
     let mut d = scene();
     let path = dir.join("scene.map");
     d.save_as(&path).unwrap();
@@ -55,7 +54,6 @@ fn cancelling_a_gesture_preserves_the_savepoint_and_redo() {
     d.translate_selection(delta);
     d.cancel_transaction();
     assert!(d.is_modified());
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -311,9 +309,7 @@ fn grouped_command_keeps_material_geometry_and_duplication_in_one_undo_step() {
 #[test]
 fn saved_checkpoint_follows_history_cursor_and_noop_preserves_redo() {
     let mut doc = scene();
-    let directory =
-        std::env::temp_dir().join(format!("heron-sequence-checkpoint-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = super::tests::FixtureFolder::new("sequence-checkpoint");
     let path = directory.join("checkpoint.map");
     doc.save_as(&path).unwrap();
     let initial = doc.to_map_text();
@@ -335,7 +331,6 @@ fn saved_checkpoint_follows_history_cursor_and_noop_preserves_redo() {
     assert_eq!(doc.to_map_text(), saved);
     let reopened = Document::open(&path, Default::default()).unwrap();
     assert_eq!(reopened.to_map_text(), saved);
-    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

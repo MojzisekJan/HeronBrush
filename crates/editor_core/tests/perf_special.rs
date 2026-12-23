@@ -608,22 +608,26 @@ fn perf_big_transforms() {
         |d| select_middle(d, 5_000),
         |d| {
             let r = d.run_as_one_edit(|d| d.clip_selection(&clip));
+            assert!(r > 0, "the clip cut something");
             d.undo();
             r
         },
     ));
     for tools in [5usize, 50] {
+        let cutters = bench::add_cutters(&mut document, tools);
         rows.push(bench::measure_on(
             &format!("50k map: subtract {tools} selected from the rest"),
             runs().min(3),
             &mut document,
-            |d| select_middle(d, tools),
+            |d| d.restore_selection(&cutters),
             |d| {
                 let r = d.run_as_one_edit(|d| d.subtract_selection());
+                assert!(r > 0, "the cutters touched something");
                 d.undo();
                 r
             },
         ));
+        document.undo();
     }
     bench::print_table("Big transforms and tools on a 50k-brush map", &rows);
 }

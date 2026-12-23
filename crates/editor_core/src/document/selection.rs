@@ -2,8 +2,8 @@
 
 use super::{
     apply_face_attributes, brush_node, node, pick, Bbox3d, Brush, Document, Edit,
-    FaceAttributeTransfer, FaceRef, Float, HashMap, HashSet, Node, NodeId, Picked, Polyhedron,
-    Ray3d, SelectionSnapshot, Vec3d,
+    FaceAttributeTransfer, FaceRef, Float, HashMap, HashSet, Node, NodeId, NodeKind, Picked,
+    Polyhedron, Ray3d, SelectionSnapshot, Vec3d,
 };
 
 /// Explicit painting makes skip faces visible; loading old metadata must keep skip intact.
@@ -948,22 +948,63 @@ impl Document {
     /// Extends the selection to every node sharing a container with something selected.
     ///
     /// `selectSiblingNodes`, bound to Ctrl+B: select one brush of a group and this takes
-    /// the rest, or one brush on a layer and this takes the layer. What is not on an
-    /// editable layer is left out.
+    /// the rest, or one brush on a layer and this takes the layer. A group beside it is
+    /// taken as its contents. What is hidden or cannot be edited is left out.
     pub fn select_siblings(&mut self) {
         if self.selection.is_empty() {
             return;
         }
-        let seeds: Vec<NodeId> = self.selection.iter().copied().collect();
-        let mut result: HashSet<NodeId> = HashSet::new();
-        for seed in seeds {
-            result.extend(node::siblings_of(&self.tree.world, seed));
-        }
-        result.retain(|id| {
-            node::layer_of(&self.tree.world, *id).is_some_and(|layer| self.layer_is_editable(layer))
-        });
-        self.selection = result;
+        self.selection = self.beside(&self.selection);
         self.mark_selection_changed();
+    }
+
+    /// Everything editable that shares a container with one of `seeds`, the seeds
+    /// included, from one walk of the tree. A group is listed as its contents, as a click
+    /// on it selects them.
+    fn beside(&self, seeds: &HashSet<NodeId>) -> HashSet<NodeId> {
+        fn walk(nodes: &[Node], seeds: &HashSet<NodeId>, take: &mut dyn FnMut(NodeId)) {
+            if nodes.iter().any(|node| seeds.contains(&node.id)) {
+                for node in nodes {
+                    match &node.kind {
+                        NodeKind::Group(group) => contents(&group.children, take),
+                        _ => take(node.id),
+                    }
+                }
+            }
+            for node in nodes {
+                match &node.kind {
+                    NodeKind::Group(group) => walk(&group.children, seeds, take),
+                    NodeKind::Entity(entity) => walk(&entity.children, seeds, take),
+                    _ => {}
+                }
+            }
+        }
+        // What `node::contents_of` lists for the group these are the children of.
+        fn contents(nodes: &[Node], take: &mut dyn FnMut(NodeId)) {
+            for node in nodes {
+                match &node.kind {
+                    NodeKind::Group(group) => contents(&group.children, take),
+                    NodeKind::Entity(entity) => {
+                        take(node.id);
+                        contents(&entity.children, take);
+                    }
+                    _ => take(node.id),
+                }
+            }
+        }
+
+        let open = self.open_group_contents();
+        let mut out = HashSet::new();
+        for (index, layer) in self.tree.world.layers.iter().enumerate() {
+            if self.layer_is_editable(index) {
+                walk(&layer.children, seeds, &mut |id| {
+                    if self.is_editable_on(id, index, &open) {
+                        out.insert(id);
+                    }
+                });
+            }
+        }
+        out
     }
 
     /// A double click on `hit`, or on empty space: `SelectionTool::mouseDoubleClick`.
@@ -1021,28 +1062,13 @@ impl Document {
             self.mark_changed();
             return true;
         }
-        let siblings = node::siblings_of(&self.tree.world, hit.node);
-        if !ctrl {
-            self.selection.clear();
+        let siblings = self.beside(&HashSet::from([hit.node]));
+        if ctrl {
+            self.selection.extend(siblings);
+        } else {
+            self.selection = siblings;
         }
         self.face_selection.clear();
-        let open = self.open_group_contents();
-        for id in siblings {
-            if !node::layer_of(&self.tree.world, id)
-                .is_some_and(|layer| self.is_editable_on(id, layer, &open))
-            {
-                continue;
-            }
-            // A group among the siblings is selected as its contents, as a click on it is.
-            let group = node::find_node(&self.tree.world, id)
-                .is_some_and(|node| matches!(node.kind, map_model::node::NodeKind::Group(_)));
-            if group {
-                self.selection
-                    .extend(node::contents_of(&self.tree.world, id));
-            } else {
-                self.selection.extend(self.selection_for(id));
-            }
-        }
         self.mark_selection_changed();
         true
     }

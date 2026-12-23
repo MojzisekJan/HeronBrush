@@ -493,7 +493,11 @@ fn best_of_orders(
     let centres: Vec<_> = members.iter().map(|&m| (m, centre(m))).collect();
     let sorted = ORDERS.iter().map(|key| {
         let mut order: Vec<(usize, [f64; 3])> = centres.iter().map(|&(m, c)| (m, key(c))).collect();
-        order.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        order.sort_by(|(_, a), (_, b)| {
+            a[0].total_cmp(&b[0])
+                .then(a[1].total_cmp(&b[1]))
+                .then(a[2].total_cmp(&b[2]))
+        });
         order.into_iter().map(|(m, _)| m).collect::<Vec<usize>>()
     });
     let passes: Vec<(Vec<usize>, Growth)> =
