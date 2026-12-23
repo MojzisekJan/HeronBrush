@@ -1,6 +1,7 @@
 //! CPU thumbnail rendering with per-pixel visibility, also used by MCP.
 use geometry_math::vec::{Vec2f, Vec3d};
 use map_model::brush_face::FaceColor;
+use smallvec::SmallVec;
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -39,8 +40,8 @@ impl Texture {
 }
 
 struct Face {
-    points: Vec<[f64; 3]>,
-    uv: Vec<Vec2f>,
+    points: SmallVec<[[f64; 3]; 4]>,
+    uv: SmallVec<[Vec2f; 4]>,
     sampler: Option<map_model::brush_face::PaintOnFace>,
     shade: f64,
     color: Option<FaceColor>,
@@ -264,7 +265,7 @@ fn render_world(
     materials: Option<&map_model::material::MaterialCollection>,
 ) -> Option<super::Rgba> {
     let light = geometry_math::vec::normalize(Vec3d::new(0.3, 0.62, 0.72));
-    let mut textures = std::collections::HashMap::new();
+    let mut textures = std::collections::HashMap::<String, Option<Arc<Texture>>>::new();
     let mut faces = Vec::new();
     let (mut minx, mut miny, mut maxx, mut maxy) = (
         f64::INFINITY,
@@ -273,7 +274,7 @@ fn render_world(
         f64::NEG_INFINITY,
     );
     for brush in map_model::node::brushes(world) {
-        for (face, polygon) in brush.geometry_faces() {
+        brush.for_each_geometry_face(|_, face, polygon| {
             let name = face.material_name.as_str();
             let leaf = name.rsplit('/').next().unwrap_or(name);
             if materials.is_some()
@@ -281,26 +282,26 @@ fn render_world(
                     .iter()
                     .any(|tool| leaf.eq_ignore_ascii_case(tool))
             {
-                continue;
+                return;
             }
             let texture = if let Some(materials) =
                 materials.filter(|_| face.paint().is_none_or(|p| p.alpha() < 255))
             {
-                textures
-                    .entry(name)
-                    .or_insert_with(|| materials.get(name).and_then(Texture::decode))
-                    .clone()
+                if let Some(known) = textures.get(name) {
+                    known.clone()
+                } else {
+                    let decoded = materials.get(name).and_then(Texture::decode);
+                    textures.insert(name.to_owned(), decoded.clone());
+                    decoded
+                }
             } else {
                 None
             };
-            let uv = polygon
-                .iter()
-                .map(|p| face.uv_coords(*p))
-                .collect::<Vec<_>>();
+            let uv: SmallVec<[Vec2f; 4]> = polygon.iter().map(|p| face.uv_coords(*p)).collect();
             let sampler = face
                 .paint()
                 .map(|paint| map_model::brush_face::PaintOnFace::from_uv(&uv, paint));
-            let mut points = Vec::with_capacity(polygon.len());
+            let mut points = SmallVec::with_capacity(polygon.len());
             for p in polygon {
                 let x = (p.x() - p.y()) * 0.866_025;
                 let y = (p.x() + p.y()) * 0.5 - p.z();
@@ -323,7 +324,7 @@ fn render_world(
             if front || face.translucent() {
                 faces.push(face);
             }
-        }
+        });
     }
     if faces.is_empty() || maxx <= minx || maxy <= miny {
         return None;
@@ -428,9 +429,9 @@ mod tests {
 
     fn face(depths: [f64; 3], rgb: Rgb, alpha: u8) -> Face {
         Face {
-            uv: vec![Vec2f::new(0.0, 0.0); 3],
+            uv: smallvec::smallvec![Vec2f::new(0.0, 0.0); 3],
             sampler: None,
-            points: vec![
+            points: smallvec::smallvec![
                 [0., 0., depths[0]],
                 [8., 0., depths[1]],
                 [0., 8., depths[2]],
