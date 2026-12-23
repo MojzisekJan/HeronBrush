@@ -2021,6 +2021,110 @@ pub fn export_on_save(
     said
 }
 
+/// Runs [`export_on_save`] on a thread of its own, from a copy of the document as it was
+/// saved. Exports run one after another, so an older one never lands over a newer one.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub struct BackgroundExports {
+    running: Option<std::sync::mpsc::Receiver<Exported>>,
+    waiting: std::collections::VecDeque<SaveExport>,
+}
+
+/// What each engine's export came to, and what the exports complained about.
+#[cfg(not(target_arch = "wasm32"))]
+type Exported = (Vec<Result<SavedExport, String>>, Vec<String>);
+
+#[cfg(not(target_arch = "wasm32"))]
+struct SaveExport {
+    map: Option<PathBuf>,
+    snapshot: crate::document::ExportSnapshot,
+    settings: crate::export_settings::Settings,
+    preferences: crate::preferences::Preferences,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SaveExport {
+    fn run(self) -> Exported {
+        crate::preferences::set_current(self.preferences);
+        let written = match Document::from_export_snapshot(self.snapshot) {
+            Ok(document) => {
+                // Building the copy complains about what the open document already has.
+                crate::console::take_complaints();
+                export_on_save(&document, &self.settings)
+            }
+            Err(error) => vec![Err(error)],
+        };
+        (written, crate::console::take_complaints())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl BackgroundExports {
+    /// Exports `document`, just saved, to the engines `settings` keep up to date. An export
+    /// of the same map that has not started yet gives way to this one.
+    pub fn start(&mut self, document: &Document, settings: crate::export_settings::Settings) {
+        let on = |target| {
+            let options = settings.for_target(target);
+            options.export_on_save && !options.directory.is_empty()
+        };
+        if !Target::ALL.into_iter().any(on) {
+            return;
+        }
+        let map = document.path.clone();
+        self.waiting.retain(|export| export.map != map);
+        self.waiting.push_back(SaveExport {
+            snapshot: document.export_snapshot(Path::new("untitled.map")),
+            map,
+            settings,
+            preferences: crate::preferences::current(),
+        });
+        self.start_next();
+    }
+
+    fn start_next(&mut self) {
+        if self.running.is_some() {
+            return;
+        }
+        if let Some(export) = self.waiting.pop_front() {
+            let (send, receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = send.send(export.run());
+            });
+            self.running = Some(receive);
+        }
+    }
+
+    /// Whether an export is still being written or waits for its turn.
+    pub fn busy(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// What the export that has finished since the last call came to, if one has.
+    pub fn poll(&mut self) -> Option<Exported> {
+        let done = match self.running.as_ref()?.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            done => done.ok(),
+        };
+        Some(self.finished(done))
+    }
+
+    /// Waits for the exports still to be written, before the editor closes.
+    pub fn finish(&mut self) -> Vec<Exported> {
+        let mut all = Vec::new();
+        while let Some(running) = &self.running {
+            let done = running.recv().ok();
+            all.push(self.finished(done));
+        }
+        all
+    }
+
+    fn finished(&mut self, done: Option<Exported>) -> Exported {
+        self.running = None;
+        self.start_next();
+        done.unwrap_or_else(|| (vec![Err("the export stopped".into())], Vec::new()))
+    }
+}
+
 /// One engine's export that [`export_on_save`] wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedExport {
@@ -3607,6 +3711,58 @@ mod tests {
         files.push(file("b.cs", 4_000_000));
         let warning = script_size_warning(Target::Stride, &files).unwrap();
         assert!(warning.contains("Stride") && warning.contains("8 million"));
+    }
+
+    #[test]
+    fn a_background_export_writes_what_a_direct_one_does() {
+        fn files(folder: &Path, out: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    files(&path, out);
+                } else {
+                    out.insert(path.clone(), std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("heron-background-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = dir.join("levels");
+        std::fs::create_dir_all(&out).expect("a temp folder");
+        let store = dir.join("export-settings");
+        let line = format!("32 1 1 1 1|||||||{}|1", out.display());
+        std::fs::write(&store, format!("godot={line}\nstride={line}\n")).expect("settings");
+        let settings = crate::export_settings::Settings::load_from(&store);
+        let map = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demos/lantern_lane");
+        let map = map.join("lantern_lane.map");
+        let mut document = Document::open(&map, WorldBounds::default()).unwrap();
+        // Without a path, since a map's own profile has to approve the folder first.
+        document.path = None;
+
+        let direct = export_on_save(&document, &settings);
+        assert_eq!(direct.len(), 2, "{direct:?}");
+        assert!(direct.iter().all(Result::is_ok), "{direct:?}");
+        let mut expected = Default::default();
+        files(&out, &mut expected);
+        std::fs::remove_dir_all(&out).unwrap();
+
+        let mut exports = BackgroundExports::default();
+        assert!(exports.poll().is_none() && !exports.busy());
+        exports.start(&document, settings.clone());
+        // The first of these never starts: the second replaces it.
+        exports.start(&document, settings.clone());
+        exports.start(&document, settings);
+        assert!(exports.busy());
+        let done = exports.finish();
+        assert_eq!(done.len(), 2);
+        assert_eq!(done[0].0, direct);
+        let mut written = Default::default();
+        files(&out, &mut written);
+        assert!(expected.keys().eq(written.keys()));
+        for (path, bytes) in &expected {
+            assert!(written[path] == *bytes, "{} differs", path.display());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

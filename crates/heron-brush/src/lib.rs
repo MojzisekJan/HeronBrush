@@ -1283,6 +1283,8 @@ impl eframe::App for App {
 impl App {
     fn finish_session(&mut self) {
         self.editor.remember_camera();
+        #[cfg(not(target_arch = "wasm32"))]
+        app_actions::finish_exports();
         self.builds.save_edits();
         self.live.stop("Window closed");
         // A clean exit: the map was saved or its changes let go, so its recovery copy
@@ -1327,6 +1329,8 @@ impl App {
             }
         }
         let awaiting_answer = self.leave_retry.is_some();
+        #[cfg(not(target_arch = "wasm32"))]
+        app_actions::poll_exports(ui.ctx());
         self.chooser_answers(ui.ctx());
         if !awaiting_answer && self.leave_retry.is_none() {
             if self.pending_map.is_none() {

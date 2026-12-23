@@ -254,6 +254,60 @@ pub fn saved_as(document: &mut editor_core::document::Document) -> bool {
     finish_save(document, result, true)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// The exports that follow a save.
+    static EXPORTS: std::cell::RefCell<editor_core::export::BackgroundExports> =
+        std::cell::RefCell::default();
+}
+
+/// Reports the exports on save that have finished. Call every frame.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn poll_exports(ctx: &eframe::egui::Context) {
+    let (done, busy) = EXPORTS.with_borrow_mut(|exports| (exports.poll(), exports.busy()));
+    done.into_iter().for_each(report_exports);
+    if busy {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Waits for the exports on save still being written. Call before the editor closes.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn finish_exports() {
+    let done = EXPORTS.with_borrow_mut(|exports| exports.finish());
+    done.into_iter().for_each(report_exports);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn report_exports(
+    (exports, complaints): (
+        Vec<Result<editor_core::export::SavedExport, String>>,
+        Vec<String>,
+    ),
+) {
+    for complaint in complaints {
+        editor_core::complain!("{complaint}");
+    }
+    for exported in exports {
+        match exported {
+            Ok(written) => editor_core::say!(
+                "{}",
+                fill(
+                    "Exported {} to {} ({})",
+                    &[
+                        written.target.name(),
+                        &written.directory.display().to_string(),
+                        &counted(written.files, "file"),
+                    ]
+                )
+            ),
+            Err(why) => {
+                editor_core::complain!("{}", fill("The export on save failed: {}", &[&why]))
+            }
+        }
+    }
+}
+
 /// Records and reports a save, and exports on save.
 fn finish_save(
     document: &mut editor_core::document::Document,
@@ -275,27 +329,13 @@ fn finish_save(
             }
             // The web build has no folder to write a level into on every save.
             #[cfg(not(target_arch = "wasm32"))]
-            for exported in editor_core::export::export_on_save(
-                document,
-                &editor_core::export_settings::Settings::for_map(document.path.as_deref()),
-            ) {
-                match exported {
-                    Ok(written) => editor_core::say!(
-                        "{}",
-                        fill(
-                            "Exported {} to {} ({})",
-                            &[
-                                written.target.name(),
-                                &written.directory.display().to_string(),
-                                &counted(written.files, "file"),
-                            ]
-                        )
-                    ),
-                    Err(why) => {
-                        editor_core::complain!("{}", fill("The export on save failed: {}", &[&why]))
-                    }
-                }
-            }
+            EXPORTS.with_borrow_mut(|exports| {
+                let path = document.path.as_deref();
+                exports.start(
+                    document,
+                    editor_core::export_settings::Settings::for_map(path),
+                );
+            });
             true
         }
         Err(error) => {
