@@ -254,8 +254,11 @@ impl AssetFileSystem {
         }
         self.files.get(&normalize(name)?.to_lowercase())
     }
-    /// Reads the resource that wins across all roots and archives.
-    pub fn read(&self, name: &str) -> Option<Vec<u8>> {
+    /// Reads the resource that wins across all roots and archives. Elsewhere
+    /// [`AssetFileSystem::resolve`] and [`AssetFile::read`] tell a missing file from one
+    /// that could not be read.
+    #[cfg(test)]
+    fn read(&self, name: &str) -> Option<Vec<u8>> {
         self.resolve(name)?.read().ok()
     }
     /// Effective files in stable, case-insensitive path order, without decompressing them.

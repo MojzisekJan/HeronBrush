@@ -145,7 +145,8 @@ mod tests {
         let mounted = map_model::asset_fs::AssetFileSystem::mount(std::slice::from_ref(&dir));
         assert!(mounted.warnings().is_empty(), "{:?}", mounted.warnings());
         for (path, contents) in &files {
-            assert_eq!(mounted.read(path).as_ref(), Some(contents), "{path}");
+            let read = mounted.resolve(path).unwrap().read();
+            assert_eq!(read.as_ref(), Ok(contents), "{path}");
         }
         let _ = std::fs::remove_dir_all(&dir);
         // Nothing but the end record.

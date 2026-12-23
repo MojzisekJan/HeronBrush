@@ -310,10 +310,10 @@ impl Document {
         .find(|candidate| crate::files::is_file(candidate))
         .and_then(|candidate| scene_export::wad::read_palette(&candidate).ok())
         .or_else(|| {
-            let assets = self.model_store.shared_assets()?;
-            let bytes = assets
+            let store = &self.model_store;
+            let bytes = store
                 .read("gfx/palette.lmp")
-                .or_else(|| assets.read("palette.lmp"))?;
+                .or_else(|| store.read("palette.lmp"))?;
             bytes.as_slice().try_into().ok()
         });
 

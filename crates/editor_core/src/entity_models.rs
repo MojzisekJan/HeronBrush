@@ -254,8 +254,9 @@ impl ModelStore {
         out
     }
 
-    /// One file's bytes, from a directory or from a pak.
-    fn read(&self, named: &str) -> Option<Vec<u8>> {
+    /// One file's bytes, from a directory or from a pak. Says so when a file that is
+    /// there cannot be read.
+    pub(crate) fn read(&self, named: &str) -> Option<Vec<u8>> {
         let asset = self.assets.as_ref()?.resolve(named)?;
         match asset.read() {
             Ok(bytes) => Some(bytes),
