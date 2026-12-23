@@ -381,7 +381,7 @@ fn merge_coplanar_faces(brushes: &mut [BrushWinding], settings: &Settings) -> us
             if face.culled
                 || face.internal_collision
                 || face.vertices.len() < 3
-                || settings.is_skip(&face.texture)
+                || settings.is_skip(face.texture)
             {
                 continue;
             }
@@ -600,7 +600,7 @@ fn weld_stray_corners(brushes: &mut [BrushWinding], settings: &Settings) -> usiz
             continue;
         }
         for (fi, face) in brush.faces.iter().enumerate() {
-            if face.culled || face.vertices.len() < 3 || settings.is_skip(&face.texture) {
+            if face.culled || face.vertices.len() < 3 || settings.is_skip(face.texture) {
                 continue;
             }
             live.push((bi, fi));
@@ -1561,13 +1561,13 @@ pub fn build_solid(
             for face in &brush.faces {
                 if face.culled
                     || face.vertices.len() < 3
-                    || settings.is_skip(&face.texture)
-                    || settings.is_origin(&face.texture)
-                    || settings.is_clip(&face.texture)
+                    || settings.is_skip(face.texture)
+                    || settings.is_origin(face.texture)
+                    || settings.is_clip(face.texture)
                 {
                     continue;
                 }
-                let size = textures.get(&face.texture);
+                let size = textures.get(face.texture);
                 let surface = surfaces.entry(face.texture).or_insert_with(|| Surface {
                     texture: face.texture.to_string(),
                     vertices: Vec::new(),
@@ -1622,8 +1622,8 @@ pub fn build_solid(
             for face in &brush.faces {
                 if face.culled
                     || face.vertices.len() < 3
-                    || settings.is_skip(&face.texture)
-                    || settings.is_clip(&face.texture)
+                    || settings.is_skip(face.texture)
+                    || settings.is_clip(face.texture)
                 {
                     continue;
                 }
