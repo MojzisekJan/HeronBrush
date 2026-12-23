@@ -2864,6 +2864,10 @@ fn optimize() {
         ("'asdf'[x]", scr(lit("asdf"), var("x"))),
         ("{a:1, b:x}", map_(vec![("a", lit(1)), ("b", var("x"))])),
         ("{{}}", lit(Value::undefined())),
+        ("x[1] + 2 * 4", add(scr(var("x"), lit(1)), lit(8))),
+        ("2 * 4 + x[1]", add(lit(8), scr(var("x"), lit(1)))),
+        ("x[1] -> 1 + 1", cs(scr(var("x"), lit(1)), lit(2))),
+        ("x[1] && !true", log_and(scr(var("x"), lit(1)), lit(false))),
     ];
     for (expr, expected) in cases {
         let mut ctx = EvaluationContext::new();

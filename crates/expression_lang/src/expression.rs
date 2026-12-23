@@ -112,10 +112,27 @@ pub enum ExpressionKind {
     Switch(Vec<ExpressionNode>),
 }
 
+impl ExpressionKind {
+    fn child_depth(&self) -> usize {
+        match self {
+            Self::Literal(_) | Self::Variable(_) => 0,
+            Self::Array(nodes) | Self::Switch(nodes) => {
+                nodes.iter().map(ExpressionNode::depth).max().unwrap_or(0)
+            }
+            Self::Map(nodes) => nodes.values().map(ExpressionNode::depth).max().unwrap_or(0),
+            Self::Unary { operand, .. } => operand.depth(),
+            Self::Binary { left, right, .. } | Self::Subscript { left, right } => {
+                left.depth().max(right.depth())
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Inner {
     kind: ExpressionKind,
     location: Option<FileLocation>,
+    depth: usize,
 }
 
 /// An expression node: a payload and, optionally, where in the source it came from.
@@ -136,16 +153,19 @@ impl ExpressionNode {
     /// Builds a node and rebalances it according to operator precedence.
     pub fn new(kind: ExpressionKind, location: Option<FileLocation>) -> Self {
         let (kind, location) = rebalance(kind, location);
-        ExpressionNode {
-            inner: Rc::new(Inner { kind, location }),
-        }
+        Self::from_parts(kind, location)
     }
 
     /// Builds a node without rebalancing, for [`ExpressionNode::optimize`] and the precedence
     /// rebalancer.
     pub fn from_parts(kind: ExpressionKind, location: Option<FileLocation>) -> Self {
+        let depth = 1 + kind.child_depth();
         ExpressionNode {
-            inner: Rc::new(Inner { kind, location }),
+            inner: Rc::new(Inner {
+                kind,
+                location,
+                depth,
+            }),
         }
     }
 
@@ -162,6 +182,11 @@ impl ExpressionNode {
     /// Where this node came from.
     pub fn location(&self) -> Option<FileLocation> {
         self.inner.location
+    }
+
+    /// The number of nodes on the longest path from this node to a leaf.
+    pub(crate) fn depth(&self) -> usize {
+        self.inner.depth
     }
 
     /// Whether this node is a literal.
@@ -1309,7 +1334,8 @@ fn evaluate_subscript(
 
 // --- optimize for binary -----------------------------------------------------
 
-#[allow(unused_assignments)]
+/// Folds a binary node. An operand is evaluated only once it is a literal, because a variable
+/// may be undefined here and defined when the expression is used.
 fn optimize_binary(
     ctx: &mut EvaluationContext,
     op: BinaryOperation,
@@ -1317,133 +1343,52 @@ fn optimize_binary(
     right: &ExpressionNode,
     node: &ExpressionNode,
 ) -> Result<ExpressionNode, ElError> {
-    use BinaryOperation::*;
-
-    let mut opt_left: Option<ExpressionNode> = None;
-    let mut opt_right: Option<ExpressionNode> = None;
-
-    let value = match op {
-        LogicalAnd | LogicalOr => {
-            // Reproduce the short-circuit rules against optimized-then-evaluated operands.
-            let lhs = {
-                let o = left.optimize(ctx)?;
-                let v = o.evaluate(ctx)?;
-                opt_left = Some(o);
-                v
-            };
-            optimize_logical(ctx, op, lhs, right, node, &mut opt_right)?
-        }
-        Case => {
-            let lhs = {
-                let o = left.optimize(ctx)?;
-                let v = o.evaluate(ctx)?;
-                opt_left = Some(o);
-                v
-            };
-            if lhs.value_type() != ValueType::Undefined
-                && lhs
-                    .convert_to(ctx, ValueType::Boolean)?
-                    .boolean_value(ctx)?
-            {
-                let o = right.optimize(ctx)?;
-                let v = o.evaluate(ctx)?;
-                opt_right = Some(o);
-                v
-            } else {
-                Value::undefined()
+    let left = left.optimize(ctx)?;
+    let decided = if left.is_literal() {
+        let lhs = left.evaluate(ctx)?;
+        short_circuit(ctx, op, &lhs)?
+    } else {
+        None
+    };
+    let kind = if let Some(value) = decided {
+        ExpressionKind::Literal(value)
+    } else {
+        let right = right.optimize(ctx)?;
+        if left.is_literal() && right.is_literal() {
+            ExpressionKind::Literal(evaluate_binary(ctx, op, &left, &right, node, false)?)
+        } else {
+            ExpressionKind::Binary {
+                operation: op,
+                left,
+                right,
             }
         }
-        _ => {
-            let l = {
-                let o = left.optimize(ctx)?;
-                let v = o.evaluate(ctx)?;
-                opt_left = Some(o);
-                v
-            };
-            let r = {
-                let o = right.optimize(ctx)?;
-                let v = o.evaluate(ctx)?;
-                opt_right = Some(o);
-                v
-            };
-            evaluate_binary_eager(ctx, op, &l, &r, node)?
-        }
     };
-
-    let is_literal = opt_left.as_ref().is_none_or(ExpressionNode::is_literal)
-        && opt_right.as_ref().is_none_or(ExpressionNode::is_literal);
-
-    if is_literal {
-        return Ok(ExpressionNode::from_parts(
-            ExpressionKind::Literal(value),
-            node.inner.location,
-        ));
-    }
-
-    let final_left = match opt_left {
-        Some(e) => e,
-        None => left.optimize(ctx)?,
-    };
-    let final_right = match opt_right {
-        Some(e) => e,
-        None => right.optimize(ctx)?,
-    };
-    Ok(ExpressionNode::from_parts(
-        ExpressionKind::Binary {
-            operation: op,
-            left: final_left,
-            right: final_right,
-        },
-        node.inner.location,
-    ))
+    Ok(ExpressionNode::from_parts(kind, node.inner.location))
 }
 
-fn optimize_logical(
+/// The result of a logical or case operator when the left operand alone decides it.
+fn short_circuit(
     ctx: &mut EvaluationContext,
     op: BinaryOperation,
-    lhs: Value,
-    right: &ExpressionNode,
-    node: &ExpressionNode,
-    opt_right: &mut Option<ExpressionNode>,
-) -> Result<Value, ElError> {
+    lhs: &Value,
+) -> Result<Option<Value>, ElError> {
+    use BinaryOperation::*;
     use ValueType::*;
-    let is_and = op == BinaryOperation::LogicalAnd;
-
+    if !matches!(op, LogicalAnd | LogicalOr | Case) {
+        return Ok(None);
+    }
     if lhs.value_type() == Undefined {
-        return Ok(Value::undefined());
+        return Ok(Some(Value::undefined()));
     }
-    if lhs.has_type(&[Boolean, Null]) {
-        let lhs_value = lhs.convert_to(ctx, Boolean)?.boolean_value(ctx)?;
-        if is_and && !lhs_value {
-            return Ok(Value::boolean(false));
-        }
-        if !is_and && lhs_value {
-            return Ok(Value::boolean(true));
-        }
-        let rhs = {
-            let o = right.optimize(ctx)?;
-            let v = o.evaluate(ctx)?;
-            *opt_right = Some(o);
-            v
-        };
-        if rhs.has_type(&[Boolean, Null]) {
-            return Ok(Value::boolean(
-                rhs.convert_to(ctx, Boolean)?.boolean_value(ctx)?,
-            ));
-        }
-        if rhs.value_type() == Undefined {
-            return Ok(Value::undefined());
-        }
-        return Err(invalid_operand_types(node, &lhs, &rhs));
+    if op != Case && !lhs.has_type(&[Boolean, Null]) {
+        return Ok(None);
     }
-    let rhs = {
-        let o = right.optimize(ctx)?;
-        let v = o.evaluate(ctx)?;
-        *opt_right = Some(o);
-        v
-    };
-    if rhs.value_type() == Undefined {
-        return Ok(Value::undefined());
-    }
-    Err(invalid_operand_types(node, &lhs, &rhs))
+    let truth = lhs.convert_to(ctx, Boolean)?.boolean_value(ctx)?;
+    Ok(match op {
+        LogicalAnd if !truth => Some(Value::boolean(false)),
+        LogicalOr if truth => Some(Value::boolean(true)),
+        Case if !truth => Some(Value::undefined()),
+        _ => None,
+    })
 }

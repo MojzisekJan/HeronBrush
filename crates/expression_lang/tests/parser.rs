@@ -356,3 +356,32 @@ fn malformed_numbers_do_not_become_zero() {
         assert!(parse(s).is_ok(), "{s}");
     }
 }
+
+#[test]
+fn nesting_is_limited_to_256_levels() {
+    type Nest = fn(usize) -> String;
+    // Each function builds a tree of the given depth.
+    let cases: [(&str, Nest); 7] = [
+        ("unary", |n| "-".repeat(n - 1) + "1"),
+        ("group", |n| "(".repeat(n - 1) + "1" + &")".repeat(n - 1)),
+        ("array", |n| "[".repeat(n - 1) + "1" + &"]".repeat(n - 1)),
+        ("map", |n| "{a:".repeat(n - 1) + "1" + &"} ".repeat(n - 1)),
+        ("switch", |n| {
+            // A case cannot start with another switch, so groups go between them.
+            let (pairs, rest) = ((n - 1) / 2, (n - 1) % 2);
+            let open = "{{ (".repeat(pairs) + &"(".repeat(rest);
+            open + "1" + &")".repeat(rest) + &") }}".repeat(pairs)
+        }),
+        ("chain", |n| "1".to_string() + &"+1".repeat(n - 1)),
+        ("subscript", |n| "x".to_string() + &"[1]".repeat(n - 1)),
+    ];
+    for (name, nest) in cases {
+        let node = parse(&nest(256)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        // Printing recurses once per level too.
+        assert!(node.as_string().len() >= 256, "{name}");
+        for depth in [257, 100_000] {
+            let error = parse(&nest(depth)).expect_err(name);
+            assert!(error.message().contains("256 levels"), "{name}: {error}");
+        }
+    }
+}

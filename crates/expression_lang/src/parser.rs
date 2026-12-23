@@ -534,11 +534,16 @@ pub(crate) fn interpolation_end(src: &str) -> Option<usize> {
     None
 }
 
+/// The deepest expression tree the parser builds. Parsing, evaluating, printing and dropping a
+/// tree all recurse once per level.
+const MAX_DEPTH: usize = 256;
+
 /// The EL parser.
 pub struct Parser<'a> {
     mode: ParseMode,
     lexer: Lexer<'a>,
     lookahead: Option<(Token, (usize, usize, usize))>,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -548,6 +553,7 @@ impl<'a> Parser<'a> {
             mode,
             lexer: Lexer::new(src, 1, 1),
             lookahead: None,
+            depth: 0,
         }
     }
 
@@ -614,6 +620,16 @@ impl<'a> Parser<'a> {
         Ok(token)
     }
 
+    fn check_depth(&self, depth: usize) -> Result<(), ElError> {
+        if depth <= MAX_DEPTH {
+            return Ok(());
+        }
+        Err(ElError::Parse(format!(
+            "At line {}, column {}: Expression nests deeper than {MAX_DEPTH} levels",
+            self.lexer.line, self.lexer.col
+        )))
+    }
+
     // --- grammar -------------------------------------------------------------
 
     fn parse_expression(&mut self) -> Result<ExpressionNode, ElError> {
@@ -645,17 +661,25 @@ impl<'a> Parser<'a> {
 
     fn parse_simple_term_or_switch(&mut self) -> Result<ExpressionNode, ElError> {
         let token = self.peek_expect(|k| is_simple_term_tok(k) || k == Tok::DoubleOBrace)?;
-        if is_simple_term_tok(token.kind) {
-            self.parse_simple_term_or_subscript()
+        let is_simple = is_simple_term_tok(token.kind);
+        // Every nested construct is parsed through this function.
+        self.depth += 1;
+        self.check_depth(self.depth)?;
+        let term = if is_simple {
+            self.parse_simple_term_or_subscript()?
         } else {
-            self.parse_switch()
-        }
+            self.parse_switch()?
+        };
+        self.depth -= 1;
+        self.check_depth(term.depth())?;
+        Ok(term)
     }
 
     fn parse_simple_term_or_subscript(&mut self) -> Result<ExpressionNode, ElError> {
         let mut term = self.parse_simple_term()?;
         while self.peek_raw()?.kind == Tok::OBracket {
             term = self.parse_subscript(term)?;
+            self.check_depth(term.depth())?;
         }
         Ok(term)
     }
@@ -921,6 +945,7 @@ impl<'a> Parser<'a> {
                 },
                 token.location(),
             );
+            self.check_depth(lhs.depth())?;
         }
         Ok(lhs)
     }
