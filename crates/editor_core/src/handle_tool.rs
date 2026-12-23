@@ -13,6 +13,7 @@
 use geometry_math::scalar::Float;
 use geometry_math::vec::{self, Vec2d, Vec3d};
 use map_model::brush::Brush;
+use smallvec::{smallvec, SmallVec};
 
 use crate::document::Document;
 use crate::tool::Tool;
@@ -67,7 +68,7 @@ pub struct Handle {
     /// The vertex positions that move when it is dragged.
     /// For an edge handle these are consecutive endpoint pairs, including
     /// distinct edges which happen to have a shared midpoint.
-    pub vertices: Vec<Vec3d>,
+    pub vertices: Corners,
     /// Whether dragging it adds a corner rather than moving the ones it stands for.
     ///
     /// The vertex tool offers the middle of every edge and the centre of every face as
@@ -75,6 +76,9 @@ pub struct Handle {
     /// `VertexTool`'s own way of adding a vertex.
     pub splits: bool,
 }
+
+/// The positions of a handle: one, two or a face's worth.
+pub type Corners = SmallVec<[Vec3d; 4]>;
 
 fn edge_pairs(handle: &Handle) -> impl Iterator<Item = (Vec3d, Vec3d)> + '_ {
     handle
@@ -241,13 +245,14 @@ impl HandleManager {
                 // The middle of every edge and the centre of every face, which Shift and a
                 // drag turn into a new corner: `VertexTool`'s `findDraggableHandle` looks
                 // for these alongside the corners themselves.
-                for (from, to) in brush.edge_positions() {
-                    split_sources.push(((from + to) / 2.0, vec![from, to]));
+                for (from, to) in brush.iter_edge_positions() {
+                    split_sources.push(((from + to) / 2.0, smallvec![from, to]));
                 }
                 let geometry = brush.geometry();
                 for index in 0..geometry.face_count() {
-                    let vertices =
-                        geometry.face_positions(map_model::polyhedron::FaceId(index as u32));
+                    let vertices: Corners = geometry
+                        .iter_face_positions(map_model::polyhedron::FaceId(index as u32))
+                        .collect();
                     split_sources.push((centroid(&vertices), vertices));
                 }
             }
@@ -257,19 +262,20 @@ impl HandleManager {
                 HandleKind::ControlPoint => break,
                 HandleKind::Vertex => {
                     for position in brush.vertex_positions() {
-                        self.add(position, vec![position]);
+                        self.add(position, smallvec![position]);
                     }
                 }
                 HandleKind::Edge => {
-                    for (from, to) in brush.edge_positions() {
-                        self.add((from + to) / 2.0, vec![from, to]);
+                    for (from, to) in brush.iter_edge_positions() {
+                        self.add((from + to) / 2.0, smallvec![from, to]);
                     }
                 }
                 HandleKind::Face => {
                     let geometry = brush.geometry();
                     for index in 0..geometry.face_count() {
-                        let vertices =
-                            geometry.face_positions(map_model::polyhedron::FaceId(index as u32));
+                        let vertices: Corners = geometry
+                            .iter_face_positions(map_model::polyhedron::FaceId(index as u32))
+                            .collect();
                         self.add(centroid(&vertices), vertices);
                     }
                 }
@@ -298,7 +304,7 @@ impl HandleManager {
 
         for patch in patches {
             for point in &patch.control_points {
-                self.add(point.position, vec![point.position]);
+                self.add(point.position, smallvec![point.position]);
             }
         }
 
@@ -320,16 +326,16 @@ impl HandleManager {
     }
 
     /// Adds a handle, merging it with one already at the same place.
-    fn add(&mut self, position: Vec3d, vertices: Vec<Vec3d>) {
+    fn add(&mut self, position: Vec3d, vertices: Corners) {
         self.add_handle(position, vertices, false);
     }
 
     /// Adds a handle that splits what it stands for rather than moving it.
-    fn add_split(&mut self, position: Vec3d, vertices: Vec<Vec3d>) {
+    fn add_split(&mut self, position: Vec3d, vertices: Corners) {
         self.add_handle(position, vertices, true);
     }
 
-    fn add_handle(&mut self, position: Vec3d, vertices: Vec<Vec3d>, splits: bool) {
+    fn add_handle(&mut self, position: Vec3d, vertices: Corners, splits: bool) {
         if let Some(i) = self
             .handle_index
             .find(position, self.handles.len(), |i| self.handles[i].position)
@@ -844,9 +850,9 @@ mod tests {
         let mut manager = collected(HandleKind::Vertex, &[cube(-32.0, 32.0)]);
         let picked = Vec3d::new(32.0, 32.0, 32.0);
         let nearby = picked + Vec3d::new(0.125, 0.0, -16.0);
-        manager.add_handle(nearby, vec![nearby], false);
+        manager.add_handle(nearby, smallvec![nearby], false);
         let split = Vec3d::new(32.0, 32.0, 0.0);
-        manager.add_handle(split, vec![split], true);
+        manager.add_handle(split, smallvec![split], true);
         manager.select(picked, false);
         manager.expand_vertex_stacks(2, true);
         assert_eq!(manager.selected_count(), 2);

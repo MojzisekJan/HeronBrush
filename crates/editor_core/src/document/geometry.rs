@@ -730,7 +730,7 @@ impl Document {
         // the top faces of a thousand brushes.
         let mut sorted: Vec<Vec3d> = vertices.to_vec();
         sorted.sort_by(|a, b| a.x().total_cmp(&b.x()));
-        let near = |brush: &Brush| -> Vec<Vec3d> {
+        let near = |brush: &Brush| -> crate::handle_tool::Corners {
             let bounds = brush.bounds();
             let from = sorted.partition_point(|v| v.x() < bounds.min.x() - epsilon);
             sorted[from..]

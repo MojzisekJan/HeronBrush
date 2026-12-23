@@ -11,6 +11,7 @@ use geometry_math::mat_ext;
 use geometry_math::plane::Plane3d;
 use geometry_math::scalar::Float;
 use geometry_math::vec::{self, Vec2f, Vec3d};
+use smallvec::SmallVec;
 use std::sync::Arc;
 
 use crate::brush_face::BrushFace;
@@ -231,7 +232,7 @@ impl Brush {
             return Err(BrushError::NotEnoughFaces { given: faces.len() });
         }
 
-        let planes: Vec<Plane3d> = faces.iter().map(|face| face.plane).collect();
+        let planes: SmallVec<[Plane3d; 8]> = faces.iter().map(|face| face.plane).collect();
         // Saved snapped faces use real lattice vertices. Reconstruct their hull
         // directly when it has exactly these supporting planes. This avoids clipping
         // tiny near-coplanar facets against the large world box. Arbitrary plane
@@ -247,7 +248,7 @@ impl Brush {
                         .iter()
                         .all(|plane| vec::dot(plane.normal, *p) - plane.distance <= 1e-7)
             }) {
-            let points: Vec<_> = points.copied().collect();
+            let points: SmallVec<[Vec3d; 24]> = points.copied().collect();
             Polyhedron::from_points(&points, 1e-7).ok().filter(|hull| {
                 hull.faces().iter().all(|f| {
                     planes.iter().any(|p| {
@@ -829,7 +830,7 @@ impl Brush {
         }
 
         let mut moved_any = false;
-        let updated: Vec<Vec3d> = self
+        let updated: SmallVec<[Vec3d; 16]> = self
             .geometry
             .vertices()
             .iter()
@@ -853,7 +854,7 @@ impl Brush {
         let geometry =
             Polyhedron::from_points(&updated, f64::ALMOST_ZERO).map_err(VertexError::Collapsed)?;
 
-        let pairs: Vec<(Vec3d, Vec3d)> = if uv_lock {
+        let pairs: SmallVec<[(Vec3d, Vec3d); 16]> = if uv_lock {
             self.geometry
                 .vertices()
                 .iter()
@@ -861,7 +862,7 @@ impl Brush {
                 .map(|(vertex, to)| (vertex.position, *to))
                 .collect()
         } else {
-            Vec::new()
+            SmallVec::new()
         };
 
         Ok(self.rebuilt_with_uv_lock(geometry, &pairs, material_size))
@@ -1475,7 +1476,7 @@ impl Brush {
             let plane = geometry.face_plane(face_id);
             let source_index = source_of(index, &plane);
             let source = &self.faces[source_index];
-            let positions = geometry.face_positions(face_id);
+            let mut positions = geometry.iter_face_positions(face_id);
 
             // With the lock on, the material follows the face's own corners rather than
             // staying where the source face put it.
@@ -1486,7 +1487,11 @@ impl Brush {
                 locked.unwrap_or((source.uv_coord_system, source.uv_attributes));
 
             faces.push(BrushFace {
-                points: [positions[0], positions[1], positions[2]],
+                points: std::array::from_fn(|_| {
+                    positions
+                        .next()
+                        .expect("a face has at least three vertices")
+                }),
                 plane,
                 material_name: source.material_name.clone(),
                 uv_coord_system,

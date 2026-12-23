@@ -71,24 +71,58 @@ impl Polyhedron<f64> {
     /// hull are dropped. Coplanar faces are merged, so the hull of a cube's eight corners
     /// has six quadrilateral faces rather than twelve triangles.
     pub fn from_points(points: &[Vec3d], epsilon: f64) -> Result<Self, HullError> {
-        let points = distinct_points(points, epsilon);
+        let mut lists = LISTS.take();
+        let built = Self::from_points_in(&mut lists, points, epsilon);
+        LISTS.set(lists);
+        built
+    }
+
+    fn from_points_in(
+        lists: &mut Lists,
+        points: &[Vec3d],
+        epsilon: f64,
+    ) -> Result<Self, HullError> {
+        let Lists {
+            points: distinct,
+            triangles,
+            groups,
+            faces,
+        } = lists;
+        distinct_points(points, epsilon, distinct);
+        let points = distinct.as_slice();
         if points.len() < 4 {
             return Err(HullError::NotEnoughPoints {
                 distinct: points.len(),
             });
         }
 
-        let triangles = build_hull(&points, epsilon)?;
-        let faces = merge_coplanar(&points, &triangles, epsilon);
+        build_hull(points, epsilon, triangles)?;
+        merge_coplanar(points, triangles, epsilon, groups, faces);
 
         let polygons = faces.iter().map(|ring| ring.iter().map(|&i| points[i]));
         Polyhedron::from_polygons(polygons, epsilon).map_err(HullError::Degenerate)
     }
 }
 
+/// The lists a hull is worked out in, kept for the next one on the thread: a vertex drag
+/// makes the hull of every dragged brush on each step.
+#[derive(Default)]
+struct Lists {
+    points: Vec<Vec3d>,
+    triangles: Vec<Triangle>,
+    /// Triangles that share a plane, by their index. A quad needs just two members.
+    groups: Vec<(Plane3d, SmallVec<[usize; 2]>)>,
+    faces: Vec<Ring>,
+}
+
+thread_local! {
+    static LISTS: std::cell::Cell<Lists> = std::cell::Cell::default();
+}
+
 /// Removes points that duplicate an earlier one within `epsilon`.
-fn distinct_points(points: &[Vec3d], epsilon: f64) -> Vec<Vec3d> {
-    let mut result: Vec<Vec3d> = Vec::with_capacity(points.len());
+fn distinct_points(points: &[Vec3d], epsilon: f64, result: &mut Vec<Vec3d>) {
+    result.clear();
+    result.reserve(points.len());
     let mut near = NearPoints::default();
     for point in points {
         let known = near.first(result.len(), |index| result[index], *point, epsilon);
@@ -96,7 +130,6 @@ fn distinct_points(points: &[Vec3d], epsilon: f64) -> Vec<Vec3d> {
             result.push(*point);
         }
     }
-    result
 }
 
 /// One triangular face of the hull under construction.
@@ -118,9 +151,12 @@ impl Triangle {
 }
 
 /// Builds the hull as a set of triangles.
-fn build_hull(points: &[Vec3d], epsilon: f64) -> Result<Vec<Triangle>, HullError> {
-    let (seed, seed_plane) = initial_tetrahedron(points, epsilon)?;
-    let mut triangles = seed;
+fn build_hull(
+    points: &[Vec3d],
+    epsilon: f64,
+    triangles: &mut Vec<Triangle>,
+) -> Result<(), HullError> {
+    let seed_plane = initial_tetrahedron(points, epsilon, triangles)?;
     let mut visible_edges = SmallVec::<[(usize, usize); 12]>::new();
     let mut edge_set = FxHashSet::default();
 
@@ -167,7 +203,7 @@ fn build_hull(points: &[Vec3d], epsilon: f64) -> Result<Vec<Triangle>, HullError
     if triangles.len() < 4 {
         return Err(HullError::Coplanar);
     }
-    Ok(triangles)
+    Ok(())
 }
 
 /// Builds a triangle, or returns `None` if its points are colinear.
@@ -180,13 +216,15 @@ fn make_triangle(points: &[Vec3d], vertices: [usize; 3]) -> Option<Triangle> {
     Some(Triangle { vertices, plane })
 }
 
-/// Finds four points that enclose a volume and returns the tetrahedron they make.
+/// Finds four points that enclose a volume and puts the tetrahedron they make in
+/// `triangles`.
 ///
-/// Also returns which points went into it, so the main loop can skip them.
+/// Returns which points went into it, so the main loop can skip them.
 fn initial_tetrahedron(
     points: &[Vec3d],
     epsilon: f64,
-) -> Result<(Vec<Triangle>, [usize; 4]), HullError> {
+    triangles: &mut Vec<Triangle>,
+) -> Result<[usize; 4], HullError> {
     // Two distinct points.
     let (a, b) = (0, 1);
 
@@ -217,14 +255,14 @@ fn initial_tetrahedron(
         [a, b, c]
     };
 
-    let mut triangles = Vec::with_capacity(4);
+    triangles.clear();
     triangles.push(make_triangle(points, base_ring).ok_or(HullError::Coplanar)?);
     for i in 0..3 {
         let (from, to) = (base_ring[(i + 1) % 3], base_ring[i]);
         triangles.push(make_triangle(points, [from, to, d]).ok_or(HullError::Coplanar)?);
     }
 
-    Ok((triangles, [a, b, c, d]))
+    Ok([a, b, c, d])
 }
 
 /// How close two planes must be to count as the same, when merging coplanar faces.
@@ -238,9 +276,14 @@ type Ring = SmallVec<[usize; 4]>;
 ///
 /// Without this the hull of a box would have twelve triangular faces rather than six
 /// quadrilateral ones, and every edit would multiply a brush's face count.
-fn merge_coplanar(points: &[Vec3d], triangles: &[Triangle], epsilon: f64) -> Vec<Ring> {
-    // Index into the existing triangles. A quad needs just two members.
-    let mut groups: Vec<(Plane3d, SmallVec<[usize; 2]>)> = Vec::new();
+fn merge_coplanar(
+    points: &[Vec3d],
+    triangles: &[Triangle],
+    epsilon: f64,
+    groups: &mut Vec<(Plane3d, SmallVec<[usize; 2]>)>,
+    faces: &mut Vec<Ring>,
+) {
+    groups.clear();
     for (i, triangle) in triangles.iter().enumerate() {
         let group = groups.iter_mut().find(|(plane, _)| {
             vec::dot(plane.normal, triangle.plane.normal) > 1.0 - COPLANAR_NORMAL_TOLERANCE
@@ -252,10 +295,12 @@ fn merge_coplanar(points: &[Vec3d], triangles: &[Triangle], epsilon: f64) -> Vec
         }
     }
 
-    groups
-        .into_iter()
-        .filter_map(|(_, members)| merge_group(points, triangles, &members, epsilon))
-        .collect()
+    faces.clear();
+    faces.extend(
+        groups
+            .iter()
+            .filter_map(|(_, members)| merge_group(points, triangles, members, epsilon)),
+    );
 }
 
 /// Chains the outer boundary of a group of coplanar triangles into one ring.

@@ -49,8 +49,8 @@ mod property_audit_tests;
 #[cfg(test)]
 mod tests;
 
-use std::cell::{Cell, Ref, RefCell};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::cell::{Cell, Ref, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -1678,7 +1678,7 @@ impl Document {
         }
         let keys = self.link_keys();
         let mut positions = Vec::new();
-        let mut answers: HashMap<&str, Vec<usize>> = HashMap::default();
+        let mut answers: HashMap<&str, smallvec::SmallVec<[usize; 2]>> = HashMap::default();
         let mut targets = Vec::new();
         let mut touched = Vec::new();
         node::visit_entities(&self.tree.world, |id, entity, _| {
@@ -2104,7 +2104,8 @@ impl Document {
         let definition = entity
             .classname()
             .and_then(|name| self.definitions.as_ref()?.find(name));
-        let declares = |key: &str| definition.is_some_and(|d| d.properties.iter().any(|p| p.key == key));
+        let declares =
+            |key: &str| definition.is_some_and(|d| d.properties.iter().any(|p| p.key == key));
         let facts = map_model::entity_rotation::EntityFacts {
             classname: entity.classname().unwrap_or(""),
             point_entity: !entity.is_brush_entity(),

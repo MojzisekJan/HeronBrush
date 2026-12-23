@@ -169,15 +169,30 @@ impl<T: Float> Polyhedron<T> {
     }
 }
 
+/// Lists a builder leaves for the next one on its thread: a drag builds every dragged
+/// solid again on each step.
+#[derive(Default)]
+struct Tables {
+    half_edges: Vec<HalfEdge>,
+    edges: Vec<Edge>,
+    /// Maps a directed vertex pair to the half-edge running along it, so a half-edge can
+    /// find the one facing it.
+    directed: FxHashMap<(u32, u32), HalfEdgeId>,
+}
+
+/// Tables larger than this are not kept, since emptying one takes as long as its size.
+const KEPT_CORNERS: usize = 512;
+
+thread_local! {
+    static TABLES: std::cell::Cell<Tables> = std::cell::Cell::default();
+}
+
 /// Accumulates vertices and half-edges while faces are added, then ties them together.
 struct Builder<T> {
     epsilon: T,
     vertices: Vec<Vertex<T>>,
-    half_edges: Vec<HalfEdge>,
     faces: Vec<Face<T>>,
-    /// Maps a directed vertex pair to the half-edge running along it, so a half-edge can
-    /// find the one facing it.
-    directed: FxHashMap<(u32, u32), HalfEdgeId>,
+    tables: Tables,
     near: NearPoints,
 }
 
@@ -190,12 +205,17 @@ impl<T: Float> Builder<T> {
         // Euler's formula for a closed convex hull. Duplicate points can
         // change the count, so these are only capacity hints.
         let vertices = (corners / 2 + 2).saturating_sub(faces);
+        let mut tables = TABLES.take();
+        tables.half_edges.clear();
+        tables.half_edges.reserve(corners);
+        tables.edges.clear();
+        tables.directed.clear();
+        tables.directed.reserve(corners);
         Self {
             epsilon,
             vertices: Vec::with_capacity(vertices),
-            half_edges: Vec::with_capacity(corners),
             faces: Vec::with_capacity(faces),
-            directed: FxHashMap::with_capacity_and_hasher(corners, Default::default()),
+            tables,
             near: NearPoints::default(),
         }
     }
@@ -215,7 +235,7 @@ impl<T: Float> Builder<T> {
         }
         self.vertices.push(Vertex {
             position,
-            leaving: HalfEdgeId::from_index(self.half_edges.len() + offset),
+            leaving: HalfEdgeId::from_index(self.tables.half_edges.len() + offset),
         });
         VertexId::from_index(self.vertices.len() - 1)
     }
@@ -252,7 +272,7 @@ impl<T: Float> Builder<T> {
         .ok_or(BuildError::FaceHasNoPlane { face: index })?;
 
         let face_id = FaceId::from_index(self.faces.len());
-        let base = self.half_edges.len();
+        let base = self.tables.half_edges.len();
         let count = ring.len();
 
         for (offset, origin) in ring.iter().enumerate() {
@@ -262,14 +282,14 @@ impl<T: Float> Builder<T> {
 
             let destination = ring[(offset + 1) % count];
             let key = (origin.0, destination.0);
-            if self.directed.insert(key, id).is_some() {
+            if self.tables.directed.insert(key, id).is_some() {
                 return Err(BuildError::DuplicateDirectedEdge {
                     from: origin.index(),
                     to: destination.index(),
                 });
             }
 
-            self.half_edges.push(HalfEdge {
+            self.tables.half_edges.push(HalfEdge {
                 edge: UNPAIRED,
                 origin: *origin,
                 face: face_id,
@@ -289,13 +309,17 @@ impl<T: Float> Builder<T> {
     fn finish(self) -> Result<Polyhedron<T>, BuildError> {
         let Self {
             vertices,
-            mut half_edges,
             faces,
-            directed,
+            mut tables,
             ..
         } = self;
+        let Tables {
+            half_edges,
+            edges,
+            directed,
+        } = &mut tables;
 
-        let mut edges: Vec<Edge> = Vec::with_capacity(half_edges.len() / 2);
+        edges.reserve(half_edges.len() / 2);
         for index in 0..half_edges.len() {
             let half_edge = &half_edges[index];
             let id = HalfEdgeId::from_index(index);
@@ -322,13 +346,17 @@ impl<T: Float> Builder<T> {
         let bounds = Bbox::merge_all(vertices.iter().map(|v| v.position))
             .expect("a polyhedron with four faces has vertices");
 
-        Ok(Polyhedron {
+        let mesh = Polyhedron {
             vertices,
-            half_edges: half_edges.into(),
-            edges: edges.into(),
+            half_edges: half_edges.as_slice().into(),
+            edges: edges.as_slice().into(),
             faces,
             bounds,
-        })
+        };
+        if directed.capacity() <= KEPT_CORNERS {
+            TABLES.set(tables);
+        }
+        Ok(mesh)
     }
 }
 
