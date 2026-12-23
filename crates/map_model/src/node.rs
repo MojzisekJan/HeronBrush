@@ -10,6 +10,8 @@
 //! rather than dropped, and the discrepancy is reported. A map that has lost a layer
 //! definition is still worth opening.
 
+use std::borrow::Cow;
+
 use geometry_math::bbox::Bbox3d;
 use geometry_math::vec::Vec3d;
 use rustc_hash::FxHashMap;
@@ -462,7 +464,8 @@ pub struct Tree {
 
 /// Builds the document tree from a map file.
 pub fn build_tree(map: &MapFile, world_bounds: &Bbox3d) -> Tree {
-    build_tree_with(map, world_bounds, |_, entity, bounds, warnings| {
+    let entities = Cow::Borrowed(map.entities.as_slice());
+    build_tree_with(entities, world_bounds, |_, entity, bounds, warnings| {
         brush_nodes(entity, bounds, warnings)
     })
 }
@@ -497,7 +500,8 @@ pub fn build_tree_owned(mut map: MapFile, world_bounds: &Bbox3d) -> Tree {
         .zip(&mut map.entities)
         .map(|(brushes, entity)| Some((brushes, std::mem::take(&mut entity.patches))))
         .collect();
-    build_tree_with(&map, world_bounds, |index, _, _, warnings| {
+    let entities = Cow::Owned(map.entities);
+    build_tree_with(entities, world_bounds, |index, _, _, warnings| {
         let (brushes, patches) = geometry[index]
             .take()
             .expect("entity geometry is used once");
@@ -524,8 +528,9 @@ pub fn build_tree_owned(mut map: MapFile, world_bounds: &Bbox3d) -> Tree {
 /// From this many brushes up, a map's brushes are built on all cores.
 const PARALLEL_BUILDS: usize = 64;
 
+/// Builds the tree. The properties of `entities` it owns are moved into the nodes.
 fn build_tree_with(
-    map: &MapFile,
+    mut entities: Cow<'_, [RawEntity]>,
     world_bounds: &Bbox3d,
     mut geometry: impl FnMut(usize, &RawEntity, &Bbox3d, &mut Vec<TreeWarning>) -> Vec<Node>,
 ) -> Tree {
@@ -533,8 +538,7 @@ fn build_tree_with(
 
     // The worldspawn is the first entity with that classname, not simply the first
     // entity: a hand-edited file may have moved it.
-    let worldspawn = map
-        .entities
+    let worldspawn = entities
         .iter()
         .enumerate()
         .find(|(_, e)| e.classname() == Some(values::WORLDSPAWN));
@@ -571,9 +575,9 @@ fn build_tree_with(
     // First pass: pick out the entities that stand for layers and groups.
     let mut layers: Vec<Layer> = Vec::new();
     let mut groups: PendingGroups = Vec::new();
-    let mut contents: Vec<(usize, &RawEntity, Option<String>)> = Vec::new();
+    let mut contents: Vec<(usize, Option<String>)> = Vec::new();
 
-    for (index, entity) in map.entities.iter().enumerate() {
+    for (index, entity) in entities.iter().enumerate() {
         if let (Some((first_index, first)), Some(values::WORLDSPAWN)) =
             (worldspawn, entity.classname())
         {
@@ -583,7 +587,7 @@ fn build_tree_with(
                     line: entity.line,
                 });
                 // Keep the entire extra block in the default layer for recovery.
-                contents.push((index, entity, None));
+                contents.push((index, None));
             }
             continue;
         }
@@ -601,7 +605,7 @@ fn build_tree_with(
             }
             _ => {
                 let parent = parent_id(entity);
-                contents.push((index, entity, parent));
+                contents.push((index, parent));
             }
         }
     }
@@ -667,19 +671,33 @@ fn build_tree_with(
         }
     }
 
+    let properties = worldspawn
+        .map(|(_, w)| game_properties(w.properties.clone()))
+        .unwrap_or_default();
+
     // Second pass: fill each group with the entities that name it. Groups are filled
     // before layers because a group may itself sit inside another group.
-    for (index, entity, parent) in contents {
+    for (index, parent) in contents {
+        let children = geometry(index, &entities[index], world_bounds, &mut warnings);
+        let own = match &mut entities {
+            Cow::Owned(entities) => std::mem::take(&mut entities[index].properties),
+            Cow::Borrowed(entities) => entities[index].properties.clone(),
+        };
+        let extra_worldspawn = own
+            .iter()
+            .find(|(key, _)| key == keys::CLASSNAME)
+            .is_some_and(|(_, value)| value == values::WORLDSPAWN);
+        let entity = &entities[index];
         // The file's own id where it has one, so an entity is the same entity across a
         // save; a fresh one otherwise.
         let kind = NodeKind::Entity(EntityNode {
-            properties: if entity.classname() == Some(values::WORLDSPAWN) {
+            properties: if extra_worldspawn {
                 // No structural fields from an extra worldspawn were applied to the tree.
-                entity.properties.clone()
+                own
             } else {
-                game_properties(&entity.properties)
+                game_properties(own)
             },
-            children: geometry(index, entity, world_bounds, &mut warnings),
+            children,
         });
         let node = match entity.id {
             Some(id) => Node::with_id(NodeId(id), kind),
@@ -726,10 +744,6 @@ fn build_tree_with(
     layers.sort_by_key(|layer| layer.sort_index);
     let mut all_layers = vec![default_layer];
     all_layers.extend(layers);
-
-    let properties = worldspawn
-        .map(|(_, w)| game_properties(&w.properties))
-        .unwrap_or_default();
 
     let mut world = World {
         properties,
@@ -987,12 +1001,9 @@ fn built_brushes(
 /// them as well would mean two sources of truth that could disagree. The rest — the
 /// material collections, the definition file, an entity's protected properties — is data
 /// nothing here reads, and dropping it would lose it on the next save.
-fn game_properties(properties: &[(String, String)]) -> Vec<(String, String)> {
+fn game_properties(mut properties: Vec<(String, String)>) -> Vec<(String, String)> {
+    properties.retain(|(key, _)| !crate::entity_properties::is_structural_property(key));
     properties
-        .iter()
-        .filter(|(key, _)| !crate::entity_properties::is_structural_property(key))
-        .cloned()
-        .collect()
 }
 
 /// Takes the document tree apart into the flat entity list a `.map` file holds.
