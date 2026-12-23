@@ -72,6 +72,7 @@ use map_model::node::{self, remove_nodes, EntityNode, Group, Node, NodeId, NodeK
 use map_model::pick;
 use map_model::polyhedron::Polyhedron;
 
+use crate::disk_copy::{source_stamp, DiskCopy};
 use crate::history::{Edit, History};
 
 /// How closely a face's vertices must match for it to be the same face on another brush.
@@ -366,6 +367,8 @@ pub struct Document {
     game_materials: Vec<map_model::material::Material>,
     game_asset_warnings: Vec<String>,
     save_warnings: Vec<String>,
+    /// The file at `path` as this document last read or wrote it.
+    disk_copy: Option<DiskCopy>,
     /// The model each class is drawn as, by classname, once it has been loaded.
     ///
     /// A class whose definition names no model, or whose model is not on this machine, is
@@ -1466,9 +1469,12 @@ impl Document {
     /// Opens a `.map` file.
     pub fn open(path: impl AsRef<Path>, bounds: WorldBounds) -> Result<Self, OpenError> {
         let path = path.as_ref();
+        // Before reading, so a write in between counts as a change.
+        let stamp = source_stamp(path);
         let source = crate::files::read_to_string(path).map_err(OpenError::Io)?;
         let map = read_map(&source, None).map_err(OpenError::Map)?;
         let mut document = Self::from_map_owned(map, bounds, Some(path.to_path_buf()));
+        document.disk_copy = DiskCopy::new(stamp, source.as_bytes());
         if let Err(error) = document.restore_materials(&source, path, true) {
             crate::complain!("materials: {error}");
         }
@@ -1556,6 +1562,7 @@ impl Document {
             game_materials: Vec::new(),
             game_asset_warnings: Vec::new(),
             save_warnings: Vec::new(),
+            disk_copy: None,
             models: HashMap::new(),
             sprites: HashMap::new(),
             repeat_stack: Vec::new(),
@@ -3549,8 +3556,9 @@ impl Document {
         let (imported_refs, warnings) = self
             .imported_references_for(&path, imported_models::BundleCheck::Contents)
             .map_err(SaveError::Io)?;
-        self.write_with_references(&path, &imported_refs)
-            .map_err(SaveError::Io)?;
+        let text = self.snapshot_with_references(&path, &imported_refs)();
+        crate::files::write_atomic(&path, &text).map_err(SaveError::Io)?;
+        self.disk_copy = DiskCopy::new(source_stamp(&path), text.as_bytes());
         self.save_warnings = warnings;
         let previous_path = self.path.replace(path);
         self.adopt_imported_references(&imported_refs, previous_path.as_deref());
@@ -3566,6 +3574,15 @@ impl Document {
         Ok(())
     }
 
+    /// Whether another program has written the document's file since this document read or
+    /// saved it, so that saving would lose what that program wrote.
+    pub fn changed_on_disk(&self) -> bool {
+        match (&self.path, &self.disk_copy) {
+            (Some(path), Some(copy)) => copy.differs_from(path),
+            _ => false,
+        }
+    }
+
     /// What the last successful save could not take along, such as an imported model
     /// whose file is missing. The map itself was written in full.
     pub fn save_warnings(&self) -> &[String] {
@@ -3579,15 +3596,7 @@ impl Document {
     pub fn save_copy_to(&self, path: impl AsRef<Path>) -> std::io::Result<()> {
         let path = path.as_ref();
         let (refs, _) = self.imported_references_for(path, imported_models::BundleCheck::Stamps)?;
-        self.write_with_references(path, &refs)
-    }
-
-    fn write_with_references(
-        &self,
-        path: &Path,
-        refs: &std::collections::BTreeMap<String, String>,
-    ) -> std::io::Result<()> {
-        crate::files::write_atomic(path, self.snapshot_with_references(path, refs)())
+        crate::files::write_atomic(path, self.snapshot_with_references(path, &refs)())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3659,7 +3668,10 @@ impl Document {
         bounds: WorldBounds,
     ) -> Result<Self, OpenError> {
         let map = read_map(text, None).map_err(OpenError::Map)?;
+        // The offer to restore has already said whether the file changed since the copy.
+        let disk_copy = path.as_deref().and_then(DiskCopy::read);
         let mut document = Self::from_map_owned(map, bounds, path);
+        document.disk_copy = disk_copy;
         if let Err(error) = document.restore_materials(text, copy, false) {
             crate::complain!("materials: {error}");
         }

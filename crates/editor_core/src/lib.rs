@@ -78,6 +78,7 @@ pub mod environment;
 pub mod light_probes;
 pub mod rotate_tool;
 pub mod sculpt;
+mod disk_copy;
 mod system_locale;
 pub mod unity_live;
 pub mod validation;

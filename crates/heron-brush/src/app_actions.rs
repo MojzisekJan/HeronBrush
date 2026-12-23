@@ -167,6 +167,10 @@ pub fn save(document: &mut editor_core::document::Document, save_as: bool) -> bo
 fn save_with_key(document: &mut editor_core::document::Document, save_as: bool, key: &str) -> bool {
     let chosen = save_as || document.path.is_none();
     if !chosen {
+        if document.changed_on_disk() {
+            let answer = ask_overwrite(document);
+            return overwrite_answered(document, answer, key);
+        }
         let result = document.save();
         return finish_save(document, result, false);
     }
@@ -190,6 +194,54 @@ fn save_with_key(document: &mut editor_core::document::Document, save_as: bool, 
     };
     let result = document.save_as(with_map_extension(path));
     finish_save(document, result, true)
+}
+
+/// The question whether to replace what another program wrote, by its key in
+/// [`file_dialog::question`].
+const OVERWRITE: &str = "overwrite-changed-map";
+
+/// Asks what to do with a map file another program has changed. The in-app question
+/// answers frames later, through [`overwrite_answer`].
+fn ask_overwrite(document: &editor_core::document::Document) -> Option<usize> {
+    let message = format!(
+        "{}\n{}",
+        fill(
+            "Another program has changed {} since you opened or last saved it.",
+            &[&document.name()]
+        ),
+        tr("Overwriting it throws those changes away.")
+    );
+    let answer = file_dialog::question(
+        OVERWRITE,
+        true,
+        tr("Map changed on disk"),
+        &message,
+        &[tr("Overwrite"), tr("Save as"), tr("Cancel")],
+    );
+    answer.filter(|_| !file_dialog::in_app())
+}
+
+/// Saves as the answer to [`ask_overwrite`] says; `key` names the Save As chooser.
+/// Returns whether it saved.
+fn overwrite_answered(
+    document: &mut editor_core::document::Document,
+    answer: Option<usize>,
+    key: &str,
+) -> bool {
+    match answer {
+        Some(0) => {
+            let result = document.save();
+            finish_save(document, result, false)
+        }
+        Some(1) => save_with_key(document, true, key),
+        _ => false,
+    }
+}
+
+/// Takes the answer of the in-app overwrite question. Call every frame.
+fn overwrite_answer(document: &mut editor_core::document::Document) {
+    let answer = file_dialog::question(OVERWRITE, false, "", "", &[]);
+    overwrite_answered(document, answer, SAVE_AS);
 }
 
 /// Takes the answer of an in-app Save As chooser and saves there. Returns whether it saved.
@@ -987,6 +1039,7 @@ impl App {
         if revert_answer() {
             self.revert_now();
         }
+        overwrite_answer(&mut self.editor.document.borrow_mut());
         saved_as(&mut self.editor.document.borrow_mut());
         let reply = LeaveRequest::poll(
             &mut self.leave_retry,
@@ -1666,5 +1719,25 @@ mod leave_tests {
             assert!(LeaveRequest::apply(&mut pending, &mut document, reply).is_none());
             assert!(pending.is_none());
         }
+    }
+
+    #[test]
+    fn only_overwrite_replaces_what_another_program_wrote() {
+        let folder =
+            std::env::temp_dir().join(format!("heron-changed-on-disk-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("level.map");
+        let mut document = Document::new(Default::default());
+        document.save_as(&path).unwrap();
+        std::fs::write(&path, "theirs").unwrap();
+        assert!(document.changed_on_disk());
+        for answer in [Some(2), None] {
+            assert!(!overwrite_answered(&mut document, answer, SAVE_AS));
+            assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+        }
+        assert!(overwrite_answered(&mut document, Some(0), SAVE_AS));
+        assert_ne!(std::fs::read(&path).unwrap(), b"theirs");
+        assert!(!document.changed_on_disk());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

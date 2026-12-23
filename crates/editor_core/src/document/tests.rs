@@ -8922,3 +8922,46 @@ mod audited_material_ops {
         assert_eq!(d.to_map_text(), before);
     }
 }
+
+#[test]
+fn a_file_another_program_changed_is_noticed_before_a_save() {
+    let folder = FixtureFolder::new("changed-on-disk");
+    let path = folder.join("level.map");
+    let mut document = one_box();
+    assert!(!document.changed_on_disk(), "it has no file yet");
+    document.save_as(&path).unwrap();
+    assert!(!document.changed_on_disk());
+    let ours = std::fs::read_to_string(&path).unwrap();
+    let write = |text: &str, seconds: u64| {
+        std::fs::write(&path, text).unwrap();
+        // Set by hand, since two quick writes can share a timestamp.
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
+    };
+
+    // The same contents again, as a checkout there and back leaves them.
+    write(&ours, 1_000);
+    assert!(!document.changed_on_disk());
+    // Another version of the same length.
+    let theirs = ours.replacen("//", "/!", 1);
+    assert_eq!(theirs.len(), ours.len());
+    assert_ne!(theirs, ours);
+    write(&theirs, 2_000);
+    assert!(document.changed_on_disk());
+
+    // A gone file has nothing to lose, and saving takes over whatever is there.
+    std::fs::remove_file(&path).unwrap();
+    assert!(!document.changed_on_disk());
+    write(&theirs, 3_000);
+    document.save().unwrap();
+    assert!(!document.changed_on_disk());
+
+    let opened = Document::open(&path, WorldBounds::default()).unwrap();
+    assert!(!opened.changed_on_disk());
+    write(&theirs, 4_000);
+    assert!(opened.changed_on_disk());
+}

@@ -365,6 +365,9 @@ pub mod recovery {
     use std::sync::OnceLock;
     use web_time::{Duration, Instant};
 
+    // Keep saved= in seconds for the UI and old readers. The source stamp
+    // identifies the file at snapshot time, independently of the worker's clock.
+    use crate::disk_copy::source_stamp;
     use crate::document::Document;
 
     /// How long editing has to pause before a copy is written, so a copy is not
@@ -467,18 +470,6 @@ pub mod recovery {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs())
-    }
-
-    // Keep saved= in seconds for the UI and old readers. The source stamp
-    // identifies the file at snapshot time, independently of the worker's clock.
-    pub(super) fn source_stamp(path: &Path) -> Option<String> {
-        let metadata = std::fs::metadata(path).ok()?;
-        let modified = metadata
-            .modified()
-            .ok()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?;
-        Some(format!("{}:{}", modified.as_nanos(), metadata.len()))
     }
 
     /// FNV-1a, for a short stable name from a path.
@@ -1214,7 +1205,7 @@ mod tests {
             let changed = || orphans(&dir)[0].file_changed;
             assert!(changed(), "legacy timestamp is ambiguous");
             let meta = dir.join("copy.meta");
-            let stamp = super::super::recovery::source_stamp(&map).unwrap();
+            let stamp = crate::disk_copy::source_stamp(&map).unwrap();
             fs::write(
                 &meta,
                 format!("{}source={stamp}\n", fs::read_to_string(&meta).unwrap()),

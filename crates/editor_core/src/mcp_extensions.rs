@@ -603,6 +603,15 @@ mod tests {
         call(&mut document, "save", json!({"path":map})).unwrap();
         assert!(!document.is_modified());
         assert_eq!(document.level_name(), "saved");
+        std::fs::write(&map, "// written by another program\n").unwrap();
+        let refused = call(&mut document, "save", json!({"path":map})).unwrap_err();
+        assert!(refused.contains("another program has changed"), "{refused}");
+        assert_eq!(
+            std::fs::read_to_string(&map).unwrap(),
+            "// written by another program\n"
+        );
+        call(&mut document, "save", json!({"path":map,"overwrite":true})).unwrap();
+        assert!(std::fs::read_to_string(&map).unwrap().contains("worldspawn"));
         let out = directory.join("new-output");
         let result = call(
             &mut document,

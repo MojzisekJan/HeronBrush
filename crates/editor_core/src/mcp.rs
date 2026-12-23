@@ -1185,6 +1185,16 @@ pub(crate) fn call_tool(
             if path.is_empty() {
                 return Err("`path` is required".into());
             }
+            let overwrite = args.get("overwrite").and_then(Value::as_bool) == Some(true);
+            if !overwrite
+                && document.path.as_deref() == Some(std::path::Path::new(path))
+                && document.changed_on_disk()
+            {
+                return Err(format!(
+                    "another program has changed {path} since it was opened or last saved; \
+                     save to another path, or pass \"overwrite\": true to replace its changes"
+                ));
+            }
             document
                 .save_as(std::path::PathBuf::from(path))
                 .map_err(|error| format!("could not save {path}: {error}"))?;
@@ -2288,8 +2298,12 @@ fn build_tool_definitions() -> Vec<Value> {
         tool("get_map", "Return the whole map as .map text.", json!({}), &[]),
         tool(
             "save",
-            "Write the map to a .map file.",
-            json!({ "path": { "type": "string" } }),
+            "Write the map to a .map file. Refused when another program has changed the \
+             open map's file since, unless overwrite is true.",
+            json!({
+                "path": { "type": "string" },
+                "overwrite": { "type": "boolean" }
+            }),
             &["path"],
         ),
         tool(
