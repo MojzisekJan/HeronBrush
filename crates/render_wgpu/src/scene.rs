@@ -336,6 +336,11 @@ pub struct TextureStats {
     pub waiting: usize,
 }
 
+/// A vertex as the key of an exact comparison.
+fn bits_of(vertex: Vertex) -> [u32; 8] {
+    bytemuck::cast(vertex)
+}
+
 /// Buffers reused from one object or chunk to the next. They hold nothing in between: a
 /// drag sends its objects and rebuilds their chunks on every step.
 #[derive(Default)]
@@ -1503,11 +1508,11 @@ impl SceneSink for RenderScene {
 
     fn upsert(&mut self, key: ObjectKey, triangles: &[Triangle], state: ObjectState) {
         self.geometry_generation += 1;
-        let slot = match self.objects.get(&key) {
+        let old = self.objects.remove(&key);
+        let slot = match &old {
             Some(old) => {
-                let (slot, chunk) = (old.slot, old.chunk);
-                self.mark_chunk(chunk).objects.remove(&key);
-                slot
+                self.mark_chunk(old.chunk).objects.remove(&key);
+                old.slot
             }
             None => self.allocate_slot(),
         };
@@ -1518,6 +1523,11 @@ impl SceneSink for RenderScene {
         let mut batches: Vec<((bool, u32), Vec<u32>)> = Vec::new();
         let mut lo = [f64::MAX; 3];
         let mut hi = [f64::MIN; 3];
+        // An object being dragged is the same mesh somewhere else, so its corners most
+        // likely share vertices as they did, and need no table to find that out.
+        let mut guide = old
+            .as_ref()
+            .filter(|old| old.index_count == triangles.len() * 3);
         // A face's triangles share their material, and neighbouring faces often do.
         let mut last = None;
         for triangle in triangles {
@@ -1559,11 +1569,33 @@ impl SceneSink for RenderScene {
                     color: pack_color(color, triangle.alpha),
                     object: slot | (flags << 24),
                 };
-                let bits: [u32; 8] = bytemuck::cast(vertex);
-                let index = *lookup.entry(bits).or_insert_with(|| {
-                    vertices.push(vertex);
-                    (vertices.len() - 1) as u32
+                let guess = guide.and_then(|old| {
+                    let (_, indices) = old.batches.get(batch)?;
+                    let index = *indices.get(batches[batch].1.len())?;
+                    match vertices.get(index as usize) {
+                        Some(there) => bits_of(*there) == bits_of(vertex),
+                        None => index as usize == vertices.len(),
+                    }
+                    .then_some(index)
                 });
+                let index = match guess {
+                    Some(index) => {
+                        if index as usize == vertices.len() {
+                            vertices.push(vertex);
+                        }
+                        index
+                    }
+                    None => {
+                        if guide.take().is_some() {
+                            let known = vertices.iter().enumerate();
+                            lookup.extend(known.map(|(i, v)| (bits_of(*v), i as u32)));
+                        }
+                        *lookup.entry(bits_of(vertex)).or_insert_with(|| {
+                            vertices.push(vertex);
+                            (vertices.len() - 1) as u32
+                        })
+                    }
+                };
                 batches[batch].1.push(index);
             }
         }
@@ -1585,9 +1617,8 @@ impl SceneSink for RenderScene {
         self.mark_chunk(chunk).objects.insert(key);
         // The same mesh somewhere else (same vertices, same triangles; positions apart):
         // the object moved, and its old positions give the prepass motion vectors.
-        let previous = self
-            .objects
-            .get(&key)
+        let previous = old
+            .as_ref()
             .filter(|old| old.vertices.len() == vertices.len() && old.batches == batches)
             .and_then(|old| {
                 let moved = old
@@ -1605,7 +1636,7 @@ impl SceneSink for RenderScene {
         let moved = self.sync_epoch;
         // Before the old object lets go, so an instance both use keeps its slot.
         self.use_instances(&batches);
-        let old = self.objects.insert(
+        self.objects.insert(
             key,
             Object {
                 index_count: triangles.len() * 3,
