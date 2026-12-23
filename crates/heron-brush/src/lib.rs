@@ -46,6 +46,7 @@ mod welcome_page;
 mod workflow_widgets;
 // The web build has one page per tab and no command line to hand over.
 mod colour_picker;
+mod disk_checks;
 #[cfg(feature = "wgpu")]
 mod dynamic_resolution;
 mod environment_controls;
@@ -309,12 +310,17 @@ pub(crate) fn dispatch_keys(
         control: m.command || m.ctrl,
         alt: m.alt,
     };
-    let (binding_text, preset) =
-        editor_core::preferences::pref(|p| (p.keyboard_bindings.clone(), p.keymap));
-    let bindings = editor_core::custom_shortcuts::load(&binding_text)
-        .ok()
-        .filter(|b| editor_core::custom_shortcuts::validate(b, preset).is_ok())
-        .unwrap_or_default();
+    // Read when the first chord arrives; most frames have none.
+    let keymap = std::cell::OnceCell::new();
+    let read_keymap = || {
+        let (binding_text, preset) =
+            editor_core::preferences::pref(|p| (p.keyboard_bindings.clone(), p.keymap));
+        let bindings = editor_core::custom_shortcuts::load(&binding_text)
+            .ok()
+            .filter(|b| editor_core::custom_shortcuts::validate(b, preset).is_ok())
+            .unwrap_or_default();
+        (bindings, preset)
+    };
     for event in events {
         let chord = match &event {
             egui::Event::Key {
@@ -343,8 +349,9 @@ pub(crate) fn dispatch_keys(
             _ => None,
         };
         if let Some(chord) = chord {
+            let (bindings, preset) = keymap.get_or_init(read_keymap);
             if let Some(command) =
-                editor_core::custom_shortcuts::resolve(&bindings, preset, chord, field_focused)
+                editor_core::custom_shortcuts::resolve(bindings, *preset, chord, field_focused)
             {
                 use app_actions::Action;
                 let action = match command.id {
@@ -375,7 +382,7 @@ pub(crate) fn dispatch_keys(
                 }
                 continue;
             }
-            if editor_core::custom_shortcuts::suppressed(&bindings, preset, chord, field_focused) {
+            if editor_core::custom_shortcuts::suppressed(bindings, *preset, chord, field_focused) {
                 continue;
             }
         }
@@ -460,6 +467,8 @@ pub(crate) struct Startup {
     pub materials: Option<PathBuf>,
     /// A map restored from its crash recovery copy, opened instead of `map`.
     pub recovered: Option<editor_core::document::Document>,
+    /// A map already read from its file, opened instead of `map`.
+    pub opened: Option<editor_core::document::Document>,
 }
 
 struct App {
@@ -583,10 +592,14 @@ impl App {
     }
 
     fn build(ctx: &egui::Context, gpu: Gpu, startup: Startup) -> Result<Self, String> {
-        let welcome = startup.map.is_none() && startup.recovered.is_none();
-        let editor = match startup.recovered {
-            Some(document) => Editor::open_recovered(ctx, document),
-            None => Editor::open_with(ctx, startup.map, startup.fgd, startup.materials),
+        let welcome =
+            startup.map.is_none() && startup.recovered.is_none() && startup.opened.is_none();
+        let editor = if let Some(document) = startup.recovered {
+            Editor::open_recovered(ctx, document)
+        } else if let Some(document) = startup.opened {
+            Editor::open_document(ctx, document)
+        } else {
+            Editor::open_with(ctx, startup.map, startup.fgd, startup.materials)
         };
         let view3d = View3d::new(&gpu, &editor, Rc::clone(&editor.camera))?;
         let chrome = Chrome {
@@ -604,6 +617,7 @@ impl App {
             fillet_window: false,
             sculpt_window: false,
             menu_titles: Vec::new(),
+            menu_fold: None,
             menu_from_keys: false,
             palette: Default::default(),
         };
@@ -1268,6 +1282,7 @@ impl eframe::App for App {
 impl App {
     fn finish_session(&mut self) {
         self.editor.remember_camera();
+        self.builds.save_edits();
         self.live.stop("Window closed");
         // A clean exit: the map was saved or its changes let go, so its recovery copy
         // goes, and this editor is no longer marked running.
@@ -2058,6 +2073,7 @@ pub fn run_desktop() -> eframe::Result {
         fgd: files.fgd,
         materials: files.materials,
         recovered: None,
+        opened: None,
     };
 
     let mut viewport = egui::ViewportBuilder::default()

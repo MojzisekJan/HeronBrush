@@ -542,19 +542,20 @@ pub fn dropdown(
     dropdown_with_icons(ui, id, selected, choices, &[], width)
 }
 
-/// Game choices share the same icons on the welcome screen and in preferences.
+/// Game choices, each its name and icon file, share the same icons on the welcome screen
+/// and in preferences.
 pub fn game_dropdown(
     ui: &mut egui::Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
     selected: &mut usize,
-    games: &[editor_core::games::Game],
+    games: &[(&str, Option<&std::path::Path>)],
     width: f32,
 ) -> bool {
     let mut names = vec![editor_core::i18n::tr("None")];
-    names.extend(games.iter().map(|game| game.display_name()));
+    names.extend(games.iter().map(|(name, _)| *name));
     let mut icons = vec![None];
-    icons.extend(games.iter().map(|game| {
-        let path = game.icon.as_ref()?;
+    icons.extend(games.iter().map(|&(_, icon)| {
+        let path = icon?;
         let key = egui::Id::unique(("game-icon", path));
         if let Some(cached) = ui
             .ctx()

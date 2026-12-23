@@ -8,6 +8,10 @@ use eframe::egui;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
+/// How long a frame may take in what the running tool has printed.
+#[cfg(not(target_arch = "wasm32"))]
+const DRAIN_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
+
 #[derive(Default)]
 pub struct BuildPage {
     pub open: bool,
@@ -32,7 +36,12 @@ impl BuildPage {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(job) = &self.job {
             let mut done = None;
-            for _ in 0..64 {
+            let started = std::time::Instant::now();
+            loop {
+                if started.elapsed() > DRAIN_BUDGET {
+                    ctx.request_repaint();
+                    break;
+                }
                 let event = match job.events.try_recv() {
                     Ok(event) => event,
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -69,6 +78,7 @@ impl BuildPage {
         }
         let map = editor.document.borrow().path.clone();
         if self.map != map {
+            self.save_edits();
             self.map = map.clone();
             self.store_path = map.as_deref().map(editor_core::build_profiles::path);
             self.store = Store::default();
@@ -109,6 +119,22 @@ impl BuildPage {
             },
         );
         self.open &= !close;
+        // Closing keeps the edits. The first time they cannot be saved the window stays,
+        // to show why.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.open && self.dirty && self.error.is_none() && self.save_error.is_none() {
+            self.open = !self.save_profiles();
+        }
+    }
+
+    /// Saves edits still only in the window, before the map they belong to goes.
+    pub fn save_edits(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.dirty && self.error.is_none() && !self.save_profiles() {
+            if let Some(error) = &self.save_error {
+                editor_core::complain!("{error}");
+            }
+        }
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn save_profiles(&mut self) -> bool {
@@ -235,7 +261,7 @@ impl BuildPage {
                         self.status = tr("Running…").into();
                         self.job = Some(editor_core::build_profiles::runner::Job::start(
                             snapshot,
-                            self.store.profiles[self.selected].clone(),
+                            without_blank_arguments(self.store.profiles[self.selected].clone()),
                         ));
                     }
                     Err(error) => self.status = error,
@@ -302,6 +328,23 @@ impl BuildPage {
             });
     }
 }
+/// The profile as it runs: a blank line in the arguments box is no argument, and a line
+/// pasted from a Windows file does not end in a carriage return.
+#[cfg(not(target_arch = "wasm32"))]
+fn without_blank_arguments(mut profile: Profile) -> Profile {
+    for step in &mut profile.steps {
+        if let Step::Run { args, .. } = step {
+            for arg in args.iter_mut() {
+                if arg.ends_with('\r') {
+                    arg.pop();
+                }
+            }
+            args.retain(|arg| !arg.is_empty());
+        }
+    }
+    profile
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn field(ui: &mut egui::Ui, label: &str, value: &mut String) -> bool {
     ui.horizontal(|ui| {
@@ -374,6 +417,48 @@ fn step_fields(ui: &mut egui::Ui, step: &mut Step) -> bool {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_argument_lines_do_not_reach_the_tool() {
+        let step = |args: &[&str]| Step::Run {
+            program: "tool".into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            workdir: String::new(),
+        };
+        let run = without_blank_arguments(Profile {
+            name: "p".into(),
+            workdir: String::new(),
+            steps: vec![step(&["-bsp", "", "a b\r", " ", "\r"])],
+        });
+        let Step::Run { args, .. } = &run.steps[0] else {
+            panic!("still a run step");
+        };
+        assert_eq!(args, &["-bsp", "a b", " "]);
+    }
+
+    #[test]
+    fn edits_are_saved_before_the_map_goes() {
+        let path =
+            std::env::temp_dir().join(format!("heron-build-edits-{}.json", std::process::id()));
+        let mut page = BuildPage {
+            store_path: Some(path.clone()),
+            ..Default::default()
+        };
+        page.store.profiles.push(Profile {
+            name: "Kept".into(),
+            workdir: String::new(),
+            steps: vec![],
+        });
+        page.save_edits();
+        assert!(!path.exists(), "nothing was edited");
+        page.dirty = true;
+        page.save_edits();
+        assert!(!page.dirty);
+        let saved = Store::load(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(saved.profiles[0].name, "Kept");
+    }
+
     #[test]
     fn invalid_profile_can_be_corrected_without_reloading() {
         struct Scratch(PathBuf);

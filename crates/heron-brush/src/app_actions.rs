@@ -218,6 +218,9 @@ fn finish_save(
                     editor_core::say!("{}", tr("Saved"));
                 }
             }
+            for warning in document.save_warnings() {
+                editor_core::complain!("{warning}");
+            }
             // The web build has no folder to write a level into on every save.
             #[cfg(not(target_arch = "wasm32"))]
             for exported in editor_core::export::export_on_save(
@@ -398,6 +401,26 @@ impl App {
     }
 }
 
+/// Reads the map at `path`, or says in the console why it cannot be read.
+fn open_document(
+    path: &std::path::Path,
+    bounds: editor_core::world::WorldBounds,
+) -> Option<editor_core::document::Document> {
+    match editor_core::document::Document::open(path, bounds) {
+        Ok(document) => Some(document),
+        Err(error) => {
+            editor_core::complain!(
+                "{}",
+                fill(
+                    "Could not open {}: {}",
+                    &[&path.display().to_string(), &error.to_string()]
+                )
+            );
+            None
+        }
+    }
+}
+
 /// The revert question, by its key in [`file_dialog::question`].
 const REVERT: &str = "revert";
 
@@ -445,18 +468,9 @@ pub fn revert(editor: &Editor) -> Option<editor_core::document_setup::Sources> {
         );
         return None;
     };
-    // Checked first: loading falls back to an empty map on a read error.
-    if let Err(error) = editor_core::document::Document::open(&path, editor.bounds) {
-        editor_core::complain!(
-            "{}",
-            fill(
-                "Could not open {}: {}",
-                &[&path.display().to_string(), &error.to_string()]
-            )
-        );
-        return None;
-    }
-    let loaded = editor_core::document_setup::load(Some(path.clone()), None, None);
+    let document = open_document(&path, editor.bounds)?;
+    editor_core::document_setup::report_warnings(&document);
+    let loaded = editor_core::document_setup::load_recovered(document);
     *editor.document.borrow_mut() = loaded.document;
     editor_core::say!("{}", fill("Reverted to {}", &[&path.display().to_string()]));
     Some(loaded.sources)
@@ -1082,30 +1096,36 @@ impl App {
         path: Option<std::path::PathBuf>,
         approved: bool,
     ) {
-        // Validate before replacing the current editor: document_setup falls back to an
-        // empty map on a read error, which is suitable at startup but not for File/Open.
-        if let Some(path) = &path {
-            if let Err(error) = editor_core::document::Document::open(path, self.editor.bounds) {
-                editor_core::complain!(
-                    "{}",
-                    fill(
-                        "Could not open {}: {}",
-                        &[&path.display().to_string(), &error.to_string()]
-                    )
-                );
-                return;
-            }
-        }
+        // Read before the current editor goes: document_setup falls back to an empty map on
+        // a read error, which is suitable at startup but not for File/Open. The document
+        // read here is the one the new editor gets.
+        let mut document = match &path {
+            Some(path) => match open_document(path, self.editor.bounds) {
+                Some(document) => Some(document),
+                None => return,
+            },
+            None => None,
+        };
         if !approved {
             self.render_page.finish_navigation(&self.editor);
+            let modified = self.editor.document.borrow().is_modified();
             if !self.may_leave(LeaveAction::Map(path.clone())) {
                 return;
+            }
+            // Leaving may have saved the current map over the file read above.
+            if modified && !self.editor.document.borrow().is_modified() {
+                if let Some(path) = &path {
+                    document = open_document(path, self.editor.bounds);
+                    if document.is_none() {
+                        return;
+                    }
+                }
             }
         }
         self.swap_in(
             ctx,
             crate::Startup {
-                map: path,
+                opened: document,
                 ..Default::default()
             },
         );
@@ -1179,6 +1199,7 @@ impl App {
     /// window's own state. Returns whether it did.
     fn swap_in(&mut self, ctx: &egui::Context, startup: crate::Startup) -> bool {
         self.editor.remember_camera();
+        self.builds.save_edits();
         self.editor.document.borrow().save_material_info();
         match Self::build(ctx, self.gpu.clone(), startup) {
             Ok(mut next) => {

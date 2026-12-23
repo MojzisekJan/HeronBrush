@@ -97,6 +97,15 @@ impl Editor {
         Self::from_loaded(ctx, loaded)
     }
 
+    /// The editor on a map just read from its file.
+    pub fn open_document(ctx: &eframe::egui::Context, document: Document) -> Self {
+        editor_core::document_setup::report_warnings(&document);
+        if let Some(path) = document.path.as_deref() {
+            editor_core::recent_documents::record(path);
+        }
+        Self::open_recovered(ctx, document)
+    }
+
     /// The editor on a map restored from its crash recovery copy.
     pub fn open_recovered(
         ctx: &eframe::egui::Context,
@@ -161,9 +170,11 @@ impl Editor {
     /// The face tool's handles narrow property/UV editing without changing its geometry selection.
     pub fn sync_face_edit_targets(&self) {
         let targets = if *self.tool.borrow() == Tool::Face {
-            self.document
-                .borrow()
-                .faces_at(&self.handles.borrow().selected_face_centres())
+            crate::face_lookup::faces_at(
+                &self.document.borrow(),
+                &self.handles.borrow().selected_face_centres(),
+            )
+            .to_vec()
         } else {
             Vec::new()
         };

@@ -554,6 +554,10 @@ impl ExportPage {
     ) {
         self.show_problems(ctx);
         if !self.open {
+            if self.was_open {
+                crate::file_dialog::cancel("export-map");
+                crate::file_dialog::cancel("export-level");
+            }
             self.was_open = false;
             return;
         }
@@ -1120,12 +1124,6 @@ impl ExportPage {
     /// remembered so the next export and writing again on save can go there. `open` asks
     /// where; called every frame the window shows, since an in-app chooser answers later.
     fn write(&mut self, editor: &Editor, open: bool) {
-        if let Err(error) = self.settings.validate() {
-            if open {
-                self.status = error;
-            }
-            return;
-        }
         let Tab::Engine(_) = self.tab else {
             let name = format!("{}.map", editor.document.borrow().level_name());
             let Some(path) = FileDialog::new()
@@ -1149,6 +1147,13 @@ impl ExportPage {
             };
             return;
         };
+        // Only a level is written from the profile; a plain map is not.
+        if let Err(error) = self.settings.validate() {
+            if open {
+                self.status = error;
+            }
+            return;
+        }
         // The browser has no folder to write into: the level is downloaded instead.
         #[cfg(target_arch = "wasm32")]
         {

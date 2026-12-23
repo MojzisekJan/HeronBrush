@@ -266,6 +266,23 @@ fn revert_reads_the_map_again() {
     assert_eq!(unsaved.document.borrow().to_map_text(), text);
 }
 
+/// The editor takes the document that was read, whatever has happened to its file since.
+#[test]
+fn an_opened_document_is_not_read_from_its_file_again() {
+    let path = std::env::temp_dir().join(format!("heron-open-once-{}.map", std::process::id()));
+    std::fs::write(
+        &path,
+        "{\n\"classname\" \"worldspawn\"\n\"message\" \"kept\"\n}\n",
+    )
+    .unwrap();
+    let document =
+        editor_core::document::Document::open(&path, Default::default()).expect("the map reads");
+    std::fs::remove_file(&path).unwrap();
+    let editor = Editor::open_document(&egui::Context::default(), document);
+    assert_eq!(editor.document.borrow().path.as_ref(), Some(&path));
+    assert!(editor.document.borrow().to_map_text().contains("kept"));
+}
+
 /// Save As adds `.map` to a name without an extension, and leaves one with an extension
 /// as it was typed.
 #[test]

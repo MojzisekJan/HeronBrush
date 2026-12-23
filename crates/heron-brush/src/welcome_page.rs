@@ -82,12 +82,22 @@ type PreviewPool = crate::pool::Pool<
     (PathBuf, SystemTime, Option<assets::Rgba>),
 >;
 
+type ReadingPool = crate::pool::Pool<(u64, egui::Context), (u64, Option<Reading>)>;
+
+/// How long the first reading of the list may hold up the frame that asks for it, so the
+/// page does not come up empty for a moment.
+const FIRST_READING: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How long the banner keeps one size before it is drawn again at that size. Until then
+/// the last one is stretched.
+const BANNER_SETTLES: std::time::Duration = std::time::Duration::from_millis(150);
+
 pub struct WelcomePage {
     pub open: bool,
     /// The recent maps, starred first, then the examples not among them.
     maps: Vec<Listed>,
     last_opened: Option<PathBuf>,
-    games: Vec<editor_core::games::Game>,
+    games: Vec<Profile>,
     focus: Option<Focus>,
     last_button: usize,
     last_card: usize,
@@ -96,7 +106,14 @@ pub struct WelcomePage {
     /// The render behind the banner, and the banner as last drawn and for what.
     source: Option<crate::welcome_banner::Source>,
     banner: Option<(crate::welcome_banner::Layout, egui::TextureHandle)>,
+    /// A banner size other than the drawn one, and when the page took it.
+    banner_size: Option<([usize; 2], Instant)>,
     refreshed: Option<Instant>,
+    /// Reads the list off the UI thread: a recent map may be on a slow or absent drive.
+    readings: ReadingPool,
+    /// The last reading asked for, and the last whose answer was taken.
+    reading: u64,
+    answered: u64,
     thumbnails: HashMap<PathBuf, Thumbnail>,
     previews: PreviewPool,
     error: String,
@@ -112,11 +129,22 @@ impl Default for WelcomePage {
         let previews = crate::pool::Pool::new(
             "map previews",
             1,
-            move |(path, modified, ctx): (PathBuf, SystemTime, egui::Context)| {
-                let image = assets::thumbnail_cached_sized(&path, &cache, THUMBNAIL);
+            move |(path, modified, ctx): &(PathBuf, SystemTime, egui::Context)| {
+                let image = assets::thumbnail_cached_sized(path, &cache, THUMBNAIL);
                 ctx.request_repaint();
-                (path, modified, image)
+                (path.clone(), *modified, image)
             },
+            |(path, modified, _)| (path, modified, None),
+        );
+        let readings = crate::pool::Pool::new(
+            "welcome list",
+            1,
+            |(id, ctx): &(u64, egui::Context)| {
+                let reading = Reading::now();
+                ctx.request_repaint();
+                (*id, Some(reading))
+            },
+            |(id, _)| (id, None),
         );
         Self {
             open: false,
@@ -129,7 +157,11 @@ impl Default for WelcomePage {
             examples: false,
             source: crate::welcome_banner::Source::bundled(),
             banner: None,
+            banner_size: None,
             refreshed: None,
+            readings,
+            reading: 0,
+            answered: 0,
             thumbnails: HashMap::new(),
             previews,
             error: String::new(),
@@ -205,10 +237,24 @@ fn refreshed_card(old: &[Listed], new: &[Listed], examples: bool, card: usize) -
         .position(|m| m.path == previous.path)
 }
 
-impl WelcomePage {
-    fn refresh(&mut self) {
+/// A game to pick, as the page shows it.
+struct Profile {
+    name: String,
+    label: String,
+    icon: Option<PathBuf>,
+}
+
+/// What the page lists, as the files say.
+struct Reading {
+    maps: Vec<Listed>,
+    last_opened: Option<PathBuf>,
+    games: Vec<Profile>,
+}
+
+impl Reading {
+    fn now() -> Self {
         let recent = recent_documents::load();
-        self.last_opened = recent.first().cloned();
+        let last_opened = recent.first().cloned();
         let favourites = favourite_maps::load();
         let mut known = std::collections::HashSet::new();
         let mut starred = std::collections::HashSet::new();
@@ -241,6 +287,62 @@ impl WelcomePage {
                 example,
             }));
         }
+        Self {
+            maps: list,
+            last_opened,
+            games: editor_core::games::all()
+                .into_iter()
+                .map(|game| Profile {
+                    label: game.display_name().to_string(),
+                    icon: game.icon,
+                    name: game.name,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Whether the banner has been `size` for [`BANNER_SETTLES`] at `now`; `since` remembers
+/// the size last asked about and when it was first seen.
+fn settled(since: &mut Option<([usize; 2], Instant)>, size: [usize; 2], now: Instant) -> bool {
+    match since {
+        Some((seen, at)) if *seen == size => now.duration_since(*at) >= BANNER_SETTLES,
+        _ => {
+            *since = Some((size, now));
+            false
+        }
+    }
+}
+
+impl WelcomePage {
+    /// Asks for the list to be read again; an answer still on its way is dropped.
+    fn refresh(&mut self, ctx: &egui::Context) {
+        let first = self.refreshed.is_none();
+        self.refreshed = Some(Instant::now());
+        self.reading += 1;
+        self.readings.send((self.reading, ctx.clone()));
+        if first {
+            if let Some(answer) = self.readings.recv_within(FIRST_READING) {
+                self.take_reading(answer);
+            }
+        }
+    }
+
+    /// Takes the answer to the last reading asked for; an earlier one is out of date.
+    fn take_reading(&mut self, (id, reading): (u64, Option<Reading>)) {
+        if id != self.reading {
+            return;
+        }
+        self.answered = id;
+        let Some(Reading {
+            maps: list,
+            last_opened,
+            games,
+        }) = reading
+        else {
+            return;
+        };
+        self.last_opened = last_opened;
         if let Some(Focus::Card(card)) = self.focus {
             let at = refreshed_card(&self.maps, &list, self.examples, card);
             self.focus = at.map(Focus::Card);
@@ -250,10 +352,9 @@ impl WelcomePage {
                 .unwrap_or_default();
         }
         self.maps = list;
-        self.games = editor_core::games::all();
+        self.games = games;
         self.thumbnails
             .retain(|path, _| self.maps.iter().any(|m| &m.path == path));
-        self.refreshed = Some(Instant::now());
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Request> {
@@ -269,8 +370,14 @@ impl WelcomePage {
         if !self.open {
             return None;
         }
-        if self.refreshed.is_none_or(|t| t.elapsed().as_secs() >= 2) {
-            self.refresh();
+        while let Some(answer) = self.readings.try_recv() {
+            self.take_reading(answer);
+        }
+        // A reading that takes long is not asked for again meanwhile.
+        if self.reading == self.answered
+            && self.refreshed.is_none_or(|t| t.elapsed().as_secs() >= 2)
+        {
+            self.refresh(ctx);
         }
         // The window sleeps while nothing happens; the list is read again every couple
         // of seconds while it shows.
@@ -510,11 +617,16 @@ impl WelcomePage {
             page: theme::bg(),
         };
         if let Some(source) = &self.source {
-            if self
-                .banner
-                .as_ref()
-                .is_none_or(|(drawn, _)| *drawn != layout)
-            {
+            let drawn = self.banner.as_ref().map(|(drawn, _)| *drawn);
+            let resizing = drawn.is_some_and(|drawn| {
+                drawn.size != layout.size
+                    && drawn.scale == layout.scale
+                    && drawn.page == layout.page
+            });
+            if resizing && !settled(&mut self.banner_size, layout.size, Instant::now()) {
+                ui.ctx().request_repaint_after(BANNER_SETTLES);
+            } else if drawn != Some(layout) {
+                self.banner_size = None;
                 let image = crate::welcome_banner::draw(source, layout);
                 let texture =
                     ui.ctx()
@@ -803,7 +915,9 @@ impl WelcomePage {
 
         // The game a new map is for, the same preference the Games pane writes.
         ui.add_space(6.0);
-        if self.games.is_empty() {
+        if self.answered == 0 {
+            // The games are still being read.
+        } else if self.games.is_empty() {
             let folder = home_relative(&editor_core::games::user_games_directory());
             ui.add(
                 egui::Label::new(
@@ -832,13 +946,13 @@ impl WelcomePage {
                 .position(|g| g.name == game)
                 .map_or(0, |at| at + 1);
             let mut selected = chosen;
-            let changed = crate::widgets::game_dropdown(
-                ui,
-                "welcome-game",
-                &mut selected,
-                &self.games,
-                width,
-            );
+            let choices: Vec<_> = self
+                .games
+                .iter()
+                .map(|game| (game.label.as_str(), game.icon.as_deref()))
+                .collect();
+            let changed =
+                crate::widgets::game_dropdown(ui, "welcome-game", &mut selected, &choices, width);
             if changed {
                 game = if selected == 0 {
                     String::new()
@@ -952,7 +1066,7 @@ impl WelcomePage {
             &[],
         ));
         if refresh {
-            self.refresh();
+            self.refresh(ui.ctx());
         }
         request
     }
@@ -1525,6 +1639,40 @@ mod tests {
         assert_eq!(refreshed_card(&old, &new[1..], false, 1), None);
         assert_eq!(refreshed_card(&old, &new[2..], false, 1), None);
         assert_eq!(refreshed_card(&old[2..], &new[2..], false, 1), Some(0));
+    }
+
+    #[test]
+    fn the_banner_waits_for_a_resize_to_stop() {
+        let start = Instant::now();
+        let mut since = None;
+        assert!(!settled(&mut since, [800, 300], start));
+        let later = start + BANNER_SETTLES;
+        assert!(!settled(&mut since, [801, 300], later));
+        assert!(!settled(&mut since, [801, 300], later + BANNER_SETTLES / 2));
+        assert!(settled(&mut since, [801, 300], later + BANNER_SETTLES));
+    }
+
+    #[test]
+    fn a_reading_asked_for_before_a_change_is_dropped() {
+        let reading = |name: &str| Reading {
+            maps: vec![Listed {
+                path: PathBuf::from(name),
+                example: false,
+                starred: false,
+                modified: SystemTime::UNIX_EPOCH,
+            }],
+            last_opened: Some(PathBuf::from(name)),
+            games: vec![],
+        };
+        let mut page = WelcomePage {
+            reading: 2,
+            ..Default::default()
+        };
+        page.take_reading((1, Some(reading("old"))));
+        assert!(page.maps.is_empty());
+        page.take_reading((2, Some(reading("new"))));
+        assert_eq!(page.last_opened, Some(PathBuf::from("new")));
+        assert_eq!(page.maps.len(), 1);
     }
 
     #[test]

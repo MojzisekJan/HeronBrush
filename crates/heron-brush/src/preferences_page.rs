@@ -6,7 +6,7 @@
 //! A change applies at once and is written to the store.
 use std::cell::RefCell;
 
-use crate::{colour_picker, dialog, theme, widgets};
+use crate::{colour_picker, dialog, disk_checks::Checks, theme, widgets};
 use editor_core::{
     document::Document,
     games::Game,
@@ -802,6 +802,8 @@ pub struct PreferencesPage {
     /// Only the settings actually drawn are eligible for Restore.
     drawn: Vec<&'static str>,
     restored: Option<Restore>,
+    /// The preferences in force are not on disk yet: a control is being dragged.
+    unsaved: bool,
 }
 
 /// Do not publish a stale frame if another callback replaced the preferences.
@@ -817,6 +819,7 @@ impl PreferencesPage {
     pub fn show(&mut self, ctx: &egui::Context) -> bool {
         if !self.open {
             self.was_open = false;
+            self.save_after_drag(false, &Preferences::default_path());
             return false;
         }
         if !self.was_open {
@@ -842,6 +845,7 @@ impl PreferencesPage {
         };
         let offer_undo = self.restored.is_some();
         let embedded = ctx.embed_viewports();
+        let mut dragging = false;
         self.drawn.clear();
         self.open = dialog::show(ctx, "preferences", tr("Preferences"), SIZE, |ui, part| {
             if part == dialog::Part::Actions {
@@ -865,8 +869,11 @@ impl PreferencesPage {
                 });
                 return;
             }
+            // The window may be a viewport of its own, with a pointer of its own.
+            dragging = ui.input(|i| i.pointer.any_down());
             self.body(ui, &mut settings, &defaults, embedded);
         }) && !close;
+        dragging &= self.open;
         if restore {
             self.restore_shown(&mut settings, &defaults, now);
         } else if undo {
@@ -877,18 +884,18 @@ impl PreferencesPage {
         }
         // The controls edit only this local copy. Check against the live
         // preferences after drawing, without holding a borrow across UI calls.
-        if !has_changes(version, &settings) {
-            return false;
+        let mut game_changed = false;
+        if has_changes(version, &settings) {
+            ctx.request_repaint();
+            game_changed = self.apply(settings);
         }
-        ctx.request_repaint();
-        self.commit(settings, &Preferences::default_path())
+        self.save_after_drag(dragging, &Preferences::default_path());
+        game_changed
     }
 
-    /// Puts `settings` in force and writes them to `path`. A store that cannot be written
-    /// does not hold the change back: it applies for this session and the
-    /// window says why it will not outlast it. Returns whether the game or its path
-    /// changed.
-    fn commit(&mut self, settings: Preferences, path: &std::path::Path) -> bool {
+    /// Puts `settings` in force, to be written by the next [`Self::save_after_drag`].
+    /// Returns whether the game or its path changed.
+    fn apply(&mut self, settings: Preferences) -> bool {
         let game_changed = preferences::pref(|before| {
             before.game != settings.game
                 || before.game_path != settings.game_path
@@ -897,6 +904,18 @@ impl PreferencesPage {
         preferences::set_current(settings);
         // A view colour put back to its default lands on the scheme's side of it.
         preferences::follow_color_scheme(theme::is_dark());
+        self.unsaved = true;
+        game_changed
+    }
+
+    /// Writes the preferences to `path` when a change is waiting for it. A dragged value
+    /// changes on every frame, so while `dragging` nothing is written. A store that cannot
+    /// be written does not hold a change back: it applies for this session and the window
+    /// says why it will not outlast it.
+    fn save_after_drag(&mut self, dragging: bool, path: &std::path::Path) {
+        if dragging || !std::mem::take(&mut self.unsaved) {
+            return;
+        }
         match preferences::pref(|settings| settings.save(path)) {
             Ok(()) => self.error.clear(),
             Err(error) => {
@@ -907,7 +926,6 @@ impl PreferencesPage {
                 editor_core::complain!("{}", self.error);
             }
         }
-        game_changed
     }
 
     fn restore_shown(&mut self, settings: &mut Preferences, defaults: &Preferences, now: f64) {
@@ -1202,6 +1220,74 @@ fn setting_row(
     });
 }
 
+type Mounts = (
+    Vec<std::path::PathBuf>,
+    Option<editor_core::games::BaseFolder>,
+);
+
+/// A profile's folder, the game path and the mods.
+type MountQuestion = (std::path::PathBuf, String, String);
+
+thread_local! {
+    static FOLDERS: RefCell<Checks<String, bool>> = RefCell::new(Checks::new(
+        "folder check",
+        |path| std::path::Path::new(path).is_dir(),
+    ));
+    static MOUNTS: RefCell<Checks<MountQuestion, Mounts>> = RefCell::new(Checks::new(
+        "mount check",
+        |(profile, path, mods): &MountQuestion| {
+            // The profile is read again here, since a `Game` stays on its own thread.
+            let Ok(game) = editor_core::games::read(&profile.join("GameConfig.cfg")) else {
+                return Mounts::default();
+            };
+            let path = std::path::Path::new(path);
+            (
+                game.asset_roots(path, mods),
+                game.base_folder(path)
+                    .filter(|base| !path.as_os_str().is_empty() && base.substituted()),
+            )
+        },
+    ));
+}
+
+/// Whether `path` is a folder, as far as is known: one still being looked for is taken to
+/// be there.
+fn folder_exists(ctx: &egui::Context, path: &str) -> bool {
+    FOLDERS
+        .with(|checks| {
+            checks
+                .borrow_mut()
+                .get(ctx, path.to_string(), || path.to_string())
+        })
+        .unwrap_or(true)
+}
+
+/// The folders the chosen game mounts, lowest first, and its base folder when another one
+/// stands in for it.
+fn mounted_folders(ctx: &egui::Context) -> Mounts {
+    let (wanted, path, mods) =
+        preferences::pref(|p| (p.game.clone(), p.game_path.clone(), p.game_mods.clone()));
+    let profile = GAMES.with(|games| {
+        games
+            .borrow()
+            .iter()
+            .find(|game| game.name == wanted)
+            .map(|game| game.directory.clone())
+    });
+    let Some(profile) = profile else {
+        return Mounts::default();
+    };
+    MOUNTS
+        .with(|checks| {
+            checks
+                .borrow_mut()
+                .get(ctx, format!("{wanted}\n{path}\n{mods}"), || {
+                    (profile, path, mods)
+                })
+        })
+        .unwrap_or_default()
+}
+
 /// The lines under a row: which game configuration is in force and what a game
 /// decides, under the game's path; what the Blender keymap means, under the keymap.
 fn notes(ui: &mut egui::Ui, name: &str) {
@@ -1229,24 +1315,7 @@ fn notes(ui: &mut egui::Ui, name: &str) {
             ui.add_space(6.0);
         }
         "game_mods" => {
-            let (paths, base) = GAMES.with(|games| {
-                let wanted = preferences::pref(|p| p.game.clone());
-                games
-                    .borrow()
-                    .iter()
-                    .find(|game| game.name == wanted)
-                    .map(|game| {
-                        preferences::pref(|p| {
-                            let game_path = std::path::Path::new(&p.game_path);
-                            (
-                                game.asset_roots(game_path, &p.game_mods),
-                                game.base_folder(game_path)
-                                    .filter(|base| !p.game_path.is_empty() && base.substituted()),
-                            )
-                        })
-                    })
-                    .unwrap_or_default()
-            });
+            let (paths, base) = mounted_folders(ui.ctx());
             ui.add_space(4.0);
             note(ui, tr("Project paths"));
             for (i, path) in paths.iter().rev().enumerate() {
@@ -1468,11 +1537,15 @@ impl Control for String {
                         .iter()
                         .position(|game| game.name == *self)
                         .map_or(0, |at| at + 1);
+                    let choices: Vec<_> = games
+                        .iter()
+                        .map(|game| (game.display_name(), game.icon.as_deref()))
+                        .collect();
                     if widgets::game_dropdown(
                         ui,
                         ui.scope_id().with("game"),
                         &mut index,
-                        &games,
+                        &choices,
                         width,
                     ) {
                         *self = if index == 0 {
@@ -1494,7 +1567,7 @@ impl Control for String {
                 // browser build sees no folders to check.
                 let missing = !cfg!(target_arch = "wasm32")
                     && !self.is_empty()
-                    && !std::path::Path::new(self.as_str()).is_dir();
+                    && !folder_exists(ui.ctx(), self);
                 let warning = if missing {
                     crate::chrome::text_width(ui, egui_phosphor::regular::WARNING, theme::icon())
                         + ui.spacing().item_spacing.x
@@ -2006,7 +2079,8 @@ mod tests {
         let mut page = PreferencesPage::default();
         let mut after = preferences::current();
         after.game = "Quake".into();
-        assert!(page.commit(after, &blocker.join("preferences")));
+        assert!(page.apply(after));
+        page.save_after_drag(false, &blocker.join("preferences"));
         assert_eq!(preferences::pref(|p| p.game.clone()), "Quake");
         assert!(
             page.error.contains("Could not save the preferences"),
@@ -2015,8 +2089,28 @@ mod tests {
         );
         let mut again = preferences::current();
         again.show_axes = !again.show_axes;
-        assert!(!page.commit(again, &blocker.join("preferences")));
+        assert!(!page.apply(again));
         let _ = std::fs::remove_file(&blocker);
+        preferences::set_current(Preferences::default());
+    }
+
+    /// A dragged value applies at once and is written once, when the button goes up.
+    #[test]
+    fn a_dragged_value_is_saved_when_the_drag_ends() {
+        let path = std::env::temp_dir().join(format!("heron-prefs-drag-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut page = PreferencesPage::default();
+        let mut settings = preferences::current();
+        settings.show_axes = !settings.show_axes;
+        page.apply(settings.clone());
+        assert_eq!(preferences::pref(|p| p.show_axes), settings.show_axes);
+        page.save_after_drag(true, &path);
+        assert!(!path.exists());
+        page.save_after_drag(false, &path);
+        assert!(path.exists());
+        std::fs::remove_file(&path).unwrap();
+        page.save_after_drag(false, &path);
+        assert!(!path.exists(), "nothing has changed since");
         preferences::set_current(Preferences::default());
     }
 

@@ -141,6 +141,8 @@ pub struct Chrome {
     pub sculpt_window: bool,
     /// Where each menu's title was drawn last frame, for the keyboard to open them.
     pub menu_titles: Vec<Rect>,
+    /// Where the button holding every menu is, while the menu bar is folded into it.
+    pub menu_fold: Option<Rect>,
     /// Whether the menu just opened from the keyboard, to start with its first row
     /// highlighted.
     pub menu_from_keys: bool,
@@ -680,10 +682,11 @@ impl Chrome {
                 );
             }
             x = slot.right() + 4.0;
+            self.menu_fold = Some(slot);
+        } else {
+            self.menu_fold = None;
         }
-        if !folded {
-            self.menu_titles.clear();
-        }
+        self.menu_titles.clear();
         for (index, name) in MENUS.iter().enumerate().filter(|_| !folded) {
             let label = tr(name);
             let width = text_width(ui, label, theme::body()) + 16.0;
@@ -861,10 +864,14 @@ impl Chrome {
             return;
         }
         let titles = self.menu_titles.len();
-        if titles > 0 && self.popup.is_none() && ctx.memory(|m| m.focused().is_none()) {
+        let first = match self.menu_fold {
+            Some(button) => Some((Popup::AllMenus, button)),
+            None => self.menu_titles.first().map(|at| (Popup::Menu(0), *at)),
+        };
+        if first.is_some() && self.popup.is_none() && ctx.memory(|m| m.focused().is_none()) {
             let f10 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F10));
             if f10 {
-                self.popup = Some((Popup::Menu(0), self.menu_titles[0]));
+                self.popup = first;
                 self.menu_from_keys = true;
             }
         }
@@ -1786,23 +1793,12 @@ mod shape_preview_tests {
             }],
         );
     }
-    #[test]
-    fn shape_preview_toolbar_confirms_and_cancels_without_losing_the_map() {
-        let ctx = egui::Context::default();
-        crate::theme::install(&ctx);
-        let editor = crate::editor::Editor::open(&ctx, None);
-        *editor.tool.borrow_mut() = Tool::Brush;
-        let parameters = editor_core::shape_tool::ShapeParameters {
-            kind: editor_core::shape_tool::ShapeKind::Cone,
-            ..Default::default()
-        };
-        *editor.shape_parameters.borrow_mut() = parameters;
-        let bounds = geometry_math::bbox::Bbox3d::from_scalars(-64.0, 64.0);
-        let before = editor.document.borrow().to_map_text();
-        let mut chrome = Chrome {
+    fn chrome_of(editor: &crate::editor::Editor) -> Chrome {
+        Chrome {
             fillet_window: false,
             sculpt_window: false,
             menu_titles: Vec::new(),
+            menu_fold: None,
             menu_from_keys: false,
             palette: Default::default(),
             tool: editor.tool.clone(),
@@ -1816,7 +1812,55 @@ mod shape_preview_tests {
             action: None,
             filters: editor.filters.clone(),
             popup: None,
+        }
+    }
+
+    /// F10 opens the menus from the keyboard, also where the window is too narrow for the
+    /// menu bar and one button holds them all.
+    #[test]
+    fn f10_opens_the_menus_of_a_folded_bar_too() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let editor = crate::editor::Editor::open(&ctx, None);
+        let mut chrome = chrome_of(&editor);
+        for (width, expected) in [(1800.0, Popup::Menu(0)), (320.0, Popup::AllMenus)] {
+            chrome.popup = None;
+            let bar = Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 40.0));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 600.0))),
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::F10,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |ui| {
+                    chrome.header(ui, bar, &Status::default());
+                    chrome.popups(ui, &Status::default());
+                },
+            );
+            output.textures_delta.clear();
+            assert_eq!(chrome.popup.map(|(popup, _)| popup), Some(expected));
+        }
+    }
+    #[test]
+    fn shape_preview_toolbar_confirms_and_cancels_without_losing_the_map() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let editor = crate::editor::Editor::open(&ctx, None);
+        *editor.tool.borrow_mut() = Tool::Brush;
+        let parameters = editor_core::shape_tool::ShapeParameters {
+            kind: editor_core::shape_tool::ShapeKind::Cone,
+            ..Default::default()
         };
+        *editor.shape_parameters.borrow_mut() = parameters;
+        let bounds = geometry_math::bbox::Bbox3d::from_scalars(-64.0, 64.0);
+        let before = editor.document.borrow().to_map_text();
+        let mut chrome = chrome_of(&editor);
         editor
             .document
             .borrow_mut()

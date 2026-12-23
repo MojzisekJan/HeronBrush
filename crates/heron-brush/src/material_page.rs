@@ -188,11 +188,12 @@ impl ThumbnailWorkers {
         let pool = crate::pool::Pool::new(
             "thumbnails",
             2,
-            move |(revision, material): (CollectionKey, Material)| {
-                let image = thumbnail_image(&material);
+            move |(revision, material): &(CollectionKey, Material)| {
+                let image = thumbnail_image(material);
                 ctx.request_repaint();
-                (revision, material.name, image)
+                (*revision, material.name.clone(), image)
             },
+            |(revision, material)| (revision, material.name, None),
         );
         ThumbnailWorkers { pool }
     }

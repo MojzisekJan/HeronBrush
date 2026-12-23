@@ -58,6 +58,14 @@ pub struct AssetsPage {
     prefabs: Vec<Prefab>,
     signature: Signature,
     scanned: Option<Instant>,
+    /// The folder preference as last handed to a scan, and the folders of it that exist.
+    folders: String,
+    library: Vec<PathBuf>,
+    /// Reads the folders off the UI thread: one may be on a slow or absent drive.
+    scans: ScanPool,
+    /// The last scan asked for, and the last whose answer was taken.
+    scan: u64,
+    answered: u64,
     thumbnails: HashMap<PathBuf, (u64, Thumbnail)>,
     frame: u64,
     /// Paths to decode, with the context to wake once each is ready, and the decoded
@@ -67,6 +75,52 @@ pub struct AssetsPage {
     generation: u64,
     filtered: Option<Filtered>,
 }
+
+type ScanPool = crate::pool::Pool<(u64, String, egui::Context), (u64, Option<Scan>)>;
+
+/// What the asset folders hold.
+struct Scan {
+    library: Vec<PathBuf>,
+    prefabs: Vec<Prefab>,
+    signature: Signature,
+}
+
+impl Scan {
+    /// Reads the folders listed in `folders`, one path per line. The preferences belong to
+    /// the UI thread, so this takes the text rather than calling [`assets::folders`].
+    fn of(folders: &str) -> Self {
+        let library: Vec<PathBuf> = folders
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(PathBuf::from)
+            .filter(|path| editor_core::files::is_dir(path))
+            .collect();
+        let prefabs: Vec<Prefab> = library
+            .iter()
+            .flat_map(|folder| assets::scan(folder))
+            .collect();
+        let signature = prefabs
+            .iter()
+            .map(|prefab| {
+                let dates = std::iter::once(prefab.path.clone())
+                    .chain(assets::thumbnail_candidates(&prefab.path))
+                    .map(|path| assets::modified(&path))
+                    .collect();
+                (prefab.path.clone(), dates)
+            })
+            .collect();
+        Self {
+            library,
+            prefabs,
+            signature,
+        }
+    }
+}
+
+/// How long the first scan may hold up the frame that asks for it, so the tab does not
+/// come up empty for a moment.
+const FIRST_SCAN: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// How often the asset folders are looked at again while the tab shows.
 const RESCAN_SECS: u64 = 3;
@@ -82,11 +136,25 @@ impl Default for AssetsPage {
         let previews = crate::pool::Pool::new(
             "prefab previews",
             workers,
-            move |(generation, path, ctx): (u64, PathBuf, egui::Context)| {
-                let image = assets::thumbnail_cached(&path, &cache);
+            move |(generation, path, ctx): &(u64, PathBuf, egui::Context)| {
+                let image = assets::thumbnail_cached(path, &cache);
                 ctx.request_repaint();
-                (generation, path, image)
+                (*generation, path.clone(), image)
             },
+            |(generation, path, ctx)| {
+                ctx.request_repaint();
+                (generation, path, None)
+            },
+        );
+        let scans = crate::pool::Pool::new(
+            "prefab folders",
+            1,
+            |(id, folders, ctx): &(u64, String, egui::Context)| {
+                let scan = Scan::of(folders);
+                ctx.request_repaint();
+                (*id, Some(scan))
+            },
+            |(id, _, _)| (id, None),
         );
         Self {
             filter: String::new(),
@@ -99,6 +167,11 @@ impl Default for AssetsPage {
             prefabs: Vec::new(),
             signature: Vec::new(),
             scanned: None,
+            folders: String::new(),
+            library: Vec::new(),
+            scans,
+            scan: 0,
+            answered: 0,
             thumbnails: HashMap::new(),
             frame: 0,
             previews,
@@ -119,7 +192,10 @@ impl AssetsPage {
     ) {
         self.favourites.sync(document.borrow().path.as_deref());
         let width = ui.available_width();
-        self.rescan(false);
+        while let Some(answer) = self.scans.try_recv() {
+            self.take_scan(answer);
+        }
+        self.rescan(ui.ctx(), false);
         // The window sleeps while nothing happens; the folders are looked at again
         // every few seconds while the tab shows.
         ui.ctx()
@@ -160,9 +236,9 @@ impl AssetsPage {
                 library.push(path);
                 assets::set_folders(&library);
             }
-            self.rescan(true);
+            self.rescan(ui.ctx(), true);
         }
-        let library = assets::folders();
+        let library = self.library.clone();
         if !library.is_empty() {
             widgets::section_noted(
                 ui,
@@ -184,7 +260,7 @@ impl AssetsPage {
                             let mut library = library.clone();
                             library.remove(at);
                             assets::set_folders(&library);
-                            self.rescan(true);
+                            self.library = library;
                         },
                     );
                 },
@@ -226,7 +302,7 @@ impl AssetsPage {
                 .max_height(viewport_height)
                 .min_scrolled_height(viewport_height)
                 .show_viewport(ui, |ui, viewport| {
-                    if shown.is_empty() {
+                    if shown.is_empty() && self.answered != 0 {
                         let text = if library.is_empty() {
                             tr("No folders yet. Add one above.")
                         } else if self.prefabs.is_empty() {
@@ -459,7 +535,7 @@ impl AssetsPage {
         let save = theme::button(ui, tr("Save selection as asset"), width, true)
             .on_hover_text(tr("Write the selected brushes to the library as a .map"))
             .clicked();
-        self.save_selection(document, save);
+        self.save_selection(ui.ctx(), document, save);
     }
 
     fn filtered(&mut self) -> Rc<Vec<usize>> {
@@ -530,32 +606,41 @@ impl AssetsPage {
         self.selected = Some(self.prefabs[shown[next]].path.clone());
     }
 
-    /// Looks the folders over again when asked, or every few seconds, and rebuilds the grid
-    /// only when the files changed.
-    fn rescan(&mut self, now: bool) {
-        if !now
-            && self
-                .scanned
-                .is_some_and(|at| at.elapsed().as_secs() < RESCAN_SECS)
-        {
+    /// Asks for the folders to be looked over again when `now`, when the preference names
+    /// others, or every few seconds.
+    fn rescan(&mut self, ctx: &egui::Context, now: bool) {
+        let changed = editor_core::preferences::pref(|p| p.asset_library != self.folders);
+        let due = self
+            .scanned
+            .is_none_or(|at| at.elapsed().as_secs() >= RESCAN_SECS);
+        // A folder that takes long to read is not asked for again meanwhile.
+        let waiting = self.scan != self.answered;
+        if !(now || changed || (due && !waiting)) {
             return;
         }
+        let first = self.scanned.is_none();
         self.scanned = Some(Instant::now());
-        let all: Vec<Prefab> = assets::folders()
-            .iter()
-            .flat_map(|folder| assets::scan(folder))
-            .collect();
-        let signature = all
-            .iter()
-            .map(|prefab| {
-                let dates = std::iter::once(prefab.path.clone())
-                    .chain(assets::thumbnail_candidates(&prefab.path))
-                    .map(|path| assets::modified(&path))
-                    .collect();
-                (prefab.path.clone(), dates)
-            })
-            .collect();
-        self.update_library(all, signature);
+        self.folders = editor_core::preferences::pref(|p| p.asset_library.clone());
+        self.scan += 1;
+        self.scans
+            .send((self.scan, self.folders.clone(), ctx.clone()));
+        if first {
+            if let Some(answer) = self.scans.recv_within(FIRST_SCAN) {
+                self.take_scan(answer);
+            }
+        }
+    }
+
+    /// Takes the answer to the last scan asked for; an earlier one is out of date.
+    fn take_scan(&mut self, (id, scan): (u64, Option<Scan>)) {
+        if id != self.scan {
+            return;
+        }
+        self.answered = id;
+        if let Some(scan) = scan {
+            self.library = scan.library;
+            self.update_library(scan.prefabs, scan.signature);
+        }
     }
 
     fn update_library(&mut self, all: Vec<Prefab>, signature: Signature) {
@@ -636,12 +721,16 @@ impl AssetsPage {
             grid.borrow().snap_point(at)
         };
         assets::insert_prefab_on_grid(&mut document.borrow_mut(), &path, at, &grid.borrow());
-        self.rescan(true);
     }
 
     /// Saves the selection as an asset map, where the chooser says; `open` asks where.
     /// Called every frame, since an in-app chooser answers frames later.
-    fn save_selection(&mut self, document: &Rc<RefCell<Document>>, open: bool) {
+    fn save_selection(
+        &mut self,
+        ctx: &egui::Context,
+        document: &Rc<RefCell<Document>>,
+        open: bool,
+    ) {
         if open && !document.borrow().has_selection() {
             editor_core::complain!("{}", tr("Select something to save as an asset"));
             return;
@@ -651,7 +740,7 @@ impl AssetsPage {
             .add_filter(tr("Quake maps"), &["map"])
             .set_title(tr("Save asset"))
             .set_file_name("asset.map");
-        if let Some(folder) = assets::folders().first() {
+        if let Some(folder) = self.library.first() {
             dialog = dialog.set_directory(folder);
         }
         let Some(mut path) = dialog.save_file(open) else {
@@ -675,7 +764,7 @@ impl AssetsPage {
                 )
             ),
         }
-        self.rescan(true);
+        self.rescan(ctx, true);
     }
 }
 
@@ -705,8 +794,36 @@ mod tests {
                     path: PathBuf::from(format!("/lib/{n}.map")),
                 })
                 .collect(),
+            // The scan of the folders in the preferences is not wanted here.
+            folders: editor_core::preferences::pref(|p| p.asset_library.clone()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_scan_reads_the_folders_that_exist_and_an_older_answer_is_dropped() {
+        let dir = std::env::temp_dir().join(format!("heron-asset-scan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("crate.map"), "").unwrap();
+        std::fs::write(dir.join("notes.txt"), "").unwrap();
+        let scan = Scan::of(&format!("{}\n\n/no/such/folder\n", dir.display()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(scan.library, std::slice::from_ref(&dir));
+        assert_eq!(scan.signature.len(), 1);
+
+        let mut page = page(&[]);
+        page.scan = 2;
+        page.take_scan((1, Some(Scan::of(""))));
+        assert_eq!(page.answered, 0, "the second scan is still awaited");
+        page.take_scan((2, Some(scan)));
+        assert_eq!(page.answered, 2);
+        assert_eq!(page.library, [dir]);
+        assert_eq!(page.prefabs[0].name, "crate");
+        // A scan that failed keeps what the last one found.
+        page.scan = 3;
+        page.take_scan((3, None));
+        assert_eq!(page.prefabs.len(), 1);
+        assert_eq!(page.answered, 3);
     }
 
     #[test]
