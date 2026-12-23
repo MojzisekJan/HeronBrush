@@ -203,7 +203,7 @@ impl Document {
 
     /// Drops everything on the given layer from the selection.
     fn deselect_layer(&mut self, index: usize) {
-        let mut on_layer = HashSet::new();
+        let mut on_layer = HashSet::default();
         if let Some(layer) = self.tree.world.layers.get(index) {
             for root in &layer.children {
                 super::add_ids_under(root, &mut on_layer);
@@ -425,7 +425,7 @@ impl Document {
     /// Selects everything on all of the given layers, `selectAllInLayers`.
     pub fn select_layers(&mut self, indices: &[usize]) -> usize {
         let open = self.open_group_contents();
-        let mut selected = HashSet::new();
+        let mut selected = HashSet::default();
         let mut consider = |id, layer| {
             if indices.contains(&layer) && self.is_editable_on(id, layer, &open) {
                 selected.insert(id);

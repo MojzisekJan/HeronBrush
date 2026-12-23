@@ -1490,7 +1490,7 @@ pub struct Scene3d {
     /// The animation frame the buffers were last uploaded for.
     pub rendered_frame: Rc<Cell<Option<(u32, u32)>>>,
     pub preview_motions: Rc<
-        RefCell<std::collections::HashMap<map_model::node::NodeId, crate::motion_preview::Motion>>,
+        RefCell<rustc_hash::FxHashMap<map_model::node::NodeId, crate::motion_preview::Motion>>,
     >,
     pub preview_mesh: Rc<RefCell<crate::motion_preview::Mesh>>,
     pub fillet_surfaces: Rc<RefCell<crate::fillet_tool::PreviewCache>>,
@@ -1582,7 +1582,7 @@ impl Scene3d {
             render,
             focus,
             rendered_frame: Rc::new(Cell::new(None)),
-            preview_motions: Rc::new(RefCell::new(std::collections::HashMap::new())),
+            preview_motions: Default::default(),
             preview_mesh: Rc::new(RefCell::new(crate::motion_preview::Mesh::default())),
             fillet_surfaces: Default::default(),
             uploaded_surface_epoch: Default::default(),

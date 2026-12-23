@@ -1,7 +1,7 @@
 //! A checked animation draft for frontends. Geometry edits never stand in for pose edits.
 use crate::{animation_curves::Clip, document::Document, keyframe_animation::Track};
 use map_model::node::{self, NodeId};
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 pub(crate) fn entity_by_id(document: &Document, id: NodeId) -> Option<&node::EntityNode> {
     match &node::find_node(document.tree_world(), id)?.kind {

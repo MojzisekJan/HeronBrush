@@ -163,7 +163,7 @@ fn walk(
     nodes: &[Node],
     owner: Option<Owner<'_>>,
     layer: &str,
-    selection: &std::collections::HashSet<NodeId>,
+    selection: &rustc_hash::FxHashSet<NodeId>,
     report: &mut Report,
 ) {
     for node in nodes {

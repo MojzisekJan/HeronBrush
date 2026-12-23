@@ -74,7 +74,7 @@ impl Document {
             // Only the original seeds define planes. Use the same first vertex and
             // oriented normal as the edge-based path, without retaining every polygon.
             let mut planes = Vec::new();
-            let mut faces = HashSet::new();
+            let mut faces = HashSet::default();
             for collect_seeds in [true, false] {
                 node::visit_brushes(&self.tree.world, |id, brush, layer| {
                     if !self.is_editable_on(id, layer, &open) {

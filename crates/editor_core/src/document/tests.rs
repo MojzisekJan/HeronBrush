@@ -1685,7 +1685,7 @@ fn marquee_preview_grows_shrinks_and_restores_without_history_edits() {
     document.select_only(a);
     let initial = document.selection_snapshot();
     document.preview_marquee(&initial, &[b], true);
-    assert_eq!(document.selection_ids(), &HashSet::from([a, b]));
+    assert_eq!(document.selection_ids(), &HashSet::from_iter([a, b]));
     let revision = document.revision();
     document.preview_marquee(&initial, &[b], true);
     assert_eq!(
@@ -1696,13 +1696,13 @@ fn marquee_preview_grows_shrinks_and_restores_without_history_edits() {
     document.preview_marquee(&initial, &[], true);
     assert_eq!(
         document.selection_ids(),
-        &HashSet::from([a]),
+        &HashSet::from_iter([a]),
         "shrinking removes only newly caught objects"
     );
     document.preview_marquee(&initial, &[b], false);
-    assert_eq!(document.selection_ids(), &HashSet::from([b]));
+    assert_eq!(document.selection_ids(), &HashSet::from_iter([b]));
     document.restore_selection(&initial);
-    assert_eq!(document.selection_ids(), &HashSet::from([a]));
+    assert_eq!(document.selection_ids(), &HashSet::from_iter([a]));
     document.undo().unwrap();
     assert_eq!(
         document.brush_count(),
@@ -1725,9 +1725,9 @@ fn marquee_preview_selects_a_group_once_and_cancel_restores_faces() {
     document.clear_selection();
     let initial = document.selection_snapshot();
     document.preview_marquee(&initial, &[a, b], false);
-    assert_eq!(document.selection_ids(), &HashSet::from([a, b]));
+    assert_eq!(document.selection_ids(), &HashSet::from_iter([a, b]));
     document.preview_marquee(&initial, &[a], false);
-    assert_eq!(document.selection_ids(), &HashSet::from([a, b]));
+    assert_eq!(document.selection_ids(), &HashSet::from_iter([a, b]));
     document.preview_marquee(&initial, &[], false);
     assert!(!document.has_selection());
     let face = FaceRef { node: a, face: 0 };
@@ -2096,7 +2096,7 @@ fn replacing_a_brush_with_parts_keeps_its_slot_and_undo_order() {
     let original = roots(&document);
     let id = original[0];
     let b = document.brush(id).unwrap().clone();
-    document.replace_geometry_in_place(HashMap::from([(id, vec![b.clone(), b])]));
+    document.replace_geometry_in_place(HashMap::from_iter([(id, vec![b.clone(), b])]));
     let after = roots(&document);
     assert_eq!(after.len(), 3);
     assert_eq!((after[0], after[2]), (id, original[1]));
@@ -2280,7 +2280,7 @@ fn a_peers_selection_is_no_change_of_content() {
     let content = document.content_revision();
     let revision = document.revision();
     for (peer, edges) in [(3, 0), (1, 0), (2, 0)] {
-        document.set_peer_selection(peer, HashSet::from([id]));
+        document.set_peer_selection(peer, HashSet::from_iter([id]));
         assert_eq!(document.edges().len(), edges);
     }
     assert_eq!(document.content_revision(), content);
@@ -2310,7 +2310,7 @@ fn a_material_stroke_goes_on_while_others_work_and_ends_with_an_edit_here() {
     let mark = document.history_mark();
     let mut stroke = document.begin_material_stroke();
     assert_eq!(document.paint_material_stroke(&[face(0)], &mut stroke), 1);
-    document.set_peer_selection(1, HashSet::from([ids[1]]));
+    document.set_peer_selection(1, HashSet::from_iter([ids[1]]));
     assert_eq!(document.paint_material_stroke(&[face(1)], &mut stroke), 1);
     let other = node::find_node(&document.tree.world, ids[1])
         .unwrap()
@@ -5719,7 +5719,7 @@ fn two_documents_stay_in_step_through_the_wire() {
 
 #[test]
 fn the_peers_selection_draws_in_its_own_edge_set() {
-    use std::collections::HashSet;
+    use rustc_hash::FxHashSet as HashSet;
 
     let mut document = one_box();
     let box_id = node::brushes_with_ids(&document.tree.world)[0].0;
@@ -5728,7 +5728,7 @@ fn the_peers_selection_draws_in_its_own_edge_set() {
     let plain_before = document.edges().len();
     assert!(plain_before > 0);
 
-    document.set_peer_selection(1, HashSet::from([box_id]));
+    document.set_peer_selection(1, HashSet::from_iter([box_id]));
     assert!(
         !document.peer_edges().is_empty(),
         "the box moved to the peer set"
@@ -5744,7 +5744,7 @@ fn the_peers_selection_draws_in_its_own_edge_set() {
     assert!(document.peer_edges().is_empty());
     assert!(!document.selected_edges().is_empty());
 
-    document.set_peer_selection(1, HashSet::new());
+    document.set_peer_selection(1, HashSet::default());
     document.clear_selection();
     assert_eq!(
         document.edges().len(),
@@ -5771,12 +5771,12 @@ fn connected_sessions() -> (crate::collab::Session, crate::collab::Session) {
 #[test]
 fn a_peer_selection_message_round_trips_through_a_session() {
     use crate::collab::SessionEvent;
-    use std::collections::HashSet;
+    use rustc_hash::FxHashSet as HashSet;
     use std::time::{Duration, Instant};
 
     let (host, guest) = connected_sessions();
 
-    let ids: HashSet<NodeId> = HashSet::from([NodeId(11), NodeId(22)]);
+    let ids: HashSet<NodeId> = HashSet::from_iter([NodeId(11), NodeId(22)]);
     host.send_selection(&ids);
 
     let bounds = Bbox3d::from_scalars(-16384.0, 16384.0);
@@ -6456,7 +6456,7 @@ fn edge_runs_match_a_full_walk_after_selection_changes_and_peer_updates() {
     assert_eq!(doc.static_edges_generation(), generation);
     check(&mut doc);
 
-    doc.set_peer_selection(1, HashSet::from([ids[0]]));
+    doc.set_peer_selection(1, HashSet::from_iter([ids[0]]));
     doc.select_only(ids[0]);
     check(&mut doc);
     doc.select_only(ids[1]);

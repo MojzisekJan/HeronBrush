@@ -165,7 +165,7 @@ impl Document {
     /// brushes, which is how a brush entity is held in the selection here. Anything on a
     /// hidden or locked layer is skipped, as it is for `select_all`.
     pub fn select_entities_with_classname(&mut self, classname: &str) -> usize {
-        let mut picked = HashSet::new();
+        let mut picked = HashSet::default();
         let open = self.open_group_contents();
         node::visit_entities(&self.tree.world, |id, entity, layer| {
             let Some(name) = entity.classname() else {
@@ -710,7 +710,7 @@ impl Document {
         let mut moved = Vec::new();
         for (layer, contents) in self.tree.world.layers.iter().enumerate() {
             let mut edits = Vec::new();
-            let mut removed = HashSet::new();
+            let mut removed = HashSet::default();
             for root in &contents.children {
                 let Some(mut replacements) = release(root, &self.selection, &mut moved) else {
                     continue;

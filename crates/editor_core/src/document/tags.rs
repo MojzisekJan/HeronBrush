@@ -250,7 +250,7 @@ impl Document {
                 _ => {}
             }
         }
-        let mut out = HashSet::new();
+        let mut out = HashSet::default();
         if classes.is_empty() && flags.is_empty() {
             return out;
         }

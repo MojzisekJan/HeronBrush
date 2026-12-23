@@ -478,8 +478,8 @@ fn a_select_all_move_of_the_largest_demo_map_goes_through() {
 fn an_unchanged_selection_is_sent_once_and_still_reaches_late_joiners() {
     let (host, first) = pair();
     let bounds = Document::new(WorldBounds::default()).world_bounds();
-    let own: HashSet<NodeId> = [NodeId(1)].into();
-    let theirs: HashSet<NodeId> = [NodeId(2), NodeId(3)].into();
+    let own: FxHashSet<NodeId> = [NodeId(1)].into_iter().collect();
+    let theirs: FxHashSet<NodeId> = [NodeId(2), NodeId(3)].into_iter().collect();
     let received = |session: &Session| {
         let mut seen = Vec::new();
         for _ in 0..40 {
@@ -503,9 +503,9 @@ fn an_unchanged_selection_is_sent_once_and_still_reaches_late_joiners() {
     let mut seen = received(&second);
     seen.sort_by_key(|(peer, _)| *peer);
     assert_eq!(seen, [(HOST_PEER, own), (1, theirs)]);
-    first.send_selection(&HashSet::new());
-    assert_eq!(received(&host), [(1, HashSet::new())]);
-    assert_eq!(received(&second), [(1, HashSet::new())]);
+    first.send_selection(&FxHashSet::default());
+    assert_eq!(received(&host), [(1, FxHashSet::default())]);
+    assert_eq!(received(&second), [(1, FxHashSet::default())]);
 }
 
 #[test]

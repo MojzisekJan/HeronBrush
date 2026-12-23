@@ -1,7 +1,7 @@
 //! A guided real edit, not a demonstration that rewrites the user's scene.
 use super::*;
 use map_model::node::NodeId;
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Step {
@@ -51,7 +51,7 @@ impl AnimationPage {
         self.tutorial = Some(Tutorial {
             step: Step::Select,
             generation: editor.document.borrow().generation(),
-            selection: HashSet::new(),
+            selection: HashSet::default(),
             entity: None,
             name: String::new(),
             played: false,

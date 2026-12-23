@@ -1003,7 +1003,7 @@ impl Document {
             }
         }
         let mut parts = Vec::new();
-        let mut handled = HashSet::new();
+        let mut handled = HashSet::default();
         for (parent, nodes) in into_parents {
             let original = node::find_node(&self.tree.world, parent)
                 .ok_or("Parent no longer exists.")?
@@ -1393,9 +1393,9 @@ mod inner_tests {
     fn inner_fillets_reject_brushes_in_different_parents_without_edits() {
         let mut d = document(16.0, 16.0);
         let ids: Vec<_> = d.selection_ids().iter().copied().collect();
-        d.selection = HashSet::from([ids[0]]);
+        d.selection = HashSet::from_iter([ids[0]]);
         d.create_brush_entity("func_detail").unwrap();
-        d.selection = HashSet::from([ids[1]]);
+        d.selection = HashSet::from_iter([ids[1]]);
         d.create_brush_entity("func_detail").unwrap();
         d.selection = ids.into_iter().collect();
         let before = d.to_map_text();

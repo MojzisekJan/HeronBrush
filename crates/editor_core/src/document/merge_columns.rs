@@ -84,12 +84,12 @@ impl Document {
         // so one from a door merged with one from the world would make the world part of
         // the door.
         let parents = self.brush_parents();
-        let mut families: HashMap<_, Vec<(NodeId, Brush)>> = HashMap::new();
+        let mut families: HashMap<_, Vec<(NodeId, Brush)>> = HashMap::default();
         for (id, brush) in selected {
             let parent = parents[&id];
             families.entry(parent).or_default().push((id, brush));
         }
-        let mut replacements: HashMap<NodeId, Vec<Brush>> = HashMap::new();
+        let mut replacements: HashMap<NodeId, Vec<Brush>> = HashMap::default();
         let mut removed = 0;
         for family in families.into_values() {
             let original_count = family.len();
@@ -138,7 +138,7 @@ impl Document {
                 }
             }
         }
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         for (i, layer) in self.tree.world.layers.iter().enumerate() {
             walk(&layer.children, (i, None), &mut out);
         }
@@ -160,7 +160,7 @@ fn merge_family(parts: &[(NodeId, Brush)], faces: Faces) -> Outcome {
     let mut brushes: Vec<Option<Brush>> =
         parts.iter().map(|(_, brush)| Some(brush.clone())).collect();
     let merged = merge_neighbours(&mut brushes, faces, Effort::Thorough);
-    let mut count: HashMap<NodeId, usize> = HashMap::new();
+    let mut count: HashMap<NodeId, usize> = HashMap::default();
     for (id, _) in parts {
         *count.entry(*id).or_default() += 1;
     }
@@ -320,7 +320,7 @@ pub(in crate::document) fn merge_neighbours(
         for (place, brush) in originals.into_iter().zip(parts) {
             brushes[place] = Some(brush);
         }
-        return HashMap::new();
+        return HashMap::default();
     }
     let touching = touching_pairs(&parts);
     let all: Vec<usize> = (0..parts.len()).collect();
@@ -330,7 +330,7 @@ pub(in crate::document) fn merge_neighbours(
     };
 
     // Every brush was taken out above; each piece goes back where its first one was.
-    let mut merged_into = HashMap::new();
+    let mut merged_into = HashMap::default();
     for mut piece in pieces {
         piece.members.sort_unstable();
         let first = originals[piece.members[0]];

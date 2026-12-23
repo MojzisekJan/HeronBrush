@@ -129,7 +129,7 @@ impl<'a> Around<'a> {
     fn new(brushes: impl IntoIterator<Item = &'a Brush>, cell: f64) -> Self {
         let mut around = Self {
             cell,
-            cells: HashMap::new(),
+            cells: HashMap::default(),
             big: Vec::new(),
         };
         for brush in brushes {
@@ -337,7 +337,7 @@ fn standing_axis(brush: &Brush, around: &Around) -> usize {
 /// and the second those of its underside.
 fn surface_corners(brush: &Brush, along: Vec3d, around: &Around) -> (Vec<Vec3d>, HashSet<Key>) {
     let mut front = Vec::new();
-    let mut back = HashSet::new();
+    let mut back = HashSet::default();
     for (plane, on) in open_faces(brush, around, |plane| {
         vec::dot(plane.normal, along).abs() > UPWARD
     }) {
@@ -347,7 +347,7 @@ fn surface_corners(brush: &Brush, along: Vec3d, around: &Around) -> (Vec<Vec3d>,
             back.extend(on.into_iter().map(key));
         }
     }
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     front.retain(|p| seen.insert(key(*p)));
     (front, back)
 }
@@ -554,9 +554,9 @@ impl Document {
         // Each surface corner once, with the lowest it may go along the stroke. A corner
         // on an open face looking back is fixed, wherever else it is; one inside the
         // rock, on no open face, moves with the brushes it is on the surface of.
-        let mut floor: HashMap<Key, f64> = HashMap::new();
-        let mut fixed: HashSet<Key> = HashSet::new();
-        let mut surface: HashMap<Key, Vec3d> = HashMap::new();
+        let mut floor: HashMap<Key, f64> = HashMap::default();
+        let mut fixed: HashSet<Key> = HashSet::default();
+        let mut surface: HashMap<Key, Vec3d> = HashMap::default();
         for (_, brush) in &brushes {
             let (top, back) = surface_corners(brush, along, &around);
             let top_keys: HashSet<Key> = top.iter().map(|&p| key(p)).collect();
@@ -606,7 +606,7 @@ impl Document {
         } else {
             Vec::new()
         };
-        let mut lift: HashMap<Key, f64> = HashMap::new();
+        let mut lift: HashMap<Key, f64> = HashMap::default();
         let mut settled: Vec<Key> = Vec::new();
         for (at, &(k, p, weight)) in reached.iter().enumerate() {
             let height = vec::dot(p, along);
@@ -867,7 +867,7 @@ impl Document {
             v[axis] = 1.0;
             Vec3d::new(v[0], v[1], v[2])
         };
-        let mut replacements = HashMap::new();
+        let mut replacements = HashMap::default();
         let mut made = 0;
         for ((id, brush), ([a, b], [across, down])) in brushes.iter().zip(&plans) {
             let (ua, ub) = (unit(*a), unit(*b));
@@ -1075,7 +1075,7 @@ mod tests {
 
     /// Every distinct surface corner with its height.
     fn heights(d: &Document) -> HashMap<[i64; 2], f64> {
-        let mut heights = HashMap::new();
+        let mut heights = HashMap::default();
         for (_, brush, _) in node::brushes_by_layer(d.tree_world()) {
             for p in surface_corners(brush, Vec3d::new(0.0, 0.0, 1.0), &Around::new([], 16.0)).0 {
                 let k = [p.x().round() as i64, p.y().round() as i64];
@@ -1461,7 +1461,7 @@ mod tests {
                 .all(|p| p.x() >= 16.0 - 1e-9),
             "no block's middle moved"
         );
-        let mut seen: HashMap<[i64; 2], f64> = HashMap::new();
+        let mut seen: HashMap<[i64; 2], f64> = HashMap::default();
         for p in after.iter().filter(|p| p.x() >= 16.0) {
             let k = [p.y().round() as i64, p.z().round() as i64];
             if let Some(old) = seen.insert(k, p.x()) {

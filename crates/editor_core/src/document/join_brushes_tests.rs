@@ -819,7 +819,7 @@ fn random_flat_shapes_come_close_to_the_fewest() {
             continue;
         }
         shapes += 1;
-        let best = fewest_boxes(bits, &mut HashMap::new());
+        let best = fewest_boxes(bits, &mut HashMap::default());
         let mut d = document_with(|d| cells(d, 16.0, &at));
         let left = merge_and_check(&mut d);
         assert!(left >= best, "seed {seed}: fewer than possible?");

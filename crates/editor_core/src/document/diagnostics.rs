@@ -99,7 +99,7 @@ mod tests {
             .collect::<Vec<_>>();
         doc.select_only(ids[1]);
         let before = doc.to_map_text();
-        let selected: std::collections::HashSet<_> = doc.selection_ids().iter().copied().collect();
+        let selected: rustc_hash::FxHashSet<_> = doc.selection_ids().iter().copied().collect();
         let issue = crate::validation::validate(&doc)
             .into_iter()
             .find(|issue| issue.kind == "invalid UV scale")

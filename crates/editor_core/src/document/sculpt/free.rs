@@ -279,9 +279,9 @@ impl Document {
         SculptStroke {
             free: Some(Free {
                 step: step.max(MIN_CELL),
-                samples: HashMap::new(),
+                samples: HashMap::default(),
                 reached: None,
-                built: HashSet::new(),
+                built: HashSet::default(),
                 warned_mixed_parents: false,
             }),
             along: vec::normalize(along),
@@ -503,7 +503,7 @@ impl Document {
         // The closest exposed surface, including its direction. The query extends
         // throughout the brush radius so a large dab cannot start adding again beyond
         // the narrow distance-field range on the back of a thin wall.
-        let surface_cache = std::cell::RefCell::new(HashMap::new());
+        let surface_cache = std::cell::RefCell::new(HashMap::default());
         let surface = |p: Vec3d| {
             let at = [0, 1, 2].map(|axis| (p[axis] / step).round() as i64);
             if let Some(cached) = surface_cache.borrow().get(&at).copied() {

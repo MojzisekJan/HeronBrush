@@ -136,7 +136,7 @@ impl EntityDefinition {
 /// A set of entity definitions, with their inheritance resolved.
 #[derive(Debug, Clone, Default)]
 pub struct EntityDefinitions {
-    by_name: HashMap<String, usize>,
+    by_name: rustc_hash::FxHashMap<String, usize>,
     definitions: Vec<EntityDefinition>,
     /// Things the reader worked around rather than failing on.
     pub warnings: Vec<String>,
@@ -152,7 +152,8 @@ impl EntityDefinitions {
     /// describes the same classes in an older shape, and what a definition is does not
     /// depend on which file it was written in.
     pub fn new(definitions: Vec<EntityDefinition>, warnings: Vec<String>) -> Self {
-        let mut by_name = HashMap::with_capacity(definitions.len());
+        let mut by_name = rustc_hash::FxHashMap::default();
+        by_name.reserve(definitions.len());
         for (index, definition) in definitions.iter().enumerate() {
             // Preserve the first match for callers supplying duplicate names.
             by_name.entry(definition.name.clone()).or_insert(index);

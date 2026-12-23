@@ -571,7 +571,7 @@ impl Document {
     }
 
     fn scan_folders(&self, except: Option<&Path>, remaining: &mut usize) -> FolderScans {
-        let mut scans = HashMap::new();
+        let mut scans = HashMap::default();
         for source in &self.material_sources {
             if let MaterialSource::Folder(path) = source {
                 if Some(path.as_path()) != except {

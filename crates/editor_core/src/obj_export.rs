@@ -11,7 +11,7 @@
 //! The window that asks for this is [`crate::export_dialog`], which offers it as one
 //! target among the engines.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -204,7 +204,7 @@ fn limited_visuals(
             }
         }
     }
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for layer in &document.tree_world().layers {
         walk(&layer.children, classes, &mut out);
     }
@@ -231,7 +231,7 @@ impl DerivedNames {
         let unique: std::collections::HashSet<_> = authored.collect();
         Self {
             taken: unique.into_iter().map(str::to_lowercase).collect(),
-            assigned: HashMap::new(),
+            assigned: HashMap::default(),
         }
     }
 

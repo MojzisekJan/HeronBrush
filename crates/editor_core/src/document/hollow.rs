@@ -28,7 +28,7 @@ impl Document {
         }
         let mut pieces = Vec::with_capacity(replacements.len());
         let select_pieces = !preserve_selection || !self.selection.is_empty();
-        let mut selected = HashSet::new();
+        let mut selected = HashSet::default();
         if select_pieces {
             selected.reserve(replacements.len());
             if preserve_selection {
@@ -105,7 +105,7 @@ impl Document {
         if self.in_transaction() {
             return Err("Finish the current drag first.".into());
         }
-        let mut openings = HashMap::<NodeId, Vec<usize>>::new();
+        let mut openings = HashMap::<NodeId, Vec<usize>>::default();
         for face in open_faces {
             openings.entry(face.node).or_default().push(face.face);
         }
@@ -140,7 +140,7 @@ impl Document {
             return Err("Every selected brush must be editable.".into());
         }
         let count = selected.len();
-        let mut changes = HashMap::new();
+        let mut changes = HashMap::default();
         if join_convex && selected.len() > 1 {
             if !open_faces.is_empty() {
                 return Err("Open faces individually, or join the solid first.".into());

@@ -14,7 +14,7 @@
 //! triangles, so a tracker that fell behind the log (or a new one) compares stamps over
 //! the drawn nodes instead -- still without hashing any geometry.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::hash::{Hash, Hasher};
 
 use crate::clip_tool::ClipTool;
@@ -268,7 +268,7 @@ impl SceneTracker {
             // An unchanged timeline and document content leave other motions
             // untouched. The log still covers selection and tool previews.
             let pose_all = pose_moved || self.content != Some(content) || changes.is_none();
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             match changes {
                 Some(changes) => {
                     for id in changes {

@@ -5,7 +5,8 @@ use geometry_math::{
 };
 use map_model::node::{EntityNode, Node, NodeId, NodeKind, World};
 use render::Triangle;
-use std::{collections::HashMap, ops::Range};
+use rustc_hash::FxHashMap as HashMap;
+use std::ops::Range;
 
 #[derive(Clone, Debug)]
 pub enum Motion {
@@ -377,7 +378,7 @@ pub fn motions(world: &World) -> HashMap<NodeId, Motion> {
             }
         }
     }
-    let mut result = HashMap::new();
+    let mut result = HashMap::default();
     for layer in &world.layers {
         visit(&layer.children, &mut result);
     }

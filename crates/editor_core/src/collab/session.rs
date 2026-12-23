@@ -11,7 +11,8 @@
 //! reconcile optimistic changes in the same host-defined order.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use rustc_hash::FxHashSet;
+use std::collections::{HashMap, VecDeque};
 
 use geometry_math::bbox::Bbox3d;
 use map_model::node::{NodeId, World};
@@ -51,7 +52,7 @@ pub enum SessionEvent {
         /// Who.
         peer: u32,
         /// What they have selected.
-        ids: HashSet<NodeId>,
+        ids: FxHashSet<NodeId>,
     },
     /// A participant's display name arrived or changed.
     PeerName {
@@ -227,7 +228,7 @@ pub struct Session {
     /// What each participant has selected, as they last said. Host only, for newcomers.
     selections: RefCell<HashMap<u32, Vec<u64>>>,
     /// The selection and the camera this editor sent last, so it repeats neither.
-    sent_selection: RefCell<Option<HashSet<NodeId>>>,
+    sent_selection: RefCell<Option<FxHashSet<NodeId>>>,
     sent_camera: Cell<Option<([f64; 3], [f64; 3])>>,
     pending_edits: RefCell<VecDeque<(String, PendingEdit)>>,
 }
@@ -637,7 +638,7 @@ impl Session {
     }
 
     /// Tells the others what this editor has selected, if that has changed.
-    pub fn send_selection(&self, ids: &HashSet<NodeId>) {
+    pub fn send_selection(&self, ids: &FxHashSet<NodeId>) {
         let mut sent = self.sent_selection.borrow_mut();
         if sent.as_ref() == Some(ids) {
             return;
@@ -1133,7 +1134,7 @@ mod tests {
         // The first guest speaks; the host's poll relays it to the second, stamped
         // with who it came from.
         first.send_name("Ada");
-        let ids: HashSet<NodeId> = HashSet::from([NodeId(7)]);
+        let ids: FxHashSet<NodeId> = [NodeId(7)].into_iter().collect();
         first.send_selection(&ids);
         let events = poll_within(&host, Duration::from_secs(2));
         assert!(events

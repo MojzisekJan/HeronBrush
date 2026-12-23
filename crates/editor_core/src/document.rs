@@ -50,7 +50,7 @@ mod property_audit_tests;
 mod tests;
 
 use std::cell::{Cell, Ref, RefCell};
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -1102,7 +1102,7 @@ fn preserve_protected_properties(
             }
         }
     }
-    let mut entities = HashMap::new();
+    let mut entities = HashMap::default();
     collect(previous, corresponding, &mut entities);
     restore(rebuilt, source, &entities);
 }
@@ -1216,7 +1216,7 @@ fn add_ids_under(node: &Node, out: &mut HashSet<NodeId>) {
 
 /// The ids of `nodes` and of everything under them.
 fn ids_under(nodes: &[Node]) -> HashSet<NodeId> {
-    let mut out = HashSet::with_capacity(nodes.len());
+    let mut out = HashSet::with_capacity_and_hasher(nodes.len(), Default::default());
     nodes.iter().for_each(|n| add_ids_under(n, &mut out));
     out
 }
@@ -1240,7 +1240,7 @@ fn touched_ids(edit: &Edit) -> HashSet<NodeId> {
             Edit::Batch(parts) => parts.iter().for_each(|p| walk(p, out)),
         }
     }
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
     walk(edit, &mut out);
     out
 }
@@ -1546,12 +1546,12 @@ impl Document {
             surface_cache: RefCell::new(SurfaceCache::default()),
             edges_stale: Cell::new(true),
             edges_stale_selected_only: Cell::new(false),
-            bounds_remembered_for: HashSet::new(),
+            bounds_remembered_for: HashSet::default(),
             leak_trace: None,
             point_file: None,
             brush_tags: Vec::new(),
             face_tags: Vec::new(),
-            hidden_tags: HashSet::new(),
+            hidden_tags: HashSet::default(),
             surface_flag_names: Vec::new(),
             content_flag_names: Vec::new(),
             merge_groups_on_export: false,
@@ -1565,26 +1565,26 @@ impl Document {
             game_asset_warnings: Vec::new(),
             save_warnings: Vec::new(),
             disk_copy: None,
-            models: HashMap::new(),
-            sprites: HashMap::new(),
+            models: HashMap::default(),
+            sprites: HashMap::default(),
             repeat_stack: Vec::new(),
-            repeat_selection: HashSet::new(),
+            repeat_selection: HashSet::default(),
             repeating: false,
             portals: None,
             portal_file: None,
             trace_point: 0,
-            selection: HashSet::new(),
-            face_selection: HashSet::new(),
+            selection: HashSet::default(),
+            face_selection: HashSet::default(),
             face_edit_targets: Vec::new(),
-            hidden_nodes: HashSet::new(),
+            hidden_nodes: HashSet::default(),
             isolation_before: None,
             peer_selection: std::collections::HashMap::new(),
             peer_cameras: std::collections::HashMap::new(),
             peer_names: std::collections::HashMap::new(),
             material_sources: Vec::new(),
             deferred_materials: Vec::new(),
-            material_defaults: HashSet::new(),
-            material_folders: HashMap::new(),
+            material_defaults: HashSet::default(),
+            material_folders: HashMap::default(),
             definitions: Some(crate::builtin_entities::definitions()),
             builtin_only_classes: Vec::new(),
             offer_builtin_entities: true,
@@ -1678,7 +1678,7 @@ impl Document {
         }
         let keys = self.link_keys();
         let mut positions = Vec::new();
-        let mut answers: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut answers: HashMap<&str, Vec<usize>> = HashMap::default();
         let mut targets = Vec::new();
         let mut touched = Vec::new();
         node::visit_entities(&self.tree.world, |id, entity, _| {
@@ -2498,7 +2498,7 @@ impl Document {
         }
         let count = brushes.len();
         let per_face = parameters.segments * parameters.iterations;
-        let mut replacements: HashMap<NodeId, Vec<Brush>> = HashMap::new();
+        let mut replacements: HashMap<NodeId, Vec<Brush>> = HashMap::default();
         let mut cells = brushes.into_iter();
         for &id in &ids {
             let group = match replacements.entry(id) {

@@ -355,7 +355,7 @@ impl Document {
         let mut after = Vec::new();
         let mut changed = 0;
 
-        let mut by_brush: HashMap<NodeId, Vec<usize>> = HashMap::new();
+        let mut by_brush: HashMap<NodeId, Vec<usize>> = HashMap::default();
         for face in faces {
             by_brush.entry(face.node).or_default().push(face.face);
         }
@@ -737,12 +737,12 @@ impl Document {
         let mut nodes = if add {
             initial.nodes.clone()
         } else {
-            HashSet::new()
+            HashSet::default()
         };
         nodes.extend(self.selection_for_many(caught));
         self.restore_selection(&SelectionSnapshot {
             nodes,
-            faces: HashSet::new(),
+            faces: HashSet::default(),
         });
     }
 
@@ -853,7 +853,7 @@ impl Document {
         let open = self.open_group_contents();
         let eligible =
             |id, layer| !self.selection.contains(&id) && self.is_editable_on(id, layer, &open);
-        let mut targets = HashSet::new();
+        let mut targets = HashSet::default();
         node::visit_brushes(&self.tree.world, |id, brush, layer| {
             if eligible(id, layer) && lasso.iter().any(|source| touch(source, brush)) {
                 targets.insert(id);
@@ -994,7 +994,7 @@ impl Document {
         }
 
         let open = self.open_group_contents();
-        let mut out = HashSet::new();
+        let mut out = HashSet::default();
         for (index, layer) in self.tree.world.layers.iter().enumerate() {
             if self.layer_is_editable(index) {
                 walk(&layer.children, seeds, &mut |id| {
@@ -1062,7 +1062,7 @@ impl Document {
             self.mark_changed();
             return true;
         }
-        let siblings = self.beside(&HashSet::from([hit.node]));
+        let siblings = self.beside(&HashSet::from_iter([hit.node]));
         if ctrl {
             self.selection.extend(siblings);
         } else {
@@ -1226,7 +1226,7 @@ impl Document {
         }
         // Face tool handles always belong to an already selected brush. Only
         // explicitly selected faces can extend these bounds independently.
-        let mut faces_by_node: HashMap<NodeId, Vec<usize>> = HashMap::new();
+        let mut faces_by_node: HashMap<NodeId, Vec<usize>> = HashMap::default();
         for face in &self.face_selection {
             faces_by_node.entry(face.node).or_default().push(face.face);
         }

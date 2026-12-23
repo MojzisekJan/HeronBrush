@@ -6,7 +6,7 @@
 //! declares `target_destination`, with or without a trailing number) names an entity's
 //! name (`targetname`, or a key the FGD declares `target_source`).
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use geometry_math::vec::Vec3d;
 use map_model::node::{self, NodeId};
@@ -105,7 +105,7 @@ impl EntityGraph {
             }
             columns[c].push(i);
         }
-        let mut placed = HashMap::with_capacity(n);
+        let mut placed = HashMap::with_capacity_and_hasher(n, Default::default());
         let mut rows = vec![None; n];
         let mut means = vec![f64::INFINITY; n];
         for (c, nodes) in columns.iter_mut().enumerate().rev() {
@@ -145,7 +145,7 @@ impl Document {
         let mut graph = EntityGraph::default();
         // A name can fire several entities. Append in map order, with just one
         // entry per entity even if several source properties carry the same name.
-        let mut answers: HashMap<&str, Vec<NodeId>> = HashMap::new();
+        let mut answers: HashMap<&str, Vec<NodeId>> = HashMap::default();
         let mut targets = Vec::new();
         for (id, entity) in &entities {
             let classname = entity.classname().unwrap_or("");

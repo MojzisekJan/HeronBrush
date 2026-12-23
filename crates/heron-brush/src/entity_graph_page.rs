@@ -9,7 +9,7 @@
 //! undo steps. Drag the empty canvas to pan and use the wheel to zoom. The graph comes
 //! from `Document::entity_graph` (document/links.rs).
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::rc::Rc;
 
 use editor_core::document::EntityGraph;
@@ -50,7 +50,7 @@ impl Default for EntityGraphPage {
             open: false,
             offset: Vec2::new(24.0, 24.0),
             zoom: 1.0,
-            moved: HashMap::new(),
+            moved: HashMap::default(),
             cache: None,
             linking: None,
             dragging: None,

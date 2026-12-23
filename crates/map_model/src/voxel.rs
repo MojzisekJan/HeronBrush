@@ -264,7 +264,7 @@ impl VoxelField {
 
     /// `cells` packed into few boxes: each grows along x as far as the cells go, then
     /// along y while every row is there, then along z while every slab is.
-    pub fn boxes_of(&self, cells: &std::collections::HashSet<[usize; 3]>) -> Vec<Bbox3d> {
+    pub fn boxes_of(&self, cells: &rustc_hash::FxHashSet<[usize; 3]>) -> Vec<Bbox3d> {
         let mut sorted: Vec<[usize; 3]> = cells.iter().copied().collect();
         sorted.sort_by_key(|[i, j, k]| (*k, *j, *i));
         let mut taken = std::collections::HashSet::new();

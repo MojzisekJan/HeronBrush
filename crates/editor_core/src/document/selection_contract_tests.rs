@@ -48,7 +48,7 @@ fn round_trip(d: &mut Document, before: &str) {
             }
         }
     }
-    let mut ids = HashSet::new();
+    let mut ids = HashSet::default();
     for layer in &d.tree.world.layers {
         unique(&layer.children, &mut ids);
     }
@@ -1026,7 +1026,7 @@ fn selection_contract_extract_rejects_closed_all_and_cross_group_selections_with
             ]
             .into_iter()
             .collect(),
-            3 => HashSet::new(),
+            3 => HashSet::default(),
             _ => [entity_in_group(&d, source).1.children[0].id]
                 .into_iter()
                 .collect(),

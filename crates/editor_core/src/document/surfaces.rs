@@ -18,7 +18,7 @@
 //! instead of comparing the whole map. In debug builds an incremental rebuild of a small
 //! map is checked against a rebuild from nothing.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::ops::Range;
 
 use map_model::node::{self, EntityNode, NodeId};
@@ -446,7 +446,7 @@ impl Document {
             let shown_through = if filters.show_brushes {
                 self.brushes_shown_through()
             } else {
-                HashSet::new()
+                HashSet::default()
             };
             let mut jobs: Vec<(
                 NodeId,
@@ -1634,6 +1634,6 @@ mod tests {
         let changed: HashSet<NodeId> = document.with_preview_surfaces(&filters, None, |s| {
             s.changes_since(epoch).unwrap().collect()
         });
-        assert_eq!(changed, HashSet::from([ids[1]]));
+        assert_eq!(changed, HashSet::from_iter([ids[1]]));
     }
 }

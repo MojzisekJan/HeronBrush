@@ -305,16 +305,17 @@ impl Document {
 
     /// Every selected entity, before and after the given transformation.
     fn transformed_entities(&self, transform: &Mat4x4d) -> Option<Vec<(Node, Node)>> {
-        node::entities_with_ids(&self.tree.world)
+        let mut selected = Vec::new();
+        node::visit_entities(&self.tree.world, |id, entity, _| {
+            let brushes = &entity.children;
+            if self.selection.contains(&id)
+                || (!brushes.is_empty() && brushes.iter().all(|n| self.selection.contains(&n.id)))
+            {
+                selected.push((id, entity));
+            }
+        });
+        selected
             .into_iter()
-            .filter(|(id, entity)| {
-                self.selection.contains(id)
-                    || (!entity.children.is_empty()
-                        && entity
-                            .children
-                            .iter()
-                            .all(|n| self.selection.contains(&n.id)))
-            })
             .map(|(id, entity)| {
                 let moved = self.transformed_entity(entity, transform)?;
                 Some(moved.map(|moved| (entity_node(id, entity.clone()), entity_node(id, moved))))
@@ -539,7 +540,7 @@ impl Document {
             roots,
             entity_members,
         } = self.copy_sources();
-        let mut selected = HashSet::new();
+        let mut selected = HashSet::default();
         let edit = self.insert_copies(&roots, &mut |source| {
             copy_node(
                 self,
@@ -699,7 +700,7 @@ impl Document {
         for layer in &self.tree.world.layers {
             find(&layer.children, &roots, &mut sources);
         }
-        let mut unused = HashSet::new();
+        let mut unused = HashSet::default();
         let first: Vec<Node> = sources
             .iter()
             .map(|source| {
@@ -724,7 +725,7 @@ impl Document {
             })
             .collect();
         let selected = self.place_copies(&mut copies, transforms)?;
-        let mut by_root: HashMap<NodeId, Vec<Node>> = HashMap::new();
+        let mut by_root: HashMap<NodeId, Vec<Node>> = HashMap::default();
         for copy in copies {
             for (source, node) in sources.iter().zip(copy) {
                 by_root.entry(source.id).or_default().push(node);
@@ -797,7 +798,7 @@ impl Document {
         let mut brushes = Vec::new();
         let mut selections = Vec::with_capacity(copies.len());
         for (copy, transform) in copies.iter_mut().zip(transforms) {
-            let mut selected = HashSet::new();
+            let mut selected = HashSet::default();
             let mut changed = false;
             for node in copy {
                 place(

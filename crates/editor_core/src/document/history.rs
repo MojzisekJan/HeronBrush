@@ -160,7 +160,7 @@ impl Document {
         let touched = touched_ids(&edit);
         // What the edit's changed nodes were before it: lets the sync check that a copy's
         // child is the copy it takes it for.
-        let mut previous = HashMap::new();
+        let mut previous = HashMap::default();
         collect_before(&edit, &mut previous);
         match self.linked_sync_edit(&touched, pre, Some(&previous)) {
             Some((prop, hidden)) => {

@@ -7,7 +7,8 @@ use crate::{
 };
 use map_model::node::{self, NodeId};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, sync::Arc};
+use rustc_hash::FxHashMap as HashMap;
+use std::sync::Arc;
 
 pub const ACTIONS: [&str; 7] = ["toggle", "play", "open", "close", "pause", "resume", "stop"];
 

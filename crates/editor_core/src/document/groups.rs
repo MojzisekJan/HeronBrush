@@ -265,7 +265,7 @@ impl Document {
         }
         let count = groups.len();
         let dissolving: HashSet<_> = groups.iter().map(|n| n.id).collect();
-        let mut selected = HashSet::new();
+        let mut selected = HashSet::default();
         for group in &groups {
             if let NodeKind::Group(group) = &group.kind {
                 selected.extend(node::contents_in(&group.children));
@@ -371,7 +371,7 @@ impl Document {
             return 0;
         }
         let target = groups.pop().unwrap().id;
-        let mut replacements = HashMap::new();
+        let mut replacements = HashMap::default();
         let mut incoming = Vec::new();
         for group in groups {
             let NodeKind::Group(g) = &group.kind else {
@@ -496,7 +496,7 @@ impl Document {
         let chosen: HashSet<NodeId> = self.fully_selected_group_ids().into_iter().collect();
         let links = self.link_ids_of(&chosen.iter().copied().collect::<Vec<_>>());
 
-        let mut to_unlink: HashSet<NodeId> = HashSet::new();
+        let mut to_unlink: HashSet<NodeId> = HashSet::default();
         for (link, members) in self.linked_sets() {
             if !links.contains(&link) {
                 continue;
@@ -740,8 +740,8 @@ impl Document {
             return ids.iter().flat_map(|id| self.selection_for(*id)).collect();
         }
         let (outermost, contents) = node::outermost_groups(&self.tree.world, self.open_group);
-        let mut taken: HashSet<NodeId> = HashSet::new();
-        let mut out: HashSet<NodeId> = HashSet::with_capacity(ids.len());
+        let mut taken: HashSet<NodeId> = HashSet::default();
+        let mut out: HashSet<NodeId> = HashSet::with_capacity_and_hasher(ids.len(), Default::default());
         for id in ids {
             match outermost.get(id).copied() {
                 Some(group) => {
@@ -937,7 +937,7 @@ impl Document {
         }
 
         let new_link = format!("link_{}", self.fresh_id());
-        let mut replacements = HashMap::new();
+        let mut replacements = HashMap::default();
         let mut new_ids = Vec::new();
         for original in originals {
             let NodeKind::Group(group) = &original.kind else {
@@ -1089,7 +1089,7 @@ impl Document {
     /// The linked groups in the world, gathered by their shared id.
     pub(super) fn linked_sets(&self) -> Vec<(String, Vec<NodeId>)> {
         let mut sets: Vec<(String, Vec<NodeId>)> = Vec::new();
-        let mut index: HashMap<&str, usize> = HashMap::new();
+        let mut index: HashMap<&str, usize> = HashMap::default();
         for (id, group) in node::groups_with_ids(&self.tree.world) {
             let Some(link) = &group.linked_group_id else {
                 continue;
@@ -1313,7 +1313,7 @@ impl Document {
                     if leaf(child) {
                         return signal.contains(&child.id);
                     }
-                    let mut under = HashSet::new();
+                    let mut under = HashSet::default();
                     super::add_ids_under(child, &mut under);
                     under.iter().any(|id| signal.contains(id))
                 })
@@ -1488,7 +1488,7 @@ impl Document {
                     &sibling_group.children,
                 );
                 if !self.hidden_nodes.is_empty() {
-                    let mut copies = HashMap::new();
+                    let mut copies = HashMap::default();
                     corresponding_ids(
                         &source_before.children,
                         &sibling_group.children,

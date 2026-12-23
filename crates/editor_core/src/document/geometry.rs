@@ -294,7 +294,7 @@ impl Document {
     pub fn subtract_selection(&mut self) -> usize {
         let open = self.open_group_contents();
         let mut tools = Vec::new();
-        let mut replacements = HashMap::new();
+        let mut replacements = HashMap::default();
         let mut blocked = false;
         node::visit_brushes(&self.tree.world, |id, brush, layer| {
             if self.selection.contains(&id) {
@@ -309,7 +309,7 @@ impl Document {
             return 0;
         }
         let tool_bounds: Vec<_> = tools.iter().map(|brush| brush.bounds()).collect();
-        let mut added = HashSet::new();
+        let mut added = HashSet::default();
         let mut changed = 0;
         node::visit_brushes(&self.tree.world, |id, target, layer| {
             if self.selection.contains(&id) || !self.is_editable_on(id, layer, &open) {
@@ -571,7 +571,7 @@ impl Document {
                 }
             }
         }
-        let mut replacements = HashMap::new();
+        let mut replacements = HashMap::default();
         let mut count = 0;
         for (id, (brush, indices)) in groups {
             count += indices.len();
@@ -609,7 +609,7 @@ impl Document {
         let Ok(groups) = self.source_face_groups(faces) else {
             return 0;
         };
-        let mut replacements = HashMap::new();
+        let mut replacements = HashMap::default();
         let mut count = 0;
         for (id, (brush, indices)) in groups {
             let panels: Vec<_> = indices
@@ -641,8 +641,8 @@ impl Document {
     /// Convert visual face IDs once, before any operation changes face order.
     fn source_face_groups(&self, faces: &[FaceRef]) -> Result<SourceFaceGroups<'_>, String> {
         let open = self.open_group_contents();
-        let mut groups = HashMap::new();
-        let mut requested = HashMap::<NodeId, Vec<usize>>::new();
+        let mut groups = HashMap::default();
+        let mut requested = HashMap::<NodeId, Vec<usize>>::default();
         for face in faces {
             requested.entry(face.node).or_default().push(face.face);
         }
@@ -1013,7 +1013,7 @@ impl Document {
         }
         let world_bounds = self.world_bounds;
         let selected = self.selected_brushes_with_ids();
-        let mut replacements = HashMap::new();
+        let mut replacements = HashMap::default();
         let mut ids = Vec::new();
         for (id, brush) in selected {
             let Some(index) = brush.find_face_by_polygon(polygon, EXTRUDE_EPSILON) else {
@@ -1064,7 +1064,7 @@ impl Document {
         if delta == Vec3d::zero() || !delta.v.iter().all(|v| v.is_finite()) {
             return false;
         }
-        let mut replacements = HashMap::new();
+        let mut replacements = HashMap::default();
         let mut ids = Vec::new();
         for (id, brush) in self.selected_brushes_with_ids() {
             let Some(index) = brush.find_face_by_polygon(polygon, EXTRUDE_EPSILON) else {
@@ -1185,8 +1185,8 @@ impl Document {
         if !clip.can_clip() {
             return 0;
         }
-        let mut replacements = HashMap::new();
-        let mut picked = HashSet::new();
+        let mut replacements = HashMap::default();
+        let mut picked = HashSet::default();
         for (id, brush) in node::brushes_with_ids(&self.tree.world) {
             if !self.selection.contains(&id) {
                 continue;
@@ -1440,13 +1440,13 @@ impl Document {
         if self.face_selection.is_empty() {
             return 0;
         }
-        let mut selected = HashMap::<NodeId, Vec<usize>>::new();
+        let mut selected = HashMap::<NodeId, Vec<usize>>::default();
         for face in &self.face_selection {
             selected.entry(face.node).or_default().push(face.face);
         }
         let open = self.open_group_contents();
-        let mut replacements = HashMap::new();
-        let mut new_ids = HashSet::new();
+        let mut replacements = HashMap::default();
+        let mut new_ids = HashSet::default();
         node::visit_brushes(&self.tree.world, |id, brush, layer| {
             let Some(faces) = selected.get_mut(&id) else {
                 return;

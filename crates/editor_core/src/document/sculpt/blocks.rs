@@ -35,7 +35,7 @@ impl Document {
         SculptStroke {
             blocks: Some(Blocks {
                 step: step.max(MIN_CELL),
-                heights: HashMap::new(),
+                heights: HashMap::default(),
             }),
             ..self.begin_sculpt_stroke()
         }
@@ -115,7 +115,7 @@ impl Document {
         }
 
         // Each top rounded to a step, never thinner than one.
-        let mut changed: HashMap<NodeId, Brush> = HashMap::new();
+        let mut changed: HashMap<NodeId, Brush> = HashMap::default();
         let mut reach = Vec::new();
         for ((id, brush, _), &(_, h)) in columns.iter().zip(&heights) {
             let bounds = brush.bounds();

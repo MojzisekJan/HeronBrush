@@ -4809,7 +4809,7 @@ mod tests {
         };
         assert_eq!(pick(&document, ViewFilters::default()), SnapKind::Vertex);
         for (peer, id) in ids.into_iter().enumerate() {
-            document.set_peer_selection(peer as u32 + 1, std::collections::HashSet::from([id]));
+            document.set_peer_selection(peer as u32 + 1, [id].into_iter().collect());
         }
         assert_eq!(document.peer_edges().len(), 2);
         assert!(document.edges().is_empty());

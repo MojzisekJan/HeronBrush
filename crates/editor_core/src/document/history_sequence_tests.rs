@@ -155,8 +155,8 @@ fn assert_selection_exists(doc: &Document) {
             visit(child, ids, groups);
         }
     }
-    let mut ids = HashSet::new();
-    let mut groups = HashSet::new();
+    let mut ids = HashSet::default();
+    let mut groups = HashSet::default();
     for layer in &doc.tree_world().layers {
         for child in &layer.children {
             visit(child, &mut ids, &mut groups);
