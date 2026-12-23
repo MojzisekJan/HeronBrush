@@ -151,6 +151,10 @@ impl GitProjectPage {
             self.last_fetch = Some(std::time::Instant::now());
         }
         let repaint = ctx.clone();
+        // The worker thread has no language of its own.
+        let ready = tr("Ready");
+        let untrusted = tr("Trust this project to enable Git operations.");
+        let kept = tr("Local commits are kept if publishing fails.");
         std::thread::spawn(move || {
             let fallback = project.clone();
             let fallback_map = map.clone();
@@ -168,7 +172,7 @@ impl GitProjectPage {
                     return Ok(Finished {
                         project,
                         snapshot: None,
-                        status: tr("Trust this project to enable Git operations.").into(),
+                        status: untrusted.into(),
                         diff: None,
                         request: None,
                     });
@@ -180,15 +184,15 @@ impl GitProjectPage {
                 let mut status = match job {
                     Job::Remote(url) => {
                         project.configure_remote(&client, &url)?;
-                        tr("Ready").into()
+                        ready.into()
                     }
                     Job::Commit(paths, message) => {
                         project.commit(&client, &paths, &message)?;
-                        tr("Ready").into()
+                        ready.into()
                     }
                     Job::Fetch => {
                         project.fetch(&client)?;
-                        tr("Ready").into()
+                        ready.into()
                     }
                     Job::Update => {
                         if project.update_map(&client, relative.as_deref())? {
@@ -196,7 +200,7 @@ impl GitProjectPage {
                                 .as_ref()
                                 .map(|path| Request::Reload(project.root.join(path)));
                         }
-                        tr("Ready").into()
+                        ready.into()
                     }
                     Job::SwitchBranch(branch, name) => {
                         project.switch_branch(
@@ -206,7 +210,7 @@ impl GitProjectPage {
                             relative.as_deref(),
                         )?;
                         request = Some(branch_reload(&project, relative.as_deref()));
-                        tr("Ready").into()
+                        ready.into()
                     }
                     Job::Publish(paths, message) => {
                         if !paths.is_empty() {
@@ -214,21 +218,18 @@ impl GitProjectPage {
                         }
                         if let Err(error) = project.push(&client) {
                             // A successful local commit stays available for the next push.
-                            format!(
-                                "{}\n{error}",
-                                tr("Local commits are kept if publishing fails.")
-                            )
+                            format!("{kept}\n{error}")
                         } else {
-                            tr("Ready").into()
+                            ready.into()
                         }
                     }
                     Job::Identity(name, email) => {
                         project.configure_identity(&client, &name, &email)?;
-                        tr("Ready").into()
+                        ready.into()
                     }
                     Job::Diff(path) => {
                         diff = Some(project.diff(&client, &path)?);
-                        tr("Ready").into()
+                        ready.into()
                     }
                     Job::Compare(id, path, current, bounds, generation, revision) => {
                         let source = project.file_at(&client, &id, &path)?;
@@ -244,35 +245,35 @@ impl GitProjectPage {
                             &|| client.check_cancelled(),
                         )?;
                         request = Some(Request::Compare(generation, comparison));
-                        tr("Ready").into()
+                        ready.into()
                     }
                     Job::Copy(id, path, parent) => {
                         request = Some(Request::Open(
                             project.revision_copy(&client, &id, &path, &parent)?,
                         ));
-                        tr("Ready").into()
+                        ready.into()
                     }
                     Job::PushUrl(url) => {
                         project.configure_push_url(&client, &url)?;
-                        tr("Ready").into()
+                        ready.into()
                     }
                     Job::MapMerge(executable) => {
                         project.configure_map_merge(&client, &executable)?;
-                        tr("Ready").into()
+                        ready.into()
                     }
                     Job::Upstream(upstream) => {
                         project.configure_upstream(&client, &upstream)?;
-                        tr("Ready").into()
+                        ready.into()
                     }
                     Job::Signing(enabled) => {
                         project.configure_signing(&client, enabled)?;
-                        tr("Ready").into()
+                        ready.into()
                     }
                     Job::RemoveCopy(path) => {
                         project.remove_revision_copy(&client, &path)?;
-                        tr("Ready").into()
+                        ready.into()
                     }
-                    _ => tr("Ready").into(),
+                    _ => ready.into(),
                 };
                 let snapshot = if read_only {
                     None
@@ -280,7 +281,7 @@ impl GitProjectPage {
                     match project.snapshot(&client, relative.as_deref()) {
                         Ok(snapshot) => Some(snapshot),
                         Err(error) => {
-                            status = if status == tr("Ready") {
+                            status = if status == ready {
                                 error
                             } else {
                                 format!("{status}\n{error}")
@@ -552,7 +553,14 @@ impl GitProjectPage {
                     self.version_result = Some(rx);
                 }
                 if let Some(rx) = &self.version_result {
-                    if let Ok(result) = rx.try_recv() { self.status = result.unwrap_or_else(|e| e); self.version_result = None; }
+                    match rx.try_recv() {
+                        Ok(result) => { self.status = result.unwrap_or_else(|e| e); self.version_result = None; }
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            self.status = "Git worker stopped unexpectedly".into();
+                            self.version_result = None;
+                        }
+                        Err(mpsc::TryRecvError::Empty) => {}
+                    }
                 }
                 if let Some(project) = &self.project {
                     let mut trusted = preferences::pref(|p| project_set(&p.git_trusted_projects).contains(&project.root));
@@ -884,14 +892,28 @@ fn apply_comparison(
 fn project_set(text: &str) -> BTreeSet<PathBuf> {
     serde_json::from_str(text).unwrap_or_default()
 }
+/// Leaves the stored list alone when it does not read or the new one cannot be written.
 fn set_project(text: &mut String, path: &Path, present: bool) {
-    let mut projects = project_set(text);
-    if present {
-        projects.insert(path.to_path_buf());
+    let read = if text.trim().is_empty() {
+        Ok(BTreeSet::new())
     } else {
-        projects.remove(path);
+        serde_json::from_str::<BTreeSet<PathBuf>>(text)
+    };
+    let written = read.and_then(|mut projects| {
+        if present {
+            projects.insert(path.to_path_buf());
+        } else {
+            projects.remove(path);
+        }
+        serde_json::to_string(&projects)
+    });
+    match written {
+        Ok(written) => *text = written,
+        Err(error) => editor_core::complain!(
+            "{}",
+            editor_core::i18n::fill("Could not save the preferences: {}", &[&error.to_string()])
+        ),
     }
-    *text = serde_json::to_string(&projects).unwrap_or_default();
 }
 
 /// Store only UTF-8 start offsets. Rendering a visible row borrows the

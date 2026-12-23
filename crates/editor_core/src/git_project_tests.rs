@@ -468,6 +468,61 @@ fn git_project_publish_honors_user_hooks_and_keeps_local_commit() {
         .is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn git_commit_succeeds_when_a_hook_leaves_a_process_on_the_output_pipe() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let p = f.repo("project");
+    f.git(&p.root, &["config", "core.hooksPath", ".git/hooks"]);
+    let hook = p.root.join(".git/hooks/post-commit");
+    fs::write(&hook, "#!/bin/sh\nsleep 8 &\n").unwrap();
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+    f.file(&p, "map.map", "first");
+    let id = f.commit(&p, &[".gitignore", "map.map"], "First");
+    assert_eq!(f.git(&p.root, &["rev-parse", "HEAD"]), id);
+}
+
+#[test]
+fn git_data_commands_read_more_than_a_preview_and_name_what_was_too_large() {
+    let f = Fixture::new();
+    let p = f.repo("project");
+    let map = "x".repeat(OUTPUT_LIMIT + 1);
+    f.file(&p, "map.map", &map);
+    let id = f.commit(&p, &["map.map"], "Large");
+    let read = p.file_at(&f.client, &id, Path::new("map.map")).unwrap();
+    assert!(read == map);
+    let small = Client::new(Options {
+        trusted: true,
+        data_limit: 1024 * 1024,
+        ..Default::default()
+    });
+    assert_eq!(
+        p.file_at(&small, &id, Path::new("map.map")).unwrap_err(),
+        "git show returned more than 1 MiB"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn git_initialization_that_cannot_write_the_ignore_rules_can_be_repeated() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let path = f.root.join("project");
+    fs::create_dir(&path).unwrap();
+    let ignore = path.join(".gitignore");
+    fs::write(&ignore, "*.tmp").unwrap();
+    fs::set_permissions(&ignore, fs::Permissions::from_mode(0o444)).unwrap();
+    assert!(f.client.initialize(&path, "").is_err());
+    assert!(!path.join(".git").exists());
+    assert_eq!(fs::read_to_string(&ignore).unwrap(), "*.tmp");
+    fs::set_permissions(&ignore, fs::Permissions::from_mode(0o644)).unwrap();
+    f.client.initialize(&path, "").unwrap();
+    let text = fs::read_to_string(&ignore).unwrap();
+    assert!(text.starts_with("*.tmp\n"));
+    assert!(text.lines().any(|line| line == "**/autosave/"));
+}
+
 #[test]
 fn git_project_update_never_deletes_the_open_map_or_loads_invalid_source() {
     for invalid in [false, true] {

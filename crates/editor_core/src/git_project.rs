@@ -10,12 +10,15 @@ use std::{
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, Mutex, PoisonError,
     },
     time::{Duration, Instant},
 };
 
+/// The most a preview shows, and so the most a diff is read for.
 const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
+/// The most any other command may return: a whole map, or every path of a repository.
+const DATA_LIMIT: usize = 1024 * 1024 * 1024;
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(45);
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -89,6 +92,7 @@ pub struct Options {
     pub local_timeout: Duration,
     pub network_timeout: Duration,
     pub history_limit: usize,
+    pub data_limit: usize,
     pub preview_limit: usize,
     pub reserve_bytes: u64,
     pub trusted: bool,
@@ -101,6 +105,7 @@ impl Default for Options {
             local_timeout: LOCAL_TIMEOUT,
             network_timeout: NETWORK_TIMEOUT,
             history_limit: 40,
+            data_limit: DATA_LIMIT,
             preview_limit: 256 * 1024,
             reserve_bytes: 1024 * 1024 * 1024,
             trusted: false,
@@ -108,6 +113,57 @@ impl Default for Options {
         }
     }
 }
+/// One output pipe of a running command, read on its own thread.
+struct Capture {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    /// Hears once that the pipe has closed.
+    closed: mpsc::Receiver<std::result::Result<(), CaptureError>>,
+}
+enum CaptureError {
+    Open,
+    TooLarge,
+    Read(String),
+}
+impl Capture {
+    fn start(mut stream: impl Read + Send + 'static, limit: usize) -> Self {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let (tx, closed) = mpsc::channel();
+        let sink = Arc::clone(&bytes);
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 8192];
+            let mut overflow = false;
+            let result = loop {
+                match stream.read(&mut buffer) {
+                    Ok(0) if overflow => break Err(CaptureError::TooLarge),
+                    Ok(0) => break Ok(()),
+                    Ok(n) => {
+                        let mut captured = sink.lock().unwrap_or_else(PoisonError::into_inner);
+                        if captured.len() + n <= limit {
+                            captured.extend_from_slice(&buffer[..n]);
+                        } else {
+                            overflow = true;
+                        }
+                    }
+                    Err(e) => break Err(CaptureError::Read(e.to_string())),
+                }
+            };
+            let _ = tx.send(result);
+        });
+        Self { bytes, closed }
+    }
+    /// What the pipe carried. With `partial`, a pipe that stays open after the command has
+    /// exited counts as read.
+    fn finish(self, partial: bool) -> std::result::Result<Vec<u8>, CaptureError> {
+        match self.closed.recv_timeout(Duration::from_secs(2)) {
+            Ok(result) => result?,
+            Err(_) if partial => {}
+            Err(_) => return Err(CaptureError::Open),
+        }
+        let mut bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(std::mem::take(&mut *bytes))
+    }
+}
+
 /// An interruptible client, shared by one window's background job.
 #[derive(Clone, Default)]
 pub struct Client {
@@ -171,11 +227,11 @@ impl Client {
             "log.showSignature=false",
         ]);
         // Explicit publish actions use the user's commit and pre-push hooks, including LFS.
-        if !self.options.allow_hooks
-            || !args
+        let hooks = self.options.allow_hooks
+            && args
                 .first()
-                .is_some_and(|arg| arg == "commit" || arg == "push")
-        {
+                .is_some_and(|arg| arg == "commit" || arg == "push");
+        if !hooks {
             command.args(["-c", "core.hooksPath=/dev/null"]);
         }
         command
@@ -210,39 +266,17 @@ impl Client {
         let mut child = command.spawn().map_err(|e| {
             format!("Could not start Git: {e}. Install Git and make it available to the editor.")
         })?;
-        fn read(
-            mut stream: impl Read + Send + 'static,
-        ) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
-            let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || {
-                let mut captured = Vec::new();
-                let mut buffer = [0u8; 8192];
-                let mut overflow = false;
-                let result = loop {
-                    match stream.read(&mut buffer) {
-                        Ok(0) => {
-                            break if overflow {
-                                Err(std::io::Error::other("Git output is too large to display"))
-                            } else {
-                                Ok(captured)
-                            };
-                        }
-                        Ok(n) => {
-                            if captured.len() + n <= OUTPUT_LIMIT {
-                                captured.extend_from_slice(&buffer[..n]);
-                            } else {
-                                overflow = true;
-                            }
-                        }
-                        Err(e) => break Err(e),
-                    }
-                };
-                let _ = tx.send(result);
-            });
-            rx
-        }
-        let stdout = read(child.stdout.take().expect("piped stdout"));
-        let stderr = read(child.stderr.take().expect("piped stderr"));
+        let name = args
+            .first()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let limit = if name == "diff" {
+            OUTPUT_LIMIT
+        } else {
+            self.options.data_limit
+        };
+        let stdout = Capture::start(child.stdout.take().expect("piped stdout"), limit);
+        let stderr = Capture::start(child.stderr.take().expect("piped stderr"), limit);
         let start = Instant::now();
         let writing = args.first().is_some_and(|arg| {
             [
@@ -289,14 +323,19 @@ impl Client {
             }
             std::thread::sleep(Duration::from_millis(2));
         };
-        let out = stdout
-            .recv_timeout(Duration::from_secs(2))
-            .map_err(|_| "Git output did not close")?
-            .map_err(|e| e.to_string())?;
-        let error = stderr
-            .recv_timeout(Duration::from_secs(2))
-            .map_err(|_| "Git error output did not close")?
-            .map_err(|e| e.to_string())?;
+        // A hook can leave a process behind that keeps the pipes open. Git itself has
+        // finished by then, and its exit status says how the commit or push went.
+        let finish = |capture: Capture, still_open: &str| {
+            capture.finish(hooks).map_err(|error| match error {
+                CaptureError::Open => still_open.to_string(),
+                CaptureError::TooLarge => {
+                    format!("git {name} returned more than {} MiB", limit / 1024 / 1024)
+                }
+                CaptureError::Read(error) => error,
+            })
+        };
+        let out = finish(stdout, "Git output did not close")?;
+        let error = finish(stderr, "Git error output did not close")?;
         Ok((
             status.success(),
             out,
@@ -388,6 +427,30 @@ impl Client {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e.to_string()),
         };
+        let rules = [
+            "/target/",
+            "/dist/",
+            "**/autosave/",
+            "**/.heron-brush/cache/",
+            "**/.heron-brush/history/",
+        ];
+        let missing: Vec<_> = rules
+            .into_iter()
+            .filter(|rule| !contents.lines().any(|line| line == *rule))
+            .collect();
+        // The rules go first. A folder that cannot take them does not become a repository,
+        // and the setup can be repeated.
+        if !missing.is_empty() {
+            if !contents.is_empty() && !contents.ends_with('\n') {
+                contents.push('\n');
+            }
+            contents.push_str("\n# Heron Brush generated files\n");
+            for rule in missing {
+                contents.push_str(rule);
+                contents.push('\n');
+            }
+            file_store::write_atomic(&ignore, contents).map_err(|e| e.to_string())?;
+        }
         self.run(
             directory,
             &strings(&["init", "--quiet", "--initial-branch=main"]),
@@ -401,25 +464,6 @@ impl Client {
                 false,
             )?;
         }
-        let ignore = project.root.join(".gitignore");
-        let rules = [
-            "/target/",
-            "/dist/",
-            "**/autosave/",
-            "**/.heron-brush/cache/",
-            "**/.heron-brush/history/",
-        ];
-        if !contents.is_empty() && !contents.ends_with('\n') {
-            contents.push('\n');
-        }
-        contents.push_str("\n# Heron Brush generated files\n");
-        for rule in rules {
-            if !contents.lines().any(|line| line == rule) {
-                contents.push_str(rule);
-                contents.push('\n');
-            }
-        }
-        fs::write(ignore, contents).map_err(|e| e.to_string())?;
         Ok(project)
     }
 }
@@ -527,6 +571,24 @@ fn safe_url(url: &str) -> String {
     url.to_string()
 }
 
+/// The part of a [`Snapshot`] that decides whether an action may go ahead.
+struct State {
+    branch: Option<String>,
+    head: Option<String>,
+    remote: Option<String>,
+    upstream: Option<String>,
+    incoming_revision: Option<String>,
+    ahead: usize,
+    behind: usize,
+    changes: Vec<Change>,
+    operation_in_progress: bool,
+}
+impl State {
+    fn unfinished(&self) -> bool {
+        self.operation_in_progress || self.changes.iter().any(Change::conflicted)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Project {
     pub root: PathBuf,
@@ -541,14 +603,15 @@ impl Project {
         relative(&path)?;
         Ok(path)
     }
-    pub fn snapshot(&self, client: &Client, map: Option<&Path>) -> Result<Snapshot> {
+    fn branch(&self, client: &Client) -> Option<String> {
+        client
+            .optional(&self.root, &["symbolic-ref", "--quiet", "HEAD"])
+            .and_then(|reference| reference.strip_prefix("refs/heads/").map(str::to_owned))
+    }
+    /// The remote `branch` tracks, or else the one a first publish goes to.
+    fn remote_of(&self, client: &Client, branch: Option<&str>) -> Option<String> {
         let root = &self.root;
-        let branch = client
-            .optional(root, &["symbolic-ref", "--quiet", "HEAD"])
-            .and_then(|reference| reference.strip_prefix("refs/heads/").map(str::to_owned));
-        let head = client.optional(root, &["rev-parse", "--verify", "HEAD"]);
-        let remote = branch
-            .as_ref()
+        branch
             .and_then(|branch| {
                 client.optional(
                     root,
@@ -562,11 +625,20 @@ impl Project {
                         .or_else(|| list.lines().next())
                         .map(str::to_owned)
                 })
-            });
-        let remote_url = remote
-            .as_ref()
-            .and_then(|name| client.optional(root, &["remote", "get-url", name]))
-            .map(|s| safe_url(&s));
+            })
+    }
+    /// The current branch's remote, for actions that need nothing else.
+    fn current_remote(&self, client: &Client) -> Result<Option<String>> {
+        client.require_trust()?;
+        let remote = self.remote_of(client, self.branch(client).as_deref());
+        client.check_cancelled()?;
+        Ok(remote)
+    }
+    fn state(&self, client: &Client) -> Result<State> {
+        let root = &self.root;
+        let branch = self.branch(client);
+        let head = client.optional(root, &["rev-parse", "--verify", "HEAD"]);
+        let remote = self.remote_of(client, branch.as_deref());
         let upstream = client.optional(
             root,
             &[
@@ -597,15 +669,6 @@ impl Project {
             &strings(&["status", "--porcelain=v1", "-z", "--untracked-files=all"]),
             false,
         )?)?;
-        // Literal pathspecs are used everywhere, so filter the tracked list ourselves.
-        let tracked = client.run(root, &strings(&["ls-files", "-z"]), false)?;
-        let maps = map_paths(root, &tracked, &changes)?;
-        drop(tracked);
-        let history = if head.is_some() {
-            self.history(client, map)?
-        } else {
-            Vec::new()
-        };
         let git_dir = PathBuf::from(client.text(root, &["rev-parse", "--absolute-git-dir"])?);
         let operation_in_progress = [
             "MERGE_HEAD",
@@ -616,6 +679,54 @@ impl Project {
         ]
         .iter()
         .any(|name| git_dir.join(name).exists());
+        Ok(State {
+            branch,
+            head,
+            remote,
+            upstream,
+            incoming_revision,
+            ahead,
+            behind,
+            changes,
+            operation_in_progress,
+        })
+    }
+    /// The author name and email commits will carry, empty when not set.
+    fn identity(&self, client: &Client) -> (String, String) {
+        let value = |key| {
+            client
+                .optional(&self.root, &["config", key])
+                .unwrap_or_default()
+        };
+        (value("user.name"), value("user.email"))
+    }
+    /// Everything the project page shows. Actions read only [`Self::state`].
+    pub fn snapshot(&self, client: &Client, map: Option<&Path>) -> Result<Snapshot> {
+        let root = &self.root;
+        let State {
+            branch,
+            head,
+            remote,
+            upstream,
+            incoming_revision,
+            ahead,
+            behind,
+            changes,
+            operation_in_progress,
+        } = self.state(client)?;
+        let remote_url = remote
+            .as_ref()
+            .and_then(|name| client.optional(root, &["remote", "get-url", name]))
+            .map(|s| safe_url(&s));
+        // Literal pathspecs are used everywhere, so filter the tracked list ourselves.
+        let tracked = client.run(root, &strings(&["ls-files", "-z"]), false)?;
+        let maps = map_paths(root, &tracked, &changes)?;
+        drop(tracked);
+        let history = if head.is_some() {
+            self.history(client, map)?
+        } else {
+            Vec::new()
+        };
         let push_urls = remote
             .as_ref()
             .and_then(|remote| {
@@ -627,6 +738,7 @@ impl Project {
             .optional(root, &["config", "--bool", "commit.gpgSign"])
             .as_deref()
             == Some("true");
+        let (user_name, user_email) = self.identity(client);
         Ok(Snapshot {
             root: root.clone(),
             branch,
@@ -643,12 +755,8 @@ impl Project {
             changes,
             maps: maps.into_iter().collect(),
             history,
-            user_name: client
-                .optional(root, &["config", "user.name"])
-                .unwrap_or_default(),
-            user_email: client
-                .optional(root, &["config", "user.email"])
-                .unwrap_or_default(),
+            user_name,
+            user_email,
             operation_in_progress,
         })
     }
@@ -723,8 +831,9 @@ impl Project {
         new_name: Option<&str>,
         map: Option<&Path>,
     ) -> Result<()> {
-        let state = self.clean(client)?;
-        if !state.branches.contains(target) {
+        self.clean(client)?;
+        let branches = self.branches(client)?;
+        if !branches.contains(target) {
             return Err("The selected branch changed or disappeared; refresh and try again".into());
         }
         if let Some(name) = new_name {
@@ -742,7 +851,7 @@ impl Project {
                         error
                     }
                 })?;
-            if state.branches.iter().any(|b| b.reference == reference) {
+            if branches.iter().any(|b| b.reference == reference) {
                 return Err("A local branch with this name already exists".into());
             }
         } else if target.is_remote() {
@@ -799,9 +908,9 @@ impl Project {
         )?;
         Ok(())
     }
-    fn clean(&self, client: &Client) -> Result<Snapshot> {
-        let state = self.snapshot(client, None)?;
-        if state.operation_in_progress || state.changes.iter().any(Change::conflicted) {
+    fn clean(&self, client: &Client) -> Result<State> {
+        let state = self.state(client)?;
+        if state.unfinished() {
             return Err(
                 "Finish the existing merge or rebase before changing branches or synchronizing"
                     .into(),
@@ -818,11 +927,9 @@ impl Project {
         }
         Ok(state)
     }
-    fn remote(&self, client: &Client, state: &Snapshot) -> Result<String> {
-        let name = state
-            .remote
-            .clone()
-            .ok_or("Connect this project to a remote repository first")?;
+    /// Checks the name and the address of the remote an action is about to use.
+    fn checked_remote(&self, client: &Client, remote: Option<String>) -> Result<String> {
+        let name = remote.ok_or("Connect this project to a remote repository first")?;
         if name.starts_with('-') || name.chars().any(char::is_control) {
             return Err("Invalid remote name".into());
         }
@@ -832,12 +939,12 @@ impl Project {
     }
     pub fn configure_remote(&self, client: &Client, url: &str) -> Result<()> {
         validate_remote(url)?;
-        let state = self.snapshot(client, None)?;
-        let name = state.remote.as_deref().unwrap_or("origin");
+        let remote = self.current_remote(client)?;
+        let name = remote.as_deref().unwrap_or("origin");
         if name.starts_with('-') || name.chars().any(char::is_control) {
             return Err("Invalid remote name".into());
         }
-        let args = if state.remote.is_some() {
+        let args = if remote.is_some() {
             vec!["remote", "set-url", name, url]
         } else {
             vec!["remote", "add", name, url]
@@ -846,11 +953,11 @@ impl Project {
         Ok(())
     }
     pub fn fetch(&self, client: &Client) -> Result<()> {
-        let state = self.snapshot(client, None)?;
-        self.fetch_from(client, &state)
+        let remote = self.current_remote(client)?;
+        self.fetch_from(client, remote)
     }
-    fn fetch_from(&self, client: &Client, state: &Snapshot) -> Result<()> {
-        let remote = self.remote(client, state)?;
+    fn fetch_from(&self, client: &Client, remote: Option<String>) -> Result<()> {
+        let remote = self.checked_remote(client, remote)?;
         client.run(
             &self.root,
             &strings(&["fetch", "--prune", "--quiet", &remote]),
@@ -864,7 +971,7 @@ impl Project {
     /// Check that the open map can still be loaded before changing the working tree.
     pub fn update_map(&self, client: &Client, map: Option<&Path>) -> Result<bool> {
         let before = self.clean(client)?;
-        self.fetch_from(client, &before)?;
+        self.fetch_from(client, before.remote.clone())?;
         let state = self.clean(client)?;
         if state.head != before.head || state.branch != before.branch {
             return Err(
@@ -916,11 +1023,12 @@ impl Project {
         if paths.is_empty() {
             return Err("Select the files to publish".into());
         }
-        let state = self.snapshot(client, None)?;
-        if state.operation_in_progress || state.changes.iter().any(Change::conflicted) {
+        let state = self.state(client)?;
+        if state.unfinished() {
             return Err("Resolve the existing conflicts before committing".into());
         }
-        if state.user_name.is_empty() || state.user_email.is_empty() {
+        let (user_name, user_email) = self.identity(client);
+        if user_name.is_empty() || user_email.is_empty() {
             return Err("Set your Git author name and email first".into());
         }
         let (selected, stage) = reviewed_paths(&self.root, &state.changes, paths)?;
@@ -939,15 +1047,15 @@ impl Project {
         }
     }
     pub fn push(&self, client: &Client) -> Result<()> {
-        let state = self.snapshot(client, None)?;
-        if state.operation_in_progress || state.changes.iter().any(Change::conflicted) {
+        let state = self.state(client)?;
+        if state.unfinished() {
             return Err("Finish the existing merge or rebase before publishing".into());
         }
         let branch = state
             .branch
             .as_deref()
             .ok_or("Choose a branch before publishing")?;
-        let remote = self.remote(client, &state)?;
+        let remote = self.checked_remote(client, state.remote)?;
         for url in client
             .text(
                 &self.root,
@@ -1100,8 +1208,8 @@ impl Project {
     }
     pub fn configure_push_url(&self, client: &Client, url: &str) -> Result<()> {
         validate_remote(url)?;
-        let state = self.snapshot(client, None)?;
-        let remote = self.remote(client, &state)?;
+        let remote = self.current_remote(client)?;
+        let remote = self.checked_remote(client, remote)?;
         client.run(
             &self.root,
             &strings(&["remote", "set-url", "--push", &remote, url]),
