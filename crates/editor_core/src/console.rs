@@ -22,6 +22,8 @@ type Listener = Box<dyn Fn(Kind, &str)>;
 struct Log {
     /// The lines, oldest first.
     lines: VecDeque<(Kind, String)>,
+    /// Counts the changes to `lines`.
+    revision: u64,
     /// The frontend's pane, once there is one.
     listener: Option<Listener>,
 }
@@ -30,6 +32,7 @@ impl Log {
     const fn new() -> Self {
         Self {
             lines: VecDeque::new(),
+            revision: 0,
             listener: None,
         }
     }
@@ -114,6 +117,7 @@ fn record(kind: Kind, line: String) {
         if log.lines.len() >= KEPT {
             log.lines.pop_front();
         }
+        log.revision += 1;
         if let Some(listener) = log.listener.take() {
             log.lines.push_back((kind, line.clone()));
             Some((listener, line))
@@ -145,6 +149,11 @@ pub fn lines() -> Vec<(Kind, String)> {
     LOG.with(|log| log.borrow().lines.iter().cloned().collect())
 }
 
+/// Changes whenever [`lines`] would, so a pane copies them only then.
+pub fn revision() -> u64 {
+    LOG.with(|log| log.borrow().revision)
+}
+
 /// Takes the complaints out of this thread's log, oldest first. A worker hands them to
 /// the thread that has a pane to show them in.
 pub(crate) fn take_complaints() -> Vec<String> {
@@ -154,6 +163,7 @@ pub(crate) fn take_complaints() -> Vec<String> {
             .into_iter()
             .partition(|(kind, _)| *kind == Kind::Complaint);
         log.lines = rest;
+        log.revision += 1;
         VecDeque::into_iter(complaints)
             .map(|(_, line)| line)
             .collect()

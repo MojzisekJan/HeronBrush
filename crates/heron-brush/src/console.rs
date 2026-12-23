@@ -2,8 +2,12 @@
 //! said, newest at the bottom, and the status strip along the window's foot that shows
 //! the latest line. Ctrl+4, or a click on the strip, shows and hides the pane.
 
+use std::cell::RefCell;
+use std::sync::Arc;
+
 use editor_core::console::Kind;
 use eframe::egui;
+use egui::text::{LayoutJob, TextFormat};
 
 use crate::theme;
 
@@ -95,8 +99,52 @@ pub fn show(ui: &mut egui::Ui, rect: egui::Rect) {
         .auto_shrink([false, false])
         .stick_to_bottom(true)
         .show(&mut child, |ui| {
-            for (kind, line) in editor_core::console::lines() {
-                ui.label(egui::RichText::new(line).monospace().color(colour(kind)));
-            }
+            ui.label(text(egui::TextStyle::Monospace.resolve(ui.style())));
         });
+}
+
+/// What the text of the pane was built from.
+type TextKey = (u64, egui::FontId, [egui::Color32; 2]);
+
+/// Every line of the log as one text, built again only when something it shows changed.
+fn text(font: egui::FontId) -> Arc<LayoutJob> {
+    thread_local! {
+        static BUILT: RefCell<Option<(TextKey, Arc<LayoutJob>)>> = const { RefCell::new(None) };
+    }
+    let colours = [Kind::Said, Kind::Complaint].map(colour);
+    let key = (editor_core::console::revision(), font, colours);
+    BUILT.with_borrow_mut(|built| {
+        if let Some((_, job)) = built.as_ref().filter(|(was, _)| *was == key) {
+            return job.clone();
+        }
+        let mut job = LayoutJob::default();
+        for (kind, line) in editor_core::console::lines() {
+            if !job.text.is_empty() {
+                job.append("\n", 0.0, TextFormat::default());
+            }
+            let format = TextFormat::simple(key.1.clone(), colour(kind));
+            job.append(&line, 0.0, format);
+        }
+        let job = Arc::new(job);
+        *built = Some((key, job.clone()));
+        job
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pane_text_is_built_again_only_for_a_new_line() {
+        let font = egui::FontId::monospace(12.0);
+        editor_core::say!("first");
+        let before = text(font.clone());
+        assert!(Arc::ptr_eq(&before, &text(font.clone())));
+        editor_core::complain!("second");
+        let after = text(font);
+        assert!(after.text.ends_with("first\nsecond"));
+        let last = after.sections.last().unwrap();
+        assert_eq!(last.format.color, colour(Kind::Complaint));
+    }
 }
