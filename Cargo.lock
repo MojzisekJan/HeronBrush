@@ -4867,6 +4867,7 @@ dependencies = [
  "map_model",
  "pollster 0.4.0",
  "render",
+ "rustc-hash 2.1.3",
  "web-time",
  "wgpu",
 ]

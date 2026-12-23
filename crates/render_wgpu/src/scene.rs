@@ -12,6 +12,7 @@ use editor_core::render_scene::{
 use map_model::brush_face::SurfaceMaterial;
 use map_model::material::{Alpha, Material};
 use render::Triangle;
+use rustc_hash::FxHashMap;
 
 use crate::textures::{self, Decoded, Mip, Workers};
 
@@ -335,18 +336,31 @@ pub struct TextureStats {
     pub waiting: usize,
 }
 
+/// Buffers reused from one object or chunk to the next. They hold nothing in between: a
+/// drag sends its objects and rebuilds their chunks on every step.
+#[derive(Default)]
+struct Staging {
+    /// Where each distinct vertex of the object being sent is.
+    vertex_index: FxHashMap<[u32; 8], u32>,
+    vertices: Vec<Vertex>,
+    previous: Vec<Vertex>,
+    indices: Vec<u32>,
+    wire: Vec<u32>,
+}
+
 /// The retained scene.
 pub struct RenderScene {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    objects: HashMap<ObjectKey, Object>,
+    objects: FxHashMap<ObjectKey, Object>,
+    staging: Staging,
     pub(crate) chunks: HashMap<ChunkKey, Chunk>,
     object_table: Vec<ObjectGpu>,
     free_slots: Vec<u32>,
     dirty_slots: Vec<u32>,
     pub(crate) object_buffer: wgpu::Buffer,
     // Material instances and their table.
-    instances: HashMap<InstanceKey, u32>,
+    instances: FxHashMap<InstanceKey, u32>,
     instance_base: Vec<Option<usize>>,
     /// How many objects use each instance slot, and the slots none does.
     instance_users: Vec<u32>,
@@ -525,13 +539,14 @@ impl RenderScene {
         let mut scene = Self {
             device: device.clone(),
             queue: queue.clone(),
-            objects: HashMap::new(),
+            objects: FxHashMap::default(),
+            staging: Staging::default(),
             chunks: HashMap::new(),
             object_table: Vec::new(),
             free_slots: Vec::new(),
             dirty_slots: Vec::new(),
             object_buffer: storage_buffer(device, "render_wgpu objects", 256),
-            instances: HashMap::new(),
+            instances: FxHashMap::default(),
             instance_base: Vec::new(),
             instance_users: Vec::new(),
             free_instances: Vec::new(),
@@ -991,8 +1006,22 @@ impl RenderScene {
             index_count += object.index_count;
             moving |= object.previous.is_some();
         }
-        let mut vertices: Vec<Vertex> = Vec::with_capacity(vertex_count);
-        let mut previous: Vec<Vertex> = Vec::with_capacity(if moving { vertex_count } else { 0 });
+        let mut staging = std::mem::take(&mut self.staging);
+        let Staging {
+            vertices,
+            previous,
+            indices,
+            wire,
+            ..
+        } = &mut staging;
+        vertices.clear();
+        vertices.reserve(vertex_count);
+        previous.clear();
+        previous.reserve(if moving { vertex_count } else { 0 });
+        indices.clear();
+        indices.reserve(index_count);
+        wire.clear();
+        wire.reserve(index_count * 2);
         // Sort material-independent opaque prepass draws together. Imported face rules
         // need their own material slot even when they have no normal map.
         let mut grouped: std::collections::BTreeMap<(Phase, bool, u32), Vec<u32>> =
@@ -1009,7 +1038,6 @@ impl RenderScene {
                 slot,
             )
         };
-        let mut wire: Vec<u32> = Vec::with_capacity(index_count * 2);
         let mut lo = [f32::MAX; 3];
         let mut hi = [f32::MIN; 3];
         for object_key in &chunk.objects {
@@ -1064,7 +1092,6 @@ impl RenderScene {
                 }
             }
         }
-        let mut indices: Vec<u32> = Vec::with_capacity(index_count);
         let mut draws = Vec::new();
         let (mut opaque, mut plain) = (0..0, 0..0);
         // Slots are numbered in the order the materials arrived. Blended draws follow the
@@ -1122,7 +1149,7 @@ impl RenderScene {
             &device,
             &queue,
             &mut chunk.vertex_buffer,
-            bytemuck::cast_slice(&vertices),
+            bytemuck::cast_slice(vertices),
             wgpu::BufferUsages::VERTEX,
             "chunk vertices",
         );
@@ -1130,7 +1157,7 @@ impl RenderScene {
             &device,
             &queue,
             &mut chunk.index_buffer,
-            bytemuck::cast_slice(&indices),
+            bytemuck::cast_slice(indices),
             wgpu::BufferUsages::INDEX,
             "chunk indices",
         );
@@ -1138,7 +1165,7 @@ impl RenderScene {
             &device,
             &queue,
             &mut chunk.wire_buffer,
-            bytemuck::cast_slice(&wire),
+            bytemuck::cast_slice(wire),
             wgpu::BufferUsages::INDEX,
             "chunk wire",
         );
@@ -1147,7 +1174,7 @@ impl RenderScene {
                 &device,
                 &queue,
                 &mut chunk.previous_buffer,
-                bytemuck::cast_slice(&previous),
+                bytemuck::cast_slice(previous),
                 wgpu::BufferUsages::VERTEX,
                 "chunk previous vertices",
             );
@@ -1158,11 +1185,12 @@ impl RenderScene {
         chunk.opaque = opaque;
         chunk.single_sided_opaque = single_sided_opaque;
         chunk.plain = plain;
-        chunk.wire_count = wire.len() as u32;
+        chunk.wire_count = staging.wire.len() as u32;
         chunk.bounds = (lo, hi);
         self.next_generation += 1;
         chunk.generation = self.next_generation;
         chunk.dirty = false;
+        self.staging = staging;
         bytes
     }
 }
@@ -1485,12 +1513,20 @@ impl SceneSink for RenderScene {
         };
         self.write_state(slot, state);
         let mut vertices: Vec<Vertex> = Vec::with_capacity(triangles.len() + 2);
-        let mut lookup: HashMap<[u32; 8], u32> = HashMap::with_capacity(triangles.len() + 2);
+        let mut lookup = std::mem::take(&mut self.staging.vertex_index);
+        lookup.clear();
         let mut batches: Vec<((bool, u32), Vec<u32>)> = Vec::new();
         let mut lo = [f64::MAX; 3];
         let mut hi = [f64::MIN; 3];
+        // A face's triangles share their material, and neighbouring faces often do.
+        let mut last = None;
         for triangle in triangles {
-            let material = self.instance(triangle);
+            let look = (triangle.material, triangle.surface_material);
+            let material = match last {
+                Some((same, slot)) if same == look => slot,
+                _ => self.instance(triangle),
+            };
+            last = Some((look, material));
             let translucent = triangle.alpha < 0.999;
             let flags = flags_of(triangle, state.selected)
                 & (triangle_flags::FACE_SELECTED | triangle_flags::NO_TINT | triangle_flags::SKIP);
@@ -1531,6 +1567,7 @@ impl SceneSink for RenderScene {
                 batches[batch].1.push(index);
             }
         }
+        self.staging.vertex_index = lookup;
         let center = if triangles.is_empty() {
             [0.0; 3]
         } else {

@@ -9,6 +9,10 @@ use editor_core::view_filters::ViewFilters;
 use render::camera3d::Camera3d;
 use render_wgpu::{DisplayMode, Renderer, Tonemapper, ViewParams};
 
+#[global_allocator]
+static ALLOCATOR: editor_core::bench_support::CountingAllocator =
+    editor_core::bench_support::CountingAllocator;
+
 /// The device every test here draws with. A machine without an adapter fails them, unless
 /// `HERON_ALLOW_NO_GPU=1` asks for them to be skipped; an adapter that gives no device is a
 /// failure either way.
@@ -1374,6 +1378,68 @@ fn textures_stream_in_and_are_evicted_over_budget() {
         "the offline preview evicted textures before drawing"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a drag costs on the CPU up to the GPU buffers: the edit, the surfaces, and the
+/// scene's upload. `HERON_BENCH_COUNT` adds allocations or CPU counters:
+/// `cargo test --release -p render_wgpu --test headless bench_drag_upload -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn bench_drag_upload() {
+    use editor_core::bench_support::{self as bench, MapSpec, Scratch};
+    let scratch = Scratch::new("drag-upload");
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let filters = ViewFilters::default();
+    let mut rows = Vec::new();
+    for (name, map) in [
+        ("brushes", bench::synthetic_map(&MapSpec::brushes(10_000))),
+        ("lights and entities", bench::point_entity_map(10_000, 0)),
+    ] {
+        let path = scratch.0.join("drag.map");
+        std::fs::write(&path, map).unwrap();
+        let mut document = Document::open(&path, Default::default()).unwrap();
+        let mut renderer = Renderer::new(&device, &queue);
+        rows.push(bench::measure(
+            &format!("10000 {name}: first upload"),
+            1,
+            || (),
+            |()| {
+                let mut tracker = SceneTracker::new();
+                tracker.sync(&document, &filters, None, Pose::Rest, &mut renderer.scene)
+            },
+        ));
+        let mut tracker = SceneTracker::new();
+        tracker.sync(&document, &filters, None, Pose::Rest, &mut renderer.scene);
+        document.select_all();
+        let ids: Vec<_> = document.selection_ids().iter().copied().collect();
+        for count in [100, 1_000] {
+            let mut ids = ids.clone();
+            ids.sort();
+            ids.truncate(count);
+            document.clear_selection();
+            document.select_nodes(&ids).unwrap();
+            tracker.sync(&document, &filters, None, Pose::Rest, &mut renderer.scene);
+            document.begin_transaction();
+            rows.push(bench::measure(
+                &format!("10000 {name}: drag {count}, 10 steps"),
+                10,
+                || (),
+                |()| {
+                    for step in 0..10 {
+                        let x = if step % 2 == 0 { 8.0 } else { -8.0 };
+                        assert!(document
+                            .translate_selection(geometry_math::vec::Vec3d::new(x, 0.0, 0.0)));
+                        tracker.sync(&document, &filters, None, Pose::Rest, &mut renderer.scene);
+                        queue.submit([]);
+                    }
+                },
+            ));
+            document.commit_transaction();
+        }
+    }
+    bench::print_table("Drag to the GPU buffers", &rows);
 }
 
 /// CPU submission on big maps -- whether frustum culling and draw
