@@ -369,6 +369,11 @@ pub fn write(
         }
         format!("{prefix}{candidate}")
     };
+    // Two meshes never share a name; if they did, the first would count.
+    let mut by_file = std::collections::HashMap::with_capacity(meshes.len());
+    for mesh in meshes {
+        by_file.entry(mesh.file_name).or_insert(mesh);
+    }
     let point = unique("HeronPoint".into());
     let mut points = false;
 
@@ -396,11 +401,10 @@ pub fn write(
             i
         };
         let mut entity_objects = Vec::new();
-        let mesh = entity.mesh.as_deref().and_then(|m| {
-            meshes
-                .iter()
-                .find(|x| m.ends_with(&format!("/{}", x.file_name)) || m == x.file_name)
-        });
+        let mesh = entity
+            .mesh
+            .as_deref()
+            .and_then(|m| by_file.get(m.rsplit('/').next().unwrap_or(m)).copied());
         let shape = collision.get(index);
         let sensor = entity.collision.as_ref().is_some_and(|c| c.sensor);
         let mover = entity

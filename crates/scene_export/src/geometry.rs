@@ -25,18 +25,22 @@ impl TextureSizes {
         }
     }
 
+    /// Texture names are matched exactly first, then without regard to case.
     pub fn insert(&mut self, texture: &str, size: Vec2) {
-        self.sizes.insert(texture.to_ascii_lowercase(), size);
+        self.sizes.insert(texture.to_string(), size);
+        if texture.bytes().any(|b| b.is_ascii_uppercase()) {
+            self.sizes
+                .entry(texture.to_ascii_lowercase())
+                .or_insert(size);
+        }
     }
 
     pub fn get(&self, texture: &str) -> Vec2 {
-        if texture.bytes().any(|b| b.is_ascii_uppercase()) {
-            self.sizes.get(&texture.to_ascii_lowercase())
-        } else {
-            self.sizes.get(texture)
-        }
-        .copied()
-        .unwrap_or(self.fallback)
+        self.sizes
+            .get(texture)
+            .or_else(|| self.sizes.get(&texture.to_ascii_lowercase()))
+            .copied()
+            .unwrap_or(self.fallback)
     }
 }
 
@@ -268,6 +272,12 @@ fn is_runaway(winding: &[Vec3]) -> bool {
     winding
         .iter()
         .any(|v| v.x.abs() > limit || v.y.abs() > limit || v.z.abs() > limit)
+}
+
+/// Whether `points`, clipped from these planes, run off through a side the brush
+/// leaves open.
+pub(crate) fn runs_off_open_brush(planes: &[Plane], points: &[Vec3]) -> bool {
+    is_runaway(points) && (!bounded_along_axes(planes) || has_open_edge(planes))
 }
 
 /// Clips every face of a brush against the others.
@@ -663,16 +673,45 @@ fn weld_one_plane(
     if group.len() < 2 {
         return out;
     }
-    // Sorted along x, so an edge can ask for the corners inside its own span
-    // instead of walking the whole plane.
-    let mut corners: Vec<(f64, Vec3, usize)> = Vec::new();
+    let mut corners: Vec<(Vec3, usize, usize)> = Vec::new();
     for slot in group.iter() {
         let (bi, fi) = live[*slot];
-        for p in &brushes[bi].faces[fi].vertices {
-            corners.push((p.x, *p, *slot));
-        }
+        corners.extend(
+            brushes[bi].faces[fi]
+                .vertices
+                .iter()
+                .map(|p| (*p, *slot, 0)),
+        );
     }
-    corners.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let sort_along = |corners: &mut [(Vec3, usize, usize)], axis: usize| {
+        corners.sort_by(|a, b| {
+            a.0[axis]
+                .partial_cmp(&b.0[axis])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    };
+    // Of several corners at one place, the first along x is the one that is kept.
+    sort_along(&mut corners, 0);
+    let mut low = Vec3::splat(f64::INFINITY);
+    let mut high = Vec3::splat(f64::NEG_INFINITY);
+    for (rank, corner) in corners.iter_mut().enumerate() {
+        corner.2 = rank;
+        low = low.min(corner.0);
+        high = high.max(corner.0);
+    }
+    // Sorted along the longest side of the plane, so an edge can ask for the corners
+    // inside its own span instead of walking the whole plane.
+    let size = high - low;
+    let axis = if size.x >= size.y && size.x >= size.z {
+        0
+    } else if size.y >= size.z {
+        1
+    } else {
+        2
+    };
+    if axis != 0 {
+        sort_along(&mut corners, axis);
+    }
 
     for slot in group.iter() {
         let (bi, fi) = live[*slot];
@@ -686,19 +725,24 @@ fn weld_one_plane(
             let low = from.min(to) - Vec3::splat(VERTEX_EPSILON);
             let high = from.max(to) + Vec3::splat(VERTEX_EPSILON);
 
-            let first = corners.partition_point(|(x, _, _)| *x < low.x);
-            let mut sitting: Vec<Vec3> = Vec::new();
-            for (x, p, owner) in corners[first..].iter() {
-                if *x > high.x {
+            let first = corners.partition_point(|(p, _, _)| p[axis] < low[axis]);
+            let mut found: Vec<(usize, Vec3)> = Vec::new();
+            for (p, owner, rank) in corners[first..].iter() {
+                if p[axis] > high[axis] {
                     break;
                 }
-                if owner == slot || p.y < low.y || p.y > high.y || p.z < low.z || p.z > high.z {
+                if owner == slot || p.cmplt(low).any() || p.cmpgt(high).any() {
                     continue;
                 }
-                if sits_along(*p, from, to)
-                    && !sitting.iter().any(|q| q.distance_squared(*p) < 1e-8)
-                {
-                    sitting.push(*p);
+                if sits_along(*p, from, to) {
+                    found.push((*rank, *p));
+                }
+            }
+            found.sort_unstable_by_key(|(rank, _)| *rank);
+            let mut sitting: Vec<Vec3> = Vec::new();
+            for (_, p) in found {
+                if !sitting.iter().any(|q| q.distance_squared(p) < 1e-8) {
+                    sitting.push(p);
                 }
             }
             sitting.sort_by(|a, b| {
@@ -859,8 +903,9 @@ fn triangles_of(points: &[Vec3]) -> Vec<[usize; 3]> {
 /// corners left in the middle of somebody else's edge.
 ///
 /// These are the shapes the bugs took, so `heron_brush check` looks for them on
-/// whatever a mapper draws rather than only on hand-written test brushes.
-fn look_for_trouble(mesh: &Mesh) -> Vec<String> {
+/// whatever a mapper draws rather than only on hand-written test brushes. `to_map`
+/// takes a point of the mesh back to where the mapper drew it.
+fn look_for_trouble(mesh: &Mesh, to_map: impl Fn(Vec3) -> Vec3) -> Vec<String> {
     let mut found = Vec::new();
     for surface in &mesh.surfaces {
         let (mut with, mut against, mut flat) = (0usize, 0usize, 0usize);
@@ -894,9 +939,10 @@ fn look_for_trouble(mesh: &Mesh) -> Vec<String> {
         }
         let (stranded, first) = stranded_corners(surface);
         if stranded > 0 {
+            let first = to_map(first);
             found.push(format!(
                 "`{}`: {stranded} corners sit in the middle of an edge, which draws as a bright hairline, one of them around ({:.0} {:.0} {:.0}) in map units",
-                surface.texture, first.z * 32.0, first.x * 32.0, first.y * 32.0
+                surface.texture, first.x, first.y, first.z
             ));
         }
     }
@@ -1539,7 +1585,12 @@ pub fn build_solid(
                 });
             add_patch(patch, surface, settings, &to_local);
         }
-        geometry.mesh.surfaces = surfaces.into_values().collect();
+        // The writers number surfaces, so all of them have to see the same list. A
+        // face whose corners lie in a line leaves a surface with no triangles.
+        geometry.mesh.surfaces = surfaces
+            .into_values()
+            .filter(|surface| !surface.indices.is_empty())
+            .collect();
     }
 
     // An occluder is drawn on the processor every frame, so a hundred small ones
@@ -1664,7 +1715,8 @@ pub fn build_solid(
     }
 
     if settings.check_geometry {
-        geometry.problems = look_for_trouble(&geometry.mesh);
+        geometry.problems =
+            look_for_trouble(&geometry.mesh, |v| math::from_godot(v / scale) + origin);
     }
     geometry
 }
@@ -2059,7 +2111,7 @@ mod tests {
 
         let indices = &mut built.mesh.surfaces[0].indices;
         indices.swap(1, 2);
-        let said = look_for_trouble(&built.mesh);
+        let said = look_for_trouble(&built.mesh, |v| v);
         assert!(
             said.iter().any(|s| s.contains("drawn from behind")),
             "{said:?}"
@@ -3185,5 +3237,201 @@ concrete
         let winding = brush_windings(brush, &Settings::default(), 0.);
         assert!(winding.unbounded);
         assert!(winding.faces.iter().all(|face| !is_runaway(&face.vertices)));
+    }
+
+    #[test]
+    fn a_texture_with_no_triangles_makes_no_surface() {
+        let mut map = map::parse(&cube_map("stone"), "t.map").unwrap();
+        // A prism as thin as a sheet of paper. Snapping puts the three corners of its
+        // ends in a line, and one end is the only face with its texture.
+        let brush = &mut map.entities[0].brushes[0];
+        let faces = [
+            (Vec3::Z, 32., "end"),
+            (-Vec3::Z, 32., "stone"),
+            (-Vec3::Y, 0., "stone"),
+            (Vec3::new(-0.4, 32., 0.), 0., "stone"),
+            (Vec3::new(0.4, 32., 0.), 0.4 * 64., "stone"),
+        ];
+        brush.faces.truncate(faces.len());
+        for (face, (normal, d, texture)) in brush.faces.iter_mut().zip(faces) {
+            face.plane = Plane {
+                normal: normal.normalize(),
+                d: d / normal.length(),
+            };
+            face.texture = texture.into();
+        }
+        let names = |entity: &Entity| -> Vec<String> {
+            let geo = build_solid(
+                entity,
+                &Settings::default(),
+                SolidOptions::default(),
+                &TextureSizes::new(32.0),
+            );
+            geo.mesh
+                .surfaces
+                .iter()
+                .map(|s| s.texture.clone())
+                .collect()
+        };
+        assert_eq!(names(&map.entities[0]), ["end", "stone"]);
+        map.entities[0]
+            .properties
+            .insert("_vertex_merge_distance".into(), "1".into());
+        assert_eq!(names(&map.entities[0]), ["stone"]);
+    }
+
+    #[test]
+    fn sizes_are_looked_up_by_exact_name_before_case_is_ignored() {
+        let mut sizes = TextureSizes::new(32.0);
+        sizes.insert("stone", Vec2::splat(64.0));
+        sizes.insert("Stone", Vec2::splat(256.0));
+        sizes.insert("Brick", Vec2::splat(128.0));
+        assert_eq!(sizes.get("stone"), Vec2::splat(64.0));
+        assert_eq!(sizes.get("Stone"), Vec2::splat(256.0));
+        assert_eq!(sizes.get("brick"), Vec2::splat(128.0));
+        assert_eq!(sizes.get("BRICK"), Vec2::splat(128.0));
+        assert_eq!(sizes.get("wood"), Vec2::splat(32.0));
+    }
+
+    #[test]
+    fn a_stranded_corner_is_reported_where_the_mapper_drew_it() {
+        let origin = Vec3::new(1024., 64., -32.);
+        let scale = 1.0 / 64.0;
+        let to_local = |v: Vec3| math::to_godot(v - origin) * scale;
+        let corners = [
+            [(0., 0.), (64., 0.), (0., 64.)],
+            [(0., 0.), (32., -64.), (32., 0.)],
+        ];
+        let vertices: Vec<Vertex> = corners
+            .iter()
+            .flatten()
+            .map(|&(x, y)| Vertex {
+                position: to_local(origin + Vec3::new(x, y, 0.)),
+                normal: math::to_godot(Vec3::Z),
+                uv: Vec2::ZERO,
+            })
+            .collect();
+        let entity = Entity {
+            external_surfaces: vec![Surface {
+                texture: "stone".into(),
+                vertices: vertices
+                    .iter()
+                    .map(|v| Vertex {
+                        position: math::from_godot(v.position / scale) + origin,
+                        normal: Vec3::Z,
+                        uv: v.uv,
+                    })
+                    .collect(),
+                indices: (0..6).collect(),
+            }],
+            properties: [("origin".to_string(), "1024 64 -32".to_string())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let geo = build_solid(
+            &entity,
+            &Settings {
+                scale_factor: scale,
+                check_geometry: true,
+                ..Default::default()
+            },
+            SolidOptions::default(),
+            &TextureSizes::new(32.0),
+        );
+        assert_eq!(geo.origin, origin);
+        assert!(
+            geo.problems.iter().any(|p| p.contains("(1056 64 -32)")),
+            "{:?}",
+            geo.problems
+        );
+    }
+
+    #[test]
+    fn welding_finds_the_same_corners_whichever_way_the_wall_faces() {
+        // Every corner of the plane against every edge, in order along x.
+        fn plain(group: &[usize], live: &[(usize, usize)], brushes: &[BrushWinding]) -> Welded {
+            let face = |slot: usize| &brushes[live[slot].0].faces[live[slot].1];
+            let mut corners: Vec<(Vec3, usize)> = group
+                .iter()
+                .flat_map(|&slot| face(slot).vertices.iter().map(move |p| (*p, slot)))
+                .collect();
+            corners.sort_by(|a, b| a.0.x.partial_cmp(&b.0.x).unwrap());
+            let mut out = Vec::new();
+            for &slot in group {
+                let mine = &face(slot).vertices;
+                let mut grown = Vec::new();
+                for (i, &from) in mine.iter().enumerate() {
+                    let to = mine[(i + 1) % mine.len()];
+                    grown.push(from);
+                    let mut sitting: Vec<Vec3> = Vec::new();
+                    for &(p, owner) in &corners {
+                        if owner != slot
+                            && sits_along(p, from, to)
+                            && !sitting.iter().any(|q| q.distance_squared(p) < 1e-8)
+                        {
+                            sitting.push(p);
+                        }
+                    }
+                    sitting.sort_by(|a, b| {
+                        from.distance_squared(*a)
+                            .partial_cmp(&from.distance_squared(*b))
+                            .unwrap()
+                    });
+                    grown.extend(sitting);
+                }
+                if grown.len() != mine.len() {
+                    out.push((live[slot].0, live[slot].1, grown));
+                }
+            }
+            out
+        }
+        type Welded = Vec<(usize, usize, Vec<Vec3>)>;
+
+        for turn in 0..3 {
+            let mut text = String::from("{\n\"classname\" \"worldspawn\"\n");
+            for i in 0..12 {
+                // Columns of different block heights, so corners meet edges.
+                let height = [16.0, 24.0, 48.0][i % 3];
+                for j in 0..(96.0 / height) as usize {
+                    let low = [0.0, i as f64 * 16.0, j as f64 * height];
+                    let high = [32.0, low[1] + 16.0, low[2] + height];
+                    let at = |v: [f64; 3], axis: usize| v[(axis + turn) % 3];
+                    text += &cube_brush(
+                        at(low, 0),
+                        at(low, 1),
+                        at(low, 2),
+                        at(high, 0),
+                        at(high, 1),
+                        at(high, 2),
+                    );
+                    text.push('\n');
+                }
+            }
+            text.push_str("}\n");
+            let map = map::parse(&text, "wall.map").unwrap();
+            let brushes: Vec<_> = map.entities[0]
+                .brushes
+                .iter()
+                .map(|b| brush_windings(b, &Settings::default(), 0.0))
+                .collect();
+            let live: Vec<(usize, usize)> = (0..brushes.len())
+                .flat_map(|b| (0..brushes[b].faces.len()).map(move |f| (b, f)))
+                .collect();
+            let mut planes: IndexMap<[i64; 4], Vec<usize>> = IndexMap::new();
+            for (slot, (b, f)) in live.iter().enumerate() {
+                planes
+                    .entry(plane_key(&brushes[*b].faces[*f].plane))
+                    .or_default()
+                    .push(slot);
+            }
+            let mut welded = 0;
+            for group in planes.values().filter(|group| group.len() > 1) {
+                let found = weld_one_plane(group, &live, &brushes);
+                assert_eq!(found, plain(group, &live, &brushes));
+                welded += found.len();
+            }
+            assert!(welded > 0, "nothing to weld when turned {turn}");
+        }
     }
 }

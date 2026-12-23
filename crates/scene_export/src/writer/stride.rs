@@ -128,7 +128,7 @@ fn asset_name(name: &str) -> String {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct GlbImage<'a> {
     bytes: &'a [u8],
     extension: &'static str,
@@ -136,7 +136,7 @@ struct GlbImage<'a> {
     clamp_v: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct GlbMaterial<'a> {
     name: String,
     base_color: [f64; 4],
@@ -610,22 +610,22 @@ pub fn write(
         .iter()
         .map(|mesh| (mesh, glb_materials(mesh.glb)))
         .collect();
-    let mut variants: BTreeMap<String, std::collections::BTreeSet<u64>> = BTreeMap::new();
-    for (_, materials) in &parsed {
-        for material in materials {
-            variants
-                .entry(material.name.clone())
-                .or_default()
-                .insert(material.fingerprint());
-        }
+    // The first material of each name, and whether a later one differs from it.
+    let mut variants: BTreeMap<&str, (&GlbMaterial, bool)> = BTreeMap::new();
+    for material in parsed.iter().flat_map(|(_, materials)| materials) {
+        let (first, differs) = variants.entry(&material.name).or_insert((material, false));
+        *differs = *differs || *first != material;
     }
+    // Asset names in lowercase and the one spelling each may have, since the files
+    // also have to differ on a disk that ignores case.
+    let mut spellings: BTreeMap<String, String> = BTreeMap::new();
     for (mesh, parsed_materials) in &parsed {
         let stem = mesh.file_name.trim_end_matches(".glb");
         let mut list = String::new();
         for (material_index, material) in parsed_materials.iter().enumerate() {
             // A see-through copy of a paint (water's surface) is a material of its own,
             // one per colour, beside the paint's opaque one.
-            let name = if variants[&material.name].len() > 1 {
+            let name = if variants[material.name.as_str()].1 {
                 asset_name(&format!(
                     "{}_pbr_{:016x}",
                     material.name,
@@ -639,6 +639,14 @@ pub fn write(
                 ))
             } else {
                 asset_name(&material.name)
+            };
+            let spelling = spellings
+                .entry(name.to_lowercase())
+                .or_insert_with(|| name.clone());
+            let name = if *spelling == name {
+                name
+            } else {
+                format!("{name}_{:08x}", fnv(&name, 0xcbf29ce484222325) as u32)
             };
             let url = format!("{content}/Materials/{name}");
             let id = asset_id(&url);
@@ -1115,6 +1123,63 @@ mod tests {
             "HeronBrushStrideLevel.cs"
         )
         .contains("Sky/Skybox"));
+    }
+
+    #[test]
+    fn materials_differing_only_in_case_get_separate_files() {
+        let mesh = |names: &[(&str, f64)]| {
+            let materials: Vec<_> = names
+                .iter()
+                .map(|(name, roughness)| {
+                    serde_json::json!({"name": name, "pbrMetallicRoughness": {"roughnessFactor": roughness}})
+                })
+                .collect();
+            glb(
+                serde_json::json!({"asset": {"version": "2.0"}, "materials": materials}),
+                &[],
+            )
+        };
+        let first = mesh(&[
+            ("Stone", 0.5),
+            ("stone", 0.5),
+            ("brick", 0.5),
+            ("tile", 0.5),
+        ]);
+        let second = mesh(&[("stone", 0.5), ("brick", 0.25), ("tile", 0.5)]);
+        let level = Level {
+            format: 2,
+            generator: "test".into(),
+            name: "arena".into(),
+            scale: 32.,
+            textures: vec![],
+            entities: vec![],
+        };
+        let files = write(
+            &level,
+            &[],
+            &StrideOptions::for_level("arena"),
+            &[
+                StrideMesh {
+                    file_name: "a.glb",
+                    glb: &first,
+                },
+                StrideMesh {
+                    file_name: "b.glb",
+                    glb: &second,
+                },
+            ],
+        );
+        let materials: Vec<&str> = files
+            .iter()
+            .filter_map(|f| f.path.strip_prefix("arena/Materials/"))
+            .collect();
+        let folded: std::collections::HashSet<_> =
+            materials.iter().map(|path| path.to_lowercase()).collect();
+        assert_eq!(folded.len(), materials.len());
+        let count = |start: &str| materials.iter().filter(|m| m.starts_with(start)).count();
+        assert_eq!((count("Stone."), count("stone_")), (1, 1));
+        // Two different materials of one name are told apart, equal ones are shared.
+        assert_eq!((count("brick_pbr_"), count("tile")), (2, 1));
     }
 
     #[test]

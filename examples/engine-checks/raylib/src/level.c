@@ -23,6 +23,33 @@ static char *word(char **cursor) {
     return start;
 }
 
+static int hex(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+// The next token as a name. From format 3 on, a name keeps its spaces, control
+// characters and percent signs as %XX; earlier files hold it as it is.
+static char *name(char **cursor, int format) {
+    char *start = word(cursor);
+    if (!start || format < 3) return start;
+    char *out = start;
+    for (const char *in = start; *in; out++) {
+        int high = in[0] == '%' ? hex(in[1]) : -1;
+        int low = high >= 0 ? hex(in[2]) : -1;
+        if (low >= 0) {
+            *out = (char)(high * 16 + low);
+            in += 3;
+        } else {
+            *out = *in++;
+        }
+    }
+    *out = '\0';
+    return start;
+}
+
 // Whatever is left, leading blank trimmed, trailing newline already gone.
 static const char *rest(char *cursor) {
     if (!cursor) return "";
@@ -104,8 +131,8 @@ bool HeronBrushLoadLevel(const char *path, HeronBrushLevel *level) {
             triCapacity = boxCapacity = hullCapacity = 0;
             e = &level->entities[level->entityCount++];
             e->scale[0] = e->scale[1] = e->scale[2] = 1.0f;
-            copy(e->classname, word(&cursor), HERON_BRUSH_MAX_NAME);
-            copy(e->name, word(&cursor), HERON_BRUSH_MAX_NAME);
+            copy(e->classname, name(&cursor, level->format), HERON_BRUSH_MAX_NAME);
+            copy(e->name, name(&cursor, level->format), HERON_BRUSH_MAX_NAME);
             continue;
         }
 
@@ -117,8 +144,8 @@ bool HeronBrushLoadLevel(const char *path, HeronBrushLevel *level) {
             else if (strcmp(key, "texture") == 0) {
                 if (level->textureCount >= HERON_BRUSH_MAX_TEXTURES) goto capacity;
                 HeronBrushTexture *t = &level->textures[level->textureCount++];
-                copy(t->name, word(&cursor), HERON_BRUSH_MAX_NAME);
-                const char *img = word(&cursor);
+                copy(t->name, name(&cursor, level->format), HERON_BRUSH_MAX_NAME);
+                const char *img = name(&cursor, level->format);
                 copy(t->image, (img && strcmp(img, "-") != 0) ? img : "", HERON_BRUSH_MAX_VALUE);
                 char *w = word(&cursor);
                 t->width = w ? (float)atof(w) : 0.0f;
@@ -139,7 +166,7 @@ bool HeronBrushLoadLevel(const char *path, HeronBrushLevel *level) {
             HeronBrushSurface *s = &e->surfaces[e->surfaceCount++];
             char *w = word(&cursor);
             s->primitive = w ? atoi(w) : 0;
-            copy(s->texture, word(&cursor), HERON_BRUSH_MAX_NAME);
+            copy(s->texture, name(&cursor, level->format), HERON_BRUSH_MAX_NAME);
         } else if (strcmp(key, "collision") == 0) {
             const char *kind = word(&cursor);
             if (kind && strcmp(kind, "trimesh") == 0) e->collision.kind = HERON_BRUSH_COLLISION_TRIMESH;
@@ -182,7 +209,7 @@ bool HeronBrushLoadLevel(const char *path, HeronBrushLevel *level) {
             if (e->propCount >= HERON_BRUSH_MAX_PROPS) goto capacity;
             HeronBrushProp *p = &e->props[e->propCount++];
             copy(p->type, word(&cursor), sizeof(p->type));
-            copy(p->key, word(&cursor), HERON_BRUSH_MAX_NAME);
+            copy(p->key, name(&cursor, level->format), HERON_BRUSH_MAX_NAME);
             copy(p->value, rest(cursor), HERON_BRUSH_MAX_VALUE);
         }
         // group, scene: parsed past, unused by this viewer.
@@ -197,8 +224,8 @@ bool HeronBrushLoadLevel(const char *path, HeronBrushLevel *level) {
         fprintf(stderr, "heron_brush: %s has no format line, is it a level file?\n", path);
         goto fail;
     }
-    if (level->format > 2) {
-        fprintf(stderr, "heron_brush: %s is format %d, this reader knows 2\n", path, level->format);
+    if (level->format > 3) {
+        fprintf(stderr, "heron_brush: %s is format %d, this reader knows 3\n", path, level->format);
         goto fail;
     }
     fclose(f);

@@ -5,6 +5,7 @@ use crate::geometry::TextureSizes;
 use crate::math::Vec2;
 use crate::settings::Settings;
 use indexmap::IndexMap;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// A texture map slot that gets picked up automatically when a file sits next
@@ -170,9 +171,11 @@ fn safe_name(name: &str) -> String {
         .collect()
 }
 
+/// Leaves `path` alone unless the whole picture could be written: a later export
+/// takes the file that is there for the finished texture.
 fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> std::io::Result<()> {
-    let file = std::fs::File::create(path)?;
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder
@@ -180,8 +183,9 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> std::io::Resu
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     writer
         .write_image_data(rgba)
+        .and_then(|()| writer.finish())
         .map_err(|e| std::io::Error::other(e.to_string()))?;
-    Ok(())
+    file_store::write_atomic(path, bytes)
 }
 
 /// Walks up from `start` looking for the directory holding `project.godot`.
@@ -313,6 +317,7 @@ pub fn build(
         return library;
     };
 
+    let mut listings = Listings::default();
     for name in textures {
         if settings.is_tool_texture(name) {
             continue;
@@ -335,11 +340,17 @@ pub fn build(
             .iter()
             .find_map(|w| w.get(name))
             .map(|e| Vec2::new(e.width as f64, e.height as f64));
-        let found = find_texture(root, name, settings)
-            .or_else(|| take_from_wad(root, name, settings, wads, &mut library.warnings));
+        let found = find_texture(root, name, settings).or_else(|| {
+            let taken = take_from_wad(root, name, settings, wads, &mut library.warnings);
+            if taken.is_some() {
+                // There is a new file that no listing read so far has.
+                listings.clear();
+            }
+            taken
+        });
         match found {
             Some((res_path, size)) => {
-                let res_path = match real_spelling(root, &res_path) {
+                let res_path = match real_spelling(root, &res_path, &mut listings) {
                     Some(real) => {
                         library.warnings.push(format!(
                             "texture `{name}` is spelled `{real}` on disk; using that,                              because a path with the wrong case loads on macOS and                              Windows and loads nothing on Linux"
@@ -409,32 +420,60 @@ fn find_texture(root: &Path, name: &str, settings: &Settings) -> Option<(String,
     None
 }
 
+/// The names in the folders looked at so far, each by itself and by its lowercase form.
+/// A folder that cannot be read has none.
+type Listings = HashMap<PathBuf, HashMap<String, String>>;
+
+fn listing(dir: &Path) -> HashMap<String, String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.file_name().to_string_lossy().into_owned()))
+        .collect();
+    // Of several names differing only in case, the same one has to win every time:
+    // the lowercase one, or the first in byte order.
+    names.sort_unstable();
+    by_name(names)
+}
+
+fn by_name(names: Vec<String>) -> HashMap<String, String> {
+    let mut out = HashMap::with_capacity(names.len());
+    for name in &names {
+        out.entry(name.to_lowercase())
+            .or_insert_with(|| name.clone());
+    }
+    for name in names {
+        out.insert(name.clone(), name);
+    }
+    out
+}
+
 /// The spelling a file really has on disk.
 ///
 /// macOS and Windows do not care about case, Linux does. A map naming `Cihly`
 /// finds `cihly.png` on a Mac, and the scene then carries a path that loads
 /// nothing on Linux.
-fn real_spelling(root: &Path, res_path: &str) -> Option<String> {
+fn real_spelling(root: &Path, res_path: &str, listings: &mut Listings) -> Option<String> {
     let relative = res_path.strip_prefix("res://")?;
     let mut dir = root.to_path_buf();
     let mut out = String::from("res://");
     let mut differs = false;
     for (i, wanted) in relative.split('/').enumerate() {
-        let found = std::fs::read_dir(&dir)
-            .ok()?
-            .filter_map(|entry| entry.ok())
-            .find(|entry| {
-                entry.file_name().to_string_lossy().to_lowercase() == wanted.to_lowercase()
-            })?;
-        let real = found.file_name().to_string_lossy().into_owned();
+        if !listings.contains_key(&dir) {
+            listings.insert(dir.clone(), listing(&dir));
+        }
+        let names = &listings[&dir];
+        let real = names
+            .get(wanted)
+            .or_else(|| names.get(&wanted.to_lowercase()))?;
         if real != wanted {
             differs = true;
         }
         if i > 0 {
             out.push('/');
         }
-        out.push_str(&real);
-        dir = found.path();
+        out.push_str(real);
+        dir.push(real);
     }
     differs.then_some(out)
 }
@@ -562,14 +601,67 @@ mod tests {
 
         // What a map written on a Mac would ask for.
         assert_eq!(
-            real_spelling(&root, "res://textures/cihly.png").as_deref(),
+            real_spelling(&root, "res://textures/cihly.png", &mut Listings::default()).as_deref(),
             Some("res://Textures/Cihly.png")
         );
         // And the same request spelled right reports nothing to fix.
-        assert_eq!(real_spelling(&root, "res://Textures/Cihly.png"), None);
+        assert_eq!(
+            real_spelling(&root, "res://Textures/Cihly.png", &mut Listings::default()),
+            None
+        );
         // Something that is not there at all is not this function's business.
-        assert_eq!(real_spelling(&root, "res://Textures/nothing.png"), None);
+        assert_eq!(
+            real_spelling(
+                &root,
+                "res://Textures/nothing.png",
+                &mut Listings::default()
+            ),
+            None
+        );
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_exact_name_wins_over_one_in_another_case() {
+        // Listed by hand, since not every disk can hold both files.
+        let root = Path::new("/project");
+        let mut listings = Listings::default();
+        let folder = |names: &[&str]| {
+            let mut names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            names.sort();
+            by_name(names)
+        };
+        listings.insert(root.into(), folder(&["textures"]));
+        listings.insert(
+            root.join("textures"),
+            folder(&["stone.png", "Stone.png", "STONE.png", "Brick.png"]),
+        );
+        let mut spelled = |path: &str| real_spelling(root, path, &mut listings);
+        assert_eq!(spelled("res://textures/stone.png"), None);
+        assert_eq!(spelled("res://textures/Stone.png"), None);
+        assert_eq!(
+            spelled("res://textures/sTONE.png").as_deref(),
+            Some("res://textures/stone.png")
+        );
+        assert_eq!(
+            spelled("res://textures/brick.png").as_deref(),
+            Some("res://textures/Brick.png")
+        );
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_written_whole_leaves_the_file_alone() {
+        let root = std::env::temp_dir().join("heron_brush_png_probe");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("stone.png");
+        std::fs::write(&path, b"before").unwrap();
+        // Half the pixels are missing.
+        assert!(write_png(&path, 2, 2, &[255; 8]).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"before");
+        write_png(&path, 2, 2, &[255; 16]).unwrap();
+        let written = image::open(&path).unwrap();
+        assert_eq!((written.width(), written.height()), (2, 2));
         let _ = std::fs::remove_dir_all(&root);
     }
 

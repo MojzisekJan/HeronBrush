@@ -478,6 +478,8 @@ pub fn write(level: &Level, collision: &[CollisionMesh], opts: &DefoldOptions) -
         }
     }
 
+    // The files need names that also differ on a disk that ignores case.
+    let mut stems = used.keys().map(|name| name.to_lowercase()).collect();
     let ids: std::collections::HashMap<_, _> = level
         .entities
         .iter()
@@ -490,6 +492,7 @@ pub fn write(level: &Level, collision: &[CollisionMesh], opts: &DefoldOptions) -
         .collect();
     for (index, entity) in level.entities.iter().enumerate() {
         let id = ids[&entity.name].clone();
+        let stem = crate::scene::unique_file_stem(&id, &mut stems);
         if let Some(path) = text_property(entity, "defold_go") {
             instances.push_str(&native_instance(&id, entity, path));
             continue;
@@ -510,31 +513,31 @@ pub fn write(level: &Level, collision: &[CollisionMesh], opts: &DefoldOptions) -
 
         if !entity.surfaces.is_empty() {
             if let Some(mesh) = &entity.mesh {
-                let file = format!("{name}/{id}.model");
+                let file = format!("{name}/{stem}.model");
                 files.push(DefoldFile {
                     path: file,
                     contents: model_file(entity, level, mesh, opts, dir),
                 });
-                components.push(("mesh".into(), format!("{dir}/{id}.model")));
+                components.push(("mesh".into(), format!("{dir}/{stem}.model")));
             }
         }
 
         if let Some(co) = collision_file(entity, collision.get(index)) {
-            let file = format!("{name}/{id}.collisionobject");
+            let file = format!("{name}/{stem}.collisionobject");
             files.push(DefoldFile {
                 path: file,
                 contents: co,
             });
-            components.push(("collision".into(), format!("{dir}/{id}.collisionobject")));
+            components.push(("collision".into(), format!("{dir}/{stem}.collisionobject")));
         }
 
         if let Some(script) = script_file(entity, &ids, &water_module) {
-            let file = format!("{name}/{id}.script");
+            let file = format!("{name}/{stem}.script");
             files.push(DefoldFile {
                 path: file,
                 contents: script,
             });
-            components.push(("properties".into(), format!("{dir}/{id}.script")));
+            components.push(("properties".into(), format!("{dir}/{stem}.script")));
         }
 
         for (key, value) in &entity.properties {
@@ -842,7 +845,7 @@ fn model_file(
             .unwrap_or(0);
         let generated_path = format!("{dir}/material_{texture_index}.material");
         out.push_str("materials {\n");
-        out.push_str(&format!("  name: \"{}\"\n", surface.texture));
+        out.push_str(&format!("  name: \"{}\"\n", escape(&surface.texture)));
         out.push_str(&format!(
             "  material: \"{}\"\n",
             escape(
@@ -883,8 +886,9 @@ fn model_file(
                 join_resource(&opts.texture_prefix, image)
             };
             out.push_str(&format!(
-                "  textures {{\n    sampler: \"{}\"\n    texture: \"{path}\"\n  }}\n",
-                escape(text_property(entity, "defold_sampler").unwrap_or(&opts.model_sampler))
+                "  textures {{\n    sampler: \"{}\"\n    texture: \"{}\"\n  }}\n",
+                escape(text_property(entity, "defold_sampler").unwrap_or(&opts.model_sampler)),
+                escape(&path)
             ));
         }
         let texture = level.textures.iter().find(|t| t.name == surface.texture);
@@ -911,7 +915,8 @@ fn model_file(
                 }
                 let path = join_resource(&opts.texture_prefix, path);
                 out.push_str(&format!(
-                    "  textures {{\n    sampler: \"{sampler}\"\n    texture: \"{}\"\n  }}\n",
+                    "  textures {{\n    sampler: \"{}\"\n    texture: \"{}\"\n  }}\n",
+                    escape(sampler),
                     escape(&path)
                 ));
             }
@@ -1220,7 +1225,7 @@ fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
 }
 
 /// A Defold identifier: keep `[A-Za-z0-9_-]`, fold the rest to `_`.
-fn ident(raw: &str) -> String {
+pub fn ident(raw: &str) -> String {
     let mut s: String = raw
         .chars()
         .map(|c| {
@@ -1475,6 +1480,41 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn a_quote_in_a_texture_name_is_escaped_in_the_model() {
+        let mut level = level();
+        level.textures[0].name = "a\"b".into();
+        level.textures[0].image = Some("textures/a\"b.png".into());
+        level.entities[0].surfaces[0].texture = "a\"b".into();
+        let files = write(&level, &[], &opts());
+        let model = &files
+            .iter()
+            .find(|f| f.path == "arena/worldspawn.model")
+            .unwrap()
+            .contents;
+        assert!(model.contains(r#"name: "a\"b""#), "{model}");
+        assert!(model.contains(r#"textures/a\"b.png""#), "{model}");
+    }
+
+    #[test]
+    fn files_of_entities_differing_only_in_case_stay_apart() {
+        let mut level = level();
+        let mut other = level.entities[0].clone();
+        other.name = "Worldspawn".into();
+        level.entities.push(other);
+        let files = write(&level, &[], &opts());
+        for path in ["arena/worldspawn.model", "arena/Worldspawn_2.model"] {
+            assert!(files.iter().any(|f| f.path == path), "{path}");
+        }
+        let collection = &files
+            .iter()
+            .find(|f| f.path == "arena.collection")
+            .unwrap()
+            .contents;
+        assert!(collection.contains("/main/arena/Worldspawn_2.model"));
+        assert!(collection.contains("id: \"Worldspawn\""), "{collection}");
     }
 
     fn hull_cube() -> CollisionMesh {

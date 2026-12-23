@@ -1,6 +1,6 @@
 //! Godot text scene writer.
 
-use crate::scene::{GdValue, Node, ResourceIds, Scene};
+use crate::scene::{escape_string, GdValue, Node, ResourceIds, Scene};
 use indexmap::IndexMap;
 use std::fmt::Write as _;
 
@@ -62,7 +62,8 @@ pub fn write(scene: &Scene) -> String {
     for (path, (ty, id)) in &ext.entries {
         let _ = writeln!(
             out,
-            "[ext_resource type=\"{ty}\" path=\"{path}\" id=\"{id}\"]"
+            "[ext_resource type=\"{ty}\" path=\"{}\" id=\"{id}\"]",
+            escape_string(path)
         );
     }
     if !ext.entries.is_empty() {
@@ -85,7 +86,10 @@ pub fn write(scene: &Scene) -> String {
         let _ = writeln!(
             out,
             "[connection signal=\"{}\" from=\"{}\" to=\"{}\" method=\"{}\"]",
-            c.signal, c.from, c.to, c.method
+            escape_string(&c.signal),
+            escape_string(&c.from),
+            escape_string(&c.to),
+            escape_string(&c.method)
         );
     }
     out
@@ -116,11 +120,7 @@ fn collect_value(value: &GdValue, ext: &mut ExtResources) {
 }
 
 fn write_node(node: &Node, parent_path: Option<&str>, ext: &ExtResources, out: &mut String) {
-    let _ = write!(
-        out,
-        "[node name=\"{}\"",
-        crate::scene::escape_string(&node.name)
-    );
+    let _ = write!(out, "[node name=\"{}\"", escape_string(&node.name));
     if node.instance.is_none() && !node.class.is_empty() {
         let _ = write!(out, " type=\"{}\"", node.class);
     }
@@ -140,7 +140,7 @@ fn write_node(node: &Node, parent_path: Option<&str>, ext: &ExtResources, out: &
             if i > 0 {
                 out.push_str(", ");
             }
-            let _ = write!(out, "\"{}\"", crate::scene::escape_string(g));
+            let _ = write!(out, "\"{}\"", escape_string(g));
         }
         out.push(']');
     }
@@ -269,6 +269,29 @@ mod tests {
             connections: Vec::new(),
         });
         assert_eq!(text.matches("[ext_resource").count(), 1);
+    }
+
+    #[test]
+    fn quotes_and_backslashes_in_paths_and_connections_are_escaped() {
+        let mut root = Node::new("root", "Node3D");
+        let mut lamp = Node::new("lamp", "");
+        lamp.instance = Some(r#"res://a\b "c".tscn"#.into());
+        root.add_child(lamp);
+        let text = write(&Scene {
+            root,
+            sub_resources: Vec::new(),
+            connections: vec![crate::scene::Connection {
+                signal: "a\"b".into(),
+                from: "lamp".into(),
+                to: ".".into(),
+                method: r"c\d".into(),
+            }],
+        });
+        assert!(text.contains(r#"path="res://a\\b \"c\".tscn""#), "{text}");
+        assert!(
+            text.contains(r#"signal="a\"b" from="lamp" to="." method="c\\d""#),
+            "{text}"
+        );
     }
 
     #[test]

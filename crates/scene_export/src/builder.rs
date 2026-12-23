@@ -13,6 +13,7 @@ use crate::settings::{CollisionKind, OriginKind, Settings, SpawnKind};
 use crate::writer::obj::ObjOptions;
 use indexmap::{IndexMap, IndexSet};
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
 pub struct BuildOptions {
@@ -223,8 +224,9 @@ fn is_instanceable(path: &str) -> bool {
 }
 
 fn as_res_path(path: &str) -> String {
+    let path = path.replace('\\', "/");
     if path.starts_with("res://") || path.starts_with("uid://") {
-        path.to_string()
+        path
     } else {
         format!(
             "res://{}",
@@ -533,7 +535,7 @@ pub fn build_with_collision(
 
     let mut root = Node::new(options.scene_name.clone(), "Node3D");
     let mut meshes: Vec<MeshFile> = Vec::new();
-    let mut mesh_stems = IndexMap::new();
+    let mut mesh_stems = HashSet::new();
 
     // Layers and groups become Node3D parents, when asked for.
     let groups = visible_groups(map, settings);
@@ -824,7 +826,7 @@ fn build_entity_node(
     options: &BuildOptions,
     sub_resources: &mut Vec<SubResource>,
     meshes: &mut Vec<MeshFile>,
-    mesh_stems: &mut IndexMap<String, usize>,
+    mesh_stems: &mut HashSet<String>,
     stats: &mut Stats,
     warnings: &mut Vec<String>,
 ) -> Node {
@@ -916,7 +918,7 @@ fn build_entity_node(
                         transform: transform.clone(),
                         ..Default::default()
                     },
-                    settings.scale_factor,
+                    settings,
                 )
             })
             .flatten();
@@ -959,7 +961,7 @@ fn build_entity_node(
                     format!("_{}", part + 1)
                 };
                 // A node named model_2 can also be the second part of model.
-                let stem = scene::unique_name(format!("{node_name}{suffix}"), mesh_stems, "_", 2);
+                let stem = scene::unique_file_stem(&format!("{node_name}{suffix}"), mesh_stems);
                 let file_name = format!("{stem}.obj");
                 let contents = crate::writer::obj::write_surfaces(
                     surfaces,
@@ -1347,7 +1349,7 @@ fn coerce(ty: PropType, definition: Option<&Property>, raw: &str) -> Option<GdVa
             let looks_like_a_path = trimmed.starts_with("res://") || trimmed.starts_with("uid://");
             (looks_like_a_path && trimmed.len() > 6).then(|| GdValue::ExtResource {
                 ty: class.to_string(),
-                path: trimmed.to_string(),
+                path: trimmed.replace('\\', "/"),
             })
         }
     }
@@ -1650,6 +1652,142 @@ mod tests {
                 }
             }
             assert_eq!(linked.len(), 3);
+        }
+    }
+
+    fn named_model(name: &str) -> Entity {
+        let mut out = Entity::default();
+        out.properties.insert("classname".into(), "model".into());
+        out.properties.insert("name".into(), name.into());
+        out.external_surfaces = vec![geometry::Surface {
+            texture: name.into(),
+            vertices: [Vec3::ZERO, Vec3::X, Vec3::Y]
+                .map(|position| geometry::Vertex {
+                    position,
+                    normal: Vec3::Z,
+                    uv: math::Vec2::ZERO,
+                })
+                .to_vec(),
+            indices: vec![0, 1, 2],
+        }];
+        out
+    }
+
+    #[test]
+    fn mesh_files_of_names_differing_only_in_case_stay_apart() {
+        let map = MapFile {
+            entities: vec![named_model("Door"), named_model("door")],
+            ..Default::default()
+        };
+        let settings = Settings {
+            name_property: Some("name".into()),
+            ..Default::default()
+        };
+        let godot = build(
+            &map,
+            &IndexMap::new(),
+            &settings,
+            &BuildOptions {
+                scene_name: "test".into(),
+                mesh_dir: "res://meshes".into(),
+            },
+        );
+        let files: Vec<_> = godot.meshes.iter().map(|m| m.file_name.as_str()).collect();
+        assert_eq!(files, ["Door.obj", "door_2.obj"]);
+        for (format, expected) in [
+            (MeshFormat::Glb, ["Door.glb", "door_2.glb"]),
+            (MeshFormat::Obj, ["Door.obj", "door_2.obj"]),
+        ] {
+            let built = build_level(
+                &map,
+                &IndexMap::new(),
+                &settings,
+                &LevelOptions {
+                    mesh_format: format,
+                    ..Default::default()
+                },
+            );
+            let files: Vec<_> = built.meshes.iter().map(|m| m.file_name.as_str()).collect();
+            assert_eq!(files, expected);
+            // Only the file is renamed; the entity keeps its name and points at it.
+            for (entity, (name, file)) in built
+                .level
+                .entities
+                .iter()
+                .zip(["Door", "door"].into_iter().zip(expected))
+            {
+                assert_eq!(entity.name, name);
+                assert_eq!(entity.mesh.as_deref(), Some(file));
+            }
+        }
+    }
+
+    #[test]
+    fn windows_separators_in_resource_paths_become_slashes() {
+        assert_eq!(as_res_path(r"objects\lamp.tscn"), "res://objects/lamp.tscn");
+        assert_eq!(
+            as_res_path("res://objects/lamp.tscn"),
+            "res://objects/lamp.tscn"
+        );
+    }
+
+    #[test]
+    fn a_pivot_brush_is_no_part_of_a_water_or_trigger_volume() {
+        use crate::map::{Brush, Face, UvFormat};
+        use crate::math::{Plane, Vec2};
+        let cube = |z: f64, texture: &str| Brush {
+            faces: [
+                (-Vec3::X, 64.),
+                (Vec3::X, 64.),
+                (-Vec3::Y, 64.),
+                (Vec3::Y, 64.),
+                (-Vec3::Z, 64. - z),
+                (Vec3::Z, 64. + z),
+            ]
+            .into_iter()
+            .map(|(normal, d)| Face {
+                plane: Plane { normal, d },
+                points: [Vec3::ZERO; 3],
+                texture: texture.into(),
+                format: UvFormat::Standard,
+                uv_axes: [Vec3::X, Vec3::Y],
+                offset: Vec2::ZERO,
+                rotation: 0.,
+                scale: Vec2::ONE,
+                surface: None,
+            })
+            .collect(),
+        };
+        for (class, key) in [
+            ("water_volume", "_heron_water"),
+            ("trigger_once", "_heron_trigger_volumes"),
+        ] {
+            let mut entity = Entity {
+                brushes: vec![cube(0., "water"), cube(512., "origin")],
+                ..Default::default()
+            };
+            entity.properties.insert("classname".into(), class.into());
+            let map = MapFile {
+                entities: vec![entity],
+                ..Default::default()
+            };
+            let built = build_level(
+                &map,
+                &IndexMap::new(),
+                &Settings::default(),
+                &LevelOptions::default(),
+            );
+            let Some(level::Value::String(json)) = built.level.entities[0].properties.get(key)
+            else {
+                panic!("{class} has no {key}");
+            };
+            let data: serde_json::Value = serde_json::from_str(json).unwrap();
+            let volumes = if class == "water_volume" {
+                &data["volumes"]
+            } else {
+                &data
+            };
+            assert_eq!(volumes.as_array().unwrap().len(), 1, "{class}");
         }
     }
 
@@ -2395,6 +2533,7 @@ fn build_level_from(
 
     let groups = visible_groups(map, settings);
     let mut used_names: IndexMap<String, usize> = IndexMap::new();
+    let mut mesh_stems = HashSet::new();
     let mut names: Vec<String> = Vec::with_capacity(entities.len());
     let mut built: Vec<level::Entity> = Vec::with_capacity(entities.len());
     let mut meshes: Vec<level::MeshFile> = Vec::new();
@@ -2544,7 +2683,8 @@ fn build_level_from(
                             flip_uv_v: !settings.flip_uv_v,
                         },
                     );
-                    let file_name = format!("{name}.obj");
+                    let stem = scene::unique_file_stem(&name, &mut mesh_stems);
+                    let file_name = format!("{stem}.obj");
                     out.surfaces = geo
                         .mesh
                         .surfaces
@@ -2586,9 +2726,21 @@ fn build_level_from(
                         flip_uv_v: settings.flip_uv_v,
                     },
                 );
+                if written.is_none() && !geo.mesh.is_empty() {
+                    warnings.push(format!(
+                        "{name}: the mesh passes the 4 GiB a .glb can hold and was left out"
+                    ));
+                }
                 if let Some(mut glb) = written {
-                    crate::writer::gltf::embed_materials(&mut glb, &albedos, settings.flip_uv_v);
-                    let file_name = format!("{name}.glb");
+                    if !crate::writer::gltf::embed_materials(&mut glb, &albedos, settings.flip_uv_v)
+                    {
+                        warnings.push(format!(
+                            "{name}: the mesh and its images pass the 4 GiB a .glb can hold, \
+                             so the images were left out"
+                        ));
+                    }
+                    let stem = scene::unique_file_stem(&name, &mut mesh_stems);
+                    let file_name = format!("{stem}.glb");
                     out.surfaces = glb
                         .textures
                         .iter()
@@ -2683,6 +2835,7 @@ fn build_level_from(
             let volumes: Vec<Vec<[f64; 4]>> = entity
                 .brushes
                 .iter()
+                .filter(|b| !settings.is_origin_brush(b))
                 .map(|b| {
                     b.faces
                         .iter()
@@ -2702,8 +2855,7 @@ fn build_level_from(
                 level::Value::String(serde_json::to_string(&volumes).unwrap()),
             );
         }
-        crate::water::attach(entity, &mut out, settings.scale_factor, &mut warnings);
-        if let Some(water) = crate::water::build(entity, &out, settings.scale_factor) {
+        if let Some(water) = crate::water::attach(entity, &mut out, settings, &mut warnings) {
             if let Some(mesh) = meshes.last_mut().filter(|mesh| {
                 out.mesh
                     .as_ref()

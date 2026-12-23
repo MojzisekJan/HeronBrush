@@ -283,6 +283,31 @@ pub(crate) fn unique_name(
     base
 }
 
+/// Names Windows gives to devices. No file can carry one, whatever its extension.
+fn is_device_name(lower: &str) -> bool {
+    matches!(lower, "con" | "prn" | "aux" | "nul")
+        || ["com", "lpt"].iter().any(|port| {
+            lower
+                .strip_prefix(port)
+                .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+        })
+}
+
+/// A file stem that no earlier file has, on a disk that ignores case as well.
+/// `used` holds the lowercase stems handed out so far.
+pub(crate) fn unique_file_stem(base: &str, used: &mut std::collections::HashSet<String>) -> String {
+    let mut stem = base.to_string();
+    let mut suffix = 2;
+    loop {
+        let lower = stem.to_lowercase();
+        if !is_device_name(&lower) && used.insert(lower) {
+            return stem;
+        }
+        stem = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+}
+
 /// One `[connection]` line: a signal on `from` wired to a method on `to`.
 #[derive(Debug, Clone)]
 pub struct Connection {
@@ -437,5 +462,18 @@ mod tests {
         root.make_names_unique();
         let names: Vec<&str> = root.children.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["wall", "wall2", "wall3"]);
+    }
+
+    #[test]
+    fn file_stems_differ_without_regard_to_case_and_avoid_device_names() {
+        let mut used = std::collections::HashSet::new();
+        let stems: Vec<_> = ["Door", "door", "door_2", "DOOR", "Aux", "com1", "console"]
+            .iter()
+            .map(|name| unique_file_stem(name, &mut used))
+            .collect();
+        assert_eq!(
+            stems,
+            ["Door", "door_2", "door_2_2", "DOOR_3", "Aux_2", "com1_2", "console"]
+        );
     }
 }

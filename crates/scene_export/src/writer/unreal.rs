@@ -26,12 +26,28 @@ pub struct UnrealOptions {
 }
 
 impl UnrealOptions {
-    /// Options for a level of the given name: content under `/Game/<name>`.
+    /// Options for a level of the given name: content under `/Game/<name>`, with the
+    /// characters a content path cannot hold replaced.
     pub fn for_level(name: &str) -> Self {
         UnrealOptions {
-            content_dir: format!("/Game/{name}"),
+            content_dir: content_path(&format!("/Game/{}", name.replace('/', "_"))),
         }
     }
+}
+
+/// A content path Unreal accepts: spaces and most punctuation are not allowed in one.
+fn content_path(path: &str) -> String {
+    path.trim()
+        .trim_end_matches('/')
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '/' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 /// Builds the Python import script, every placement baked in.
@@ -149,7 +165,7 @@ def build():
 
 build()
 "#,
-        content = escape(&options.content_dir),
+        content = escape(&content_path(&options.content_dir)),
         metadata = escape(&level.to_json()),
         entries = entries,
         setup = setup,
@@ -295,5 +311,60 @@ mod tests {
         let native = unreal_rotation(t.rotation_yxz, true);
         assert!((native * DVec3::X - convert(source * -DVec3::Z)).length() < 1e-10);
         assert!((native * DVec3::Z - convert(source * DVec3::Y)).length() < 1e-10);
+    }
+
+    #[test]
+    fn a_content_path_has_none_of_the_characters_unreal_refuses() {
+        let script = write(&a_level(), &UnrealOptions::for_level("my level.v2"));
+        assert!(script.contains("CONTENT = \"/Game/my_level_v2\""));
+        let typed = UnrealOptions {
+            content_dir: " /Game/Maps/old mill/ ".into(),
+        };
+        assert!(write(&a_level(), &typed).contains("CONTENT = \"/Game/Maps/old_mill\""));
+    }
+
+    #[test]
+    fn names_and_properties_survive_the_python_literals() {
+        let hostile = "a \"quote\", a \\ and\na line, \u{161}";
+        let mut level = a_level();
+        level.entities[0].name = hostile.into();
+        level.entities[0].classname = hostile.into();
+        level.entities[0]
+            .properties
+            .insert(hostile.into(), crate::level::Value::String(hostile.into()));
+        let script = write(&level, &UnrealOptions::for_level("arena"));
+
+        // The escapes in use mean the same in a JSON string as in a Python one.
+        let literal = script
+            .lines()
+            .find_map(|l| l.strip_prefix("ENTITY_DATA = json.loads("))
+            .and_then(|l| l.strip_suffix(')'))
+            .expect("the metadata sits on one line");
+        let decoded: String = serde_json::from_str(literal).unwrap();
+        assert_eq!(decoded, level.to_json());
+        let entry = script
+            .lines()
+            .find_map(|l| l.trim_start().strip_prefix('('))
+            .unwrap();
+        let mut strings = serde_json::Deserializer::from_str(entry).into_iter::<String>();
+        assert_eq!(strings.next().unwrap().unwrap(), hostile);
+
+        // And Python itself agrees, where there is one.
+        let check = "import ast, sys; ast.parse(sys.stdin.buffer.read().decode('utf-8'))";
+        let Ok(mut python) = std::process::Command::new("python3")
+            .args(["-c", check])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        else {
+            return;
+        };
+        use std::io::Write as _;
+        python
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        assert!(python.wait().unwrap().success());
     }
 }

@@ -5,8 +5,9 @@
 
 use crate::math::Vec3;
 use indexmap::IndexMap;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FgdError {
@@ -61,13 +62,12 @@ pub struct Property {
 }
 
 impl Property {
-    /// Sum of the flag bits that start switched on.
+    /// The flag bits that start switched on.
     pub fn default_flag_bits(&self) -> i64 {
         self.flags
             .iter()
             .filter(|f| f.default_on)
-            .map(|f| f.value)
-            .sum()
+            .fold(0, |bits, f| bits | f.value)
     }
 }
 
@@ -161,40 +161,59 @@ impl FgdFile {
     /// Point and solid classes with base class properties folded in.
     pub fn resolved(&self) -> IndexMap<String, EntityClass> {
         let mut out = IndexMap::new();
+        let mut done = HashMap::new();
         for (name, class) in &self.classes {
             if class.kind == ClassKind::Base {
                 continue;
             }
             let mut seen = HashSet::new();
-            out.insert(name.clone(), self.resolve_one(class, &mut seen));
+            let (resolved, _) = self.resolve_one(class, &mut seen, &mut done);
+            out.insert(name.clone(), EntityClass::clone(&resolved));
         }
         out
     }
 
-    fn resolve_one(&self, class: &EntityClass, seen: &mut HashSet<String>) -> EntityClass {
-        let mut resolved = class.clone();
-        if !seen.insert(class.classname.clone()) {
-            return resolved;
+    /// The class with its bases folded in, and whether that is all of them. It is not
+    /// when the bases form a loop, which is cut where it meets a class in `seen`.
+    /// Only complete classes go into `done`, since the cut depends on the way there.
+    fn resolve_one<'a>(
+        &'a self,
+        class: &'a EntityClass,
+        seen: &mut HashSet<&'a str>,
+        done: &mut HashMap<&'a str, Rc<EntityClass>>,
+    ) -> (Rc<EntityClass>, bool) {
+        if let Some(resolved) = done.get(class.classname.as_str()) {
+            return (resolved.clone(), true);
         }
+        let mut resolved = class.clone();
+        if !seen.insert(&class.classname) {
+            return (Rc::new(resolved), false);
+        }
+        let mut complete = true;
         // Bases come first so the class's own entries win.
         let mut merged: IndexMap<String, Property> = IndexMap::new();
         for base_name in &class.bases {
             let Some(base) = self.classes.get(base_name) else {
                 continue;
             };
-            let base = self.resolve_one(base, seen);
-            for (k, v) in base.properties {
-                merged.insert(k, v);
+            let (base, whole) = self.resolve_one(base, seen, done);
+            complete &= whole;
+            for (k, v) in &base.properties {
+                merged.insert(k.clone(), v.clone());
             }
             resolved.directives.merge_under(&base.directives);
             resolved.size = resolved.size.or(base.size);
             resolved.color = resolved.color.or(base.color);
-            resolved.model = resolved.model.or(base.model);
+            resolved.model = resolved.model.or_else(|| base.model.clone());
         }
         merged.extend(resolved.properties);
         resolved.properties = merged;
-        seen.remove(&class.classname);
-        resolved
+        seen.remove(class.classname.as_str());
+        let resolved = Rc::new(resolved);
+        if complete {
+            done.insert(&class.classname, resolved.clone());
+        }
+        (resolved, complete)
     }
 }
 
@@ -909,5 +928,57 @@ mod tests {
     fn scene_audit_unicode_class_and_property_names() {
         let fgd = parse("@PointClass = Šipka [ Šířka(integer) ]", "cz.fgd").unwrap();
         assert!(fgd.classes["Šipka"].properties.contains_key("Šířka"));
+    }
+
+    #[test]
+    fn default_flags_of_the_same_value_count_once() {
+        let fgd = parse(
+            r#"@PointClass = lamp [ spawnflags(flags) = [ 2 : "a" : 1 2 : "b" : 1 4 : "c" : 1 ] ]"#,
+            "t.fgd",
+        )
+        .unwrap();
+        let flags = &fgd.classes["lamp"].properties["spawnflags"];
+        assert_eq!(flags.default_flag_bits(), 6);
+    }
+
+    #[test]
+    fn layers_of_shared_bases_resolve_each_class_once() {
+        // Each class names both classes of the layer below, so there are 2^40 ways down.
+        let mut text = String::new();
+        for side in ["a", "b"] {
+            text += &format!("@BaseClass = {side}0 [ {side}0(integer) ]\n");
+        }
+        for layer in 1..=40 {
+            let below = layer - 1;
+            for side in ["a", "b"] {
+                text += &format!(
+                    "@BaseClass base(a{below}, b{below}) = {side}{layer} [ {side}{layer}(integer) ]\n"
+                );
+            }
+        }
+        text += "@PointClass base(a40, b40) = top [ own(integer) ]\n";
+        let resolved = parse(&text, "t.fgd").unwrap().resolved();
+        let keys: Vec<&str> = resolved["top"]
+            .properties
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys.len(), 83);
+        assert_eq!(keys[..4], ["a0", "b0", "a1", "b1"]);
+        assert_eq!(keys[80..], ["a40", "b40", "own"]);
+    }
+
+    #[test]
+    fn a_loop_of_bases_does_not_depend_on_which_class_is_resolved_first() {
+        let fgd = parse(
+            "@PointClass base(two) = one [ a(integer) ]\n\
+             @PointClass base(one) = two [ b(integer) ]\n",
+            "t.fgd",
+        )
+        .unwrap();
+        let resolved = fgd.resolved();
+        for name in ["one", "two"] {
+            assert_eq!(resolved[name].properties.len(), 2, "{name}");
+        }
     }
 }

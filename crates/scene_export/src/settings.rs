@@ -266,6 +266,12 @@ impl Settings {
         matches_tool(texture, &self.origin_texture)
     }
 
+    /// Whether every face of a brush wears the origin texture. Such a brush only
+    /// marks a pivot.
+    pub fn is_origin_brush(&self, brush: &crate::map::Brush) -> bool {
+        !brush.faces.is_empty() && brush.faces.iter().all(|f| self.is_origin(&f.texture))
+    }
+
     pub fn is_tool_texture(&self, texture: &str) -> bool {
         self.is_clip(texture) || self.is_skip(texture) || self.is_origin(texture)
     }

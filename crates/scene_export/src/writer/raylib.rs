@@ -39,10 +39,17 @@
 //!
 //! One keyword per line, whitespace separated. Blank lines and lines starting
 //! with `#` are comments. An `entity` line opens a record and `end` closes it;
-//! everything between belongs to that entity. Every token except a `prop`
-//! string value is free of spaces and newlines.
+//! everything between belongs to that entity. A field that runs to the end of its
+//! line (`name`, `mesh`, `group`, `scene`, `target`, `tag`, a `prop` value) may hold
+//! spaces; every other token is free of them.
+//!
+//! A level that needs a space or a control character inside such a token is written
+//! as `format 3`. There the texture name and image, the surface texture, the entity's
+//! classname and name, and property keys have whitespace, control characters and `%`
+//! written as `%XX`, one per UTF-8 byte.
 
 use crate::level::{CollisionMesh, CollisionShape, Level, Value};
+use std::borrow::Cow;
 
 /// Optional baseline renderer for raylib's generated preview and project code.
 /// The source entity transforms are baked into these static light records.
@@ -120,6 +127,43 @@ pub fn lighting(level: &Level, sky: Option<&super::sky::Sky>) -> String {
         .replace("__LIGHT_CAPACITY__", &lights.len().max(1).to_string())
 }
 
+/// The format of a file whose tokens are percent-encoded.
+const ENCODED_FORMAT: u32 = 3;
+
+fn breaks_token(c: char) -> bool {
+    c.is_whitespace() || c.is_control()
+}
+
+fn needs_encoding(level: &Level) -> bool {
+    let textures = level
+        .textures
+        .iter()
+        .flat_map(|t| [Some(t.name.as_str()), t.image.as_deref()])
+        .flatten();
+    let entities = level.entities.iter().flat_map(|e| {
+        [e.classname.as_str(), e.name.as_str()]
+            .into_iter()
+            .chain(e.surfaces.iter().map(|s| s.texture.as_str()))
+            .chain(e.properties.keys().map(String::as_str))
+    });
+    textures.chain(entities).any(|t| t.contains(breaks_token))
+}
+
+fn encode_token(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut buffer = [0; 4];
+    for c in text.chars() {
+        if c == '%' || breaks_token(c) {
+            for byte in c.encode_utf8(&mut buffer).bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Renders a [`Level`] as the flat text described in the module docs.
 ///
 /// `collision` is `LevelResult::collision`, aligned with `level.entities`.
@@ -127,10 +171,23 @@ pub fn lighting(level: &Level, sky: Option<&super::sky::Sky>) -> String {
 /// says the shape's kind, but no inline collision records follow.
 pub fn write(level: &Level, collision: &[CollisionMesh]) -> String {
     let mut out = String::new();
+    let encoded = needs_encoding(level);
+    let token = |text| -> Cow<'_, str> {
+        if encoded {
+            encode_token(text).into()
+        } else {
+            Cow::Borrowed(text)
+        }
+    };
+    let format = if encoded {
+        level.format.max(ENCODED_FORMAT)
+    } else {
+        level.format
+    };
 
     out.push_str("# heron_brush level, flat text for raylib and other C loaders.\n");
     out.push_str("# One keyword per line. '#' and blank lines are comments.\n");
-    push_kv(&mut out, "format", &level.format.to_string());
+    push_kv(&mut out, "format", &format.to_string());
     push_kv(&mut out, "generator", &level.generator);
     push_kv(&mut out, "name", &level.name);
     push_kv(&mut out, "scale", &num(level.scale));
@@ -140,8 +197,8 @@ pub fn write(level: &Level, collision: &[CollisionMesh]) -> String {
         let image = texture.image.as_deref().unwrap_or("-");
         out.push_str(&format!(
             "texture {} {} {} {}\n",
-            texture.name,
-            image,
+            token(&texture.name),
+            token(image),
             num(texture.size[0]),
             num(texture.size[1]),
         ));
@@ -149,7 +206,11 @@ pub fn write(level: &Level, collision: &[CollisionMesh]) -> String {
 
     for (index, entity) in level.entities.iter().enumerate() {
         out.push('\n');
-        out.push_str(&format!("entity {} {}\n", entity.classname, entity.name));
+        out.push_str(&format!(
+            "entity {} {}\n",
+            token(&entity.classname),
+            token(&entity.name)
+        ));
 
         for group in &entity.group {
             out.push_str(&format!("group {group}\n"));
@@ -182,7 +243,8 @@ pub fn write(level: &Level, collision: &[CollisionMesh]) -> String {
         for surface in &entity.surfaces {
             out.push_str(&format!(
                 "surface {} {}\n",
-                surface.primitive, surface.texture
+                surface.primitive,
+                token(&surface.texture)
             ));
         }
         if let Some(c) = &entity.collision {
@@ -244,7 +306,7 @@ pub fn write(level: &Level, collision: &[CollisionMesh]) -> String {
             out.push_str(&format!("tag {tag}\n"));
         }
         for (key, value) in &entity.properties {
-            push_prop(&mut out, key, value);
+            push_prop(&mut out, &token(key), value);
         }
 
         out.push_str("end\n");
@@ -386,6 +448,49 @@ mod tests {
         let text = write(&sample(), &[]);
         assert!(text.contains("texture wall textures/wall.png 64 64\n"));
         assert!(text.contains("texture sky - 0 0\n"));
+    }
+
+    #[test]
+    fn names_with_spaces_stay_one_token_in_a_file_marked_format_3() {
+        let mut level = sample();
+        level.textures[0].name = "old wall 50%".into();
+        level.textures[0].image = Some("my level_paint/old wall.png".into());
+        level.entities[0].surfaces[0].texture = "old wall 50%".into();
+        level.entities[0].classname = "func\tdoor".into();
+        level.entities[0]
+            .properties
+            .insert("front title".into(), Value::String("50% off".into()));
+        let text = write(&level, &[]);
+        assert!(text.contains("\nformat 3\n"));
+        let decode = |token: &str| {
+            let mut parts = token.split('%');
+            let mut bytes = parts.next().unwrap().as_bytes().to_vec();
+            for part in parts {
+                bytes.push(u8::from_str_radix(&part[..2], 16).unwrap());
+                bytes.extend_from_slice(&part.as_bytes()[2..]);
+            }
+            String::from_utf8(bytes).unwrap()
+        };
+        let fields = |key: &str| -> Vec<String> {
+            let line = text.lines().find(|l| l.starts_with(key)).unwrap();
+            line.split_whitespace().skip(1).map(decode).collect()
+        };
+        assert_eq!(
+            fields("texture "),
+            ["old wall 50%", "my level_paint/old wall.png", "64", "64"]
+        );
+        assert_eq!(fields("surface "), ["0", "old wall 50%"]);
+        assert_eq!(fields("entity "), ["func\tdoor", "worldspawn"]);
+        assert!(text.contains("prop string front%20title 50% off\n"));
+    }
+
+    #[test]
+    fn a_percent_sign_alone_leaves_the_file_as_format_2() {
+        let mut level = sample();
+        level.textures[0].name = "50%25".into();
+        let text = write(&level, &[]);
+        assert!(text.contains("\nformat 2\n"));
+        assert!(text.contains("texture 50%25 textures/wall.png 64 64\n"));
     }
 
     #[test]

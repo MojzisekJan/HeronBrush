@@ -201,6 +201,12 @@ pub(crate) fn swallowed_where(
         brushes.iter().map(corners).collect()
     };
     let boxes: Vec<(Vec3, Vec3)> = corners.iter().map(|points| bounds_of(points)).collect();
+    // A brush left open on one side has no end there, so it encloses nothing.
+    let closed: Vec<bool> = brushes
+        .iter()
+        .zip(&corners)
+        .map(|(brush, points)| !crate::geometry::runs_off_open_brush(&brush.planes(), points))
+        .collect();
 
     // Swept, so brushes nowhere near each other are never compared. Without it
     // ten thousand brushes spend seconds asking every brush about every other.
@@ -230,9 +236,9 @@ pub(crate) fn swallowed_where(
                 // The same brush drawn twice. One of them has to stay, or the
                 // wall disappears; the first one keeps its place.
                 gone[i.max(j)] = true;
-            } else if i_in_j {
+            } else if i_in_j && closed[j] {
                 gone[i] = true;
-            } else if j_in_i {
+            } else if j_in_i && closed[i] {
                 gone[j] = true;
             }
         }
@@ -278,7 +284,8 @@ fn shapes_of<'a>(brushes: &'a [Brush], entity: usize, classname: &'a str) -> Vec
         let mut points = Vec::new();
         for (face_index, face) in brush.faces.iter().enumerate() {
             winding_of(&planes, face_index, &mut points, &mut scratch);
-            if points.len() < 3 {
+            // The build drops a face that runs off an open brush, so it covers nothing.
+            if points.len() < 3 || crate::geometry::runs_off_open_brush(&planes, &points) {
                 continue;
             }
             let area = area_of(&points);
@@ -728,5 +735,22 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].place.classname, "func_door");
         assert_eq!(found[0].covered_by.classname, "worldspawn");
+    }
+
+    #[test]
+    fn a_brush_open_at_the_top_hides_nothing_above_it() {
+        let mut open = plain(Vec3::ZERO, Vec3::splat(128.0));
+        open.faces.retain(|face| face.plane.normal != Vec3::Z);
+        let above = plain(Vec3::new(32.0, 32.0, 512.0), Vec3::new(64.0, 64.0, 544.0));
+        assert!(swallowed(&[open.clone(), above.clone()]).is_empty());
+        assert!(swallowed(&[above.clone(), open.clone()]).is_empty());
+        // A second copy of it still goes, or its faces would be drawn twice.
+        assert_eq!(swallowed(&[open.clone(), open.clone()]), vec![1]);
+        // Its side has no end either, so it covers no face next to it.
+        let beside = plain(Vec3::new(128.0, 32.0, 512.0), Vec3::new(160.0, 64.0, 544.0));
+        assert!(covered_faces(&[open, beside.clone()], |_| false).is_empty());
+        let tall = plain(Vec3::ZERO, Vec3::new(128.0, 128.0, 1024.0));
+        assert_eq!(swallowed(&[tall.clone(), above]), vec![1]);
+        assert_eq!(covered_faces(&[tall, beside], |_| false).len(), 1);
     }
 }

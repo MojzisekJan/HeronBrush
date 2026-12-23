@@ -1,6 +1,7 @@
 // Read the exported file through the same C parser used at runtime.
 #include "level.h"
 #include <stdio.h>
+#include <string.h>
 static HeronBrushLevel level;
 
 // Always execute checks, including load calls, even in a release build.
@@ -43,6 +44,21 @@ int main(int argc, char **argv) {
  HeronBrushFreeLevel(&level);
  REQUIRE(HeronBrushLoadLevel("assets/maps/motion_lab.level", &level));
  REQUIRE(level.entityCount > 0 && level.entities[0].collision.triCount > 4);
+ HeronBrushFreeLevel(&level);
+ const char *encoded_path = "/tmp/heron-raylib-encoded.level";
+ FILE *encoded = fopen(encoded_path, "wb");
+ REQUIRE(encoded != NULL);
+ fputs("format 3\ntexture old%20wall%2050%25 my%20level_paint/old%20wall.png 64 32\n"
+       "entity func%09door d\nsurface 0 old%20wall%2050%25\nprop string front%20title 50%25\nend\n", encoded);
+ fclose(encoded);
+ REQUIRE(HeronBrushLoadLevel(encoded_path, &level));
+ remove(encoded_path);
+ REQUIRE(strcmp(level.textures[0].name, "old wall 50%") == 0);
+ REQUIRE(strcmp(level.textures[0].image, "my level_paint/old wall.png") == 0);
+ REQUIRE(level.textures[0].width == 64.0f && level.textures[0].height == 32.0f);
+ REQUIRE(strcmp(level.entities[0].classname, "func\tdoor") == 0);
+ REQUIRE(strcmp(level.entities[0].surfaces[0].texture, "old wall 50%") == 0);
+ REQUIRE(strcmp(HeronBrushGetProp(&level.entities[0], "front title"), "50%25") == 0);
  HeronBrushFreeLevel(&level);
  printf("C reader PASS: entities=%d hulls=%d vertices=%d targets=%d properties=%d\n",
   demo_entities,hulls,vertices,targets,properties);

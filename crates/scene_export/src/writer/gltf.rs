@@ -504,7 +504,7 @@ pub fn write(mesh: &Mesh, collision: &Collision, name: &str, options: GltfOption
 
     let json = serde_json::to_vec(&document).ok()?;
     Some(Glb {
-        bytes: pack(&json, &blob.bytes),
+        bytes: pack(&json, &blob.bytes)?,
         textures,
         collision: collision_info,
     })
@@ -819,15 +819,16 @@ fn read_accessor(
 /// need no custom level loader. The source GLB is our own geometry-only writer
 /// output, with no images yet. A primitive whose material gains a normal map
 /// also gains a `TANGENT` attribute; `flip_uv_v` is the writer's V convention.
+/// Returns false, leaving the GLB as it was, when the images do not fit in one.
 pub(crate) fn embed_materials(
     glb: &mut Glb,
     albedos: &IndexMap<String, AlbedoImage>,
     flip_uv_v: bool,
-) {
+) -> bool {
     // The writer obtains the texture list and material keys from the same
     // surfaces. Avoid parsing JSON and copying BIN for unrelated meshes.
     if albedos.is_empty() || !glb.textures.iter().any(|name| albedos.contains_key(name)) {
-        return;
+        return true;
     }
     let json_size = u32::from_le_bytes(glb.bytes[12..16].try_into().unwrap()) as usize;
     let mut doc: serde_json::Value =
@@ -965,7 +966,7 @@ pub(crate) fn embed_materials(
         doc["extensionsUsed"] = serde_json::json!(extensions);
     }
     if images.is_empty() {
-        return;
+        return true;
     }
 
     // Tangents for every primitive wearing a normal-mapped material.
@@ -1036,21 +1037,36 @@ pub(crate) fn embed_materials(
         {"wrapS":33071,"wrapT":33071,"magFilter":9729,"minFilter":9729}
     ]);
     doc["buffers"][0]["byteLength"] = serde_json::json!(binary.len());
-    glb.bytes = pack(&serde_json::to_vec(&doc).unwrap(), &binary);
+    match pack(&serde_json::to_vec(&doc).unwrap(), &binary) {
+        Some(bytes) => {
+            glb.bytes = bytes;
+            true
+        }
+        None => false,
+    }
+}
+
+/// The byte length of a GLB with chunks of these sizes, or `None` past the 32 bits
+/// the container keeps it in.
+fn packed_length(json: usize, bin: usize) -> Option<u32> {
+    let chunk = |length: usize| (length as u64).checked_next_multiple_of(4)?.checked_add(8);
+    let total = chunk(json)?.checked_add(chunk(bin)?)?.checked_add(12)?;
+    u32::try_from(total).ok()
 }
 
 /// Wraps the JSON and the binary blob in the GLB container. Both chunks are
 /// padded to four bytes, the JSON one with spaces and the binary one with
-/// zeros, which is what the specification asks for.
-fn pack(json: &[u8], bin: &[u8]) -> Vec<u8> {
+/// zeros, which is what the specification asks for. `None` past 4 GiB, which the
+/// container has no way to state.
+fn pack(json: &[u8], bin: &[u8]) -> Option<Vec<u8>> {
+    let total = packed_length(json.len(), bin.len())?;
     let json_padding = (4 - json.len() % 4) % 4;
     let bin_padding = (4 - bin.len() % 4) % 4;
-    let total = 12 + 8 + json.len() + json_padding + 8 + bin.len() + bin_padding;
 
-    let mut out = Vec::with_capacity(total);
+    let mut out = Vec::with_capacity(total as usize);
     out.extend_from_slice(b"glTF");
     out.extend_from_slice(&2u32.to_le_bytes());
-    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&total.to_le_bytes());
 
     out.extend_from_slice(&((json.len() + json_padding) as u32).to_le_bytes());
     out.extend_from_slice(b"JSON");
@@ -1062,7 +1078,7 @@ fn pack(json: &[u8], bin: &[u8]) -> Vec<u8> {
     out.extend_from_slice(bin);
     out.extend(std::iter::repeat_n(0u8, bin_padding));
 
-    out
+    Some(out)
 }
 
 /// Packs loose scalar maps into the channels required by glTF. Imported model maps
@@ -1237,6 +1253,14 @@ mod tests {
             u32::from_le_bytes(glb.bytes[8..12].try_into().unwrap()) as usize,
             glb.bytes.len()
         );
+    }
+
+    #[test]
+    fn a_length_past_32_bits_is_refused_instead_of_wrapped() {
+        assert_eq!(packed_length(5, 6), Some(12 + 8 + 8 + 8 + 8));
+        let most = u32::MAX as usize - 3 - 12 - 8 - 8;
+        assert_eq!(packed_length(0, most), Some(u32::MAX - 3));
+        assert_eq!(packed_length(0, most + 1), None);
     }
 
     #[test]

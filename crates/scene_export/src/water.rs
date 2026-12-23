@@ -2,6 +2,7 @@
 use crate::{
     level::{Entity, Value},
     map, math,
+    settings::Settings,
 };
 use serde::Serialize;
 
@@ -66,7 +67,8 @@ pub struct Water {
     pub wave_speed: f64,
     pub surface_material: bool,
 }
-pub fn build(source: &map::Entity, entity: &Entity, scale: f64) -> Option<Water> {
+pub fn build(source: &map::Entity, entity: &Entity, settings: &Settings) -> Option<Water> {
+    let scale = settings.scale_factor;
     if !enabled(source) || !scale.is_finite() || scale <= 0. {
         return None;
     }
@@ -93,7 +95,7 @@ pub fn build(source: &map::Entity, entity: &Entity, scale: f64) -> Option<Water>
     let mut polygon = Vec::new();
     let mut scratch = Vec::new();
     for brush in &source.brushes {
-        if brush.faces.len() < 4 {
+        if brush.faces.len() < 4 || settings.is_origin_brush(brush) {
             continue;
         }
         let mut surface: Option<f64> = None;
@@ -216,18 +218,25 @@ pub fn world_to_local(transform: &crate::level::Transform) -> [f64; 12] {
     .inverse();
     std::array::from_fn(|i| inverse.col(i % 4)[i / 4])
 }
-pub fn attach(source: &map::Entity, entity: &mut Entity, scale: f64, warnings: &mut Vec<String>) {
+/// Records the entity's water in its properties, and hands it back.
+pub fn attach(
+    source: &map::Entity,
+    entity: &mut Entity,
+    settings: &Settings,
+    warnings: &mut Vec<String>,
+) -> Option<Water> {
     entity.properties.shift_remove("_heron_water");
     if !enabled(source) {
-        return;
+        return None;
     }
-    if let Some(water) = build(source, entity, scale) {
+    let water = build(source, entity, settings);
+    if let Some(water) = &water {
         if let Some(collision) = &mut entity.collision {
             collision.sensor = true;
         }
         entity.properties.insert(
             "_heron_water".into(),
-            Value::String(serde_json::to_string(&water).unwrap()),
+            Value::String(serde_json::to_string(water).unwrap()),
         );
     } else {
         warnings.push(format!(
@@ -235,6 +244,7 @@ pub fn attach(source: &map::Entity, entity: &mut Entity, scale: f64, warnings: &
             entity.name
         ));
     }
+    water
 }
 
 /// Installs the optional baseline transparent water material in generated GLBs.
