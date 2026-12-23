@@ -404,7 +404,8 @@ fn merge_coplanar_faces(brushes: &mut [BrushWinding], settings: &Settings) -> us
 
     // Texture, plane and alignment: faces agreeing on all three can be joined.
     type SurfaceKey<'a> = (&'a str, [i64; 4], [i64; 12]);
-    let mut groups: HashMap<SurfaceKey, Vec<(usize, usize)>> = HashMap::default();
+    type Group = SmallVec<[(usize, usize); 1]>;
+    let mut groups: HashMap<SurfaceKey, Group> = HashMap::default();
     for (bi, fi) in live.iter().copied() {
         let face = &brushes[bi].faces[fi];
         groups
@@ -415,7 +416,7 @@ fn merge_coplanar_faces(brushes: &mut [BrushWinding], settings: &Settings) -> us
 
     // Groups are worked out on every core: no two of them touch the same face,
     // so the only part that has to happen in order is writing the answers back.
-    let groups: Vec<Vec<(usize, usize)>> = groups.into_values().collect();
+    let groups: Vec<Group> = groups.into_values().collect();
     let done: Vec<(usize, Vec<Change>)> = if groups.len() >= 8 {
         groups
             .par_iter()
@@ -614,7 +615,7 @@ fn weld_stray_corners(brushes: &mut [BrushWinding], settings: &Settings) -> usiz
 
     // By plane, which carries the direction the face looks. Two faces back to
     // back never crack against each other.
-    let mut by_plane: HashMap<[i64; 4], Vec<usize>> = HashMap::default();
+    let mut by_plane: HashMap<[i64; 4], SmallVec<[usize; 2]>> = HashMap::default();
     for (place, (bi, fi)) in live.iter().enumerate() {
         by_plane
             .entry(plane_key(&brushes[*bi].faces[*fi].plane))
@@ -624,7 +625,7 @@ fn weld_stray_corners(brushes: &mut [BrushWinding], settings: &Settings) -> usiz
 
     // Same again: planes do not share faces, so they can be welded all at once
     // and written back in order.
-    let planes: Vec<Vec<usize>> = by_plane.into_values().collect();
+    let planes: Vec<SmallVec<[usize; 2]>> = by_plane.into_values().collect();
     let done: Vec<Vec<(usize, usize, Vec<Vec3>)>> = if planes.len() >= 8 {
         planes
             .par_iter()
@@ -1194,7 +1195,8 @@ fn uv_key(uv: &UvParams) -> [i64; 12] {
 fn cull_interior_faces(brushes: &mut [BrushWinding], settings: &Settings) -> usize {
     // Faces are keyed by their vertex set, which is identical for the two
     // halves of a shared boundary regardless of where each winding starts.
-    let mut by_shape: HashMap<Vec<[i64; 3]>, Vec<(usize, usize)>> = HashMap::default();
+    type Shape = SmallVec<[[i64; 3]; 4]>;
+    let mut by_shape: HashMap<Shape, SmallVec<[(usize, usize); 1]>> = HashMap::default();
     for (bi, brush) in brushes.iter().enumerate() {
         if brush.is_origin {
             continue;
@@ -1203,7 +1205,7 @@ fn cull_interior_faces(brushes: &mut [BrushWinding], settings: &Settings) -> usi
             if face.vertices.len() < 3 {
                 continue;
             }
-            let mut key: Vec<[i64; 3]> = face.vertices.iter().map(|v| quantize(*v)).collect();
+            let mut key: Shape = face.vertices.iter().map(|v| quantize(*v)).collect();
             key.sort_unstable();
             by_shape.entry(key).or_default().push((bi, fi));
         }

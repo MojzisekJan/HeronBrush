@@ -323,7 +323,7 @@ fn pairs(
 ) -> Vec<(usize, usize)> {
     // Only faces sharing a surface can hide each other. Two faces of one surface
     // facing opposite ways have the same key.
-    let mut by_surface: HashMap<[i64; 4], Vec<usize>> = HashMap::default();
+    let mut by_surface: HashMap<[i64; 4], SmallVec<[usize; 2]>> = HashMap::default();
     for (i, shape) in shapes.iter().enumerate() {
         by_surface
             .entry(surface_key(&shape.plane))
@@ -332,7 +332,11 @@ fn pairs(
     }
 
     let mut found = Vec::new();
+    let (mut forward, mut backward) = (Vec::new(), Vec::new());
     for group in by_surface.values_mut() {
+        if group.len() < 2 {
+            continue;
+        }
         // Biggest first, so the search stops as soon as the candidates are too small
         // to cover anything.
         group.sort_by(|a, b| {
@@ -345,9 +349,15 @@ fn pairs(
         // the other side's list alone. A big floor is one surface with thousands of
         // faces all looking the same way, and asking each of every other was seconds.
         let reference = shapes[group[0]].plane.normal;
-        let (forward, backward): (Vec<usize>, Vec<usize>) = group
-            .iter()
-            .partition(|&&i| shapes[i].plane.normal.dot(reference) > 0.0);
+        forward.clear();
+        backward.clear();
+        for &i in group.iter() {
+            if shapes[i].plane.normal.dot(reference) > 0.0 {
+                forward.push(i);
+            } else {
+                backward.push(i);
+            }
+        }
         for &a in group.iter() {
             if is_tool(shapes[a].texture) {
                 continue;
