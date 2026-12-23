@@ -121,14 +121,23 @@ pub struct Report {
     pub triangles: usize,
     /// How many brushes came out.
     pub brushes: usize,
-    /// Triangles that made no brush: ones with no area, or so thin that thickening them
-    /// produced a solid the polyhedron builder threw away.
+    /// Triangles that made no brush: ones with no area or with a corner that is not a
+    /// number, or so thin that thickening them produced a solid the polyhedron builder
+    /// threw away. In layers, the pieces and outlines that could not be built.
     pub dropped: usize,
     /// Triangles that collapsed onto the grid, two of their corners having become one.
     pub collapsed: usize,
     /// Brushes that went away by being joined into a neighbour.
     pub joined: usize,
+    /// Why nothing was built, when the options do not suit the model.
+    pub problem: Option<&'static str>,
 }
+
+const GRID_TOO_FINE: &str = "the grid is too fine for the size of the model";
+/// The most cells a solid fill may test.
+const MAX_CELLS: usize = 4_000_000;
+/// The most layers a layered conversion may cut the model into.
+const MAX_SLABS: i64 = 1 << 16;
 
 /// Reads a Wavefront `.obj` and builds the brushes for what it holds.
 ///
@@ -159,16 +168,8 @@ pub fn brushes_from_obj(
                 // negative index counts back from the end.
                 let corners: Vec<usize> = words
                     .filter_map(|word| {
-                        let index: i64 = word.split('/').next()?.parse().ok()?;
-                        if index > 0 {
-                            Some(index as usize - 1)
-                        } else if index < 0 {
-                            positions.len().checked_sub((-index) as usize)
-                        } else {
-                            None
-                        }
+                        crate::obj_model::index(word.split('/').next()?, positions.len())
                     })
-                    .filter(|at| *at < positions.len())
                     .collect();
                 for at in 1..corners.len().saturating_sub(1) {
                     triangles.push([
@@ -206,6 +207,14 @@ fn convert_triangles(
         triangles: scaled.len(),
         ..Report::default()
     };
+    // A corner that is not a number has no place, and would spoil the bounds of the rest.
+    scaled.retain(|triangle| {
+        triangle
+            .iter()
+            .all(|corner| corner.v.iter().all(|v| v.is_finite()))
+    });
+    report.dropped = report.triangles - scaled.len();
+    let finite = scaled.len();
     if options.y_up {
         // The inverse of the OBJ exporter: Y becomes up and Z becomes -Y.
         for point in scaled.iter_mut().flatten() {
@@ -219,8 +228,14 @@ fn convert_triangles(
             return (Vec::new(), report);
         };
         let mut brushes = Vec::new();
-        for (bounds, rings) in slabs(&scaled, grid) {
-            for piece in crate::text::convex_pieces(&rings) {
+        let Some(slabs) = slabs(&scaled, grid) else {
+            report.problem = Some(GRID_TOO_FINE);
+            return (brushes, report);
+        };
+        for (bounds, rings) in slabs {
+            let (pieces, lost) = crate::text::convex_pieces(&rings);
+            report.dropped += lost;
+            for piece in pieces {
                 match slab_brush(&piece, bounds, world_bounds, &options.material) {
                     Some(brush) => brushes.push(brush),
                     None => report.dropped += 1,
@@ -235,8 +250,11 @@ fn convert_triangles(
         let Some(grid) = options.snap.filter(|g| *g > 0.0) else {
             return (Vec::new(), report);
         };
-        let boxes = fill_with_boxes(&scaled, grid);
         let mut brushes = Vec::new();
+        let Some(boxes) = fill_with_boxes(&scaled, grid) else {
+            report.problem = Some(GRID_TOO_FINE);
+            return (brushes, report);
+        };
         for bounds in boxes {
             match crate::shapes::create_cuboid(world_bounds, &bounds, &options.material) {
                 Ok(brush) => brushes.push(brush),
@@ -249,7 +267,7 @@ fn convert_triangles(
 
     let mut snapped = scaled;
     snap_to_grid(&mut snapped, options.snap);
-    report.collapsed = report.triangles - snapped.len();
+    report.collapsed = finite - snapped.len();
 
     // Which way each corner faces, before any merging: two triangles that meet at a
     // corner have to agree about where its back is, or the wedges built from them cross.
@@ -278,7 +296,8 @@ fn convert_triangles(
         report.joined = before - brushes.len();
     }
     if !options.inside_material.is_empty() {
-        let surface: Vec<Plane3d> = snapped.iter().filter_map(|t| plane_of(t)).collect();
+        let mut surface: Vec<Plane3d> = snapped.iter().filter_map(|t| plane_of(t)).collect();
+        surface.sort_by(|a, b| a.distance.total_cmp(&b.distance));
         brushes = brushes
             .iter()
             .map(|brush| {
@@ -307,7 +326,7 @@ fn convert_triangles(
 ///
 /// By plane rather than by which face was built first, so it still holds after two
 /// brushes have been joined into one and the faces are the hull's rather than the
-/// wedge's.
+/// wedge's. The planes of `surface` are sorted by distance.
 fn dress(
     brush: &Brush,
     surface: &[Plane3d],
@@ -316,10 +335,11 @@ fn dress(
     inside: &str,
 ) -> Option<Brush> {
     let on_surface = |plane: &Plane3d| {
-        surface.iter().any(|face| {
-            vec::dot(face.normal, plane.normal) > 0.9995
-                && (face.distance - plane.distance).abs() < 1e-4
-        })
+        let first = surface.partition_point(|face| face.distance - plane.distance <= -1e-4);
+        surface[first..]
+            .iter()
+            .take_while(|face| face.distance - plane.distance < 1e-4)
+            .any(|face| vec::dot(face.normal, plane.normal) > 0.9995)
     };
     let faces: Vec<BrushFace> = brush
         .faces()
@@ -345,38 +365,106 @@ fn dress(
 ///
 /// Greedy and repeated: every accepted join makes new neighbours worth trying, so the
 /// sweep runs until a pass changes nothing.
-fn join_convex(mut brushes: Vec<Brush>, world_bounds: &Bbox3d) -> Vec<Brush> {
+///
+/// The order is that of the list: a brush takes in the first later one it can.
+fn join_convex(brushes: Vec<Brush>, world_bounds: &Bbox3d) -> Vec<Brush> {
+    let mut index = BoundsIndex::new(brushes.iter().map(Brush::bounds));
+    // A brush that was joined into another leaves its place empty, so the others keep
+    // their numbers.
+    let mut brushes: Vec<Option<Brush>> = brushes.into_iter().map(Some).collect();
     loop {
         let mut joined = false;
-        let mut at = 0;
-        while at < brushes.len() {
-            let mut with = at + 1;
-            let mut merged_into = None;
-            while with < brushes.len() {
-                if let Some(one) = join_two(&brushes[at], &brushes[with], world_bounds) {
-                    // Not into anything else, either.
-                    let clear = brushes.iter().enumerate().all(|(other, brush)| {
-                        other == at || other == with || !solids_meet(&one, brush)
-                    });
-                    if clear {
-                        merged_into = Some((with, one));
-                        break;
+        for at in 0..brushes.len() {
+            while let Some(brush) = &brushes[at] {
+                let merged = index.near(&brush.bounds()).into_iter().find_map(|with| {
+                    if with <= at {
+                        return None;
                     }
-                }
-                with += 1;
-            }
-            match merged_into {
-                Some((with, one)) => {
-                    brushes[at] = one;
-                    brushes.remove(with);
-                    joined = true;
-                }
-                None => at += 1,
+                    let one = join_two(brush, brushes[with].as_ref()?, world_bounds)?;
+                    // Not into anything else, either.
+                    let clear = index.near(&one.bounds()).into_iter().all(|other| {
+                        other == at
+                            || other == with
+                            || brushes[other]
+                                .as_ref()
+                                .is_none_or(|brush| !solids_meet(&one, brush))
+                    });
+                    clear.then_some((with, one))
+                });
+                let Some((with, one)) = merged else {
+                    break;
+                };
+                index.insert(at, &one.bounds());
+                brushes[at] = Some(one);
+                brushes[with] = None;
+                joined = true;
             }
         }
         if !joined {
-            return brushes;
+            return brushes.into_iter().flatten().collect();
         }
+    }
+}
+
+/// Finds the boxes near a box, through a grid of cells about as large as the boxes are.
+struct BoundsIndex {
+    cell: f64,
+    cells: rustc_hash::FxHashMap<[i64; 3], Vec<usize>>,
+    /// Boxes over so many cells that they are always looked at.
+    large: Vec<usize>,
+}
+
+impl BoundsIndex {
+    fn new(bounds: impl Iterator<Item = Bbox3d> + Clone) -> Self {
+        let longest = |b: Bbox3d| b.size().v.into_iter().fold(0.0, f64::max);
+        let count = bounds.clone().count().max(1);
+        let mut index = Self {
+            cell: (bounds.clone().map(longest).sum::<f64>() / count as f64).max(1e-3),
+            cells: Default::default(),
+            large: Vec::new(),
+        };
+        for (at, bounds) in bounds.enumerate() {
+            index.insert(at, &bounds);
+        }
+        index
+    }
+
+    /// The cells a box touches, or `None` when they are too many to list.
+    fn cells(&self, bounds: &Bbox3d) -> Option<impl Iterator<Item = [i64; 3]>> {
+        let cell = |v: f64| (v / self.cell).floor() as i64;
+        let (low, high) = (bounds.min.v.map(cell), bounds.max.v.map(cell));
+        let spans = (0..3).map(|axis| high[axis].saturating_sub(low[axis]).saturating_add(1));
+        (spans.fold(1_i64, i64::saturating_mul) <= 64).then(|| {
+            (low[0]..=high[0]).flat_map(move |x| {
+                (low[1]..=high[1]).flat_map(move |y| (low[2]..=high[2]).map(move |z| [x, y, z]))
+            })
+        })
+    }
+
+    /// Adds a box. One that has grown is added again under the same number.
+    fn insert(&mut self, at: usize, bounds: &Bbox3d) {
+        match self.cells(bounds) {
+            Some(cells) => {
+                for cell in cells {
+                    self.cells.entry(cell).or_default().push(at);
+                }
+            }
+            None => self.large.push(at),
+        }
+    }
+
+    /// The numbers of every box that may meet the given one, in order.
+    fn near(&self, bounds: &Bbox3d) -> Vec<usize> {
+        let mut near = self.large.clone();
+        match self.cells(bounds) {
+            Some(cells) => {
+                near.extend(cells.filter_map(|cell| self.cells.get(&cell)).flatten());
+            }
+            None => near.extend(self.cells.values().flatten()),
+        }
+        near.sort_unstable();
+        near.dedup();
+        near
     }
 }
 
@@ -458,8 +546,12 @@ fn scale_to_fit(triangles: &mut [[Vec3d; 3]], size: Option<f64>) {
 ///
 /// The cut is taken at the middle of the slab, so a slab is as wide as the model is
 /// half-way up it. Each triangle crossing that height contributes a segment, and the
-/// segments are chained into closed rings.
-fn slabs(triangles: &[[Vec3d; 3]], grid: f64) -> Vec<((f64, f64), Vec<crate::text::Outline>)> {
+/// segments are chained into closed rings. `None` when there are more than [`MAX_SLABS`].
+#[allow(clippy::type_complexity)]
+fn slabs(
+    triangles: &[[Vec3d; 3]],
+    grid: f64,
+) -> Option<Vec<((f64, f64), Vec<crate::text::Outline>)>> {
     let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
     for triangle in triangles {
         for corner in triangle {
@@ -468,11 +560,14 @@ fn slabs(triangles: &[[Vec3d; 3]], grid: f64) -> Vec<((f64, f64), Vec<crate::tex
         }
     }
     if !low.is_finite() || high <= low {
-        return Vec::new();
+        return Some(Vec::new());
     }
 
     let first = (low / grid).floor() as i64;
     let last = (high / grid).ceil() as i64;
+    if last.saturating_sub(first) > MAX_SLABS {
+        return None;
+    }
     let mut out = Vec::new();
     for step in first..last {
         let bottom = step as f64 * grid;
@@ -482,7 +577,7 @@ fn slabs(triangles: &[[Vec3d; 3]], grid: f64) -> Vec<((f64, f64), Vec<crate::tex
             out.push(((bottom, top), rings));
         }
     }
-    out
+    Some(out)
 }
 
 /// The closed outlines where the mesh crosses the plane `z = height`.
@@ -512,7 +607,7 @@ fn rings_at(triangles: &[[Vec3d; 3]], height: f64) -> Vec<crate::text::Outline> 
 
 /// Joins loose segments into closed rings, end to end.
 fn chain(
-    mut segments: Vec<(geometry_math::vec::Vec2d, geometry_math::vec::Vec2d)>,
+    segments: Vec<(geometry_math::vec::Vec2d, geometry_math::vec::Vec2d)>,
 ) -> Vec<crate::text::Outline> {
     // A cut through a mesh gives the same point from two triangles at slightly different
     // precision, so ends are matched by nearness rather than by equality.
@@ -521,17 +616,46 @@ fn chain(
         (a.x() - b.x()).abs() < NEAR && (a.y() - b.y()).abs() < NEAR
     };
 
+    // Every segment under the cells of both its ends. Two ends that match are in the same
+    // cell or in cells next to each other.
+    let cell = |point: geometry_math::vec::Vec2d| point.v.map(|v| (v / NEAR).floor() as i64);
+    let mut ends = rustc_hash::FxHashMap::<[i64; 2], Vec<usize>>::default();
+    for (at, (a, b)) in segments.iter().enumerate() {
+        ends.entry(cell(*a)).or_default().push(at);
+        ends.entry(cell(*b)).or_default().push(at);
+    }
+    // The segments not yet used, and where in that list each of them is.
+    let mut left: Vec<usize> = (0..segments.len()).collect();
+    let mut place = left.clone();
+    const USED: usize = usize::MAX;
+
     let mut rings = Vec::new();
-    while let Some((start, mut end)) = segments.pop() {
+    while let Some(first) = left.pop() {
+        place[first] = USED;
+        let (start, mut end) = segments[first];
         let mut ring = vec![start, end];
         loop {
-            let next = segments
-                .iter()
-                .position(|(a, b)| close(*a, end) || close(*b, end));
+            let [x, y] = cell(end);
+            let next = (-1..=1)
+                .flat_map(|dx| (-1..=1).map(move |dy| [x.saturating_add(dx), y.saturating_add(dy)]))
+                .filter_map(|cell| ends.get(&cell))
+                .flatten()
+                .copied()
+                .filter(|&at| {
+                    let (a, b) = segments[at];
+                    place[at] != USED && (close(a, end) || close(b, end))
+                })
+                .min_by_key(|&at| place[at]);
             let Some(at) = next else {
                 break;
             };
-            let (a, b) = segments.swap_remove(at);
+            let gap = place[at];
+            left.swap_remove(gap);
+            if let Some(&moved) = left.get(gap) {
+                place[moved] = gap;
+            }
+            place[at] = USED;
+            let (a, b) = segments[at];
             end = if close(a, end) { b } else { a };
             if close(end, start) {
                 break;
@@ -587,7 +711,9 @@ fn slab_brush(
 /// on its way out: an odd number means it started inside. The ray goes along +x, and a
 /// crossing exactly at a triangle's edge is counted by a consistent rule, so a cell on a
 /// seam is not counted twice.
-fn fill_with_boxes(triangles: &[[Vec3d; 3]], grid: f64) -> Vec<Bbox3d> {
+///
+/// `None` when the grid has more than [`MAX_CELLS`].
+fn fill_with_boxes(triangles: &[[Vec3d; 3]], grid: f64) -> Option<Vec<Bbox3d>> {
     let mut bounds: Option<Bbox3d> = None;
     for triangle in triangles {
         for corner in triangle {
@@ -598,31 +724,42 @@ fn fill_with_boxes(triangles: &[[Vec3d; 3]], grid: f64) -> Vec<Bbox3d> {
         }
     }
     let Some(bounds) = bounds else {
-        return Vec::new();
+        return Some(Vec::new());
     };
 
     let cell = |v: f64| (v / grid).floor() as i64;
     let (lo, hi) = (bounds.min, bounds.max);
     let (x0, y0, z0) = (cell(lo.x()), cell(lo.y()), cell(lo.z()));
-    let (x1, y1, z1) = (cell(hi.x()) + 1, cell(hi.y()) + 1, cell(hi.z()) + 1);
-    let (nx, ny, nz) = (
-        (x1 - x0).max(0) as usize,
-        (y1 - y0).max(0) as usize,
-        (z1 - z0).max(0) as usize,
-    );
-    if nx == 0 || ny == 0 || nz == 0 || nx * ny * nz > 4_000_000 {
-        return Vec::new();
+    // A tiny grid saturates the cell numbers.
+    let cells =
+        |from: i64, to: f64| cell(to).saturating_add(1).saturating_sub(from).max(0) as usize;
+    let (nx, ny, nz) = (cells(x0, hi.x()), cells(y0, hi.y()), cells(z0, hi.z()));
+    let count = nx
+        .checked_mul(ny)
+        .and_then(|n| n.checked_mul(nz))
+        .filter(|n| *n <= MAX_CELLS)?;
+    if count == 0 {
+        return Some(Vec::new());
     }
 
+    // A ray can hit only a triangle whose extent on an axis across it holds the ray. The
+    // margin covers the slack of the crossing test.
+    let margin = 1e-6 * (1.0 + vec::length(bounds.size()));
+    let near = |triangle: &&[Vec3d; 3], axis: usize, value: f64| {
+        triangle.iter().any(|corner| corner[axis] >= value - margin)
+            && triangle.iter().any(|corner| corner[axis] <= value + margin)
+    };
     let at = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
-    let mut inside = vec![false; nx * ny * nz];
+    let mut inside = vec![false; count];
     for z in 0..nz {
+        let oz = (z0 + z as i64) as f64 * grid + grid / 2.0;
+        let layer: Vec<_> = triangles.iter().filter(|t| near(t, 2, oz)).collect();
         for y in 0..ny {
             // One ray per row along +x, so a row is decided in one pass over the
             // triangles rather than one pass per cell.
             let oy = (y0 + y as i64) as f64 * grid + grid / 2.0;
-            let oz = (z0 + z as i64) as f64 * grid + grid / 2.0;
-            let crossings = crossings_along_x(triangles, oy, oz);
+            let row = layer.iter().copied().filter(|t| near(t, 1, oy));
+            let crossings = crossings_along_x(row, oy, oz);
             if crossings.is_empty() {
                 continue;
             }
@@ -636,11 +773,15 @@ fn fill_with_boxes(triangles: &[[Vec3d; 3]], grid: f64) -> Vec<Bbox3d> {
         }
     }
 
-    greedy_boxes(&inside, (nx, ny, nz), (x0, y0, z0), grid)
+    Some(greedy_boxes(&inside, (nx, ny, nz), (x0, y0, z0), grid))
 }
 
 /// Where a ray along +x through `(y, z)` crosses the mesh.
-fn crossings_along_x(triangles: &[[Vec3d; 3]], y: f64, z: f64) -> Vec<f64> {
+fn crossings_along_x<'a>(
+    triangles: impl Iterator<Item = &'a [Vec3d; 3]>,
+    y: f64,
+    z: f64,
+) -> Vec<f64> {
     let mut out = Vec::new();
     for triangle in triangles {
         // Barycentric in the y/z plane, which is what the ray's direction leaves.
@@ -664,7 +805,7 @@ fn crossings_along_x(triangles: &[[Vec3d; 3]], y: f64, z: f64) -> Vec<f64> {
         }
         out.push(a.x() + u * (b.x() - a.x()) + v * (c.x() - a.x()));
     }
-    out.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    out.sort_by(f64::total_cmp);
     out.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
     out
 }
@@ -824,6 +965,7 @@ fn corner_thickness(
         }
     }
 
+    let tree = TriangleTree::new(triangles);
     normals
         .iter()
         .map(|(key, normal)| {
@@ -832,11 +974,110 @@ fn corner_thickness(
                 key.1 as f64 / 1024.0,
                 key.2 as f64 / 1024.0,
             );
-            let room = nearest_hit(triangles, from, -*normal).unwrap_or(f64::INFINITY);
+            let room = tree.nearest_hit(from, -*normal).unwrap_or(f64::INFINITY);
             let facing = squareness.get(key).copied().unwrap_or(1.0).clamp(0.05, 1.0);
             (*key, (asked * facing).min(room * 0.45).max(1e-3))
         })
         .collect()
+}
+
+/// The triangles of a mesh in a tree of boxes, for casting rays.
+struct TriangleTree {
+    triangles: Vec<[Vec3d; 3]>,
+    /// The boxes in the order of a walk that visits the first half of a range before the
+    /// second. Each comes with the number of boxes in its own part of the tree.
+    boxes: Vec<(Bbox3d, usize)>,
+}
+
+impl TriangleTree {
+    const LEAF: usize = 8;
+
+    fn new(triangles: &[[Vec3d; 3]]) -> Self {
+        let mut tree = Self {
+            triangles: triangles.to_vec(),
+            boxes: Vec::new(),
+        };
+        let mut triangles = std::mem::take(&mut tree.triangles);
+        if let Some(all) = Bbox3d::merge_all(triangles.iter().flatten().copied()) {
+            // The crossing test is not exact, so a hit can lie a little outside its
+            // triangle.
+            let margin = 1e-6 * (1.0 + vec::length(all.size()));
+            tree.split(&mut triangles, margin);
+        }
+        tree.triangles = triangles;
+        tree
+    }
+
+    fn split(&mut self, triangles: &mut [[Vec3d; 3]], margin: f64) {
+        let bounds =
+            Bbox3d::merge_all(triangles.iter().flatten().copied()).expect("a range is never empty");
+        let at = self.boxes.len();
+        self.boxes.push((bounds.expand(margin), 1));
+        if triangles.len() > Self::LEAF {
+            let size = bounds.size();
+            let axis = size.find_max_component(0);
+            let middle = triangles.len() / 2;
+            triangles.select_nth_unstable_by(middle, |a, b| {
+                let sum = |t: &[Vec3d; 3]| t[0][axis] + t[1][axis] + t[2][axis];
+                sum(a).total_cmp(&sum(b))
+            });
+            let (first, second) = triangles.split_at_mut(middle);
+            self.split(first, margin);
+            self.split(second, margin);
+            self.boxes[at].1 = self.boxes.len() - at;
+        }
+    }
+
+    /// As the free function [`nearest_hit`] over all triangles.
+    fn nearest_hit(&self, from: Vec3d, direction: Vec3d) -> Option<f64> {
+        let mut nearest: Option<f64> = None;
+        if !self.triangles.is_empty() {
+            self.visit(0, &self.triangles, from, direction, &mut nearest);
+        }
+        nearest
+    }
+
+    fn visit(
+        &self,
+        at: usize,
+        triangles: &[[Vec3d; 3]],
+        from: Vec3d,
+        direction: Vec3d,
+        nearest: &mut Option<f64>,
+    ) {
+        let limit = nearest.unwrap_or(f64::INFINITY);
+        if !ray_meets_box(&self.boxes[at].0, from, direction, limit) {
+            return;
+        }
+        if triangles.len() <= Self::LEAF {
+            if let Some(hit) = nearest_hit(triangles, from, direction) {
+                *nearest = Some(hit.min(limit));
+            }
+            return;
+        }
+        let (first, second) = triangles.split_at(triangles.len() / 2);
+        self.visit(at + 1, first, from, direction, nearest);
+        let after = at + 1 + self.boxes[at + 1].1;
+        self.visit(after, second, from, direction, nearest);
+    }
+}
+
+/// Whether a ray enters a box before it has gone `limit`.
+fn ray_meets_box(bounds: &Bbox3d, from: Vec3d, direction: Vec3d, limit: f64) -> bool {
+    let (mut enter, mut leave) = (0.0_f64, limit);
+    for axis in 0..3 {
+        if direction[axis] == 0.0 {
+            if from[axis] < bounds.min[axis] || from[axis] > bounds.max[axis] {
+                return false;
+            }
+            continue;
+        }
+        let a = (bounds.min[axis] - from[axis]) / direction[axis];
+        let b = (bounds.max[axis] - from[axis]) / direction[axis];
+        enter = enter.max(a.min(b));
+        leave = leave.min(a.max(b));
+    }
+    enter <= leave
 }
 
 /// How far along `direction` from `from` the nearest triangle is, ignoring the ones the
@@ -1229,7 +1470,7 @@ f 1/1/1 2/1/1 3/1/1 4/1/1
             out
         };
 
-        let boxes = fill_with_boxes(&cube(0.0, 16.0), 8.0);
+        let boxes = fill_with_boxes(&cube(0.0, 16.0), 8.0).unwrap();
         assert_eq!(boxes.len(), 1, "eight cells joined into one box: {boxes:?}");
         assert!((boxes[0].size().x() - 16.0).abs() < 1e-9, "{boxes:?}");
         assert!((boxes[0].size().z() - 16.0).abs() < 1e-9, "{boxes:?}");
@@ -1446,6 +1687,194 @@ f 1/1/1 2/1/1 3/1/1 4/1/1
                     .any(|f| f.material_name.as_str() == "skip"),
                 "the rest are inside it"
             );
+        }
+    }
+
+    /// A wavy, closed blob: rings of quads round the Z axis, each split in two.
+    fn blob(around: usize, up: usize) -> Vec<[Vec3d; 3]> {
+        let point = |i: usize, j: usize| {
+            let turn = std::f64::consts::TAU * (i % around) as f64 / around as f64;
+            let rise = std::f64::consts::PI * j as f64 / up as f64;
+            let radius = 40.0 * rise.sin() * (1.0 + 0.3 * (3.0 * turn).sin());
+            Vec3d::new(radius * turn.cos(), radius * turn.sin(), -40.0 * rise.cos())
+        };
+        let mut triangles = Vec::new();
+        for j in 0..up {
+            for i in 0..around {
+                let (a, b) = (point(i, j), point(i + 1, j));
+                let (c, d) = (point(i + 1, j + 1), point(i, j + 1));
+                triangles.push([a, b, c]);
+                triangles.push([a, c, d]);
+            }
+        }
+        triangles
+    }
+
+    #[test]
+    fn the_tree_finds_the_same_hit_as_a_scan() {
+        for triangles in [Vec::new(), flat_square(), blob(5, 3), blob(24, 16)] {
+            let tree = TriangleTree::new(&triangles);
+            let mut hits = 0;
+            for i in 0..400 {
+                let turn = f64::from(i);
+                let from = Vec3d::new(turn.sin() * 45.0, turn.cos() * 30.0, turn % 37.0 - 18.0);
+                for direction in [
+                    vec::normalize(-from),
+                    Vec3d::new(1.0, 0.0, 0.0),
+                    Vec3d::new(0.0, 0.0, -1.0),
+                ] {
+                    let hit = tree.nearest_hit(from, direction);
+                    assert_eq!(hit, nearest_hit(&triangles, from, direction));
+                    hits += usize::from(hit.is_some());
+                }
+            }
+            assert!(triangles.len() < 100 || hits > 400);
+        }
+    }
+
+    #[test]
+    fn a_solid_fill_tests_every_triangle_a_row_can_hit() {
+        let triangles = blob(24, 16);
+        let grid = 5.0;
+        let boxes = fill_with_boxes(&triangles, grid).unwrap();
+        let filled = |point: Vec3d| {
+            boxes
+                .iter()
+                .any(|b| (0..3).all(|axis| b.min[axis] < point[axis] && point[axis] < b.max[axis]))
+        };
+        let mut inside = 0;
+        for z in -10..10 {
+            for y in -12..12 {
+                let middle = |cell: i32| (f64::from(cell) + 0.5) * grid;
+                let crossings = crossings_along_x(triangles.iter(), middle(y), middle(z));
+                for x in -12..12 {
+                    let ahead = crossings.iter().filter(|c| **c > middle(x)).count();
+                    let point = Vec3d::new(middle(x), middle(y), middle(z));
+                    assert_eq!(filled(point), ahead % 2 == 1, "{point:?}");
+                    inside += ahead % 2;
+                }
+            }
+        }
+        assert!(inside > 500);
+    }
+
+    #[test]
+    fn joining_through_the_index_gives_the_same_brushes_as_trying_all_pairs() {
+        // The plain form: every pair, against every brush, until a pass joins nothing.
+        fn all_pairs(mut brushes: Vec<Brush>, world: &Bbox3d) -> Vec<Brush> {
+            loop {
+                let before = brushes.len();
+                let mut at = 0;
+                while at < brushes.len() {
+                    let found = (at + 1..brushes.len()).find_map(|with| {
+                        let one = join_two(&brushes[at], &brushes[with], world)?;
+                        let clear = brushes.iter().enumerate().all(|(other, brush)| {
+                            other == at || other == with || !solids_meet(&one, brush)
+                        });
+                        clear.then_some((with, one))
+                    });
+                    match found {
+                        Some((with, one)) => {
+                            brushes[at] = one;
+                            brushes.remove(with);
+                        }
+                        None => at += 1,
+                    }
+                }
+                if brushes.len() == before {
+                    return brushes;
+                }
+            }
+        }
+        let mut brushes = Vec::new();
+        for i in 0..60 {
+            // Steps of three heights, with a few bricks far larger than the rest.
+            let (x, y) = (f64::from(i % 10) * 8.0, f64::from(i / 10) * 8.0);
+            let height = if i % 7 < 4 { 8.0 } else { 16.0 };
+            let bounds = Bbox3d::new(Vec3d::new(x, y, 0.0), Vec3d::new(x + 8.0, y + 8.0, height));
+            brushes.push(crate::shapes::create_cuboid(&world(), &bounds, "stone").unwrap());
+        }
+        for x in [-400.0, 80.0] {
+            let bounds = Bbox3d::new(Vec3d::new(x, 0.0, 0.0), Vec3d::new(x + 400.0, 48.0, 8.0));
+            brushes.push(crate::shapes::create_cuboid(&world(), &bounds, "stone").unwrap());
+        }
+        let expected = all_pairs(brushes.clone(), &world());
+        assert!(
+            expected.len() > 5 && expected.len() < 55,
+            "{}",
+            expected.len()
+        );
+        let joined = join_convex(brushes, &world());
+        assert_eq!(joined.len(), expected.len());
+        for (a, b) in joined.iter().zip(&expected) {
+            assert_eq!(a.vertex_positions(), b.vertex_positions());
+            assert_eq!(a.faces(), b.faces());
+        }
+    }
+
+    #[test]
+    fn chaining_joins_the_segments_of_every_ring() {
+        let corner = |ring: usize, i: usize, count: usize| {
+            let turn = std::f64::consts::TAU * (i % count) as f64 / count as f64;
+            geometry_math::vec::Vec2d::new(ring as f64 * 10.0 + 4.0 * turn.cos(), 4.0 * turn.sin())
+        };
+        let mut segments = Vec::new();
+        for i in 0..90 {
+            for (ring, count) in [(0, 90), (1, 45), (2, 30)] {
+                // A step prime to every count visits the edges out of order, half of them
+                // turned round, and ends differ by less than the tolerance.
+                let i = i * 7;
+                if i / 7 < count {
+                    let wobble = geometry_math::vec::Vec2d::fill(4e-7);
+                    let (a, b) = (corner(ring, i, count), corner(ring, i + 1, count) + wobble);
+                    segments.push(if i % 2 == 0 { (a, b) } else { (b, a) });
+                }
+            }
+        }
+        let mut sizes: Vec<usize> = chain(segments).iter().map(Vec::len).collect();
+        sizes.sort_unstable();
+        assert_eq!(sizes, [30, 45, 90]);
+
+        // So far out that the cell numbers saturate.
+        let far = [(1e14, 1e14), (2e14, 1e14), (1e14, 2e14)]
+            .map(|(x, y)| geometry_math::vec::Vec2d::new(x, y));
+        let rings = chain((0..3).map(|i| (far[i], far[(i + 1) % 3])).collect());
+        assert_eq!(rings.len(), 1);
+        assert_eq!(rings[0].len(), 3);
+    }
+
+    #[test]
+    fn a_corner_that_is_not_a_number_drops_only_its_own_triangle() {
+        let source = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv nan 0 0\nv 0 inf 0\n\
+                      f 1 2 3\nf 1 2 4\nf 1 5 3\nf -9223372036854775808 1 2\n";
+        for (solid, layered) in [(false, false), (true, false), (false, true)] {
+            let options = Options {
+                solid,
+                layered,
+                snap: (solid || layered).then_some(8.0),
+                ..Options::default()
+            };
+            let (brushes, report) = brushes_from_obj(source, &world(), &options);
+            assert_eq!((report.triangles, report.dropped), (3, 2));
+            assert_eq!(brushes.len(), usize::from(!solid && !layered));
+        }
+    }
+
+    #[test]
+    fn a_grid_too_fine_for_the_model_is_named_as_the_problem() {
+        for (solid, layered) in [(true, false), (false, true)] {
+            for snap in [1e-3, 1e-300] {
+                let options = Options {
+                    solid,
+                    layered,
+                    snap: Some(snap),
+                    ..Options::default()
+                };
+                let (brushes, report) =
+                    brushes_from_triangles(&closed_cube(0.0, 1.0), &world(), &options);
+                assert!(brushes.is_empty());
+                assert_eq!(report.problem, Some(GRID_TOO_FINE));
+            }
         }
     }
 }

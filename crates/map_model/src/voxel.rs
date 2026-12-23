@@ -132,6 +132,14 @@ fn falloff(distance: f64, radius: f64) -> f64 {
     t * t
 }
 
+/// The checksum of a field's file: the header before it and the samples, unpacked.
+fn checksum(header: &[u8], samples: &[u8]) -> u32 {
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(header);
+    hasher.update(samples);
+    hasher.finalize()
+}
+
 impl VoxelField {
     /// A field over `bounds`, `cell` units a step, whose ground is the box itself: solid
     /// inside, air outside. The grid reaches a cell past the box on every side, so the
@@ -785,7 +793,8 @@ impl VoxelField {
         for n in self.dims {
             out.extend_from_slice(&(n as u32).to_le_bytes());
         }
-        out.extend_from_slice(&crc32fast::hash(&samples).to_le_bytes());
+        let checksum = checksum(&out, &samples);
+        out.extend_from_slice(&checksum.to_le_bytes());
         out.extend_from_slice(&packed);
         out
     }
@@ -809,9 +818,9 @@ impl VoxelField {
         let count = dims
             .iter()
             .try_fold(1usize, |n, d| n.checked_mul(*d))
-            .filter(|n| *n <= MAX_SAMPLES && *n > 0)
+            .filter(|n| *n <= MAX_SAMPLES && dims.iter().all(|d| *d >= 2))
             .ok_or(broken)?;
-        if !(cell.is_finite() && cell > 0.0) {
+        if !(cell.is_finite() && cell > 0.0) || !origin.v.iter().all(|v| v.is_finite()) {
             return Err(broken);
         }
         let mut samples = Vec::with_capacity(count * 2);
@@ -819,7 +828,7 @@ impl VoxelField {
             .take(count as u64 * 2 + 1)
             .read_to_end(&mut samples)
             .map_err(|_| broken)?;
-        if samples.len() != count * 2 || crc32fast::hash(&samples) != u32_at(52) {
+        if samples.len() != count * 2 || checksum(&bytes[..52], &samples) != u32_at(52) {
             return Err(broken);
         }
         let density = samples
@@ -1034,11 +1043,64 @@ mod tests {
             .iter()
             .zip(&field.density)
             .all(|(a, b)| (a - b).abs() < RANGE / 30000.0));
-        let mut damaged = bytes;
+        let mut damaged = bytes.clone();
         let last = damaged.len() - 1;
         damaged[last] ^= 0xff;
         assert!(VoxelField::from_bytes(&damaged).is_err());
+        for end in 0..bytes.len() {
+            assert!(
+                VoxelField::from_bytes(&bytes[..end]).is_err(),
+                "cut at {end}"
+            );
+        }
         assert!(VoxelField::from_bytes(b"HVOX").is_err());
+    }
+
+    #[test]
+    fn a_damaged_header_is_refused() {
+        let origin = Vec3d::new(1.0, 2.0, 3.0);
+        let field = VoxelField::sampled(origin, 4.0, [4, 8, 2], |p| p.x() as f32).unwrap();
+        let bytes = field.to_bytes();
+        assert_eq!(VoxelField::from_bytes(&bytes).unwrap().dims, [4, 8, 2]);
+        // Every field of the header is covered by the checksum.
+        for at in 0..56 {
+            let mut damaged = bytes.clone();
+            damaged[at] ^= 1;
+            assert!(VoxelField::from_bytes(&damaged).is_err(), "byte {at}");
+        }
+        // Values no field can have are refused even under a matching checksum.
+        let samples: Vec<u8> = {
+            use std::io::Read;
+            let mut out = Vec::new();
+            flate2::read::ZlibDecoder::new(&bytes[56..])
+                .read_to_end(&mut out)
+                .unwrap();
+            out
+        };
+        let signed = |at: usize, value: &[u8]| {
+            let mut changed = bytes.clone();
+            changed[at..at + value.len()].copy_from_slice(value);
+            let sum = checksum(&changed[..52], &samples);
+            changed[52..56].copy_from_slice(&sum.to_le_bytes());
+            VoxelField::from_bytes(&changed)
+        };
+        assert!(signed(8, &5.0_f64.to_le_bytes()).is_ok());
+        for at in [8, 16, 24, 32] {
+            for value in [f64::NAN, f64::INFINITY] {
+                assert!(signed(at, &value.to_le_bytes()).is_err());
+            }
+        }
+        let dims = |dims: [u32; 3]| signed(40, dims.map(u32::to_le_bytes).as_flattened());
+        assert!(dims([8, 4, 2]).is_ok());
+        for bad in [
+            [0, 8, 2],
+            [1, 32, 2],
+            [64, 1, 1],
+            [1 << 16, 1 << 16, 2],
+            [u32::MAX; 3],
+        ] {
+            assert!(dims(bad).is_err(), "{bad:?}");
+        }
     }
 
     /// The volume of the ground the field's brushes hold together.
