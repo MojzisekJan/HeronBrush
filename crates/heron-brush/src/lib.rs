@@ -1210,6 +1210,7 @@ fn resize_edges(ui: &egui::Ui, window: egui::Rect) {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.updates.show(ui.ctx());
+        theme::follow_language(ui.ctx());
         // Before the welcome window too, where the language is first chosen.
         #[cfg(target_arch = "wasm32")]
         web::follow_cjk_fonts(ui.ctx());

@@ -557,16 +557,8 @@ pub fn install(ctx: &egui::Context) {
                 .insert(0, SYSTEM_MONO.into());
         }
     }
-    // Inter has no Chinese, Japanese or Korean, which the language list and those
-    // translations need; the system's own fonts fill in, and in the browser, which lends
-    // none, the ones the web build carries.
-    // Inter covers Latin, Greek, Cyrillic and Vietnamese itself.
-    for (name, data) in system_fallback_fonts() {
-        fonts.font_data.insert(name.clone(), data.into());
-        for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            fonts.families.entry(family).or_default().push(name.clone());
-        }
-    }
+    // Inter covers Latin, Greek, Cyrillic and Vietnamese. What it lacks, Chinese, Japanese
+    // and Korean above all, `FallbackFonts` finds once some text needs it.
     let mut bold_family = bold_first;
     bold_family.extend(
         fonts
@@ -614,6 +606,7 @@ pub fn install(ctx: &egui::Context) {
         .families
         .insert(FontFamily::Name(ICON_FAMILY.into()), icon_family);
     ctx.set_fonts(fonts);
+    find_fallback_fonts(ctx);
     ctx.all_styles_mut(|style| {
         apply_text_styles(style);
         apply_visuals(style);
@@ -756,42 +749,102 @@ fn fallback_order(speaking: Language) -> Vec<&'static [(&'static str, u32)]> {
         .collect()
 }
 
-/// The system fonts found for [`FALLBACK_FONTS`], named for egui's font table. A file
-/// that several scripts share is loaded once.
-fn system_fallback_fonts() -> Vec<(String, egui::FontData)> {
-    let speaking = editor_core::preferences::pref(|p| p.language).resolved();
-    load_fallback_fonts(fallback_order(speaking), |path| {
-        editor_core::files::read(std::path::Path::new(path)).ok()
-    })
+/// Reads a font file, or `None` when there is none at the path.
+type ReadFont = fn(&str) -> Option<Vec<u8>>;
+
+fn read_font(path: &str) -> Option<Vec<u8>> {
+    editor_core::files::read(std::path::Path::new(path)).ok()
 }
 
-fn load_fallback_fonts(
+/// Gives egui a font of [`FALLBACK_FONTS`] for a character the bundled fonts lack, and
+/// reads its file only then: they take tens of megabytes that most sessions never use.
+struct FallbackFonts {
     groups: Vec<&'static [(&'static str, u32)]>,
-    mut read: impl FnMut(&str) -> Option<Vec<u8>>,
-) -> Vec<(String, egui::FontData)> {
-    // One installation owns a lookup table. FontData clones share an Arc
-    // of bytes, but each face keeps its own index. Reinstalling rereads files.
-    let mut files = std::collections::HashMap::new();
-    let mut found: Vec<(String, egui::FontData)> = Vec::new();
-    for script in groups {
-        for &(path, index) in script {
-            let name = format!("system:{path}#{index}");
-            if found.iter().any(|(n, _)| *n == name) {
-                break;
-            }
-            if let Some(base) = files
-                .entry(path)
-                .or_insert_with(|| read(path).map(egui::FontData::from_owned))
-                .as_ref()
-            {
-                let mut data = base.clone();
-                data.index = index;
-                found.push((name, data));
+    read: ReadFont,
+    /// The files read so far, by path; `None` for one that is not there. A file several
+    /// scripts share is read once, and its faces share the bytes.
+    files: std::sync::Mutex<std::collections::HashMap<&'static str, Option<egui::FontData>>>,
+}
+
+impl FallbackFonts {
+    fn new(speaking: Language, read: ReadFont) -> Self {
+        Self {
+            groups: fallback_order(speaking),
+            read,
+            files: Default::default(),
+        }
+    }
+
+    /// The first font that has `wanted`: of each script, the first file there is.
+    fn find(&self, wanted: char) -> Option<(String, egui::FontData)> {
+        let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        for script in &self.groups {
+            for &(path, index) in *script {
+                let file = files
+                    .entry(path)
+                    .or_insert_with(|| (self.read)(path).map(egui::FontData::from_owned));
+                let Some(font) = file else { continue };
+                if has_glyph((*font.font).as_ref(), index, wanted) {
+                    let mut data = font.clone();
+                    data.index = index;
+                    return Some((format!("system:{path}#{index}"), data));
+                }
                 break;
             }
         }
+        None
     }
-    found
+}
+
+fn has_glyph(font: &[u8], index: u32, wanted: char) -> bool {
+    use skrifa::MetadataProvider;
+    skrifa::FontRef::from_index(font, index).is_ok_and(|font| font.charmap().map(wanted).is_some())
+}
+
+impl egui::epaint::text::FontProvider for FallbackFonts {
+    fn font_for(
+        &self,
+        request: &egui::epaint::text::FallbackRequest<'_>,
+    ) -> Option<egui::epaint::text::FontInsert> {
+        let (name, data) = self.find(request.cluster.chars().next()?)?;
+        // egui adds the family that asked.
+        Some(egui::epaint::text::FontInsert::new(&name, data, Vec::new()))
+    }
+}
+
+thread_local! {
+    /// The language whose forms of the shared Han characters the fallback fonts draw.
+    static HAN_FORMS: std::cell::Cell<Option<Language>> = const { std::cell::Cell::new(None) };
+}
+
+/// The language of the first group of [`fallback_order`].
+fn han_forms(speaking: Language) -> Language {
+    FALLBACK_FONTS
+        .iter()
+        .map(|&(language, _)| language)
+        .find(|language| *language == speaking)
+        .unwrap_or(FALLBACK_FONTS[0].0)
+}
+
+fn speaking() -> Language {
+    editor_core::preferences::pref(|p| p.language).resolved()
+}
+
+/// Starts the search for fallback fonts afresh, in the order of the language spoken.
+fn find_fallback_fonts(ctx: &egui::Context) {
+    let speaking = speaking();
+    HAN_FORMS.set(Some(han_forms(speaking)));
+    ctx.set_font_providers(vec![std::sync::Arc::new(FallbackFonts::new(
+        speaking, read_font,
+    ))]);
+}
+
+/// Called every frame: draws Han characters in the forms of the language the interface has
+/// been switched to.
+pub fn follow_language(ctx: &egui::Context) {
+    if HAN_FORMS.get() != Some(han_forms(speaking())) {
+        find_fallback_fonts(ctx);
+    }
 }
 
 /// The palette, corner radii and spacing, for whichever scheme is current.
@@ -1045,33 +1098,79 @@ pub use egui_native_look::{galley_top, text};
 mod fallback_tests {
     use super::*;
 
+    /// Inter stands in for the font the web build carries for each script.
+    fn only_inter(path: &str) -> Option<Vec<u8>> {
+        READS.with_borrow_mut(|reads| reads.push(path.to_owned()));
+        path.starts_with("/heron-brush/install/fonts/Noto")
+            .then(|| include_bytes!("../fonts/Inter-Regular.ttf").to_vec())
+    }
+
+    thread_local! {
+        static READS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
     #[test]
-    fn fallback_faces_share_one_file_but_preserve_precedence_and_index() {
-        let mut reads = Vec::new();
-        let list = load_fallback_fonts(
-            vec![
-                &[("absent", 0), ("font.ttc", 2)],
-                &[("absent", 0), ("font.ttc", 0)],
-                &[("font.ttc", 1)],
-                &[("font.ttc", 3)],
-                &[("font.ttc", 2), ("unneeded", 0)],
-            ],
-            |path| {
-                reads.push(path.to_owned());
-                (path == "font.ttc").then(|| vec![0, 1, 2])
-            },
-        );
-        assert_eq!(reads, ["absent", "font.ttc"]);
+    fn fallback_files_are_read_once_and_only_when_a_character_needs_them() {
+        let fonts = FallbackFonts::new(Language::Japanese, only_inter);
+        assert!(READS.with_borrow(Vec::is_empty));
+        // The first script has it, so the others are left alone.
+        let (name, first) = fonts.find('a').unwrap();
         assert_eq!(
-            list.iter().map(|(_, data)| data.index).collect::<Vec<_>>(),
-            [2, 0, 1, 3]
+            name,
+            "system:/heron-brush/install/fonts/NotoSansJP-Regular.otf#0"
         );
-        assert!(list
-            .iter()
-            .all(|(_, data)| std::sync::Arc::ptr_eq(&data.font, &list[0].1.font)));
-        let weak = std::sync::Arc::downgrade(&list[0].1.font);
-        drop(list);
-        assert!(weak.upgrade().is_none());
+        let reads = READS.with_borrow(Vec::clone);
+        assert!(!reads.iter().any(|path| path.contains("NotoSansKR")));
+        let (_, again) = fonts.find('b').unwrap();
+        assert_eq!(READS.with_borrow(Vec::len), reads.len());
+        assert!(std::sync::Arc::ptr_eq(&first.font, &again.font));
+        // Nobody has it: every script is looked through, and each file read once.
+        assert!(fonts.find('\u{d55c}').is_none());
+        assert!(fonts.find('\u{d55c}').is_none());
+        let mut reads = READS.with_borrow(Vec::clone);
+        let all = reads.len();
+        reads.sort();
+        reads.dedup();
+        assert_eq!(reads.len(), all);
+    }
+
+    /// How many fallback fonts egui has asked for once `text` is on the screen.
+    fn discovered(ctx: &egui::Context, text: &str) -> usize {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.label(text);
+            ui.label(egui::RichText::new(text).family(bold()));
+        });
+        output.textures_delta.clear();
+        ctx.fonts(|fonts| fonts.discovered_fonts().len())
+    }
+
+    #[test]
+    fn only_text_the_bundled_fonts_lack_loads_a_system_font() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        for info in editor_core::i18n::LANGUAGES {
+            if FALLBACK_FONTS.iter().any(|(l, _)| *l == info.language) {
+                continue;
+            }
+            // Each character once: laying out whole tables takes most of a minute.
+            let characters: std::collections::BTreeSet<char> = info
+                .table
+                .iter()
+                .flat_map(|(_, text)| text.chars())
+                .collect();
+            let interface = String::from_iter(characters);
+            assert_eq!(discovered(&ctx, &interface), 0, "{}", info.code);
+        }
+        // Whether the machine running the test has such a font is up to it.
+        let installed = FallbackFonts::new(speaking(), read_font).find('\u{4e2d}');
+        assert_eq!(discovered(&ctx, "\u{4e2d}") > 0, installed.is_some());
+    }
+
+    #[test]
+    fn only_a_switch_between_han_forms_searches_again() {
+        assert_eq!(han_forms(Language::Czech), han_forms(Language::English));
+        assert_eq!(han_forms(Language::English), Language::Chinese);
+        assert_eq!(han_forms(Language::Japanese), Language::Japanese);
     }
 
     #[test]
