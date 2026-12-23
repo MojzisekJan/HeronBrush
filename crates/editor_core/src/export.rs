@@ -427,6 +427,31 @@ fn write_export(
     Ok(report)
 }
 
+/// The most text the generated C# may hold before [`script_size_warning`]. The compiler
+/// stops at 16 MiB of string literals in one assembly, two bytes to a character.
+const SCRIPT_CHARACTERS: usize = 7_000_000;
+
+/// A warning when the scripts in `files`, which carry the collision triangles as string
+/// literals, come close to what the C# compiler takes.
+fn script_size_warning(target: Target, files: &[(PathBuf, Contents)]) -> Option<String> {
+    let scripts = files
+        .iter()
+        .filter(|(path, _)| path.extension().is_some_and(|extension| extension == "cs"));
+    let characters: usize = scripts
+        .map(|(_, contents)| match contents {
+            Contents::Text(text) => text.len(),
+            Contents::Bytes(bytes) => bytes.len(),
+        })
+        .sum();
+    (characters > SCRIPT_CHARACTERS).then(|| {
+        format!(
+            "{}: the generated scripts hold {} million characters, mostly collision triangles. The C# compiler stops at about 8 million (error CS8103). Split the map into several levels, or use fewer imported models with triangle collision.",
+            target.name(),
+            characters.div_ceil(1_000_000)
+        )
+    })
+}
+
 /// A warning when entity property `values` name files by Godot's `res://` paths, which an
 /// export for `target`, another engine, passes on but that engine cannot find. Lists a
 /// few of them.
@@ -1582,6 +1607,7 @@ fn build(
                     .warnings
                     .extend(flax_export::material_warnings(&files));
             }
+            report.warnings.extend(script_size_warning(target, &files));
             report.warnings.extend(built.warnings);
             report.triangles = built.stats.triangles;
             report.saved_faces =
@@ -3568,6 +3594,19 @@ mod tests {
         assert!(out.join("level.tscn").is_file(), "the scene was written");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scripts_too_long_for_the_compiler_are_reported() {
+        let file = |name: &str, length| {
+            let text = "x".repeat(length);
+            (PathBuf::from(name), Contents::Text(text))
+        };
+        let mut files = vec![file("a.cs", 4_000_000), file("a.json", 9_000_000)];
+        assert_eq!(script_size_warning(Target::Flax, &files), None);
+        files.push(file("b.cs", 4_000_000));
+        let warning = script_size_warning(Target::Stride, &files).unwrap();
+        assert!(warning.contains("Stride") && warning.contains("8 million"));
     }
 
     #[test]
