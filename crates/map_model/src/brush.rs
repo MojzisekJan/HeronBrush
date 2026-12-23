@@ -204,6 +204,12 @@ const PLANE_MATCH_NORMAL_TOLERANCE: f64 = 0.001;
 /// The distance tolerance used alongside [`PLANE_MATCH_NORMAL_TOLERANCE`].
 const PLANE_MATCH_DISTANCE_TOLERANCE: f64 = 0.01;
 
+thread_local! {
+    /// Opening a map cuts every brush out of the world box, one after another.
+    static CUT_LISTS: std::cell::Cell<crate::polyhedron::CutLists<f64>> =
+        std::cell::Cell::default();
+}
+
 impl Brush {
     /// Whether the brush comes back from a map file: built again from the planes its faces'
     /// written points define, as a reader builds it. Faces too near alike, such as two
@@ -263,9 +269,11 @@ impl Brush {
         let geometry = if let Some(hull) = direct {
             hull
         } else {
-            match Polyhedron::from_planes(world_bounds, &planes, f64::ALMOST_ZERO)
-                .map_err(BrushError::Geometry)?
-            {
+            let mut lists = CUT_LISTS.take();
+            let built =
+                Polyhedron::from_planes_in(&mut lists, world_bounds, &planes, f64::ALMOST_ZERO);
+            CUT_LISTS.set(lists);
+            match built.map_err(BrushError::Geometry)? {
                 FromPlanes::Built { polyhedron, .. } => polyhedron,
                 FromPlanes::Empty { plane } => return Err(BrushError::Empty { face: plane }),
             }

@@ -226,27 +226,40 @@ impl<T: Float> Polyhedron<T> {
         planes: &[Plane<T, 3>],
         epsilon: T,
     ) -> Result<FromPlanes<T>, ClipError> {
+        Self::from_planes_in(&mut CutLists::default(), bounds, planes, epsilon)
+    }
+
+    /// [`Polyhedron::from_planes`] in lists the caller keeps for the next solid.
+    pub(crate) fn from_planes_in(
+        lists: &mut CutLists<T>,
+        bounds: &geometry_math::bbox::Bbox<T, 3>,
+        planes: &[Plane<T, 3>],
+        epsilon: T,
+    ) -> Result<FromPlanes<T>, ClipError> {
         // The same operation as clipping a `Polyhedron` by each plane in turn, but the
         // intermediate half-edge mesh is never built: the shape is carried as a soup of
         // face polygons and the `Polyhedron` is assembled once, at the end. Building it
         // per plane was most of `build_tree`'s cost, since each build re-derives every
         // vertex, edge and half-edge.
-        let mut faces: Vec<Vec<Vector<T, 3>>> = bounds
-            .faces()
-            .iter()
-            .map(|face| face.vertices.to_vec())
-            .collect();
+        let CutLists {
+            faces,
+            scratch,
+            spare,
+        } = lists;
+        spare.append(faces);
+        for face in &bounds.faces() {
+            let mut polygon = spare.pop().unwrap_or_default();
+            polygon.clear();
+            polygon.extend_from_slice(&face.vertices);
+            faces.push(polygon);
+        }
         let mut redundant = Vec::new();
-        // The clip passes' working buffer, traded through every cut below.
-        let mut scratch: Vec<Vector<T, 3>> = Vec::new();
-        // Buffers of faces that were cut away, for the faces the next cuts add.
-        let mut spare: Vec<Vec<Vector<T, 3>>> = Vec::new();
 
         for (index, plane) in planes.iter().enumerate() {
             // The trivial cases first: the plane entirely behind every vertex cuts
             // nothing, entirely in front of every vertex leaves nothing.
             let (mut any_above, mut any_below) = (false, false);
-            for polygon in &faces {
+            for polygon in faces.iter() {
                 for point in polygon {
                     match plane.point_status(*point, epsilon) {
                         PlaneStatus::Above => any_above = true,
@@ -272,7 +285,7 @@ impl<T: Float> Polyhedron<T> {
             let mut cut_points = spare.pop().unwrap_or_default();
             cut_points.clear();
             faces.retain_mut(|polygon| {
-                clip_polygon_in_place(plane, polygon, &mut scratch, epsilon);
+                clip_polygon_in_place(plane, polygon, scratch, epsilon);
                 if polygon.len() < 3 {
                     spare.push(std::mem::take(polygon));
                     return false;
@@ -294,11 +307,31 @@ impl<T: Float> Polyhedron<T> {
             faces.push(cut_points);
         }
 
-        let polyhedron = Polyhedron::from_faces(&faces, epsilon).map_err(ClipError::Degenerate)?;
+        let polyhedron = Polyhedron::from_faces(faces, epsilon).map_err(ClipError::Degenerate)?;
         Ok(FromPlanes::Built {
             polyhedron,
             redundant,
         })
+    }
+}
+
+/// The lists [`Polyhedron::from_planes`] cuts a solid out in.
+#[derive(Debug)]
+pub(crate) struct CutLists<T> {
+    faces: Vec<Vec<Vector<T, 3>>>,
+    /// The clip passes' working buffer, traded through every cut.
+    scratch: Vec<Vector<T, 3>>,
+    /// Buffers of faces that were cut away, for the faces the next cuts add.
+    spare: Vec<Vec<Vector<T, 3>>>,
+}
+
+impl<T> Default for CutLists<T> {
+    fn default() -> Self {
+        Self {
+            faces: Vec::new(),
+            scratch: Vec::new(),
+            spare: Vec::new(),
+        }
     }
 }
 

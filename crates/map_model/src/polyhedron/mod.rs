@@ -43,6 +43,7 @@ mod near;
 mod query;
 
 pub use build::BuildError;
+pub(crate) use clip::CutLists;
 pub use clip::{ClipError, ClipResult, FromPlanes};
 pub use hull::HullError;
 
