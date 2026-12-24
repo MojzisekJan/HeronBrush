@@ -170,7 +170,7 @@ def inspect_map_sources(map_path, root):
                     row['errors'].append(f'Material {kind} is missing or has the wrong file type: {path}')
             break
         if not row['declaration_found']:
-            row['warnings'].append('No explicit material source declaration found in the inspected map header; automatic material lookup is not audited')
+            row['warnings'].append('No explicit material source declaration found in the inspected map header; automatic material lookup is not checked')
         row['paths_portable'] = row['declaration_found'] and not row['errors'] and not any(item['portability'] for item in row['sources'])
     except (OSError, ValueError) as error:
         row['errors'].append(str(error))
@@ -211,7 +211,7 @@ def main():
             for kind in ['errors', 'warnings']:
                 for message in row[kind]:
                     print(f'  {kind[:-1]}: {message}')
-        print('Checks configured paths and selected maps material-source declarations only. Individual textures/models, bindings, permissions and engine imports are not audited.')
+        print('Checks configured paths and selected maps material-source declarations only. Individual textures/models, bindings, permissions and engine imports are not checked.')
     return 1 if result['errors'] or (args.require_portable_paths and (not result['configured_paths_portable'] or not result.get('map_source_paths_portable', True))) else 0
 
 

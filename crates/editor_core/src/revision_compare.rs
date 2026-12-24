@@ -427,7 +427,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod audit_regressions {
+mod check_regressions {
     use super::*;
     const BRUSH_A: &str = "\
 {

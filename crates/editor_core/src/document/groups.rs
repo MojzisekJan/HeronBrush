@@ -1719,7 +1719,7 @@ mod sync_tests {
 }
 
 #[cfg(test)]
-mod audited_group_edits {
+mod checked_group_edits {
     use super::*;
     fn grouped_points() -> (Document, NodeId, NodeId) {
         let mut d = Document::new(Default::default());

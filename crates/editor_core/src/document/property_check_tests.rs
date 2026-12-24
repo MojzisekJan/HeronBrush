@@ -9,7 +9,7 @@ impl Fixture {
     fn new(game: &str) -> Self {
         // A timestamp can coincide across parallel tests. Reserve a private
         // directory before another fixture can create or delete its models.
-        let root = super::tests::FixtureFolder::new("property-audit");
+        let root = super::tests::FixtureFolder::new("property-check");
         let previous = crate::preferences::pref(Clone::clone);
         crate::preferences::edit(|p| {
             p.game = game.into();
@@ -28,7 +28,7 @@ impl Fixture {
         p
     }
     fn document(&self, definition: &str) -> Document {
-        let p = self.root.join("audit.fgd");
+        let p = self.root.join("check.fgd");
         std::fs::write(&p, definition).unwrap();
         let mut d = Document::new(Default::default());
         d.load_definitions(&p).unwrap();
@@ -55,7 +55,7 @@ fn close(actual: Vec3d, expected: Vec3d) {
 }
 
 #[test]
-fn audit_dynamic_model_path_changes_geometry() {
+fn check_dynamic_model_path_changes_geometry() {
     let f = Fixture::new("Generic");
     f.obj("a.obj", 2.);
     f.obj("b.obj", 8.);
@@ -86,7 +86,7 @@ fn audit_dynamic_model_path_changes_geometry() {
 }
 
 #[test]
-fn audit_model_path_without_default_draws_model() {
+fn check_model_path_without_default_draws_model() {
     let f = Fixture::new("Generic");
     f.obj("a.obj", 2.);
     let mut d = f.document(r#"@PointClass model({ "path": model }) = prop []"#);
@@ -100,7 +100,7 @@ fn audit_model_path_without_default_draws_model() {
 }
 
 #[test]
-fn audit_quake_three_modelscale_reaches_preview() {
+fn check_quake_three_modelscale_reaches_preview() {
     let f = Fixture::new("Quake 3");
     f.obj("a.obj", 2.);
     let mut d = f.document(r#"@PointClass model("a.obj") = prop []"#);
@@ -114,7 +114,7 @@ fn audit_quake_three_modelscale_reaches_preview() {
 }
 
 #[test]
-fn audit_imported_model_rotates_in_the_requested_direction() {
+fn check_imported_model_rotates_in_the_requested_direction() {
     let f = Fixture::new("Generic");
     let path = f.obj("a.obj", 2.);
     let mut d = Document::new(Default::default());
@@ -128,7 +128,7 @@ fn audit_imported_model_rotates_in_the_requested_direction() {
 }
 
 #[test]
-fn audit_scaling_imported_model_changes_its_geometry() {
+fn check_scaling_imported_model_changes_its_geometry() {
     let f = Fixture::new("Generic");
     let path = f.obj("a.obj", 2.);
     let mut d = Document::new(Default::default());
@@ -141,7 +141,7 @@ fn audit_scaling_imported_model_changes_its_geometry() {
 }
 
 #[test]
-fn audit_singular_model_scale_never_emits_nonfinite_normals() {
+fn check_singular_model_scale_never_emits_nonfinite_normals() {
     let f = Fixture::new("Generic");
     f.obj("a.obj", 2.);
     let mut d = f.document(r#"@PointClass model({ "path": "a.obj", "scale": "1 1 0" }) = prop []"#);
@@ -163,7 +163,7 @@ fn audit_singular_model_scale_never_emits_nonfinite_normals() {
 }
 
 #[test]
-fn audit_mirrored_class_model_keeps_normals_and_winding_consistent() {
+fn check_mirrored_class_model_keeps_normals_and_winding_consistent() {
     let f = Fixture::new("Generic");
     f.obj("a.obj", 2.);
     let mut d =
@@ -181,7 +181,7 @@ fn audit_mirrored_class_model_keeps_normals_and_winding_consistent() {
 }
 
 #[test]
-fn audit_half_life_light_uses_colour_and_fourth_component() {
+fn check_half_life_light_uses_colour_and_fourth_component() {
     let _f = Fixture::new("Generic");
     let mut d = Document::new(Default::default());
     let id = d.create_point_entity("light", Vec3d::zero());
@@ -201,7 +201,7 @@ fn audit_half_life_light_uses_colour_and_fourth_component() {
 }
 
 #[test]
-fn audit_spotlight_faces_its_target() {
+fn check_spotlight_faces_its_target() {
     let _f = Fixture::new("Generic");
     let mut d = Document::new(Default::default());
     let target = d.create_point_entity("info_null", Vec3d::new(0., 128., 0.));
@@ -220,7 +220,7 @@ fn audit_spotlight_faces_its_target() {
 }
 
 #[test]
-fn audit_definition_selects_requested_skin() {
+fn check_definition_selects_requested_skin() {
     let f = Fixture::new("Generic");
     let mut mdl = crate::entity_models::tests::one_triangle_model();
     mdl[48..52].copy_from_slice(&2i32.to_le_bytes());
@@ -237,7 +237,7 @@ fn audit_definition_selects_requested_skin() {
 }
 
 #[test]
-fn audit_half_life_light_brightness_changes_preview() {
+fn check_half_life_light_brightness_changes_preview() {
     let _f = Fixture::new("Generic");
     let mut d = Document::new(Default::default());
     let id = d.create_point_entity("light", Vec3d::zero());
@@ -251,7 +251,7 @@ fn audit_half_life_light_brightness_changes_preview() {
 }
 
 #[test]
-fn audit_definition_selects_requested_frame() {
+fn check_definition_selects_requested_frame() {
     let f = Fixture::new("Generic");
     let mut mdl = crate::entity_models::tests::one_triangle_model();
     mdl[68..72].copy_from_slice(&2i32.to_le_bytes());
@@ -272,7 +272,7 @@ fn audit_definition_selects_requested_frame() {
 }
 
 #[test]
-fn audit_unchanged_entity_property_does_not_add_history() {
+fn check_unchanged_entity_property_does_not_add_history() {
     let _f = Fixture::new("Generic");
     let mut d = Document::new(Default::default());
     let id = d.create_point_entity("info_player_start", Vec3d::zero());
@@ -286,7 +286,7 @@ fn audit_unchanged_entity_property_does_not_add_history() {
 }
 
 #[test]
-fn audit_asset_with_light_lands_geometry_on_the_requested_surface() {
+fn check_asset_with_light_lands_geometry_on_the_requested_surface() {
     let _f = Fixture::new("Generic");
     let text = include_str!("../../../../assets/outpost_pendant_light.map");
     let mut d = Document::new(Default::default());
@@ -310,7 +310,7 @@ fn audit_asset_with_light_lands_geometry_on_the_requested_surface() {
 }
 
 #[test]
-fn audit_control_imported_yaw_and_explicit_scale_work() {
+fn check_control_imported_yaw_and_explicit_scale_work() {
     let f = Fixture::new("Generic");
     let path = f.obj("a.obj", 2.);
     let mut d = Document::new(Default::default());
@@ -328,7 +328,7 @@ fn audit_control_imported_yaw_and_explicit_scale_work() {
 }
 
 #[test]
-fn audit_control_accepted_coarse_corner_join_has_no_overlap() {
+fn check_control_accepted_coarse_corner_join_has_no_overlap() {
     let _f = Fixture::new("Generic");
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../heron-brush/tests/data/ten_brushes.map");

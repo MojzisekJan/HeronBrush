@@ -13,7 +13,7 @@ import shutil
 import tarfile
 import tempfile
 
-from audit_linux_binary import audit
+from check_linux_binary import check
 
 
 def verified_files(release):
@@ -45,7 +45,7 @@ def package(release, output):
     checksum = output.with_name(output.name + '.sha256')
     if output.exists() or checksum.exists() or output.is_symlink() or checksum.is_symlink():
         raise ValueError('Refusing to overwrite an existing package or checksum')
-    dependencies = audit(release / 'heron-brush')
+    dependencies = check(release / 'heron-brush')
     if dependencies['missing_libraries']:
         raise ValueError('Executable has missing direct libraries')
     # Do not leak a workstation installation path into a distributable report.

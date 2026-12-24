@@ -515,7 +515,7 @@ fn an_entity_added_above_another_does_not_disturb_it() {
     );
 }
 
-// --- audit 2026-11-10 -------------------------------------------------------------
+// --- merge edge cases ---
 
 /// A 3x3 patch carrying id 42, its middle control point raised to `z`.
 fn patch_42(z: i32) -> String {

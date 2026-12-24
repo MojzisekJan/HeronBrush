@@ -405,7 +405,7 @@ impl Document {
 }
 
 #[cfg(test)]
-mod audit_tests {
+mod check_tests {
     use super::*;
     use geometry_math::bbox::Bbox3d;
     fn source() -> String {

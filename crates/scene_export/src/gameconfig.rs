@@ -591,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_audit_even_backslashes_end_the_string_before_a_trailing_comma() {
+    fn scene_even_backslashes_end_the_string_before_a_trailing_comma() {
         let config = parse(
             r#"{ "filesystem": { "searchpath": "Data\\", }, "name": "a\\\"b,]", }"#,
             "GameConfig.cfg",

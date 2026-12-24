@@ -4968,7 +4968,7 @@ fn additional_renderers_keep_independent_scenes_and_survive_owner_drop() {
 }
 
 #[test]
-fn wgpu_audit_resized_preview_drops_stale_sample_bindings() {
+fn wgpu_resized_preview_drops_stale_sample_bindings() {
     let Some((device, queue)) = device() else {
         return;
     };
@@ -5017,7 +5017,7 @@ fn wgpu_audit_resized_preview_drops_stale_sample_bindings() {
     );
 }
 
-fn audit_front_triangle() -> render::Triangle {
+fn check_front_triangle() -> render::Triangle {
     use geometry_math::vec::{Vec2f, Vec3d};
     render::Triangle {
         positions: [
@@ -5039,7 +5039,7 @@ fn audit_front_triangle() -> render::Triangle {
     }
 }
 
-fn audit_solid_view() -> (Camera3d, render::RenderSettings) {
+fn check_solid_view() -> (Camera3d, render::RenderSettings) {
     let camera = Camera3d {
         position: geometry_math::vec::Vec3d::new(-64.0, 0.0, 0.0),
         yaw: 0.0,
@@ -5056,14 +5056,14 @@ fn audit_solid_view() -> (Camera3d, render::RenderSettings) {
 }
 
 #[test]
-fn wgpu_audit_glass_is_visible_in_solid_mode() {
+fn wgpu_glass_is_visible_in_solid_mode() {
     use editor_core::render_scene::SceneSink;
     use map_model::{material::Material, model_pbr::ModelPbr};
     let Some((device, queue)) = device() else {
         return;
     };
     let mut renderer = Renderer::new(&device, &queue);
-    let (camera, settings) = audit_solid_view();
+    let (camera, settings) = check_solid_view();
     let mut glass = Material::rgba("glass".into(), Default::default(), 1, 1, vec![255; 4]);
     glass.model_pbr = Some(std::sync::Arc::new(ModelPbr {
         transmission: 1.0,
@@ -5071,7 +5071,7 @@ fn wgpu_audit_glass_is_visible_in_solid_mode() {
         double_sided: true,
         ..Default::default()
     }));
-    let mut triangle = audit_front_triangle();
+    let mut triangle = check_front_triangle();
     triangle.material = Some(0);
     renderer.scene.set_materials(&[glass]);
     renderer.scene.upsert(0, &[triangle], Default::default());
@@ -5089,14 +5089,14 @@ fn wgpu_audit_glass_is_visible_in_solid_mode() {
 }
 
 #[test]
-fn wgpu_audit_partial_coverage_matches_offline_display() {
+fn wgpu_partial_coverage_matches_offline_display() {
     use editor_core::render_scene::SceneSink;
     let Some((device, queue)) = device() else {
         return;
     };
     let mut renderer = Renderer::new(&device, &queue);
-    let (camera, settings) = audit_solid_view();
-    let mut triangle = audit_front_triangle();
+    let (camera, settings) = check_solid_view();
+    let mut triangle = check_front_triangle();
     triangle.alpha = 0.5;
     renderer.scene.upsert(0, &[triangle], Default::default());
     renderer.scene.finish();
@@ -5131,9 +5131,9 @@ fn blended_faces_are_drawn_in_a_fixed_order() {
     let Some((device, queue)) = device() else {
         return;
     };
-    let (mut camera, settings) = audit_solid_view();
+    let (mut camera, settings) = check_solid_view();
     let face = |x: f64, color: [f32; 3], surface: Option<u8>| {
-        let mut triangle = audit_front_triangle();
+        let mut triangle = check_front_triangle();
         for point in &mut triangle.positions {
             *point += Vec3d::new(x, 0.0, 0.0);
         }
@@ -5207,7 +5207,7 @@ fn the_material_table_does_not_grow_with_every_edit() {
             metallic: (step / 100) as u8,
             ..Default::default()
         };
-        let mut triangle = audit_front_triangle();
+        let mut triangle = check_front_triangle();
         triangle.surface_material = Some(surface);
         triangle
     };
@@ -5233,7 +5233,7 @@ fn the_material_table_does_not_grow_with_every_edit() {
 }
 
 #[test]
-fn wgpu_audit_wireframe_does_not_display_previous_radiance() {
+fn wgpu_wireframe_does_not_display_previous_radiance() {
     let Some((device, queue)) = device() else {
         return;
     };
@@ -5282,7 +5282,7 @@ fn wgpu_audit_wireframe_does_not_display_previous_radiance() {
 }
 
 #[test]
-fn wgpu_audit_bloom_keeps_a_bright_panorama_finite() {
+fn wgpu_bloom_keeps_a_bright_panorama_finite() {
     use render::environment::{Environment, EnvironmentImage};
     let Some((device, queue)) = device() else {
         return;

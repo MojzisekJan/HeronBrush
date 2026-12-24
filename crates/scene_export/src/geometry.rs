@@ -3133,7 +3133,7 @@ concrete
     }
 
     #[test]
-    fn scene_audit_partial_overlap_does_not_fill_empty_space() {
+    fn scene_partial_overlap_does_not_fill_empty_space() {
         let a = cube_brush(0., 0., 0., 32., 32., 32.);
         let b = cube_brush(16., 16., 0., 48., 48., 32.);
         let map = map::parse(&format!("{{\n{a}\n{b}\n}}"), "overlap.map").unwrap();
@@ -3165,7 +3165,7 @@ concrete
     }
 
     #[test]
-    fn scene_audit_welded_boundary_survives_every_start_corner() {
+    fn scene_welded_boundary_survives_every_start_corner() {
         let mut points = [(0., 0.), (32., 0.), (32., 32.), (16., 32.), (0., 32.)]
             .map(|(x, y)| Vec3::new(x, y, 0.));
         for _ in 0..2 {
@@ -3184,7 +3184,7 @@ concrete
     }
 
     #[test]
-    fn scene_audit_twisted_patch_uses_the_editor_diagonal() {
+    fn scene_twisted_patch_uses_the_editor_diagonal() {
         let points = (0..3)
             .flat_map(|x| {
                 (0..3)
@@ -3227,7 +3227,7 @@ concrete
     }
 
     #[test]
-    fn scene_audit_welding_keeps_smoothed_normals() {
+    fn scene_welding_keeps_smoothed_normals() {
         let a = cube_brush(0., 0., 0., 32., 32., 32.);
         let b = cube_brush(32., 8., 0., 48., 24., 32.);
         let map = map::parse(&format!("{{\n{a}\n{b}\n}}"), "weld.map").unwrap();
@@ -3259,7 +3259,7 @@ concrete
     }
 
     #[test]
-    fn scene_audit_open_rotated_brush_is_reported() {
+    fn scene_open_rotated_brush_is_reported() {
         let mut map = map::parse(&cube_map("stone"), "open.map").unwrap();
         let brush = &mut map.entities[0].brushes[0];
         brush.faces.pop();

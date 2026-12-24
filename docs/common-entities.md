@@ -48,7 +48,7 @@ sun when no authored sun exists. It does not generate shadow maps, full PBR or
 animated point-light transforms. Water view shading remains its separate adapter.
 
 Native regression results for these adapters are recorded in
-[the local export audit](export-audit-2026-10-28.md). Useful later options include Unity layers, Unreal light mobility, Defold collision groups/masks and Flax static flags; add them together with their actual importer support.
+[the local export check](export-check-2026-10-28.md). Useful later options include Unity layers, Unreal light mobility, Defold collision groups/masks and Flax static flags; add them together with their actual importer support.
 
 ### Editor symbols and sound
 

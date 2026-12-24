@@ -349,7 +349,7 @@ mod tag_material_tests {
         d.add_brushes(vec![brush]);
         d.select_all();
         let before = d.to_map_text();
-        for name in ["auditclipZ", "AuditClipB", "auditclipA"] {
+        for name in ["checkclipZ", "CheckClipB", "checkclipA"] {
             d.materials.insert(Material::rgba(
                 name.to_string(),
                 Default::default(),
@@ -361,20 +361,20 @@ mod tag_material_tests {
         let tag = Tag {
             name: "Clip".into(),
             rule: TagRule::Material,
-            pattern: "auditclip*".into(),
+            pattern: "checkclip*".into(),
             transparent: false,
         };
         assert_eq!(
             d.enable_tag(&tag),
             TagOutcome::Ambiguous {
-                used: "auditclipA".into(),
+                used: "checkclipA".into(),
                 changed: 6
             }
         );
         let faces = map_model::node::brushes_with_ids(d.tree_world())[0]
             .1
             .faces();
-        assert!(faces.iter().all(|face| face.material_name == "auditclipA"));
+        assert!(faces.iter().all(|face| face.material_name == "checkclipA"));
         assert!(faces.iter().all(|face| std::ptr::eq(
             face.material_name.as_str(),
             faces[0].material_name.as_str()

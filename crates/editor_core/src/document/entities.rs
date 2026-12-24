@@ -921,7 +921,7 @@ fn refused_initial_properties_preserve_previous_selection_and_history() {
 }
 
 #[cfg(test)]
-mod audited_entity_edits {
+mod checked_entity_edits {
     use super::*;
     #[test]
     fn by_class_ignores_individually_hidden_children() {

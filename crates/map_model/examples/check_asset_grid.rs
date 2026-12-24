@@ -1,4 +1,4 @@
-//! Read-only audit of reconstructed asset vertices on grid 1.
+//! Read-only check of reconstructed asset vertices on grid 1.
 use geometry_math::bbox::Bbox3d;
 use map_model::{brush::Brush, io::map_reader::read_map};
 fn main() -> Result<(), Box<dyn std::error::Error>> {

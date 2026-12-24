@@ -1635,7 +1635,7 @@ fn build_material_resources(
 mod tests {
     use super::*;
 
-    fn scene_audit_godot(map: &MapFile) -> BuildResult {
+    fn scene_godot(map: &MapFile) -> BuildResult {
         build(
             map,
             &IndexMap::new(),
@@ -1648,7 +1648,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_audit_split_mesh_stems_do_not_shadow_other_entities() {
+    fn scene_split_mesh_stems_do_not_shadow_other_entities() {
         let entity = |name: &str, count: usize| {
             let mut out = Entity::default();
             out.properties.insert("classname".into(), name.into());
@@ -1671,7 +1671,7 @@ mod tests {
             vec![entity("model", 257), entity("model_2", 1)],
             vec![entity("model_2", 1), entity("model", 257)],
         ] {
-            let built = scene_audit_godot(&MapFile {
+            let built = scene_godot(&MapFile {
                 entities,
                 ..Default::default()
             });
@@ -1831,7 +1831,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_audit_no_occluder_if_every_wall_is_too_small() {
+    fn scene_no_occluder_if_every_wall_is_too_small() {
         let mut map = crate::map::parse(
             r#"{
             "classname" "worldspawn"
@@ -1849,17 +1849,17 @@ mod tests {
             "small.map",
         )
         .unwrap();
-        let built = scene_audit_godot(&map);
+        let built = scene_godot(&map);
         assert_eq!(built.stats.triangles, 12);
         assert_eq!(built.stats.occluders, 0);
         map.entities[0]
             .properties
             .insert("occluder_min_size".into(), "32".into());
-        assert_eq!(scene_audit_godot(&map).stats.occluders, 1);
+        assert_eq!(scene_godot(&map).stats.occluders, 1);
     }
 
     #[test]
-    fn scene_audit_anisotropy_uses_distinct_resource_ids() {
+    fn scene_anisotropy_uses_distinct_resource_ids() {
         let mut library = MaterialLibrary::default();
         for name in ["stone_AnisotropyImage", "stone", "stone_AnisotropyFlow"] {
             library.materials.insert(

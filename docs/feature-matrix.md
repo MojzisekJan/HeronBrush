@@ -36,7 +36,7 @@ through the MCP animation and trigger tools.
 ## Result
 
 Updated from fresh file exports on 28 October 2026. These results inspect written
-assets; native evidence and limits are in [the local audit](export-audit-2026-10-28.md).
+assets; native evidence and limits are in [the local check](export-check-2026-10-28.md).
 
 | Feature | Godot | Defold | three.js | Babylon.js | PlayCanvas | Bevy | raylib | Unity | Unreal | Flax | Stride | Cocos | GDevelop | OBJ | glTF | GLB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -186,10 +186,10 @@ loading on 28 October 2026; the table above includes the new asset checks. See [
   Earlier macOS evidence remains documented on their target pages.
 
 Godot, Unity, Defold, Three.js, Babylon.js, PlayCanvas, Bevy, raylib and Blender
-were exercised using their installed runtimes. The audit distinguishes full
+were exercised using their installed runtimes. The check distinguishes full
 feature-lab runs, component state checks, asset loading and rendered smoke checks.
 Reproduction commands remain in [engine checks](../examples/engine-checks/README.md)
-and [the local audit](export-audit-2026-10-28.md).
+and [the local check](export-check-2026-10-28.md).
 
 ## Defold generated rendering, 4 November 2026
 

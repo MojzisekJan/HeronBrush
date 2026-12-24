@@ -16,7 +16,7 @@ const fs=require('fs'),path=require('path'),http=require('http'),{chromium}=requ
  await page.goto(origin);const report=await page.evaluate(async()=>{
  const B=window.BABYLON,{loadLevel}=await import('/heron_babylon.js');const engine=new B.Engine(document.getElementById('view'),true,{preserveDrawingBuffer:true});const scene=new B.Scene(engine);scene.useRightHandedSystem=true;
  const source=await (await fetch('/lighting.json')).json();source.environment.display.tony_lut=(await (await fetch('/tony.json')).json()).environment.display.tony_lut;const level=await loadLevel(B,scene,{level:source});const camera=new B.UniversalCamera('check',new B.Vector3(-20,16,-8),scene);camera.setTarget(new B.Vector3(2,0,-9));scene.activeCamera=camera;
- await Promise.race([scene.whenReadyAsync(),new Promise((_,reject)=>setTimeout(()=>reject(Error("Scene readiness timeout")),45000))]);scene.render();window.audit={B,engine,scene,level,camera};
+ await Promise.race([scene.whenReadyAsync(),new Promise((_,reject)=>setTimeout(()=>reject(Error("Scene readiness timeout")),45000))]);scene.render();window.check={B,engine,scene,level,camera};
  const material=level.entities.flatMap(r=>r.meshes).map(m=>m.material).find(m=>m?.anisotropy?.isEnabled);
  if(!material)throw new Error('Anisotropic GLB material missing');
  const report={layers:{coat:material.clearCoat.intensity,anisotropy:material.anisotropy.intensity,tangent:level.entities.flatMap(r=>r.meshes).some(m=>m.isVerticesDataPresent('tangent'))},shadows:{count:level.shadows.length,casters:level.shadows[0]?.getShadowMap().renderList.length},background:scene.meshes.some(m=>m.name==='heron-skybox'),post:camera._postProcesses.filter(Boolean).length,plugins:!!material.heronLocalLighting};

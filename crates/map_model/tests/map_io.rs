@@ -1058,7 +1058,7 @@ fn doom3_native_writer_round_trips_local_planes_pending_uv_and_literal_strings()
     );
 }
 
-fn next_audit_patch_source(dimensions: &str, grid: &str) -> String {
+fn check_patch_source(dimensions: &str, grid: &str) -> String {
     r#"{
 "classname" "worldspawn"
 {
@@ -1078,7 +1078,7 @@ GRID
 }
 
 #[test]
-fn next_audit_patch_dimensions_return_errors_without_panicking_or_large_allocations() {
+fn check_patch_dimensions_return_errors_without_panicking_or_large_allocations() {
     for dimensions in [
         "99999999999999999999 3",
         "-1 3",
@@ -1091,7 +1091,7 @@ fn next_audit_patch_dimensions_return_errors_without_panicking_or_large_allocati
         "99999999999999999 99999999999999999",
         "501 501",
     ] {
-        let source = next_audit_patch_source(dimensions, "");
+        let source = check_patch_source(dimensions, "");
         let result = std::panic::catch_unwind(|| read_map(&source, None));
         assert!(result.is_ok(), "parser panicked for {dimensions}");
         assert!(result.unwrap().is_err(), "accepted {dimensions}");
@@ -1099,7 +1099,7 @@ fn next_audit_patch_dimensions_return_errors_without_panicking_or_large_allocati
 }
 
 #[test]
-fn next_audit_patch_grids_keep_valid_dimensions_and_reject_nonfinite_uvs() {
+fn check_patch_grids_keep_valid_dimensions_and_reject_nonfinite_uvs() {
     let mut grid = String::new();
     for column in 0..5 {
         grid.push_str("( ");
@@ -1108,7 +1108,7 @@ fn next_audit_patch_grids_keep_valid_dimensions_and_reject_nonfinite_uvs() {
         }
         grid.push_str(")\n");
     }
-    let source = next_audit_patch_source("5 3", &grid);
+    let source = check_patch_source("5 3", &grid);
     let map = read_map(&source, None).unwrap();
     let patch = &map.entities[0].patches[0];
     assert_eq!(

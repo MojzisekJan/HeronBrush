@@ -1,4 +1,4 @@
-//! Read-only solid intersection and corner-join audit using reconstructed geometry.
+//! Read-only solid intersection and corner-join check using reconstructed geometry.
 use geometry_math::{
     bbox::Bbox3d,
     vec::{self, Vec3d},

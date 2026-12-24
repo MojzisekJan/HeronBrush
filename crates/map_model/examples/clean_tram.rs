@@ -1,6 +1,6 @@
 //! Tram cleanup: exact convex subtraction, material-compatible merges and small joint mitres.
 //! Mitres may remove at most 0.5 map units near a joint; no volume is added.
-//! Run the native-editor SAT audit afterwards because interactive reconstruction uses a larger tolerance.
+//! Run the native-editor SAT check afterwards because interactive reconstruction uses a larger tolerance.
 mod common;
 
 use geometry_math::{

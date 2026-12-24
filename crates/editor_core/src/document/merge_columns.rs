@@ -941,7 +941,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod audited_joins {
+mod checked_joins {
     use super::*;
     use crate::sculpt::ColumnShape;
 

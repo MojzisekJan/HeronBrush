@@ -58,7 +58,7 @@ python3 scripts/verify_linux_package.py /tmp/HeronBrush-linux-x86_64.tar.gz
 The packager checks every installed file against BUILD.json, rejects links and
 unlisted files, and preserves the installed executable's source commit. It does
 not assign the current checkout revision to an older installed binary. The archive
-includes assets, games, plugins, BUILD.json, a direct-dependency audit and a separate
+includes assets, games, plugins, BUILD.json, a direct-dependency report and a separate
 PACKAGE.json with file checksums. Its sibling .sha256 verifies the archive itself.
 The executable runs without installation when assets/ and games/ remain beside it.
 
@@ -95,7 +95,7 @@ geometry to Three.js from an unrelated working directory. Two package regression
 tests and twelve web bridge tests also passed. The release build used locked,
 offline dependencies and two Cargo build jobs. No tools were installed or fetched.
 
-The dependency audit still reports GLIBC_2.39. Older-baseline builds and clean-host
+The dependency report still lists GLIBC_2.39. Older-baseline builds and clean-host
 GUI/GPU checks remain unverified. Nothing was published. The user's active
 installation remains the earlier 39aeed25 build. Logs:
 `/tmp/heron-linux-candidate-current-build.log`,

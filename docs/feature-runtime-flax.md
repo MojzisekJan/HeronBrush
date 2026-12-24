@@ -115,7 +115,7 @@ sun. The Linux DDS importer rejected RGBA16F; the exporter now supplies a linear
 RGBA8 cube plus a shared scale restored through exposure and skylight brightness.
 This avoids clipping HDR values. The native importer still omits the model AO
 map, and this run does not establish rendered appearance. See
-[the local audit](export-audit-2026-10-28.md).
+[the local check](export-check-2026-10-28.md).
 
 ## 4 November 2026 update
 

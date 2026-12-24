@@ -1039,7 +1039,7 @@ fn converting_selection_uses_geometry_faces_and_skips_redundant_planes() {
 }
 
 #[test]
-fn audit_transaction_records_export_visibility_and_heretic_lighting() {
+fn check_transaction_records_export_visibility_and_heretic_lighting() {
     for lighting in [false, true] {
         let mut d = scene();
         if lighting {
@@ -1080,7 +1080,7 @@ fn audit_transaction_records_export_visibility_and_heretic_lighting() {
 }
 
 #[test]
-fn audit_combined_document_edit_undoes_once_at_history_capacity() {
+fn check_combined_document_edit_undoes_once_at_history_capacity() {
     let mut d = scene();
     for _ in 0..crate::history::CAPACITY {
         assert!(d.translate_selection(Vec3d::new(1.0, 0.0, 0.0)));
@@ -1097,7 +1097,7 @@ fn audit_combined_document_edit_undoes_once_at_history_capacity() {
     assert_eq!(d.to_map_text(), after);
 }
 
-fn next_audit_patch() -> map_model::io::map_reader::Patch {
+fn check_patch() -> map_model::io::map_reader::Patch {
     use map_model::io::map_reader::{Patch, PatchControlPoint};
     Patch {
         subdivisions: None,
@@ -1115,7 +1115,7 @@ fn next_audit_patch() -> map_model::io::map_reader::Patch {
         line: 0,
     }
 }
-fn next_audit_patch_document() -> Document {
+fn check_patch_document() -> Document {
     let d = Document::new(crate::world::WorldBounds::new(16.0));
     let mut world = d.tree_world().clone();
     let brush = map_model::shapes::create_cuboid(
@@ -1126,7 +1126,7 @@ fn next_audit_patch_document() -> Document {
     .unwrap();
     world.layers[0].children = vec![
         Node::new(NodeKind::Brush(brush)),
-        Node::new(NodeKind::Patch(next_audit_patch())),
+        Node::new(NodeKind::Patch(check_patch())),
     ];
     let mut d = Document::from_world(
         world,
@@ -1139,9 +1139,9 @@ fn next_audit_patch_document() -> Document {
 }
 
 #[test]
-fn next_audit_hidden_and_locked_layers_drop_patches_from_selection() {
+fn check_hidden_and_locked_layers_drop_patches_from_selection() {
     for locked in [false, true] {
-        let mut d = next_audit_patch_document();
+        let mut d = check_patch_document();
         assert_eq!(d.selection_count(), 2);
         if locked {
             assert!(d.set_layer_locked(0, true));
@@ -1160,8 +1160,8 @@ fn next_audit_hidden_and_locked_layers_drop_patches_from_selection() {
 }
 
 #[test]
-fn next_audit_invalid_patch_transforms_are_atomic_and_valid_moves_undo() {
-    let mut d = next_audit_patch_document();
+fn check_invalid_patch_transforms_are_atomic_and_valid_moves_undo() {
+    let mut d = check_patch_document();
     let before = d.to_map_text();
     let revision = d.revision();
     let undo = d.history.undo_len();
@@ -1202,7 +1202,7 @@ fn next_audit_invalid_patch_transforms_are_atomic_and_valid_moves_undo() {
     assert_eq!(d.to_map_text(), after);
 }
 
-fn next_audit_clipboard_document() -> (Document, NodeId) {
+fn check_clipboard_document() -> (Document, NodeId) {
     let d = Document::new(Default::default());
     let mut world = d.tree_world().clone();
     let brush = map_model::shapes::create_cuboid(
@@ -1235,7 +1235,7 @@ fn next_audit_clipboard_document() -> (Document, NodeId) {
         children: vec![
             entity,
             Node::new(NodeKind::Brush(brush)),
-            Node::new(NodeKind::Patch(next_audit_patch())),
+            Node::new(NodeKind::Patch(check_patch())),
             point,
         ],
     }))];
@@ -1250,8 +1250,8 @@ fn next_audit_clipboard_document() -> (Document, NodeId) {
 }
 
 #[test]
-fn next_audit_copy_and_cut_grouped_entities_do_not_duplicate_their_contents() {
-    let (mut d, _) = next_audit_clipboard_document();
+fn check_copy_and_cut_grouped_entities_do_not_duplicate_their_contents() {
+    let (mut d, _) = check_clipboard_document();
     let before = d.to_map_text();
     let text = d.cut_selection().unwrap();
     assert_eq!(d.brush_count(), 0);
@@ -1273,8 +1273,8 @@ fn next_audit_copy_and_cut_grouped_entities_do_not_duplicate_their_contents() {
 }
 
 #[test]
-fn next_audit_copy_partial_brush_entity_preserves_properties_and_only_selected_children() {
-    let (mut d, child) = next_audit_clipboard_document();
+fn check_copy_partial_brush_entity_preserves_properties_and_only_selected_children() {
+    let (mut d, child) = check_clipboard_document();
     assert!(d.open_selected_group());
     d.select_only(child);
     assert_eq!(d.selection_count(), 1);

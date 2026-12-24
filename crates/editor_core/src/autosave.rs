@@ -925,7 +925,7 @@ mod tests {
     }
 
     #[test]
-    fn next_audit_failed_backup_write_preserves_every_existing_backup() {
+    fn check_failed_backup_write_preserves_every_existing_backup() {
         let dir = scratch("failure-preserves");
         let backups = dir.join("autosave");
         fs::create_dir_all(&backups).unwrap();
@@ -944,7 +944,7 @@ mod tests {
     }
 
     #[test]
-    fn next_audit_single_backup_is_replaced_only_after_successful_write() {
+    fn check_single_backup_is_replaced_only_after_successful_write() {
         let dir = scratch("single-rotation");
         let (mut document, mut saver) = saved_document(&dir, 1);
         add_cube(&mut document, -16.0, 16.0);

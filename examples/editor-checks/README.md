@@ -50,7 +50,7 @@ exact Undo/Redo and saved-scene equality. This uses only repository textures.
 Script isolation retains asynchronous system clipboard responses so Copy/Paste
 actually reaches the application. Synthetic pointer/key input remains isolated.
 
-Current basic audit (16 October 2026): basics, fresh reopen, UV, Fillet, Clip,
+Current basic check (16 October 2026): basics, fresh reopen, UV, Fillet, Clip,
 Vertex and both material selection workflows passed in native Linux editor.
 The reopen scene exactly matched the saved one and was clean. Fillet preview
 kept the map and dirty flag unchanged until apply. UV changed exactly one face.

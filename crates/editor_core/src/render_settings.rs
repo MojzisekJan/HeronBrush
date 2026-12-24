@@ -2,7 +2,7 @@
 //!
 //! The `render` crate draws by a plain struct and knows nothing of the preference
 //! store; this is the one place that maps the store onto it. It is its own file rather
-//! than a corner of `preferences.rs` so the audit in `preferences_wired` sees these
+//! than a corner of `preferences.rs` so the check in `preferences_wired` sees these
 //! fields being read -- the store's owners are excluded from that count on purpose.
 
 use crate::preferences::pref;

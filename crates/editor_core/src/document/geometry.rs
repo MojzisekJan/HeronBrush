@@ -1540,7 +1540,7 @@ fn polygons_overlap(a: &[Vec3d], b: &[Vec3d], normal: Vec3d) -> bool {
 }
 
 #[cfg(test)]
-mod merge_audit_tests {
+mod merge_check_tests {
     use super::*;
     use map_model::brush_face::{FaceColor, Rgb, SurfaceMaterial};
 

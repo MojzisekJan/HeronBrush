@@ -402,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_audit_small_step_in_large_colliders_stays_a_step() {
+    fn scene_small_step_in_large_colliders_stays_a_step() {
         let brushes = vec![
             box_planes(Vec3::ZERO, Vec3::new(32., 32., 1024.)),
             box_planes(Vec3::new(32., 0., 0.), Vec3::new(64., 32., 1023.)),

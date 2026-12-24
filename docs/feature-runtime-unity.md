@@ -121,4 +121,4 @@ The complete edit/play check passed again, including the new environment state.
 The GPU run passed its material captures and an additional sky check: looking
 along the native sun showed a brighter glow than looking away. The file checker
 now covers Unity's sky alongside its brush normal companions. See
-[the local audit](export-audit-2026-10-28.md).
+[the local check](export-check-2026-10-28.md).

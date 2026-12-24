@@ -370,7 +370,7 @@ where useful, a resolved path or `relative_suggestion`.
 It is false for path errors or portability findings. It does not certify that a
 whole project is self-contained: automatic engine-root discovery, undeclared material
 collections, individual textures/models and engine virtual resources such as `res://`
-are outside this audit. They must not be interpreted as ordinary host paths.
+are outside this check. They must not be interpreted as ordinary host paths.
 
 
 ### Inspect material sources declared by selected maps
@@ -392,7 +392,7 @@ the project receive the same portability findings as export paths. Relative
 suggestions for map sources use the map directory as their base.
 
 A missing declaration is unverified, not evidence of no material dependencies.
-Likewise, metadata beyond the bounded inspection range is not audited. An
+Likewise, metadata beyond the bounded inspection range is not checked. An
 explicit empty list verifies only that the declaration contains no sources;
 automatic materials, individual texture names, model references and engine
 resources still need separate checks. Invalid metadata and oversized declaration

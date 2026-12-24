@@ -414,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_audit_containment_depth_reaches_the_outer_boundary() {
+    fn scene_containment_depth_reaches_the_outer_boundary() {
         let world = entity(
             "worldspawn",
             vec![
@@ -428,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_audit_tetrahedra_separated_by_two_edges_do_not_overlap() {
+    fn scene_tetrahedra_separated_by_two_edges_do_not_overlap() {
         fn tetrahedron(v: [Vec3; 4]) -> Brush {
             let mut brush = box_brush(Vec3::ZERO, Vec3::ONE, "stone");
             brush.faces.truncate(4);

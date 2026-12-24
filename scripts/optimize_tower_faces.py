@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit and hide fully covered faces of a mitered tower copy using editor geometry.
+"""Check and hide fully covered faces of a mitered tower copy using editor geometry.
 Usage: optimize_tower_faces.py source.map mitered.map output.map
 """
 import sys,json,re,hashlib,time

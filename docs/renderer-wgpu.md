@@ -9,7 +9,7 @@ still picture. The PNG render page uses it too, with accumulation and depth of f
 
 It is the `wgpu` cargo feature of `heron-brush`, on by default. `--no-default-features`
 builds the older glow / GL 4.1 renderer in `crates/render`, kept as a fallback until wgpu
-has been tested on every platform; `docs/renderer-plan.md` holds the audit that led
+has been tested on every platform; `docs/renderer-plan.md` holds the check that led
 here.
 
 ## Architecture

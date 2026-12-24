@@ -45,7 +45,7 @@ mod tags;
 mod transforms;
 
 #[cfg(test)]
-mod property_audit_tests;
+mod property_check_tests;
 #[cfg(test)]
 mod tests;
 

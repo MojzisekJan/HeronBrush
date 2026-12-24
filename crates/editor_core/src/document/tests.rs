@@ -8470,7 +8470,7 @@ fn entity_model_orientation_handles_legacy_angles_and_imported_models() {
 }
 
 #[test]
-fn audit_lasso_returns_to_the_same_layer_and_slot() {
+fn check_lasso_returns_to_the_same_layer_and_slot() {
     let mut doc = Document::new(WorldBounds::default());
     let layer = doc.add_layer("Detail");
     let lasso = add_box(
@@ -8491,7 +8491,7 @@ fn audit_lasso_returns_to_the_same_layer_and_slot() {
 }
 
 #[test]
-fn audit_lasso_obeys_individual_visibility() {
+fn check_lasso_obeys_individual_visibility() {
     let mut doc = Document::new(WorldBounds::default());
     let lasso = add_box(
         &mut doc,
@@ -8507,7 +8507,7 @@ fn audit_lasso_obeys_individual_visibility() {
 }
 
 #[test]
-fn audit_lasso_obeys_group_and_restores_parent() {
+fn check_lasso_obeys_group_and_restores_parent() {
     let mut doc = Document::new(WorldBounds::default());
     let outside = add_box(&mut doc, Vec3d::zero(), Vec3d::new(10., 10., 10.));
     let lasso = add_box(
@@ -8532,7 +8532,7 @@ fn audit_lasso_obeys_group_and_restores_parent() {
 }
 
 #[test]
-fn audit_layer_selection_includes_patches_and_excludes_hidden_nodes() {
+fn check_layer_selection_includes_patches_and_excludes_hidden_nodes() {
     let mut doc = document_with_a_patch("layer-patch");
     assert_eq!(doc.layers()[0].objects, 1);
     let hidden = add_box(&mut doc, Vec3d::zero(), Vec3d::new(10., 10., 10.));
@@ -8545,7 +8545,7 @@ fn audit_layer_selection_includes_patches_and_excludes_hidden_nodes() {
 }
 
 #[test]
-fn audit_repeat_recovers_after_listener_unwind() {
+fn check_repeat_recovers_after_listener_unwind() {
     let mut doc = Document::new(WorldBounds::default());
     let cube = add_box(&mut doc, Vec3d::zero(), Vec3d::new(10., 10., 10.));
     doc.select_only(cube);
@@ -8560,7 +8560,7 @@ fn audit_repeat_recovers_after_listener_unwind() {
 }
 
 #[cfg(test)]
-mod audited_boundaries {
+mod checked_boundaries {
     use super::*;
     fn cube(d: &mut Document) -> Vec<Vec3d> {
         let b = map_model::shapes::create_cuboid(
@@ -8737,7 +8737,7 @@ mod audited_boundaries {
     }
 }
 #[cfg(test)]
-mod audited_links {
+mod checked_links {
     use super::*;
 
     #[test]
@@ -8813,7 +8813,7 @@ mod audited_links {
 }
 
 #[cfg(test)]
-mod audited_material_ops {
+mod checked_material_ops {
     use super::*;
 
     #[test]
@@ -8877,7 +8877,7 @@ mod audited_material_ops {
     fn imported_asset_uses_the_active_layer_and_stays_in_bounds() {
         let mut d = Document::new(WorldBounds::new(128.));
         let layer = d.add_layer("objects");
-        let dir = std::env::temp_dir().join(format!("heron-audit-import-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("heron-check-import-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("item.obj");
         std::fs::write(&path, "v 0 0 0\nv 32 0 0\nv 0 32 0\nf 1 2 3\n").unwrap();

@@ -925,7 +925,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_audit_unicode_class_and_property_names() {
+    fn scene_unicode_class_and_property_names() {
         let fgd = parse("@PointClass = Šipka [ Šířka(integer) ]", "cz.fgd").unwrap();
         assert!(fgd.classes["Šipka"].properties.contains_key("Šířka"));
     }

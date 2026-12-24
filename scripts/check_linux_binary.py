@@ -15,7 +15,7 @@ import re
 import subprocess
 
 
-def audit(binary):
+def check(binary):
     dependencies = subprocess.check_output(['ldd', str(binary)], text=True)
     versions = subprocess.check_output(['readelf', '--version-info', str(binary)], text=True)
     needed = sorted(set(re.findall(r'Name: GLIBC_([0-9.]+)', versions)),
@@ -34,6 +34,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     args = parser.parse_args()
-    report = audit(args.binary.resolve(strict=True))
+    report = check(args.binary.resolve(strict=True))
     print(json.dumps(report, indent=2))
     raise SystemExit(bool(report['missing_libraries']))
