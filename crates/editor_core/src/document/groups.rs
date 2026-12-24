@@ -239,7 +239,6 @@ impl Document {
                 .filter(|n| {
                     matches!(n.kind, NodeKind::Group(_)) && wholly_selected(n, &self.selection)
                 })
-                .cloned()
                 .collect::<Vec<_>>()
         } else {
             for (layer, contents) in self.tree.world.layers.iter().enumerate() {
@@ -255,10 +254,7 @@ impl Document {
                     by_layer.push((layer, taken));
                 }
             }
-            by_layer
-                .iter()
-                .flat_map(|(_, nodes)| nodes.iter().cloned())
-                .collect()
+            by_layer.iter().flat_map(|(_, nodes)| nodes).collect()
         };
         if groups.is_empty() {
             return 0;
@@ -268,7 +264,9 @@ impl Document {
         let mut selected = HashSet::default();
         for group in &groups {
             if let NodeKind::Group(group) = &group.kind {
-                selected.extend(node::contents_in(&group.children));
+                node::visit_contents(&group.children, &mut |id| {
+                    selected.insert(id);
+                });
             }
         }
         if let Some(before) = parent {
