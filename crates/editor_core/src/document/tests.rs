@@ -8984,3 +8984,59 @@ fn a_file_another_program_changed_is_noticed_before_a_save() {
     write(&theirs, 4_000);
     assert!(opened.changed_on_disk());
 }
+
+#[test]
+fn many_lasso_brushes_take_what_each_of_them_takes() {
+    let boxed = |document: &mut Document, x: f64, y: f64, size: f64| {
+        add_box(
+            document,
+            Vec3d::new(x, y, 0.0),
+            Vec3d::new(x + size, y + size, size),
+        )
+    };
+    let mut document = Document::new(WorldBounds::default());
+    let mut lasso = Vec::new();
+    let mut others = Vec::new();
+    for n in 0..60 {
+        let n = f64::from(n);
+        // Sizes and places that repeat with different periods, so some overlap, some hold
+        // others and some stand alone.
+        let size = if n % 7.0 == 0.0 { 200.0 } else { 24.0 };
+        lasso.push(boxed(
+            &mut document,
+            (n * 53.0) % 640.0,
+            (n * 97.0) % 640.0,
+            size,
+        ));
+        others.push(boxed(
+            &mut document,
+            (n * 71.0) % 640.0,
+            (n * 31.0) % 640.0,
+            16.0,
+        ));
+    }
+    let brush = |id| {
+        node::find_node(&document.tree.world, id)
+            .unwrap()
+            .as_brush()
+            .unwrap()
+    };
+    type Test = fn(&map_model::brush::Brush, &map_model::brush::Brush) -> bool;
+    let expected = |test: Test| -> HashSet<NodeId> {
+        let taken = others.iter().copied();
+        taken
+            .filter(|other| lasso.iter().any(|l| test(brush(*l), brush(*other))))
+            .collect()
+    };
+    let touching = expected(map_model::brush::Brush::intersects);
+    let inside = expected(map_model::brush::Brush::contains_brush);
+    assert!(!inside.is_empty() && inside.len() < touching.len() && touching.len() < others.len());
+
+    document.selection = lasso.iter().copied().collect();
+    assert!(document.select_touching());
+    assert_eq!(document.selection, touching);
+    document.undo();
+    document.selection = lasso.iter().copied().collect();
+    assert!(document.select_inside());
+    assert_eq!(document.selection, inside);
+}

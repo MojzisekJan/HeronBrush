@@ -842,16 +842,18 @@ impl Document {
         reach_bounds: impl Fn(&Brush, &Bbox3d) -> bool,
     ) -> HashSet<NodeId> {
         let open = self.open_group_contents();
+        let lasso = LassoIndex::new(lasso);
         let eligible =
             |id, layer| !self.selection.contains(&id) && self.is_editable_on(id, layer, &open);
         let mut targets = HashSet::default();
         node::visit_brushes(&self.tree.world, |id, brush, layer| {
-            if eligible(id, layer) && lasso.iter().any(|source| touch(source, brush)) {
+            if eligible(id, layer) && lasso.any_near(&brush.bounds(), |source| touch(source, brush))
+            {
                 targets.insert(id);
             }
         });
         let mut consider = |id, bounds: Bbox3d| {
-            if lasso.iter().any(|source| reach_bounds(source, &bounds)) {
+            if lasso.any_near(&bounds, |source| reach_bounds(source, &bounds)) {
                 targets.insert(id);
             }
         };
@@ -1522,6 +1524,66 @@ pub(super) fn segments_overlap(a: (Vec3d, Vec3d), b: (Vec3d, Vec3d), epsilon: f6
     );
     let (low, high) = (s0.min(s1), s0.max(s1));
     high.min(length) - low.max(0.0) > epsilon
+}
+
+/// The lasso brushes in order along one axis, so that a node is tested only against the
+/// ones whose bounds it meets.
+struct LassoIndex<'a> {
+    axis: usize,
+    /// Sorted by the low end along the axis.
+    brushes: Vec<(Bbox3d, &'a Brush)>,
+    /// The furthest high end along the axis among the brushes up to and with this one.
+    reach: Vec<f64>,
+}
+
+impl<'a> LassoIndex<'a> {
+    /// The point tests allow a small distance outside the planes, which at a sharp edge
+    /// is a larger one outside the bounds.
+    const MARGIN: f64 = 1.0;
+
+    fn new(lasso: &[&'a Brush]) -> Self {
+        let mut brushes: Vec<_> = lasso
+            .iter()
+            .map(|brush| (brush.bounds().expand(Self::MARGIN), *brush))
+            .collect();
+        let spread = |axis: usize| {
+            let ends = brushes.iter().map(|(bounds, _)| bounds.min[axis]);
+            let (low, high) = ends.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), at| {
+                (low.min(at), high.max(at))
+            });
+            high - low
+        };
+        let axis = (0..3)
+            .max_by(|&a, &b| spread(a).total_cmp(&spread(b)))
+            .unwrap_or(0);
+        brushes.sort_by(|(a, _), (b, _)| a.min[axis].total_cmp(&b.min[axis]));
+        let reach = brushes
+            .iter()
+            .scan(f64::NEG_INFINITY, |furthest, (bounds, _)| {
+                *furthest = furthest.max(bounds.max[axis]);
+                Some(*furthest)
+            })
+            .collect();
+        Self {
+            axis,
+            brushes,
+            reach,
+        }
+    }
+
+    /// Whether `test` holds for one of the brushes whose bounds meet the given ones.
+    fn any_near(&self, bounds: &Bbox3d, test: impl Fn(&Brush) -> bool) -> bool {
+        let end = self
+            .brushes
+            .partition_point(|(b, _)| b.min[self.axis] <= bounds.max[self.axis]);
+        (0..end)
+            .rev()
+            .take_while(|&at| self.reach[at] >= bounds.min[self.axis])
+            .any(|at| {
+                let (near, brush) = &self.brushes[at];
+                near.intersects(bounds) && test(brush)
+            })
+    }
 }
 
 #[cfg(test)]
