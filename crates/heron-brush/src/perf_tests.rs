@@ -566,9 +566,25 @@ fn perf_egui_window_frames() {
         .and_then(|r| r.parse().ok())
         .unwrap_or(30);
     let mut rows: Vec<Stats> = Vec::new();
+    let mut maps: Vec<(String, String)> = Vec::new();
     for n in sizes() {
-        let path = scratch.0.join(format!("m{n}.map"));
-        std::fs::write(&path, bench::synthetic_map(&MapSpec::brushes(n))).unwrap();
+        maps.push((n.to_string(), bench::synthetic_map(&MapSpec::brushes(n))));
+        let mut add = |what: &str, text| maps.push((format!("{n} {what}"), text));
+        add("entities", bench::point_entity_map(n, n / 4));
+        add("linked entities", bench::targeting_map(n, n / 4));
+        add("in 200 layers", bench::layered_map(200, n));
+        let groups = bench::GroupSpec {
+            small_groups: n / 4,
+            big_group: n / 4,
+            ..bench::GroupSpec::default()
+        };
+        add("in groups", bench::grouped_map(&groups));
+    }
+    let only = std::env::var("HERON_BENCH_MAP").ok();
+    maps.retain(|(name, _)| only.as_ref().is_none_or(|only| name == only));
+    for (n, text) in maps {
+        let path = scratch.0.join("map.map");
+        std::fs::write(&path, text).unwrap();
         let ctx = egui::Context::default();
         ctx.set_embed_viewports(true);
         crate::theme::install(&ctx);
@@ -580,6 +596,7 @@ fn perf_egui_window_frames() {
         let mut app = crate::App::build(&ctx, gpu, startup).unwrap();
         let document = app.editor.document.clone();
         let camera = app.editor.camera.clone();
+        let tool = app.editor.tool.clone();
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
         let mut time = 0.0;
         let mut frame = |pointer: Option<egui::Pos2>| {
@@ -622,13 +639,17 @@ fn perf_egui_window_frames() {
             camera.borrow_mut().position[0] += 1.0;
             None
         });
-        for count in [1, 100, n] {
+        for count in [1, 100, usize::MAX] {
             {
                 let mut document = document.borrow_mut();
                 let brushes = document.selectable_brushes();
                 let caught: Vec<_> = brushes.iter().take(count).map(|(id, _)| *id).collect();
                 document.select_nodes(&caught).unwrap();
             }
+            let count = match count {
+                usize::MAX => "all".to_string(),
+                count => count.to_string(),
+            };
             measure(&format!("{count} selected"), &mut || None);
             document.borrow_mut().begin_transaction();
             measure(&format!("dragging {count}"), &mut || {
@@ -637,6 +658,31 @@ fn perf_egui_window_frames() {
                 None
             });
             document.borrow_mut().commit_transaction();
+        }
+        // Every tool with everything selected, the pointer moving over the 3D view.
+        use editor_core::tool::Tool;
+        for picked in [
+            Tool::Select,
+            Tool::Brush,
+            Tool::Clip,
+            Tool::Vertex,
+            Tool::Edge,
+            Tool::Face,
+            Tool::Rotate,
+            Tool::Scale,
+            Tool::Fillet,
+            Tool::Paint,
+            Tool::Sculpt,
+        ] {
+            *tool.borrow_mut() = picked;
+            let mut step = 0.0;
+            measure(
+                &format!("{} tool, all selected", picked.name()),
+                &mut || {
+                    step += 1.0;
+                    Some(egui::pos2(200.0 + step % 300.0, 200.0 + step % 100.0))
+                },
+            );
         }
     }
     bench::print_table("egui whole window", &rows);
