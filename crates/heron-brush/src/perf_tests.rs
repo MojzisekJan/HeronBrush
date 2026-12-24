@@ -582,9 +582,19 @@ fn perf_egui_window_frames() {
     }
     let only = std::env::var("HERON_BENCH_MAP").ok();
     maps.retain(|(name, _)| only.as_ref().is_none_or(|only| name == only));
-    for (n, text) in maps {
-        let path = scratch.0.join("map.map");
+    let mut files = Vec::new();
+    for (at, (name, text)) in maps.into_iter().enumerate() {
+        let path = scratch.0.join(format!("{at}.map"));
         std::fs::write(&path, text).unwrap();
+        files.push((name, path));
+    }
+    // A map of one's own instead, opened where it is, with its materials.
+    if let Some(path) = std::env::var_os("HERON_BENCH_FILE") {
+        let path = std::path::PathBuf::from(path);
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        files = vec![(name, path)];
+    }
+    for (n, path) in files {
         let ctx = egui::Context::default();
         ctx.set_embed_viewports(true);
         crate::theme::install(&ctx);
@@ -722,7 +732,9 @@ fn perf_egui_window_frames() {
         Action::GoTo,
         Action::SectionView,
     ] {
-        if std::env::var("HERON_BENCH_MAP").is_ok_and(|only| only != "windows") {
+        if std::env::var("HERON_BENCH_MAP").is_ok_and(|only| only != "windows")
+            || std::env::var_os("HERON_BENCH_FILE").is_some()
+        {
             break;
         }
         let ctx = egui::Context::default();
