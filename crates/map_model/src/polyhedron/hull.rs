@@ -12,7 +12,6 @@
 //! leave behind.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use smallvec::SmallVec;
 
 use geometry_math::plane::{self, Plane3d};
 use geometry_math::scalar::Float;
@@ -85,6 +84,7 @@ impl Polyhedron<f64> {
         let Lists {
             points: distinct,
             triangles,
+            horizon,
             groups,
             faces,
             rings,
@@ -97,10 +97,10 @@ impl Polyhedron<f64> {
             });
         }
 
-        build_hull(points, epsilon, triangles)?;
+        build_hull(points, epsilon, triangles, horizon)?;
         merge_coplanar(points, triangles, epsilon, groups, faces, rings);
 
-        let polygons = faces.iter().map(|ring| ring.iter().map(|&i| points[i]));
+        let polygons = (0..faces.ends.len()).map(|at| faces.ring(at).iter().map(|&i| points[i]));
         Polyhedron::from_polygons(polygons, epsilon).map_err(HullError::Degenerate)
     }
 }
@@ -111,10 +111,57 @@ impl Polyhedron<f64> {
 struct Lists {
     points: Vec<Vec3d>,
     triangles: Vec<Triangle>,
-    /// Triangles that share a plane, by their index. A quad needs just two members.
-    groups: Vec<(Plane3d, SmallVec<[usize; 2]>)>,
-    faces: Vec<Ring>,
+    horizon: Horizon,
+    groups: Groups,
+    faces: Rings,
     rings: RingTables,
+}
+
+/// The edges of the triangles that a new point of the hull sees.
+#[derive(Default)]
+struct Horizon {
+    edges: Vec<(usize, usize)>,
+    /// The same edges, filled only when there are many of them.
+    set: FxHashSet<(usize, usize)>,
+}
+
+/// Triangles that share a plane.
+#[derive(Default)]
+struct Groups {
+    /// Each plane, with where its triangles end in `members`.
+    planes: Vec<(Plane3d, usize)>,
+    /// The triangles by their index, one group after another.
+    members: Vec<usize>,
+    /// The group of each triangle.
+    group_of: Vec<usize>,
+}
+
+impl Groups {
+    fn members(&self, group: usize) -> &[usize] {
+        let start = group
+            .checked_sub(1)
+            .map_or(0, |before| self.planes[before].1);
+        &self.members[start..self.planes[group].1]
+    }
+}
+
+/// The corners of each face in winding order, one face after another.
+#[derive(Default)]
+struct Rings {
+    corners: Vec<usize>,
+    ends: Vec<usize>,
+}
+
+impl Rings {
+    fn ring(&self, face: usize) -> &[usize] {
+        let start = face.checked_sub(1).map_or(0, |before| self.ends[before]);
+        &self.corners[start..self.ends[face]]
+    }
+
+    fn push(&mut self, corners: impl IntoIterator<Item = usize>) {
+        self.corners.extend(corners);
+        self.ends.push(self.corners.len());
+    }
 }
 
 /// Hash tables for finding the outline of a face.
@@ -122,6 +169,8 @@ struct Lists {
 struct RingTables {
     edges: Tables<(usize, usize), ()>,
     next: Tables<usize, usize>,
+    /// The outline of one face.
+    ring: Vec<usize>,
 }
 
 /// Emptied hash tables, each with the number of entries it was first made for.
@@ -211,10 +260,13 @@ fn build_hull(
     points: &[Vec3d],
     epsilon: f64,
     triangles: &mut Vec<Triangle>,
+    horizon: &mut Horizon,
 ) -> Result<(), HullError> {
     let seed_plane = initial_tetrahedron(points, epsilon, triangles)?;
-    let mut visible_edges = SmallVec::<[(usize, usize); 12]>::new();
-    let mut edge_set = FxHashSet::default();
+    let Horizon {
+        edges: visible_edges,
+        set: edge_set,
+    } = horizon;
 
     for (index, point) in points.iter().enumerate() {
         if seed_plane.contains(&index) {
@@ -235,13 +287,13 @@ fn build_hull(
         });
 
         // A horizon edge has no visible reverse. Small regions are common
-        // and fit inline. Keep the large-region hash table local to this hull.
-        let use_set = visible_edges.len() > visible_edges.inline_size();
+        // and quick to search without a hash table.
+        let use_set = visible_edges.len() > 12;
         if use_set {
             edge_set.clear();
             edge_set.extend(visible_edges.iter().copied());
         }
-        for &(a, b) in &visible_edges {
+        for &(a, b) in visible_edges.iter() {
             let internal = if use_set {
                 edge_set.contains(&(b, a))
             } else {
@@ -326,8 +378,6 @@ const COPLANAR_NORMAL_TOLERANCE: f64 = 1e-6;
 /// The distance tolerance used alongside [`COPLANAR_NORMAL_TOLERANCE`].
 const COPLANAR_DISTANCE_TOLERANCE: f64 = 1e-6;
 
-type Ring = SmallVec<[usize; 4]>;
-
 /// Merges triangles that share a plane into single polygonal faces.
 ///
 /// Without this the hull of a box would have twelve triangular faces rather than six
@@ -336,28 +386,55 @@ fn merge_coplanar(
     points: &[Vec3d],
     triangles: &[Triangle],
     epsilon: f64,
-    groups: &mut Vec<(Plane3d, SmallVec<[usize; 2]>)>,
-    faces: &mut Vec<Ring>,
+    groups: &mut Groups,
+    faces: &mut Rings,
     tables: &mut RingTables,
 ) {
-    groups.clear();
-    for (i, triangle) in triangles.iter().enumerate() {
-        let group = groups.iter_mut().find(|(plane, _)| {
+    let Groups {
+        planes,
+        members,
+        group_of,
+    } = groups;
+    planes.clear();
+    group_of.clear();
+    // Count the triangles of each plane, then lay them out group after group.
+    for triangle in triangles {
+        let known = planes.iter().position(|(plane, _)| {
             vec::dot(plane.normal, triangle.plane.normal) > 1.0 - COPLANAR_NORMAL_TOLERANCE
                 && (plane.distance - triangle.plane.distance).abs() < COPLANAR_DISTANCE_TOLERANCE
         });
-        match group {
-            Some((_, members)) => members.push(i),
-            None => groups.push((triangle.plane, smallvec::smallvec![i])),
-        }
+        let group = known.unwrap_or_else(|| {
+            planes.push((triangle.plane, 0));
+            planes.len() - 1
+        });
+        planes[group].1 += 1;
+        group_of.push(group);
+    }
+    let mut start = 0;
+    for (_, place) in planes.iter_mut() {
+        let count = std::mem::replace(place, start);
+        start += count;
+    }
+    members.clear();
+    members.resize(triangles.len(), 0);
+    for (triangle, &group) in group_of.iter().enumerate() {
+        let place = &mut planes[group].1;
+        members[*place] = triangle;
+        *place += 1;
     }
 
-    faces.clear();
-    faces.extend(
-        groups
-            .iter()
-            .filter_map(|(_, members)| merge_group(points, triangles, members, epsilon, tables)),
-    );
+    faces.corners.clear();
+    faces.ends.clear();
+    for group in 0..groups.planes.len() {
+        merge_group(
+            points,
+            triangles,
+            groups.members(group),
+            epsilon,
+            tables,
+            faces,
+        );
+    }
 }
 
 /// Chains the outer boundary of a group of coplanar triangles into one ring.
@@ -370,9 +447,11 @@ fn merge_group(
     members: &[usize],
     epsilon: f64,
     tables: &mut RingTables,
-) -> Option<Ring> {
+    faces: &mut Rings,
+) {
     if let &[single] = members {
-        return Some(Ring::from_slice(&triangles[single].vertices));
+        faces.push(triangles[single].vertices);
+        return;
     }
 
     // Keep insertion and iteration order unchanged: the first key in `next`
@@ -382,16 +461,17 @@ fn merge_group(
     let outline = all_edges.1.keys().copied();
     let outline = outline.filter(|&(a, b)| !all_edges.1.contains_key(&(b, a)));
     let next = tables.next.fill(outline);
-    let ring = walk_outline(&next.1);
+    if walk_outline(&next.1, &mut tables.ring).is_some() {
+        push_corners(points, &tables.ring, epsilon, faces);
+    }
     tables.edges.put_back(all_edges);
     tables.next.put_back(next);
-    Some(drop_colinear(points, ring?, epsilon))
 }
 
 /// Walks an outline from any vertex on it. `next` gives the vertex after each.
-fn walk_outline(next: &FxHashMap<usize, usize>) -> Option<Ring> {
+fn walk_outline(next: &FxHashMap<usize, usize>, ring: &mut Vec<usize>) -> Option<()> {
     let start = *next.keys().next()?;
-    let mut ring = Ring::new();
+    ring.clear();
     ring.push(start);
     let mut current = *next.get(&start)?;
     while current != start {
@@ -402,35 +482,29 @@ fn walk_outline(next: &FxHashMap<usize, usize>) -> Option<Ring> {
             return None;
         }
     }
-    Some(ring)
+    Some(())
 }
 
-/// Removes vertices that lie on the straight line between their neighbours.
+/// Adds a face with the given outline, without the vertices that lie on the straight line
+/// between their neighbours.
 ///
 /// Merging triangles can leave a vertex in the middle of what is now a straight edge; it
 /// is not a corner of the face and would make the mesh's edge pairing inconsistent.
-fn drop_colinear(points: &[Vec3d], ring: Ring, epsilon: f64) -> Ring {
-    if ring.len() <= 3 {
-        return ring;
-    }
-
-    let mut result = Ring::with_capacity(ring.len());
-    for i in 0..ring.len() {
+fn push_corners(points: &[Vec3d], ring: &[usize], epsilon: f64, faces: &mut Rings) {
+    let is_corner = |i: usize| {
         let previous = points[ring[(i + ring.len() - 1) % ring.len()]];
         let current = points[ring[i]];
         let next = points[ring[(i + 1) % ring.len()]];
 
         // The cross product of the two edges vanishes exactly when they are parallel.
-        let area = vec::length(vec::cross(current - previous, next - current));
-        if area > epsilon {
-            result.push(ring[i]);
-        }
-    }
-
-    if result.len() >= 3 {
-        result
-    } else {
-        ring
+        vec::length(vec::cross(current - previous, next - current)) > epsilon
+    };
+    let start = faces.corners.len();
+    faces.push((0..ring.len()).filter(|&i| is_corner(i)).map(|i| ring[i]));
+    if ring.len() <= 3 || faces.corners.len() - start < 3 {
+        faces.corners.truncate(start);
+        faces.ends.pop();
+        faces.push(ring.iter().copied());
     }
 }
 
@@ -444,9 +518,9 @@ mod tests {
         triangles: &[Triangle],
         members: &[usize],
         epsilon: f64,
-    ) -> Option<Ring> {
+    ) -> Option<Vec<usize>> {
         if let &[single] = members {
-            return Some(Ring::from_slice(&triangles[single].vertices));
+            return Some(triangles[single].vertices.to_vec());
         }
 
         // Keep insertion and iteration order unchanged: the first key in `next`
@@ -466,7 +540,7 @@ mod tests {
 
         // Walk the boundary from any vertex on it.
         let start = *next.keys().next()?;
-        let mut ring = Ring::new();
+        let mut ring = Vec::new();
         ring.push(start);
         let mut current = *next.get(&start)?;
         while current != start {
@@ -478,7 +552,9 @@ mod tests {
             }
         }
 
-        Some(drop_colinear(points, ring, epsilon))
+        let mut faces = Rings::default();
+        push_corners(points, &ring, epsilon, &mut faces);
+        Some(faces.corners)
     }
 
     #[test]
@@ -491,7 +567,8 @@ mod tests {
             (state >> 33) % below
         };
         let mut tables = RingTables::default();
-        let (mut triangles, mut groups, mut faces) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut groups, mut faces) = (Groups::default(), Rings::default());
+        let (mut triangles, mut horizon) = (Vec::new(), Horizon::default());
         let mut sizes = std::collections::BTreeSet::new();
         for _ in 0..600 {
             let mut points = Vec::new();
@@ -512,7 +589,9 @@ mod tests {
             }
             let mut distinct = Vec::new();
             distinct_points(&points, 1e-7, &mut distinct);
-            if distinct.len() < 4 || build_hull(&distinct, 1e-7, &mut triangles).is_err() {
+            if distinct.len() < 4
+                || build_hull(&distinct, 1e-7, &mut triangles, &mut horizon).is_err()
+            {
                 continue;
             }
             merge_coplanar(
@@ -523,12 +602,13 @@ mod tests {
                 &mut faces,
                 &mut tables,
             );
-            let expected: Vec<_> = groups
-                .iter()
-                .filter_map(|(_, m)| ring_from_new_tables(&distinct, &triangles, m, 1e-7))
+            let expected: Vec<_> = (0..groups.planes.len())
+                .map(|group| groups.members(group))
+                .filter_map(|m| ring_from_new_tables(&distinct, &triangles, m, 1e-7))
                 .collect();
-            assert_eq!(faces, expected);
-            sizes.extend(faces.iter().map(|face| face.len()));
+            let built: Vec<_> = (0..faces.ends.len()).map(|at| faces.ring(at)).collect();
+            assert_eq!(built, expected);
+            sizes.extend(built.iter().map(|face| face.len()));
         }
         assert!(sizes.contains(&4) && sizes.last() > Some(&60), "{sizes:?}");
     }
