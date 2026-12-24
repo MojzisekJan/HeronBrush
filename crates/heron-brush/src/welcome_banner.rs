@@ -109,39 +109,67 @@ pub fn draw(source: &Source, layout: Layout) -> ColorImage {
     let left = (source.width as f32 - width as f32 / k).max(0.0) / 2.0;
     let (lx, ly, lr) = (layout.logo.0 * s, layout.logo.1 * s, layout.logo.2 * s);
     let cell = 6.0 * s;
-    let mut pixels = Vec::with_capacity(width * height);
-    for y in 0..height {
+    // What is the same all the way down a column.
+    struct Column {
+        /// The column of the render shown here.
+        from: usize,
+        dark: f32,
+        /// The square of the distance to the middle of the halftone cell.
+        aside: f32,
+        fine: f32,
+    }
+    let columns: Vec<Column> = (0..width)
+        .map(|x| {
+            let across = x as f32 / width.max(1) as f32;
+            let band = ramp(
+                &[(0.30, 0.0), (0.55, 1.0), (0.75, 1.0), (0.92, 0.0)],
+                across,
+            );
+            let middle = ((x as f32 / cell).floor() + 0.5) * cell;
+            Column {
+                from: ((left + x as f32 / k) as usize).min(source.width - 1),
+                // Darker towards the title on the left, a little at the far right.
+                dark: ramp(
+                    &[(0.0, 0.92), (0.42, 0.55), (0.75, 0.05), (1.0, 0.35)],
+                    across,
+                ),
+                aside: (x as f32 - middle).powi(2),
+                fine: 1.1 * s * band,
+            }
+        })
+        .collect();
+    let outer = lr + 2.0 * s;
+    let rings = [
+        (lr, 0.0),
+        (outer + 4.0 * s, 1.0),
+        (lr + 110.0 * s, 0.55),
+        (lr + 300.0 * s, 0.0),
+    ];
+    let draw_row = |(y, row): (usize, &mut [Color32])| {
         let down = y as f32 / height.max(1) as f32;
         let up = 1.0 - down;
         let sy = ((top + y as f32 / k) as usize).min(source.height - 1);
         let scan = (y as f32 / s) % 3.0 < 1.0;
-        for x in 0..width {
-            let across = x as f32 / width.max(1) as f32;
-            let sx = ((left + x as f32 / k) as usize).min(source.width - 1);
-            let light = source.light[sy * source.width + sx];
+        let light = &source.light[sy * source.width..][..source.width];
+        // Halftone: fine dots in the middle band, growing towards the foot, where they
+        // take the page's colour so the banner dissolves into it.
+        let below = (y as f32 - ((y as f32 / cell).floor() + 0.5) * cell).powi(2);
+        let middle = 1.9 * s * ramp(&[(0.0, 1.0), (0.22, 0.9), (0.48, 0.0)], up);
+        let coarse = 2.8 * s * ramp(&[(0.0, 1.0), (0.22, 0.0)], up);
+        let growing = middle.max(coarse);
+        // The last rows are the page itself, under the dots' foot.
+        let foot = ramp(&[(0.0, 1.0), (0.04, 0.0)], up);
+        for (x, (column, pixel)) in columns.iter().zip(row).enumerate() {
+            let light = light[column.from];
             let light = (((light - 0.5) * 1.25 + 0.5) * 0.95).clamp(0.0, 1.0);
             let mut colour = [TINT[0] * light, TINT[1] * light, TINT[2] * light];
-            // Darker towards the title on the left, a little at the far right.
-            let dark = ramp(
-                &[(0.0, 0.92), (0.42, 0.55), (0.75, 0.05), (1.0, 0.35)],
-                across,
-            );
-            colour = mix(colour, SHADE, dark);
+            colour = mix(colour, SHADE, column.dark);
 
             // Diffraction rings round the logo: two sets a touch apart in spacing and
             // centre, so they beat into moiré, fading outwards.
             let (dx, dy) = (x as f32 - lx, y as f32 - ly);
             let radius = (dx * dx + dy * dy).sqrt();
-            let outer = lr + 2.0 * s;
-            let fade = ramp(
-                &[
-                    (lr, 0.0),
-                    (outer + 4.0 * s, 1.0),
-                    (lr + 110.0 * s, 0.55),
-                    (lr + 300.0 * s, 0.0),
-                ],
-                radius,
-            );
+            let fade = ramp(&rings, radius);
             if fade > 0.0 {
                 colour = mix(colour, BLUE_RING, 0.30 * fade * ring(radius / s, 5.0, 0.8));
                 let (ex, ey) = (dx - 18.0 * s, dy - 8.0 * s);
@@ -149,35 +177,26 @@ pub fn draw(source: &Source, layout: Layout) -> ColorImage {
                 colour = mix(colour, ORANGE_RING, 0.16 * fade * ring(second, 5.5, 0.7));
             }
 
-            // Halftone: fine dots in the middle band, growing towards the foot, where
-            // they take the page's colour so the banner dissolves into it.
-            let (cx, cy) = (
-                ((x as f32 / cell).floor() + 0.5) * cell,
-                ((y as f32 / cell).floor() + 0.5) * cell,
-            );
-            let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
-            let band = ramp(
-                &[(0.30, 0.0), (0.55, 1.0), (0.75, 1.0), (0.92, 0.0)],
-                across,
-            );
-            let fine = 1.1 * s * band;
-            let middle = 1.9 * s * ramp(&[(0.0, 1.0), (0.22, 0.9), (0.48, 0.0)], up);
-            let coarse = 2.8 * s * ramp(&[(0.0, 1.0), (0.22, 0.0)], up);
+            let d = (column.aside + below).sqrt();
             let dot = |r: f32| (r - d + 0.5).clamp(0.0, 1.0);
-            colour = mix(colour, SHADE, dot(fine));
-            colour = mix(colour, page, dot(middle.max(coarse)));
+            colour = mix(colour, SHADE, dot(column.fine));
+            colour = mix(colour, page, dot(growing));
 
             if scan {
                 colour = [colour[0] * 0.86, colour[1] * 0.86, colour[2] * 0.86];
             }
-            // The last rows are the page itself, under the dots' foot.
-            colour = mix(colour, page, ramp(&[(0.0, 1.0), (0.04, 0.0)], up));
-            pixels.push(Color32::from_rgb(
-                colour[0] as u8,
-                colour[1] as u8,
-                colour[2] as u8,
-            ));
+            colour = mix(colour, page, foot);
+            *pixel = Color32::from_rgb(colour[0] as u8, colour[1] as u8, colour[2] as u8);
         }
+    };
+    let mut pixels = vec![Color32::BLACK; width * height];
+    #[cfg(target_arch = "wasm32")]
+    pixels.chunks_mut(width.max(1)).enumerate().for_each(draw_row);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        let rows = pixels.par_chunks_mut(width.max(1)).enumerate();
+        rows.for_each(draw_row);
     }
     ColorImage {
         size: [width, height],
