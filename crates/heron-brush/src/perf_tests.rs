@@ -597,6 +597,7 @@ fn perf_egui_window_frames() {
         let document = app.editor.document.clone();
         let camera = app.editor.camera.clone();
         let tool = app.editor.tool.clone();
+        let window = app.window.clone();
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
         let mut time = 0.0;
         let mut frame = |pointer: Option<egui::Pos2>| {
@@ -659,6 +660,20 @@ fn perf_egui_window_frames() {
             });
             document.borrow_mut().commit_transaction();
         }
+        // The inspector's tabs, with everything selected and with one thing.
+        for count in ["all", "1"] {
+            if count == "1" {
+                let mut document = document.borrow_mut();
+                let id = document.selectable_brushes()[0].0;
+                document.select_only(id);
+            }
+            for (page, name) in ["Map", "Entity", "Face"].iter().enumerate() {
+                window.borrow_mut().show_page = Some(page);
+                measure(&format!("{name} tab, {count} selected"), &mut || None);
+            }
+            window.borrow_mut().show_page = Some(0);
+        }
+        document.borrow_mut().select_all();
         // Every tool with everything selected, the pointer moving over the 3D view.
         use editor_core::tool::Tool;
         for picked in [
