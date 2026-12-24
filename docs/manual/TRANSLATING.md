@@ -16,7 +16,7 @@ The built-in manual is `docs/manual/en.md`, translated into all 29 other UI lang
 Add one line to `MANUALS` in `crates/editor_core/src/manual.rs`, with the search placeholder and the "nothing found" text in your language:
 
 ```
-Manual { language: Language::German, text: include_str!("../../../docs/manual/de.md"), search: "Dokumentation durchsuchen", nothing: "Keine passenden Kapitel" },
+Manual { language: Language::German, file: "de.md", search: "Dokumentation durchsuchen", nothing: "Keine passenden Kapitel" },
 ```
 
 The editor then offers the language in the manual's language list and opens it by default when it is the UI language.

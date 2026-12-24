@@ -1376,6 +1376,7 @@ version = "0.2.0"
 dependencies = [
  "data-encoding",
  "file_store",
+ "flate2",
  "geometry_math",
  "getrandom 0.3.4",
  "gif",

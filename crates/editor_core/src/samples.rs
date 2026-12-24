@@ -1,95 +1,13 @@
 //! The example maps bundled with the editor.
 //!
-//! Bundled samples are embedded in the binary and written to the configuration directory when first
+//! They are compressed inside the binary, in the order `bundled/maps.txt` lists them, which is
+//! the order of the welcome window, and written to the configuration directory when first
 //! needed. Their generator scripts use the MCP document API.
 
+use crate::bundle;
+#[cfg(not(target_arch = "wasm32"))]
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-#[cfg(not(target_arch = "wasm32"))]
-#[path = "motion_sample_resources.rs"]
-mod motion_resources;
-#[cfg(not(target_arch = "wasm32"))]
-#[path = "sample_resources.rs"]
-mod resources;
-
-/// One bundled example.
-pub struct Sample {
-    /// The file it is written as; its stem is what the welcome window shows.
-    pub file: &'static str,
-    /// The `.map` text.
-    pub map: &'static str,
-}
-
-/// Every bundled example, in the order the welcome window lists them.
-pub const SAMPLES: &[Sample] = &[
-    Sample {
-        file: "motion_lab/motion_lab.map",
-        map: include_str!("../../../demos/motion_lab/motion_lab.map"),
-    },
-    Sample {
-        file: "water_lab/water_lab.map",
-        map: include_str!("../../../demos/water_lab/water_lab.map"),
-    },
-    Sample {
-        file: "lantern_lane/lantern_lane.map",
-        map: include_str!("../../../demos/lantern_lane/lantern_lane.map"),
-    },
-    Sample {
-        file: "dragon.map",
-        map: include_str!("../../../assets/dragon.map"),
-    },
-    Sample {
-        file: "bookshelf.map",
-        map: include_str!("../../../assets/bookshelf.map"),
-    },
-    Sample {
-        file: "bridge.map",
-        map: include_str!("../../../assets/bridge.map"),
-    },
-    Sample {
-        file: "airship.map",
-        map: include_str!("../../../assets/airship.map"),
-    },
-    Sample {
-        file: "boat.map",
-        map: include_str!("../../../assets/boat.map"),
-    },
-    Sample {
-        file: "plane.map",
-        map: include_str!("../../../assets/plane.map"),
-    },
-    Sample {
-        file: "windmill.map",
-        map: include_str!("../../../assets/windmill.map"),
-    },
-    Sample {
-        file: "locomotive.map",
-        map: include_str!("../../../assets/locomotive.map"),
-    },
-    Sample {
-        file: "tram.map",
-        map: include_str!("../../../assets/tram.map"),
-    },
-    Sample {
-        file: "truck.map",
-        map: include_str!("../../../assets/truck.map"),
-    },
-    Sample {
-        file: "bench.map",
-        map: include_str!("../../../assets/bench.map"),
-    },
-    Sample {
-        file: "crate.map",
-        map: include_str!("../../../assets/crate.map"),
-    },
-    Sample {
-        file: "lamp.map",
-        map: include_str!("../../../assets/lamp.map"),
-    },
-    Sample {
-        file: "pillar.map",
-        map: include_str!("../../../assets/pillar.map"),
-    },
-];
 
 /// Where the examples are written, beside the preferences.
 pub fn directory() -> PathBuf {
@@ -100,9 +18,9 @@ pub fn directory() -> PathBuf {
 /// Files changed by the user, and the editable Motion Lab project, stay intact.
 pub fn ensure() -> Vec<PathBuf> {
     #[cfg(target_arch = "wasm32")]
-    return SAMPLES
+    return bundle::MAPS
         .iter()
-        .map(|sample| directory().join(sample.file))
+        .map(|map| directory().join(map.name))
         .collect();
     #[cfg(not(target_arch = "wasm32"))]
     ensure_in(&directory())
@@ -111,10 +29,10 @@ pub fn ensure() -> Vec<PathBuf> {
 /// The bundled text of the example at `path`, where [`ensure`] would have written it.
 pub fn bundled(path: &Path) -> Option<&'static str> {
     let file = path.strip_prefix(directory()).ok()?;
-    SAMPLES
+    bundle::MAPS
         .iter()
-        .find(|sample| Path::new(sample.file) == file)
-        .map(|sample| sample.map)
+        .find(|map| Path::new(map.name) == file)
+        .map(|map| map.text())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -130,7 +48,7 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
 fn install_sample(
     dir: &Path,
     name: &str,
-    bytes: &[u8],
+    bytes: impl FnOnce() -> Cow<'static, [u8]>,
     bundled: [u8; 32],
     installed: &mut Installed,
 ) -> std::io::Result<PathBuf> {
@@ -157,7 +75,7 @@ fn install_sample(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    crate::files::write_atomic(&path, bytes)?;
+    crate::files::write_atomic(&path, bytes())?;
     if !editable {
         installed.insert(name.to_owned(), bundled);
     }
@@ -166,23 +84,20 @@ fn install_sample(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn ensure_in(dir: &Path) -> Vec<PathBuf> {
-    // All bundled bytes are immutable, so hash them just once per editor process.
-    static DIGESTS: std::sync::OnceLock<Vec<[u8; 32]>> = std::sync::OnceLock::new();
-    let files = resources::FILES
+    let files = bundle::RESOURCES
         .iter()
-        .chain(motion_resources::FILES)
-        .map(|&(name, bytes)| (name, bytes, false))
-        .chain(SAMPLES.iter().map(|s| (s.file, s.map.as_bytes(), true)));
-    let hashes = DIGESTS.get_or_init(|| files.clone().map(|(_, bytes, _)| digest(bytes)).collect());
+        .map(|file| (file, false))
+        .chain(bundle::MAPS.iter().map(|map| (map, true)));
     let index = dir.join(".heron-samples.json");
     let previous = std::fs::read(&index).ok();
     let mut installed = previous
         .as_deref()
         .and_then(|bytes| serde_json::from_slice::<Installed>(bytes).ok())
         .unwrap_or_default();
-    let mut paths = Vec::with_capacity(SAMPLES.len());
-    for ((name, bytes, is_map), &hash) in files.zip(hashes) {
-        if let Ok(path) = install_sample(dir, name, bytes, hash, &mut installed) {
+    let mut paths = Vec::with_capacity(bundle::MAPS.len());
+    for (file, is_map) in files {
+        let bytes = || file.bytes();
+        if let Ok(path) = install_sample(dir, file.name, bytes, file.digest, &mut installed) {
             if is_map {
                 paths.push(path);
             }
@@ -207,14 +122,29 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut installed = Installed::new();
         for name in ["example.map", "textures/stone.png"] {
-            let path = install_sample(&dir, name, b"one", digest(b"one"), &mut installed).unwrap();
-            install_sample(&dir, name, b"two", digest(b"two"), &mut installed).unwrap();
+            let path = install_sample(&dir, name, || b"one".into(), digest(b"one"), &mut installed)
+                .unwrap();
+            install_sample(&dir, name, || b"two".into(), digest(b"two"), &mut installed).unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), b"two");
             std::fs::write(&path, b"my edits").unwrap();
-            install_sample(&dir, name, b"three", digest(b"three"), &mut installed).unwrap();
+            install_sample(
+                &dir,
+                name,
+                || b"three".into(),
+                digest(b"three"),
+                &mut installed,
+            )
+            .unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), b"my edits");
             installed.clear();
-            install_sample(&dir, name, b"four", digest(b"four"), &mut installed).unwrap();
+            install_sample(
+                &dir,
+                name,
+                || b"four".into(),
+                digest(b"four"),
+                &mut installed,
+            )
+            .unwrap();
             assert_eq!(std::fs::read(path).unwrap(), b"my edits");
         }
         std::fs::remove_dir_all(dir).unwrap();
@@ -223,14 +153,14 @@ mod tests {
     #[test]
     fn every_bundled_map_parses() {
         let bounds = geometry_math::bbox::Bbox3d::from_scalars(-16384.0, 16384.0);
-        for sample in SAMPLES {
-            let map = map_model::io::map_reader::read_map(sample.map, None)
-                .unwrap_or_else(|e| panic!("{} does not parse: {e}", sample.file));
+        for sample in &bundle::MAPS {
+            let map = map_model::io::map_reader::read_map(sample.text(), None)
+                .unwrap_or_else(|e| panic!("{} does not parse: {e}", sample.name));
             let tree = map_model::node::build_tree(&map, &bounds);
             assert!(
                 !map_model::node::brushes(&tree.world).is_empty(),
                 "{} has no brushes",
-                sample.file
+                sample.name
             );
         }
     }
@@ -316,7 +246,7 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
 
         let first = ensure_in(&dir);
-        assert_eq!(first.len(), SAMPLES.len());
+        assert_eq!(first.len(), bundle::MAPS.len());
         for path in &first {
             assert!(path.is_file());
         }

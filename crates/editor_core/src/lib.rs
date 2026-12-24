@@ -10,6 +10,7 @@ pub mod animation_drag2d;
 pub mod animation_editor;
 pub mod animation_timeline;
 pub mod assemble_tool;
+mod bundle;
 pub mod camera2d;
 pub mod cli;
 pub mod clip_tool;

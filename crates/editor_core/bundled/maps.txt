@@ -1,0 +1,17 @@
+demos/motion_lab/motion_lab.map
+demos/water_lab/water_lab.map
+demos/lantern_lane/lantern_lane.map
+assets/dragon.map
+assets/bookshelf.map
+assets/bridge.map
+assets/airship.map
+assets/boat.map
+assets/plane.map
+assets/windmill.map
+assets/locomotive.map
+assets/tram.map
+assets/truck.map
+assets/bench.map
+assets/crate.map
+assets/lamp.map
+assets/pillar.map
