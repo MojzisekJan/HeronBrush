@@ -32,20 +32,39 @@ use super::{
 use crate::clip_tool::ClipTool;
 use crate::motion_preview::{Mesh, Motion};
 use crate::view_filters::ViewFilters;
-use geometry_math::vec::Vec2f;
+use geometry_math::vec::{Vec2f, Vec3d};
+use map_model::brush_face::SurfaceMaterial;
 
-/// One brush face's run of triangles in a [`NodeSurface`].
+/// One brush face's run of triangles in a [`NodeSurface`], and what they all share.
 #[derive(Debug, Clone, PartialEq)]
 struct FaceRun {
     range: Range<u32>,
     face: u32,
     /// A painted face is never tinted as selected: its colour is the point.
     painted: bool,
+    selected: bool,
+    normal: Vec3d,
+    material: Option<usize>,
+    color: [f32; 3],
+    alpha: f32,
+    surface_material: Option<SurfaceMaterial>,
+    /// The colours at the corners of each triangle of a gradient; empty for other faces,
+    /// which takes no allocation.
+    corner_colors: Vec<[[f32; 3]; 3]>,
+}
+
+/// What a triangle of a brush does not share with the rest of its face.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Corners {
+    positions: [Vec3d; 3],
+    uv: [Vec2f; 3],
 }
 
 /// A node's triangles, `selected` flags included.
 #[derive(Debug, Clone, PartialEq)]
 enum Triangles {
+    /// A brush's, the rest of which is in its [`FaceRun`]s.
+    Brush(Vec<Corners>),
     Own(Vec<Triangle>),
     Light(light_marker::Symbol),
 }
@@ -53,6 +72,7 @@ enum Triangles {
 impl Triangles {
     fn len(&self) -> usize {
         match self {
+            Self::Brush(triangles) => triangles.len(),
             Self::Own(triangles) => triangles.len(),
             Self::Light(_) => light_marker::Symbol::len(),
         }
@@ -61,6 +81,7 @@ impl Triangles {
     #[cfg(test)]
     fn capacity(&self) -> usize {
         match self {
+            Self::Brush(triangles) => triangles.capacity(),
             Self::Own(triangles) => triangles.capacity(),
             Self::Light(_) => 0,
         }
@@ -92,16 +113,41 @@ impl NodeSurface {
         (self.triangles.len(), self.triangles.capacity())
     }
 
-    /// The node's triangles, `selected` flags included. Those of a light are worked out
-    /// into `room`.
+    /// The node's triangles, `selected` flags included. Those that are not kept whole are
+    /// put together in `room`.
     pub fn triangles<'a>(&'a self, room: &'a mut Vec<Triangle>) -> &'a [Triangle] {
-        match &self.triangles {
-            Triangles::Own(triangles) => triangles,
-            Triangles::Light(symbol) => {
-                room.clear();
-                room.extend(symbol.triangles());
-                room
-            }
+        if let Triangles::Own(triangles) = &self.triangles {
+            return triangles;
+        }
+        room.clear();
+        self.append_to(room);
+        room
+    }
+
+    /// Adds the node's triangles to `out`.
+    fn append_to(&self, out: &mut Vec<Triangle>) {
+        let corners = match &self.triangles {
+            Triangles::Brush(corners) => corners,
+            Triangles::Own(triangles) => return out.extend_from_slice(triangles),
+            Triangles::Light(symbol) => return out.extend(symbol.triangles()),
+        };
+        out.reserve(corners.len());
+        for run in &self.faces {
+            let corners = &corners[run.range.start as usize..run.range.end as usize];
+            out.extend(corners.iter().enumerate().map(|(at, corners)| Triangle {
+                positions: corners.positions,
+                normal: run.normal,
+                corner_normals: None,
+                uv: corners.uv,
+                material: run.material,
+                corner_colors: run.corner_colors.get(at).copied(),
+                color: run.color,
+                alpha: run.alpha,
+                surface_material: run.surface_material,
+                locked: self.locked,
+                selected: run.selected,
+                painted: run.painted,
+            }));
         }
     }
 }
@@ -227,10 +273,7 @@ impl SurfaceCache {
         for id in &self.order {
             let surface = &self.nodes[id];
             let start = mesh.triangles.len();
-            match &surface.triangles {
-                Triangles::Own(triangles) => mesh.triangles.extend_from_slice(triangles),
-                Triangles::Light(symbol) => mesh.triangles.extend(symbol.triangles()),
-            }
+            surface.append_to(&mut mesh.triangles);
             if let Some(owners) = &mut owners {
                 if surface.faces.is_empty() {
                     owners.push((start..mesh.triangles.len(), *id, None));
@@ -272,28 +315,22 @@ fn patch_selection(
     faces: &HashSet<FaceRef>,
 ) {
     let selected = selection.contains(&id);
-    let triangles = match &mut surface.triangles {
-        Triangles::Own(triangles) => triangles,
-        Triangles::Light(symbol) => {
-            symbol.selected = selected;
-            return;
+    match &mut surface.triangles {
+        Triangles::Own(triangles) => {
+            for triangle in triangles {
+                triangle.selected = selected;
+            }
         }
-    };
-    if surface.faces.is_empty() {
-        for triangle in triangles {
-            triangle.selected = selected;
-        }
-        return;
-    }
-    for run in &surface.faces {
-        let on = (selected
-            || faces.contains(&FaceRef {
-                node: id,
-                face: run.face as usize,
-            }))
-            && !run.painted;
-        for triangle in &mut triangles[run.range.start as usize..run.range.end as usize] {
-            triangle.selected = on;
+        Triangles::Light(symbol) => symbol.selected = selected,
+        Triangles::Brush(_) => {
+            for run in &mut surface.faces {
+                run.selected = (selected
+                    || faces.contains(&FaceRef {
+                        node: id,
+                        face: run.face as usize,
+                    }))
+                    && !run.painted;
+            }
         }
     }
 }
@@ -532,6 +569,8 @@ impl Document {
                             }
                         }
                         Triangles::Light(symbol) => symbol.locked = locked,
+                        // Put in with the rest of what the triangles share.
+                        Triangles::Brush(_) => {}
                     }
                     surface.stamp = stamp;
                     cache.stamp = stamp;
@@ -652,28 +691,17 @@ impl Document {
                 if jobs.len() >= PARALLEL_BUILDS && self.hidden_tags.is_empty() {
                     use rayon::prelude::*;
                     jobs.par_iter().zip(&mut built).for_each(
-                        |(&(id, brush, locked, see_through, cut), buffers)| {
-                            brush_surface(
-                                &inputs,
-                                id,
-                                brush,
-                                locked,
-                                see_through,
-                                cut,
-                                |_| false,
-                                buffers,
-                            );
+                        |(&(id, brush, _, see_through, cut), buffers)| {
+                            brush_surface(&inputs, id, brush, see_through, cut, |_| false, buffers);
                         },
                     );
                 } else {
-                    for (&(id, brush, locked, see_through, cut), buffers) in
-                        jobs.iter().zip(&mut built)
+                    for (&(id, brush, _, see_through, cut), buffers) in jobs.iter().zip(&mut built)
                     {
                         brush_surface(
                             &inputs,
                             id,
                             brush,
-                            locked,
                             see_through,
                             cut,
                             |face| self.face_hidden_by_tag(face),
@@ -701,8 +729,8 @@ impl Document {
                             - cache.nodes[&id].triangles.len()
                             + triangles.len();
                     }
-                    let left = commit(cache, id, locked, Triangles::Own(triangles), faces);
-                    if let (Triangles::Own(triangles), faces) = left {
+                    let left = commit(cache, id, locked, Triangles::Brush(triangles), faces);
+                    if let (Triangles::Brush(triangles), faces) = left {
                         *buffers = (triangles, faces);
                     }
                 }
@@ -770,6 +798,7 @@ impl Document {
                         let expected = &fresh.nodes[id];
                         kept.triangles == expected.triangles
                             && kept.faces == expected.faces
+                            && kept.locked == expected.locked
                             && cache.motions.contains_key(id) == fresh.motions.contains_key(id)
                     }),
                 "the incrementally rebuilt preview differs from a rebuild from nothing"
@@ -920,7 +949,7 @@ const PARALLEL_BUILDS: usize = 64;
 const SURFACE_BATCH: usize = 4096;
 
 /// Triangles and face runs to build a brush's surface in.
-type SurfaceBuffers = (Vec<Triangle>, Vec<FaceRun>);
+type SurfaceBuffers = (Vec<Corners>, Vec<FaceRun>);
 
 /// How many triangles a brush with this many corners has before paint.
 fn unpainted_triangles(corners: usize) -> usize {
@@ -997,6 +1026,7 @@ fn commit(
         Some(old)
             if old.triangles == triangles
                 && old.faces == faces
+                && old.locked == locked
                 && (old.walk == walk || old.walk + 1 == walk) =>
         {
             old.walk = walk;
@@ -1032,7 +1062,6 @@ fn brush_surface(
     inputs: &BrushInputs,
     id: NodeId,
     brush: &map_model::brush::Brush,
-    locked: bool,
     see_through: bool,
     clip: Option<&ClipTool>,
     hidden_by_tag: impl Fn(&map_model::brush_face::BrushFace) -> bool,
@@ -1145,29 +1174,25 @@ fn brush_surface(
             };
             let projection = face.uv_coord_system.projection(normal, &face.uv_attributes);
             let face_start = result.len();
-            map_model::brush_face::for_each_paint_triangle(face, polygon, paint, |corners| {
-                let uv = corners.map(|corner| projection.uv_coords(corner));
-                result.push(Triangle {
-                    corner_normals: None,
-                    surface_material: if is_skip { None } else { face.surface_material },
-                    positions: corners,
-                    normal,
-                    uv,
-                    material,
-                    color,
-                    alpha: alpha * opacity,
-                    corner_colors: gradient
-                        .as_ref()
-                        .map(|gradient| uv.map(|coords| gradient.at_uv(coords))),
-                    locked,
-                    selected: selected && paint.is_none(),
-                    painted: paint.is_some(),
-                });
+            let mut corner_colors = Vec::new();
+            map_model::brush_face::for_each_paint_triangle(face, polygon, paint, |positions| {
+                let uv = positions.map(|corner| projection.uv_coords(corner));
+                if let Some(gradient) = &gradient {
+                    corner_colors.push(uv.map(|coords| gradient.at_uv(coords)));
+                }
+                result.push(Corners { positions, uv });
             });
             runs.push(FaceRun {
                 range: face_start as u32..result.len() as u32,
                 face: index as u32,
                 painted: paint.is_some(),
+                selected: selected && paint.is_none(),
+                normal,
+                material,
+                color,
+                alpha: alpha * opacity,
+                surface_material: if is_skip { None } else { face.surface_material },
+                corner_colors,
             });
         });
     };
