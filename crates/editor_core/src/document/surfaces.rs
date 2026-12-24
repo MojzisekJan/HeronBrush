@@ -92,11 +92,16 @@ impl NodeSurface {
         (self.triangles.len(), self.triangles.capacity())
     }
 
-    /// The node's triangles, `selected` flags included.
-    pub fn triangles(&self) -> std::borrow::Cow<'_, [Triangle]> {
+    /// The node's triangles, `selected` flags included. Those of a light are worked out
+    /// into `room`.
+    pub fn triangles<'a>(&'a self, room: &'a mut Vec<Triangle>) -> &'a [Triangle] {
         match &self.triangles {
-            Triangles::Own(triangles) => triangles.into(),
-            Triangles::Light(symbol) => symbol.triangles().collect::<Vec<_>>().into(),
+            Triangles::Own(triangles) => triangles,
+            Triangles::Light(symbol) => {
+                room.clear();
+                room.extend(symbol.triangles());
+                room
+            }
         }
     }
 }
