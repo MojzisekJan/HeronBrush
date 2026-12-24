@@ -265,9 +265,10 @@ impl Document {
             return false;
         };
         self.gesture_repeat.clear();
+        let nodes = node::find_nodes(&self.tree.world, before.iter().map(|n| n.id));
         let after: Vec<_> = before
             .iter()
-            .filter_map(|n| node::find_node(&self.tree.world, n.id).cloned())
+            .filter_map(|n| nodes.get(&n.id).map(|node| (*node).clone()))
             .collect();
         let changed = before
             .iter()

@@ -40,11 +40,8 @@ impl Document {
             });
             return Err("Shape exceeds the live session limit.".into());
         }
-        let mut nodes: Vec<_> = self
-            .selection
-            .iter()
-            .filter_map(|id| node::find_node(self.tree_world(), *id).cloned())
-            .collect();
+        let nodes = node::find_nodes(self.tree_world(), self.selection.iter().copied());
+        let mut nodes: Vec<_> = nodes.into_values().cloned().collect();
         // History stores the generator order, while selection is unordered.
         nodes.sort_by_key(|n| n.id);
         // Monotonic IDs preserve the insertion history order.

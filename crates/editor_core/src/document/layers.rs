@@ -422,14 +422,14 @@ impl Document {
 
     /// Which layers the selection sits on, `collectContainingLayers`. Sorted, no repeats.
     pub fn layers_of_selection(&self) -> Vec<usize> {
-        let mut layers: Vec<usize> = self
-            .selection
-            .iter()
-            .filter_map(|id| node::layer_of(&self.tree.world, *id))
-            .collect();
-        layers.sort_unstable();
-        layers.dedup();
+        if self.selection.is_empty() {
+            return Vec::new();
+        }
+        let layers = self.tree.world.layers.iter().enumerate();
         layers
+            .filter(|(_, layer)| node::holds_any(&layer.children, &self.selection))
+            .map(|(index, _)| index)
+            .collect()
     }
 
     /// Selects everything on all of the given layers, `selectAllInLayers`.

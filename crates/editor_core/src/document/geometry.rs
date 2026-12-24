@@ -880,8 +880,9 @@ impl Document {
     ) -> Result<usize, map_model::fillet::FilletError> {
         let mut before = Vec::new();
         let mut after = Vec::new();
+        let nodes = node::find_nodes(&self.tree.world, wanted.iter().map(|(id, _)| *id));
         for (id, edges) in wanted {
-            let Some(node) = node::find_node(&self.tree.world, id) else {
+            let Some(&node) = nodes.get(&id) else {
                 continue;
             };
             let NodeKind::Brush(brush) = &node.kind else {

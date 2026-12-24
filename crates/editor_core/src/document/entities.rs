@@ -411,8 +411,9 @@ impl Document {
         }
         let mut before = Vec::new();
         let mut after = Vec::new();
+        let nodes = node::find_nodes(&self.tree.world, ids.iter().copied());
         for &id in ids {
-            let Some(node) = node::find_node(&self.tree.world, id) else {
+            let Some(&node) = nodes.get(&id) else {
                 continue;
             };
             let NodeKind::Entity(entity) = &node.kind else {
@@ -610,10 +611,19 @@ impl Document {
         // Reject the whole batch before altering any property or protection list.
         let collides =
             |entity: &EntityNode| entity.property(from).is_some() && entity.property(to).is_some();
-        if from == to || to.is_empty() || ids.iter().any(|&id| {
-            if id == Self::WORLDSPAWN {return collides(&self.worldspawn());}
-            matches!(node::find_node(&self.tree.world,id).map(|n|&n.kind),Some(NodeKind::Entity(e)) if collides(e))
-        }) {return false;}
+        if from == to || to.is_empty() {
+            return false;
+        }
+        if ids.contains(&Self::WORLDSPAWN) && collides(&self.worldspawn()) {
+            return false;
+        }
+        let nodes = node::find_nodes(&self.tree.world, ids.iter().copied());
+        if nodes
+            .values()
+            .any(|node| matches!(&node.kind, NodeKind::Entity(entity) if collides(entity)))
+        {
+            return false;
+        }
         self.change_entities(ids, |entity| {
             if let Some((key, _)) = entity.properties.iter_mut().find(|(k, _)| k == from) {
                 *key = to.into();
@@ -778,8 +788,9 @@ impl Document {
             .collect();
         let mut before = Vec::new();
         let mut after = Vec::new();
+        let nodes = node::find_nodes(&self.tree.world, selected.iter().copied());
         for id in selected {
-            let Some(node) = node::find_node(&self.tree.world, id) else {
+            let Some(&node) = nodes.get(&id) else {
                 continue;
             };
             let NodeKind::Entity(entity) = &node.kind else {
@@ -832,12 +843,15 @@ impl Document {
             None
         }
         let mut candidates = Vec::new();
-        for (_, members) in self.linked_sets() {
+        let sets = self.linked_sets();
+        let members = sets.iter().flat_map(|(_, members)| members.iter().copied());
+        let groups = node::find_nodes(&self.tree.world, members);
+        for (_, members) in sets {
             for own in &members {
                 let Some(Node {
                     kind: NodeKind::Group(g),
                     ..
-                }) = node::find_node(&self.tree.world, *own)
+                }) = groups.get(own).copied()
                 else {
                     continue;
                 };
@@ -854,7 +868,7 @@ impl Document {
                 let Some(Node {
                     kind: NodeKind::Group(g),
                     ..
-                }) = node::find_node(&self.tree.world, sibling)
+                }) = groups.get(&sibling).copied()
                 else {
                     continue;
                 };

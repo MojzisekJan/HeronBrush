@@ -2254,6 +2254,53 @@ pub fn find_node(world: &World, id: NodeId) -> Option<&Node> {
     find_node_with_layer(world, id).map(|(node, _)| node)
 }
 
+/// [`find_node`] for each of `ids`, in one walk of the tree.
+pub fn find_nodes(
+    world: &World,
+    ids: impl IntoIterator<Item = NodeId>,
+) -> rustc_hash::FxHashMap<NodeId, &Node> {
+    fn search<'a>(
+        nodes: &'a [Node],
+        wanted: &mut rustc_hash::FxHashSet<NodeId>,
+        found: &mut rustc_hash::FxHashMap<NodeId, &'a Node>,
+    ) {
+        for node in nodes {
+            if wanted.is_empty() {
+                return;
+            }
+            if wanted.remove(&node.id) {
+                found.insert(node.id, node);
+            }
+            match &node.kind {
+                NodeKind::Group(group) => search(&group.children, wanted, found),
+                NodeKind::Entity(entity) => search(&entity.children, wanted, found),
+                NodeKind::Layer(layer) => search(&layer.children, wanted, found),
+                NodeKind::Brush(_) | NodeKind::Patch(_) => {}
+            }
+        }
+    }
+
+    let mut wanted: rustc_hash::FxHashSet<NodeId> = ids.into_iter().collect();
+    let mut found = rustc_hash::FxHashMap::default();
+    for layer in &world.layers {
+        search(&layer.children, &mut wanted, &mut found);
+    }
+    found
+}
+
+/// Whether one of `ids` is among the nodes or somewhere inside them.
+pub fn holds_any(nodes: &[Node], ids: &rustc_hash::FxHashSet<NodeId>) -> bool {
+    nodes.iter().any(|node| {
+        ids.contains(&node.id)
+            || match &node.kind {
+                NodeKind::Group(group) => holds_any(&group.children, ids),
+                NodeKind::Entity(entity) => holds_any(&entity.children, ids),
+                NodeKind::Layer(layer) => holds_any(&layer.children, ids),
+                NodeKind::Brush(_) | NodeKind::Patch(_) => false,
+            }
+    })
+}
+
 /// Finds a node and its top-level layer in one traversal, including grouped nodes.
 pub fn find_node_with_layer(world: &World, id: NodeId) -> Option<(&Node, usize)> {
     fn search(nodes: &[Node], id: NodeId) -> Option<&Node> {

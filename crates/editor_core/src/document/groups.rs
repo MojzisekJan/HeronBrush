@@ -409,9 +409,8 @@ impl Document {
 
     /// The link ids of the given groups.
     fn link_ids_of(&self, groups: &[NodeId]) -> HashSet<String> {
-        groups
-            .iter()
-            .filter_map(|id| node::find_node(&self.tree.world, *id))
+        node::find_nodes(&self.tree.world, groups.iter().copied())
+            .values()
             .filter_map(|node| match &node.kind {
                 NodeKind::Group(group) => group.linked_group_id.clone(),
                 _ => None,
@@ -431,6 +430,8 @@ impl Document {
         let fully_selected = self.fully_selected_group_ids();
         let link_ids = self.link_ids_of(&fully_selected);
 
+        let fully_selected: HashSet<NodeId> = fully_selected.into_iter().collect();
+
         let mut before = Vec::new();
         let mut after = Vec::new();
         for (id, group) in node::groups_with_ids(&self.tree.world) {
@@ -442,11 +443,10 @@ impl Document {
             if !in_set || group.name == name {
                 continue;
             }
-            before.push(
-                node::find_node(&self.tree.world, id)
-                    .expect("the group was just listed")
-                    .clone(),
-            );
+            before.push(Node {
+                id,
+                kind: NodeKind::Group(group.clone()),
+            });
             let mut renamed = group.clone();
             renamed.name = name.to_string();
             after.push(Node {
@@ -474,12 +474,10 @@ impl Document {
             return;
         }
         let mut result = self.selection.clone();
-        for (link, members) in self.linked_sets() {
-            if !links.contains(&link) {
-                continue;
-            }
-            for member in members {
-                result.extend(node::contents_of(&self.tree.world, member));
+        for entry in node::groups_with_contents(&self.tree.world) {
+            let link = entry.group.linked_group_id.as_ref();
+            if link.is_some_and(|link| links.contains(link)) {
+                result.extend(entry.contents);
             }
         }
         self.selection = result;
@@ -520,14 +518,11 @@ impl Document {
 
         let mut before = Vec::new();
         let mut after = Vec::new();
-        for id in &to_unlink {
-            let Some(node) = node::find_node(&self.tree.world, *id) else {
-                continue;
-            };
+        for (id, node) in &node::find_nodes(&self.tree.world, to_unlink) {
             let NodeKind::Group(group) = &node.kind else {
                 continue;
             };
-            before.push(node.clone());
+            before.push((*node).clone());
             let mut freed = group.clone();
             freed.linked_group_id = None;
             freed.transformation = None;
@@ -925,9 +920,10 @@ impl Document {
         }
         // Validate every counterpart before building or applying any of the split.
         // Child positions are the correspondence used by linked synchronization.
+        let found = node::find_nodes(&self.tree.world, members.iter().copied());
         let originals: Vec<_> = members
             .iter()
-            .map(|id| node::find_node(&self.tree.world, *id))
+            .map(|id| found.get(id).copied())
             .collect::<Option<_>>()?;
         let member_ids: HashSet<_> = members.iter().copied().collect();
         if originals.iter().any(|other| !same_shape(source, other))
