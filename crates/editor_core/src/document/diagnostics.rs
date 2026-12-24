@@ -4,7 +4,9 @@ use crate::validation::Issue;
 impl Document {
     pub fn issue_fix_label(&self, issue: &Issue) -> Option<&'static str> {
         let id = issue.node?;
-        if !self.is_editable(id) {
+        // Looking the node up takes a walk through the map, so only for what can be fixed.
+        if !matches!(issue.kind, "invalid UV scale" | "empty property key") || !self.is_editable(id)
+        {
             return None;
         }
         match issue.kind {
