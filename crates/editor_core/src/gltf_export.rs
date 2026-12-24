@@ -19,7 +19,11 @@ struct Scene<'a> {
     accessors: Vec<Accessor>,
     views: Vec<View>,
     meshes: Vec<Mesh>,
+    /// The primitives of all meshes, in the order of the meshes.
+    primitives: Vec<Primitive>,
     nodes: Vec<SceneNode>,
+    /// The primitives of the brush being written.
+    brush_primitives: Vec<Primitive>,
     /// The corners of the face being written.
     polygon: Vec<Vec3d>,
     bin: Vec<u8>,
@@ -78,10 +82,61 @@ struct View {
     target: Option<u32>,
 }
 
-#[derive(serde::Serialize)]
 struct Mesh {
-    name: String,
-    primitives: Vec<Primitive>,
+    name: Name,
+    /// Where its primitives are in the list of all.
+    primitives: std::ops::Range<usize>,
+}
+
+/// The meshes with the list their primitives are in.
+struct MeshList<'a>(&'a [Mesh], &'a [Primitive]);
+
+impl serde::Serialize for MeshList<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(serde::Serialize)]
+        struct Written<'a> {
+            name: &'a Name,
+            primitives: &'a [Primitive],
+        }
+        serializer.collect_seq(self.0.iter().map(|mesh| Written {
+            name: &mesh.name,
+            primitives: &self.1[mesh.primitives.clone()],
+        }))
+    }
+}
+
+/// The name of a node and of its mesh. Those made of a number are put into words only in
+/// the file.
+#[derive(Clone)]
+enum Name {
+    Text(std::rc::Rc<str>),
+    Brush(u64),
+    Patch(u64),
+}
+
+impl Name {
+    fn text(text: &str) -> Self {
+        Self::Text(text.into())
+    }
+}
+
+impl std::fmt::Display for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(text) => f.write_str(text),
+            Self::Brush(id) => write!(f, "Brush {id}"),
+            Self::Patch(id) => write!(f, "Patch {id}"),
+        }
+    }
+}
+
+impl serde::Serialize for Name {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Text(text) => serializer.serialize_str(text),
+            _ => serializer.collect_str(self),
+        }
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -114,7 +169,7 @@ struct SceneNode {
     matrix: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mesh: Option<usize>,
-    name: String,
+    name: Name,
     #[serde(skip_serializing_if = "Option::is_none")]
     translation: Option<[f64; 3]>,
 }
@@ -129,7 +184,7 @@ enum Part<'a> {
     Value(&'a Value),
     Accessors(&'a [Accessor]),
     Views(&'a [View]),
-    Meshes(&'a [Mesh]),
+    Meshes(MeshList<'a>),
     Nodes(&'a [SceneNode]),
 }
 
@@ -147,7 +202,10 @@ impl Scene<'_> {
             parts.insert("bufferViews", Part::Views(&self.views));
         }
         if !self.meshes.is_empty() {
-            parts.insert("meshes", Part::Meshes(&self.meshes));
+            parts.insert(
+                "meshes",
+                Part::Meshes(MeshList(&self.meshes, &self.primitives)),
+            );
         }
         if !self.nodes.is_empty() {
             parts.insert("nodes", Part::Nodes(&self.nodes));
@@ -630,7 +688,7 @@ impl Scene<'_> {
         let mut model_matrix = None;
         let mut cached_mesh = None;
         let before_triangles = self.report.triangles;
-        let (name, children, primitives, extras, translation) = match &node.kind {
+        let (name, children, mut primitives, extras, translation) = match &node.kind {
             NodeKind::Layer(l) => {
                 if l.omit_from_export {
                     return NodeList::new();
@@ -639,14 +697,14 @@ impl Scene<'_> {
                 if !self.options.group_hierarchy {
                     return children.into();
                 }
-                (l.name.clone(), children, vec![], Value::Null, None)
+                (Name::text(&l.name), children, vec![], Value::Null, None)
             }
             NodeKind::Group(g) => {
                 let children = self.children(&g.children);
                 if !self.options.group_hierarchy {
                     return children.into();
                 }
-                (g.name.clone(), children, vec![], Value::Null, None)
+                (Name::text(&g.name), children, vec![], Value::Null, None)
             }
             NodeKind::Entity(e) => {
                 // A class with `visuals=false` (a trigger) draws nothing, and a water
@@ -667,11 +725,11 @@ impl Scene<'_> {
                 } else {
                     &self.options.name_property
                 };
-                let name = e
-                    .property(key)
-                    .or_else(|| e.classname())
-                    .unwrap_or("Entity")
-                    .to_string();
+                let name = Name::text(
+                    e.property(key)
+                        .or_else(|| e.classname())
+                        .unwrap_or("Entity"),
+                );
                 let properties: serde_json::Map<String, Value> = e
                     .properties
                     .iter()
@@ -827,7 +885,7 @@ impl Scene<'_> {
                 (name, children, primitives, extras, translation)
             }
             NodeKind::Brush(brush) => {
-                let mut primitives = Vec::with_capacity(brush.faces().len());
+                let mut primitives = std::mem::take(&mut self.brush_primitives);
                 let mut polygon = std::mem::take(&mut self.polygon);
                 for (i, face) in brush.faces().iter().enumerate() {
                     if face.export_hidden || (self.water_top && face.plane.normal.z() <= 0.5) {
@@ -845,10 +903,11 @@ impl Scene<'_> {
                 }
                 self.polygon = polygon;
                 if primitives.is_empty() {
+                    self.brush_primitives = primitives;
                     return NodeList::new();
                 }
                 (
-                    format!("Brush {}", node.id.0),
+                    Name::Brush(node.id.0),
                     vec![],
                     primitives,
                     Value::Null,
@@ -874,7 +933,7 @@ impl Scene<'_> {
                     return NodeList::new();
                 }
                 (
-                    format!("Patch {}", node.id.0),
+                    Name::Patch(node.id.0),
                     vec![],
                     primitives,
                     Value::Null,
@@ -888,15 +947,20 @@ impl Scene<'_> {
             self.report.triangles += triangles;
         } else if !primitives.is_empty() {
             let index = self.meshes.len();
+            let start = self.primitives.len();
+            self.primitives.append(&mut primitives);
             self.meshes.push(Mesh {
                 name: name.clone(),
-                primitives,
+                primitives: start..self.primitives.len(),
             });
             mesh = Some(index);
             if let Some(key) = model_key {
                 self.model_meshes
                     .insert(key, (index, self.report.triangles - before_triangles));
             }
+        }
+        if primitives.capacity() > self.brush_primitives.capacity() {
+            self.brush_primitives = primitives;
         }
         let index = self.nodes.len();
         self.nodes.push(SceneNode {
@@ -921,10 +985,13 @@ pub(super) fn build(
             "Units per metre must be finite and greater than zero".into(),
         ));
     }
-    let map = scene_export::map::parse(&document.to_map_text(), &options.name)
-        .map_err(|error| Error::Map(error.to_string()))?;
     let (mut classes, class_warnings) = super::entity_classes(document);
-    crate::export_bindings::apply(&map, &mut classes, &options.entities).map_err(Error::Map)?;
+    // Only the bindings read the map as text, and most maps have none.
+    if !options.entities.is_empty() {
+        let map = scene_export::map::parse(&document.to_map_text(), &options.name)
+            .map_err(|error| Error::Map(error.to_string()))?;
+        crate::export_bindings::apply(&map, &mut classes, &options.entities).map_err(Error::Map)?;
+    }
     let mut scene = Scene {
         document,
         options,
@@ -932,7 +999,9 @@ pub(super) fn build(
         accessors: vec![],
         views: vec![],
         meshes: vec![],
+        primitives: vec![],
         nodes: vec![],
+        brush_primitives: vec![],
         polygon: vec![],
         bin: vec![],
         images: Default::default(),
@@ -962,7 +1031,7 @@ pub(super) fn build(
                 extras: Value::Null,
                 matrix: None,
                 mesh: None,
-                name: layer.name.clone(),
+                name: Name::text(&layer.name),
                 translation: None,
             });
         } else {
