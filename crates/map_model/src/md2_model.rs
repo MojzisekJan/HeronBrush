@@ -112,7 +112,7 @@ pub fn read_variant(
             } else {
                 let format = image::ImageFormat::from_path(name).ok()?;
                 let mut reader =
-                    image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+                    image::ImageReader::with_format(std::io::Cursor::new(bytes.as_slice()), format);
                 let mut limits = image::Limits::default();
                 limits.max_alloc = Some(64 * 1024 * 1024);
                 limits.max_image_width = Some(8192);

@@ -51,7 +51,8 @@ fn texture(name: &str, resource: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Opt
         let Ok(format) = image::ImageFormat::from_path(&path) else {
             continue;
         };
-        let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+        let mut reader =
+            image::ImageReader::with_format(std::io::Cursor::new(bytes.as_slice()), format);
         let mut limits = image::Limits::default();
         limits.max_alloc = Some(64 << 20);
         limits.max_image_width = Some(8192);

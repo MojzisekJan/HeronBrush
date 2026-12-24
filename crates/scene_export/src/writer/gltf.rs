@@ -1114,7 +1114,9 @@ fn companion_pbr(
     let mut read = |slot: &str| -> Option<image::RgbaImage> {
         let (_, path) = maps.iter().find(|(key, _)| *key == slot)?;
         let path = res_to_fs(root, path);
-        match image::open(&path) {
+        let image = image::ImageFormat::from_path(&path)
+            .and_then(|format| image::load_from_memory_with_format(&std::fs::read(&path)?, format));
+        match image {
             Ok(image) => Some(image.to_rgba8()),
             Err(e) => {
                 warnings.push(format!("could not read PBR map {}: {e}", path.display()));

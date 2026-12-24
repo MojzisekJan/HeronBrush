@@ -194,7 +194,8 @@ pub fn thumbnail_cached_sized(prefab: &Path, cache: &Path, size: i32) -> Option<
         }
     }
     let entry = cache.join(format!("{which}{:016x}.png", h.finish()));
-    if let Ok(image) = image::open(&entry) {
+    let kept = fs::read(&entry).ok();
+    if let Some(Ok(image)) = kept.map(|bytes| image::load_from_memory(&bytes)) {
         let image = image.to_rgba8();
         return Some(Rgba {
             width: image.width(),

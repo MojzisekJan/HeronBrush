@@ -1357,7 +1357,6 @@ fn fits_in_memory(width: u32, height: u32) -> bool {
 
 /// Reads image dimensions and alpha availability without expanding pixels.
 fn read_header(path: &Path) -> Result<(u32, u32, bool), String> {
-    use image::ImageDecoder;
     if is_pcx(path) || is_wal(path) || is_m8(path) {
         #[cfg(not(target_arch = "wasm32"))]
         let length = if is_wal(path) {
@@ -1392,24 +1391,22 @@ fn read_header(path: &Path) -> Result<(u32, u32, bool), String> {
             return Ok(header);
         }
     }
-    // The desktop reads only as far as the header; the web build has the file in memory.
+    // The desktop reads the rest only of a file whose header goes on further.
     #[cfg(not(target_arch = "wasm32"))]
-    let reader = image::ImageReader::open(path).map_err(|error| error.to_string())?;
-    #[cfg(target_arch = "wasm32")]
-    let reader = image::ImageReader::new(std::io::Cursor::new(
-        file_store::read(path).map_err(|error| error.to_string())?,
-    ));
-    let decoder = reader
-        .with_guessed_format()
-        .map_err(|error| error.to_string())?
-        .into_decoder()
-        .map_err(|error| error.to_string())?;
-    let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 || !fits_in_memory(width, height) {
-        return Err("the image is empty".into());
+    {
+        let start = read_prefix(path, HEADER_ROOM).map_err(|error| error.to_string())?;
+        let header = image_header(path, &start);
+        if header.is_ok() || start.len() < HEADER_ROOM {
+            return header;
+        }
     }
-    Ok((width, height, decoder.color_type().has_alpha()))
+    let bytes = file_store::read(path).map_err(|error| error.to_string())?;
+    image_header(path, &bytes)
 }
+
+/// How much of an image is read for its header. An image whose header is longer, for
+/// instance through an embedded colour profile, is read whole.
+const HEADER_ROOM: usize = 32 << 10;
 
 /// What the first bytes of an image asset say about it.
 #[derive(Clone, Copy)]
@@ -1423,15 +1420,11 @@ struct AssetHead {
 }
 
 impl AssetHead {
-    /// How much of an archived image is read for its header. An image whose header is
-    /// longer, for instance through an embedded colour profile, is read whole.
-    const PREFIX: usize = 32 << 10;
-
     fn read(asset: &crate::asset_fs::AssetFile) -> Result<Self, String> {
         let name = Path::new(&asset.name);
         let (wal, m8) = (is_wal(name), is_m8(name));
         let (head, (width, height, alpha)) = if asset.is_archived() {
-            let prefix = asset.read_archived_prefix(Self::PREFIX);
+            let prefix = asset.read_archived_prefix(HEADER_ROOM);
             let parsed = prefix.and_then(|bytes| {
                 let header = image_header(name, &bytes)?;
                 Ok((bytes, header))
@@ -2390,20 +2383,29 @@ mod pcx_material_tests {
         let mut long = files[0].1.clone();
         let mut chunk = b"tEXt".to_vec();
         chunk.extend(b"Comment\0");
-        chunk.extend(vec![b'a'; 2 * AssetHead::PREFIX]);
+        chunk.extend(vec![b'a'; 2 * HEADER_ROOM]);
         let checksum = crc32fast::hash(&chunk);
         let mut whole = (chunk.len() as u32 - 4).to_be_bytes().to_vec();
         whole.extend(chunk);
         whole.extend(checksum.to_be_bytes());
         long.splice(33..33, whole);
         files.push(("textures/long.png".into(), long));
+        // The same with a JPEG, whose comments hold less than 64 KiB each.
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        rgb.write_to(&mut bytes, image::ImageFormat::Jpeg).unwrap();
+        let mut long = bytes.into_inner();
+        let mut comment = vec![0xff, 0xfe];
+        comment.extend(60_000u16.to_be_bytes());
+        comment.extend(vec![b'a'; 60_000 - 2]);
+        long.splice(2..2, comment);
+        files.push(("textures/solid_long.jpg".into(), long));
 
         let (loose, packed) = (root("loose-headers"), root("packed-headers"));
         let mut pak = b"PACK".to_vec();
         let mut directory = Vec::new();
         pak.extend([0; 8]);
         for (name, bytes) in &files {
-            assert!(bytes.len() > AssetHead::PREFIX, "{name}");
+            assert!(bytes.len() > HEADER_ROOM, "{name}");
             std::fs::write(loose.join(name), bytes).unwrap();
             let mut entry = [0; 64];
             entry[..name.len()].copy_from_slice(name.as_bytes());
