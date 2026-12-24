@@ -14,6 +14,7 @@
 //! shipped with a game says nothing about where that user keeps it.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::preferences;
 
@@ -386,16 +387,41 @@ pub fn user_games_directory() -> PathBuf {
 
 /// The games that can be offered, in the order the folders are searched. Each is read as it
 /// is asked for, and of two with one name the first counts.
-fn offered() -> impl Iterator<Item = Game> {
+fn offered() -> impl Iterator<Item = Rc<Game>> {
     search_paths()
         .into_iter()
         .filter_map(|search| crate::files::read_dir(&search).ok())
         .flatten()
         .map(|entry| entry.join("GameConfig.cfg"))
         .filter(|config| crate::files::is_file(config))
-        .filter_map(|config| read(&config).ok())
+        .filter_map(read_unless_known)
         // Heron Brush is our general-purpose profile; do not offer the upstream duplicate.
         .filter(|game| game.name != "Generic")
+}
+
+/// [`read`], but a configuration read before is read again only once its file has changed.
+fn read_unless_known(config: PathBuf) -> Option<Rc<Game>> {
+    type Stamp = (u64, std::time::SystemTime);
+    type Known = std::collections::HashMap<PathBuf, (Stamp, Rc<Game>)>;
+    thread_local! {
+        static KNOWN: std::cell::RefCell<Known> = Default::default();
+    }
+    // Where files have no such record, as in a browser, nothing is remembered.
+    let stamp = std::fs::metadata(&config)
+        .ok()
+        .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
+    KNOWN.with_borrow_mut(|known| {
+        if let (Some(stamp), Some((read_at, game))) = (stamp, known.get(&config)) {
+            if stamp == *read_at {
+                return Some(game.clone());
+            }
+        }
+        let game = Rc::new(read(&config).ok()?);
+        if let Some(stamp) = stamp {
+            known.insert(config, (stamp, game.clone()));
+        }
+        Some(game)
+    })
 }
 
 /// Every game found, sorted by name.
@@ -404,7 +430,7 @@ fn offered() -> impl Iterator<Item = Game> {
 /// editor can offer, and a broken config offers nothing. `read` gives the error when one
 /// game is asked for by name.
 pub fn all() -> Vec<Game> {
-    let mut found: Vec<Game> = Vec::new();
+    let mut found: Vec<Rc<Game>> = Vec::new();
     for game in offered() {
         if !found.iter().any(|already| already.name == game.name) {
             found.push(game);
@@ -415,7 +441,7 @@ pub fn all() -> Vec<Game> {
             .cmp(&(other.name != "heron_brush"))
             .then_with(|| one.display_name().cmp(other.display_name()))
     });
-    found
+    found.iter().map(|game| Game::clone(game)).collect()
 }
 
 /// Reads one game configuration.
@@ -541,7 +567,9 @@ pub fn current() -> Option<Game> {
     if wanted.is_empty() {
         return None;
     }
-    offered().find(|game| game.name == wanted)
+    offered()
+        .find(|game| game.name == wanted)
+        .map(|game| Game::clone(&game))
 }
 
 #[cfg(test)]
@@ -596,6 +624,21 @@ mod tests {
             preferences::edit(|p| p.game = missing.to_owned());
             assert!(current().is_none(), "{missing:?}");
         }
+    }
+
+    #[test]
+    fn a_changed_configuration_is_read_again() {
+        let config = written("changed");
+        let first = read_unless_known(config.clone()).unwrap();
+        let again = read_unless_known(config.clone()).unwrap();
+        assert!(Rc::ptr_eq(&first, &again));
+        let text = CONFIG.replace("\"example\"", "\"another example\"");
+        std::fs::write(&config, text).unwrap();
+        let changed = read_unless_known(config.clone()).unwrap();
+        assert_eq!(first.name, "example");
+        assert_eq!(changed.name, "another example");
+        std::fs::remove_file(&config).unwrap();
+        assert!(read_unless_known(config).is_none());
     }
 
     #[test]
