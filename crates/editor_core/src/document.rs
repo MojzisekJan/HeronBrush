@@ -3252,6 +3252,11 @@ impl Document {
     /// What [`Self::save`] would write, without writing it: the export builds from a map
     /// file, and this is how it is handed one without a trip through the disk.
     pub fn to_map_text(&self) -> String {
+        self.to_map_text_visiting(|_| {})
+    }
+
+    /// [`Self::to_map_text`], showing `visit` every face and patch in the order of the text.
+    pub(crate) fn to_map_text_visiting(&self, visit: impl FnMut(node::Written<'_>)) -> String {
         // Always the dialect that can hold everything, whatever flavour the document was
         // read as. This text is not a file anyone asked for: it is what the exporters,
         // the MCP server and the preview read the map back out of. Writing it in a
@@ -3259,11 +3264,12 @@ impl Document {
         // to a Godot or a raylib level, which is work thrown away for having picked an
         // export target -- and the two round-trip tests in `map_model/tests/roundtrip.rs` are
         // there to say which dialect that is.
-        node::write_tree_with_prefix(
+        node::write_tree_visiting(
             &self.tree.world,
             map_model::map_format::MapFormat::LOSSLESS,
             None,
             String::new(),
+            visit,
         )
     }
 

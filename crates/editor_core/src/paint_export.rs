@@ -577,8 +577,35 @@ pub fn prepare(
             cache.epoch = Some(epoch);
         }
     });
+    // Only paint, a surface of its own and hiding change a face for the export, and Unity
+    // gets every texture copied. Without them the text stays as it is and only the names
+    // of its materials are needed.
+    let mut unchanged = !matches!(options.target, super::Target::Obj | super::Target::Unity);
+    let mut names = scene_export::indexmap::IndexSet::new();
+    let text = document.to_map_text_visiting(|written| {
+        use map_model::node::Written;
+        let name = match &written {
+            Written::Face(face) => {
+                unchanged &=
+                    !face.export_hidden && face.color.is_none() && face.surface_material.is_none();
+                face.material_name.as_str()
+            }
+            Written::Patch(patch) => patch.material_name.as_str(),
+        };
+        // The reader decides what a name that needs escaping comes back as.
+        unchanged &= !name.is_empty() && !name.contains(['"', '\\', '\n', '\r']);
+        if unchanged && !names.contains(name) {
+            names.insert(name.to_owned());
+        }
+    });
+    if unchanged {
+        let names = names.iter().map(String::as_str).collect();
+        let (files, _) =
+            prepare_materials(names, document.materials(), directory, options, settings)?;
+        return Ok((text, files));
+    }
     prepare_text_shared(
-        std::borrow::Cow::Owned(document.to_map_text()),
+        std::borrow::Cow::Owned(text),
         &document.world_bounds(),
         document.materials(),
         directory,
@@ -646,45 +673,19 @@ pub(crate) fn needs_embedded_pixels(material: &Material) -> bool {
     material.is_game_asset() || material.is_archive_entry()
 }
 
-type PreparedText<'a> = (std::borrow::Cow<'a, str>, Vec<(PathBuf, Contents)>);
+type PreparedMaterials = (Vec<(PathBuf, Contents)>, std::collections::HashSet<String>);
 
-pub(crate) fn prepare_text_shared<'a>(
-    text: std::borrow::Cow<'a, str>,
-    world_bounds: &geometry_math::bbox::Bbox3d,
+/// Makes the images the exporter cannot find on its own for the named materials, and their
+/// normal maps. Returns the files and the names, in lower case, that are taken.
+fn prepare_materials(
+    names: scene_export::indexmap::IndexSet<&str>,
     materials: &map_model::material::MaterialCollection,
     directory: &Path,
     options: &Options,
     settings: &mut scene_export::settings::Settings,
-) -> Result<PreparedText<'a>, Error> {
-    if options.target == super::Target::Obj {
-        return Ok((text, Vec::new()));
-    }
-    let mut map =
-        map_model::io::map_reader::read_map(&text, None).map_err(|e| Error::Map(e.to_string()))?;
-    // Reuse the exporter's skip-face handling without changing the saved material.
-    let mut hidden = false;
-    for face in map
-        .entities
-        .iter_mut()
-        .flat_map(|e| &mut e.brushes)
-        .flat_map(|b| &mut b.faces)
-    {
-        if face.export_hidden {
-            face.material_name = scene_export::settings::EXPORT_HIDDEN_TEXTURE.into();
-            face.color = None;
-            face.surface_material = None;
-            hidden = true;
-        }
-    }
+) -> Result<PreparedMaterials, Error> {
     let mut files = Vec::new();
     // The editor's companion normal maps, for the GLB writers to embed.
-    let names = map.entities.iter().flat_map(|e| {
-        e.brushes
-            .iter()
-            .flat_map(|b| b.faces.iter().map(|f| f.material_name.as_str()))
-            .chain(e.patches.iter().map(|p| p.material_name.as_str()))
-    });
-    let names: scene_export::indexmap::IndexSet<_> = names.collect();
     let mut occupied: std::collections::HashSet<_> =
         names.iter().map(|name| name.to_lowercase()).collect();
     for name in names {
@@ -750,6 +751,47 @@ pub(crate) fn prepare_text_shared<'a>(
             }
         }
     }
+    Ok((files, occupied))
+}
+
+type PreparedText<'a> = (std::borrow::Cow<'a, str>, Vec<(PathBuf, Contents)>);
+
+pub(crate) fn prepare_text_shared<'a>(
+    text: std::borrow::Cow<'a, str>,
+    world_bounds: &geometry_math::bbox::Bbox3d,
+    materials: &map_model::material::MaterialCollection,
+    directory: &Path,
+    options: &Options,
+    settings: &mut scene_export::settings::Settings,
+) -> Result<PreparedText<'a>, Error> {
+    if options.target == super::Target::Obj {
+        return Ok((text, Vec::new()));
+    }
+    let mut map =
+        map_model::io::map_reader::read_map(&text, None).map_err(|e| Error::Map(e.to_string()))?;
+    // Reuse the exporter's skip-face handling without changing the saved material.
+    let mut hidden = false;
+    for face in map
+        .entities
+        .iter_mut()
+        .flat_map(|e| &mut e.brushes)
+        .flat_map(|b| &mut b.faces)
+    {
+        if face.export_hidden {
+            face.material_name = scene_export::settings::EXPORT_HIDDEN_TEXTURE.into();
+            face.color = None;
+            face.surface_material = None;
+            hidden = true;
+        }
+    }
+    let names = map.entities.iter().flat_map(|e| {
+        e.brushes
+            .iter()
+            .flat_map(|b| b.faces.iter().map(|f| f.material_name.as_str()))
+            .chain(e.patches.iter().map(|p| p.material_name.as_str()))
+    });
+    let (mut files, mut occupied) =
+        prepare_materials(names.collect(), materials, directory, options, settings)?;
     let unity = options.target == super::Target::Unity;
     if !unity
         && !map
@@ -986,6 +1028,70 @@ mod tests {
         assert_eq!(image_name(png), "bbpaint_8f137d58b0da250c");
         assert_eq!(image_name(b""), "bbpaint_d1fba762150c532c");
         assert_eq!(image_name(b"heron brush"), "bbpaint_4ade7e41bc0bbab0");
+    }
+
+    /// A map without paint is not read back from its text to find its materials.
+    #[test]
+    fn a_document_prepares_as_its_text_does() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for name in [
+            "examples/engine-checks/godot/maps/curves",
+            "examples/engine-checks/godot/maps/arena",
+            "demos/lantern_lane/lantern_lane",
+        ] {
+            let document =
+                Document::open(root.join(format!("{name}.map")), Default::default()).unwrap();
+            let mut seen = Vec::new();
+            let text = document.to_map_text_visiting(|written| {
+                seen.push(match written {
+                    map_model::node::Written::Face(face) => face.material_name.to_string(),
+                    map_model::node::Written::Patch(patch) => patch.material_name.clone(),
+                });
+            });
+            let map = map_model::io::map_reader::read_map(&text, None).unwrap();
+            let mut read = Vec::new();
+            for entity in &map.entities {
+                let faces = entity.brushes.iter().flat_map(|b| &b.faces);
+                read.extend(faces.map(|f| f.material_name.to_string()));
+                read.extend(entity.patches.iter().map(|p| p.material_name.clone()));
+            }
+            assert!(!seen.is_empty() && seen == read, "{name}: the materials");
+            for target in [super::super::Target::Godot, super::super::Target::Unity] {
+                let options = Options {
+                    target,
+                    ..Default::default()
+                };
+                let directory = Path::new("/project/maps");
+                let blank = scene_export::settings::Settings {
+                    project_root: Some("/project".into()),
+                    ..Default::default()
+                };
+                let (mut one, mut two) = (blank.clone(), blank);
+                let direct = prepare(&document, directory, &options, &mut one).unwrap();
+                let read = prepare_text(
+                    &document.to_map_text(),
+                    &document.world_bounds(),
+                    document.materials(),
+                    directory,
+                    &options,
+                    &mut two,
+                )
+                .unwrap();
+                assert!(direct.0 == read.0, "{name}: the text");
+                let bytes = |files: Vec<(PathBuf, Contents)>| -> Vec<_> {
+                    let bytes = files.into_iter().map(|(at, what)| (at, what.into_bytes()));
+                    bytes.collect()
+                };
+                assert!(bytes(direct.1) == bytes(read.1), "{name}: the files");
+                assert_eq!(one.normal_maps, two.normal_maps);
+                assert_eq!(one.normal_map_paths, two.normal_map_paths);
+                let made = |settings: &scene_export::settings::Settings| {
+                    let names = settings.generated_materials.keys().cloned();
+                    names.collect::<Vec<_>>()
+                };
+                assert_eq!(made(&one), made(&two));
+            }
+        }
     }
 
     #[test]

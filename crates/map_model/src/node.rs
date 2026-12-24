@@ -1026,6 +1026,26 @@ pub fn write_tree_with_prefix(
     game: Option<String>,
     prefix: String,
 ) -> String {
+    write_tree_visiting(world, format, game, prefix, |_| {})
+}
+
+/// Something with a material that [`write_tree_visiting`] writes.
+pub enum Written<'a> {
+    /// A face of a brush.
+    Face(&'a crate::brush_face::BrushFace),
+    /// A curved patch.
+    Patch(&'a Patch),
+}
+
+/// [`write_tree_with_prefix`], showing `visit` every face and patch in the order the text
+/// has them.
+pub fn write_tree_visiting(
+    world: &World,
+    format: MapFormat,
+    game: Option<String>,
+    prefix: String,
+    mut visit: impl FnMut(Written<'_>),
+) -> String {
     // Collecting children can reorder entities. Key the borrowed slices by
     // persistent ID, not by visit order. Keep any duplicate in its own brush
     // so even an unrepaired tree writes both distinct solids.
@@ -1038,13 +1058,29 @@ pub fn write_tree_with_prefix(
             brush.faces().to_vec()
         }
     });
-    crate::io::map_writer::write_map_with_faces(&map, prefix, |brush| {
+    fn written_faces<'a>(
+        brush: &'a crate::io::map_reader::Brush,
+        borrowed: &FxHashMap<u64, &'a [crate::brush_face::BrushFace]>,
+    ) -> &'a [crate::brush_face::BrushFace] {
         if brush.faces.is_empty() {
             borrowed[&brush.id.expect("flattened brushes carry the node ID")]
         } else {
             &brush.faces
         }
-    })
+    }
+    for entity in &map.entities {
+        for face in entity
+            .brushes
+            .iter()
+            .flat_map(|b| written_faces(b, &borrowed))
+        {
+            visit(Written::Face(face));
+        }
+        for patch in &entity.patches {
+            visit(Written::Patch(patch));
+        }
+    }
+    crate::io::map_writer::write_map_with_faces(&map, prefix, |b| written_faces(b, &borrowed))
 }
 
 fn flatten_with_faces<'a>(
