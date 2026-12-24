@@ -3651,22 +3651,22 @@ impl Document {
         // the same geometry and the same mapping, said in the dialect that can say all
         // of it. `format` is what the file was read as, and is now only the dialect the
         // export window starts on.
-        let mut map = node::flatten_tree(
-            &self.tree.world,
-            map_model::map_format::MapFormat::LOSSLESS,
-            self.game.clone(),
-        );
-        for entity in &mut map.entities {
-            for (key, value) in &mut entity.properties {
-                if key == "_heron_model" {
-                    if let Some(new) = refs.get(value) {
-                        *value = new.clone();
+        let mut world = self.tree.world.clone();
+        if !refs.is_empty() {
+            let rename = |properties: &mut Vec<(String, String)>| {
+                for (key, value) in properties {
+                    if key == "_heron_model" {
+                        if let Some(new) = refs.get(value) {
+                            *value = new.clone();
+                        }
                     }
                 }
-            }
+            };
+            rename(&mut world.properties);
+            node::visit_entities_mut(&mut world, |_, entity| rename(&mut entity.properties));
         }
         let header = self.saved_material_paths(path);
-        move || map_model::io::map_writer::write_map_with_prefix(&map, header)
+        self.written_later(world, header)
     }
 
     /// The map as a crash recovery copy at `copy` holds it: what a save writes, with
@@ -3681,13 +3681,20 @@ impl Document {
         &self,
         copy: &Path,
     ) -> impl FnOnce() -> String + Send + 'static {
-        let map = node::flatten_tree(
-            &self.tree.world,
-            map_model::map_format::MapFormat::LOSSLESS,
-            self.game.clone(),
-        );
         let header = self.saved_material_paths(copy);
-        move || map_model::io::map_writer::write_map_with_prefix(&map, header)
+        self.written_later(self.tree.world.clone(), header)
+    }
+
+    /// Writes `world` as text when called, which can be on another thread. The copy shares
+    /// its geometry with the document.
+    fn written_later(
+        &self,
+        world: node::World,
+        header: String,
+    ) -> impl FnOnce() -> String + Send + 'static {
+        let game = self.game.clone();
+        let format = map_model::map_format::MapFormat::LOSSLESS;
+        move || node::write_tree_with_prefix(&world, format, game, header)
     }
 
     /// A recovery copy's `text`, read from `copy`, as the document it was a copy of: its
