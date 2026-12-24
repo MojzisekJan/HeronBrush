@@ -411,7 +411,7 @@ impl ColourPage {
     }
 
     fn refresh_palette(&mut self, doc: &editor_core::document::Document) {
-        let revision = (doc.generation(), doc.content_revision());
+        let revision = (doc.generation(), doc.face_look_revision());
         if self.palette_revision != Some(revision) {
             self.used_colors = doc.used_face_colors();
             self.palette_revision = Some(revision);

@@ -569,15 +569,15 @@ impl MaterialPage {
         });
         {
             let document = document.borrow();
-            let content = (document.generation(), document.content_revision());
+            let content = (document.generation(), document.face_look_revision());
             if self.used.0 != Some(content) {
                 let mut used: std::collections::HashSet<_> =
                     document.materials_in_use().into_iter().collect();
-                used.extend(
-                    map_model::node::patches_by_layer(document.tree_world())
-                        .into_iter()
-                        .map(|(_, p, _)| p.material_name.clone()),
-                );
+                map_model::node::visit_patches(document.tree_world(), |_, patch, _| {
+                    if !used.contains(patch.material_name.as_str()) {
+                        used.insert(patch.material_name.clone());
+                    }
+                });
                 self.used = (Some(content), used);
             }
         }

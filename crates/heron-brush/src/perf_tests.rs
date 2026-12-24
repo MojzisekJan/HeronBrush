@@ -230,6 +230,74 @@ fn perf_egui_flat_view_frames() {
     bench::print_table("egui flat view, whole frames", &rows);
 }
 
+/// Whole frames of the inspector for each of its tabs, with a big map open: with nothing
+/// changing, with 100 brushes selected, and while those are dragged.
+#[test]
+#[ignore]
+fn perf_egui_inspector_frames() {
+    use crate::inspector::{Inspector, Tab};
+    let mut rows: Vec<Stats> = Vec::new();
+    let scratch = Scratch::new("egui-inspector");
+    for n in sizes() {
+        let path = scratch.0.join(format!("m{n}.map"));
+        std::fs::write(&path, bench::synthetic_map(&MapSpec::brushes(n))).unwrap();
+        for tab in [Tab::Map, Tab::Entity, Tab::Face, Tab::Assets] {
+            editor_core::preferences::set_current(Default::default());
+            let ctx = egui::Context::default();
+            ctx.set_embed_viewports(true);
+            crate::theme::install(&ctx);
+            let editor = Editor::open(&ctx, None);
+            *editor.document.borrow_mut() =
+                editor_core::document::Document::open(&path, Default::default()).unwrap();
+            let mut inspector = Inspector::default();
+            inspector.tab = tab;
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 1000.0));
+            let mut time = 0.0;
+            let mut frame = || {
+                time += 1.0 / 60.0;
+                let input = egui::RawInput {
+                    screen_rect: Some(rect),
+                    time: Some(time),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| inspector.show(ui, rect, &editor));
+                output.textures_delta.clear();
+                ctx.tessellate(output.shapes, 1.0).len()
+            };
+            for _ in 0..4 {
+                frame();
+            }
+            let mut measure = |name: &str, change: &dyn Fn()| {
+                let name = format!("{n}: {tab:?} tab, {name}");
+                rows.push(bench::measure(
+                    &name,
+                    8,
+                    || (),
+                    |_| {
+                        change();
+                        frame()
+                    },
+                ));
+            };
+            measure("nothing selected", &|| ());
+            {
+                let mut document = editor.document.borrow_mut();
+                let brushes = document.selectable_brushes();
+                let caught: Vec<_> = brushes.iter().take(100).map(|(id, _)| *id).collect();
+                document.select_nodes(&caught).unwrap();
+            }
+            measure("100 selected", &|| ());
+            editor.document.borrow_mut().begin_transaction();
+            measure("dragging 100", &|| {
+                let step = geometry_math::vec::Vec3d::new(0.0, 0.0, 8.0);
+                editor.document.borrow_mut().translate_selection(step);
+            });
+            editor.document.borrow_mut().commit_transaction();
+        }
+    }
+    bench::print_table("egui inspector, whole frames", &rows);
+}
+
 /// The Face tab's material browser over 2,000 / 5,000 / 10,000 materials
 /// (`HERON_BENCH_TEXTURES`): the first frame, a frame with nothing changing, frames
 /// scrolling through the grid, and a frame after typing a filter. Prints how much texture

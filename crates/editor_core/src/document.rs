@@ -498,6 +498,10 @@ pub struct Document {
     selection_change_count: u64,
     /// Changes that only replaced selected brushes: see [`Document::entity_revision`].
     brush_change_count: u64,
+    /// Steps of a drag: see [`Document::face_look_revision`].
+    drag_step_count: u64,
+    /// [`Document::face_look_revision`] where a rollback of the open transaction leads.
+    look_before_transaction: u64,
     /// How many steps of `revision` came from other participants' edits.
     remote_change_count: u64,
     /// Why the last Join corner was refused, so asking again does not work it out again.
@@ -1623,6 +1627,8 @@ impl Document {
             revision: 0,
             selection_change_count: 0,
             brush_change_count: 0,
+            drag_step_count: 0,
+            look_before_transaction: 0,
             remote_change_count: 0,
             corner_refusal: RefCell::default(),
             backed_up_models: RefCell::default(),
@@ -2410,6 +2416,9 @@ impl Document {
     /// `SweepSource`. A face selection is what the tool sweeps; with whole brushes
     /// selected there is no one face to sweep, so there is nothing to start from.
     pub fn sweep_source(&self) -> Option<crate::sweep_tool::SweepSource> {
+        if self.face_selection.is_empty() {
+            return None;
+        }
         self.collect_sweep_source(|_, _| {})
     }
 
@@ -2547,32 +2556,25 @@ impl Document {
                 return Some((reference, self.face_at(reference)?));
             }
         }
-        let brushes = node::brushes_with_ids(&self.tree.world);
-
         // A face selection is more specific than a brush selection, so it wins.
+        let mut shown = None;
         if !self.face_selection.is_empty() {
-            for (id, brush) in &brushes {
-                for index in 0..brush.geometry().face_count() {
-                    let reference = FaceRef {
-                        node: *id,
-                        face: index,
-                    };
-                    if self.is_face_selected(reference) {
-                        let source = brush.source_face_index(index)?;
-                        return Some((reference, &brush.faces()[source]));
-                    }
-                }
-            }
+            shown = node::find_in_brushes(&self.tree.world, |node, brush| {
+                (0..brush.geometry().face_count())
+                    .map(|face| FaceRef { node, face })
+                    .find(|face| self.is_face_selected(*face))
+                    .map(|face| (face, brush))
+            });
         }
-        for (id, brush) in &brushes {
-            if !self.selection.contains(id) {
-                continue;
-            }
-            let source = brush.source_face_index(0)?;
-            return Some((FaceRef { node: *id, face: 0 }, &brush.faces()[source]));
+        if shown.is_none() && !self.selection.is_empty() {
+            shown = node::find_in_brushes(&self.tree.world, |node, brush| {
+                self.selection
+                    .contains(&node)
+                    .then_some((FaceRef { node, face: 0 }, brush))
+            });
         }
-
-        None
+        let (face, brush) = shown?;
+        Some((face, &brush.faces()[brush.source_face_index(face.face)?]))
     }
 
     /// Returns the vertices of the face the UV editor is showing.
@@ -2937,6 +2939,12 @@ impl Document {
     pub(crate) fn entity_revision(&self) -> u64 {
         self.content_revision()
             .wrapping_sub(self.brush_change_count)
+    }
+
+    /// Changes when the materials or the paint of faces may have, or which faces there
+    /// are, so what is read from them can be kept while a selection is dragged.
+    pub fn face_look_revision(&self) -> u64 {
+        self.content_revision().wrapping_sub(self.drag_step_count)
     }
 
     /// [`Document::content_revision`] without the edits other participants made: what a

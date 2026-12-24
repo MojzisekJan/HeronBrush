@@ -254,6 +254,7 @@ impl Document {
             return false;
         };
         self.transaction_was_modified = self.modified;
+        self.look_before_transaction = self.face_look_revision();
         self.transaction = Some(vec![node]);
         true
     }
@@ -287,6 +288,7 @@ impl Document {
     pub fn begin_transaction(&mut self) {
         if self.transaction.is_none() {
             self.transaction_was_modified = self.modified;
+            self.look_before_transaction = self.face_look_revision();
             self.transaction = Some(self.transaction_nodes());
         }
     }
@@ -336,6 +338,18 @@ impl Document {
 
     /// `keep_buffers` when another step of the drag follows and has a use for them.
     fn roll_back(&mut self, keep_buffers: bool) {
+        // Taking back nothing but steps of a drag is one more of them.
+        let only_dragged = self.face_look_revision() == self.look_before_transaction;
+        let content = self.content_revision();
+        self.put_back(keep_buffers);
+        if only_dragged {
+            let steps = self.content_revision().wrapping_sub(content);
+            self.drag_step_count = self.drag_step_count.wrapping_add(steps);
+        }
+        self.look_before_transaction = self.face_look_revision();
+    }
+
+    fn put_back(&mut self, keep_buffers: bool) {
         self.gesture_repeat.clear();
         if let Some((edit, selection)) = self.pending_slabs.take() {
             self.apply_owned(edit.reversed());
@@ -1223,6 +1237,53 @@ mod adopt_tests {
         assert!(!same_node(&was, &nested("a", "100", &reshaped)));
         let renumbered = Node::new(leaf.kind.clone());
         assert!(!same_node(&was, &nested("a", "100", &renumbered)));
+    }
+
+    #[test]
+    fn only_drag_steps_leave_the_look_of_the_faces_as_it_was() {
+        use map_model::brush_face::{FaceColor, Rgb};
+        let mut d = Document::new(Default::default());
+        let cubes = ["stone", "wood"].into_iter().enumerate().map(|(at, name)| {
+            let min = Vec3d::new(at as f64 * 64.0, 0.0, 0.0);
+            let bounds = Bbox3d::new(min, min + Vec3d::fill(32.0));
+            map_model::shapes::create_cuboid(&d.world_bounds(), &bounds, name).unwrap()
+        });
+        let cubes = cubes.collect();
+        d.add_brushes(cubes);
+        d.select_all();
+        let look = |d: &Document| (d.materials_in_use(), d.used_face_colors());
+        let (at, before) = (d.face_look_revision(), look(&d));
+
+        d.begin_transaction();
+        for _ in 0..3 {
+            let content = d.content_revision();
+            assert!(d.translate_selection(Vec3d::new(8.0, 0.0, 0.0)));
+            assert_ne!(d.content_revision(), content);
+            assert_eq!((d.face_look_revision(), look(&d)), (at, before.clone()));
+        }
+        d.rollback_transaction();
+        assert_eq!((d.face_look_revision(), look(&d)), (at, before.clone()));
+        assert!(d.translate_selection(Vec3d::new(8.0, 0.0, 0.0)));
+        assert_eq!((d.face_look_revision(), look(&d)), (at, before.clone()));
+        d.commit_transaction();
+
+        let mut last = d.face_look_revision();
+        let mut changed = |d: &Document| {
+            let now = d.face_look_revision();
+            std::mem::replace(&mut last, now) != now
+        };
+        d.begin_transaction();
+        assert!(d.translate_selection(Vec3d::new(8.0, 0.0, 0.0)));
+        assert!(d.set_face_color(Some(FaceColor::solid(Rgb::new(200, 10, 10)))) > 0);
+        assert!(changed(&d) && look(&d) != before);
+        d.rollback_transaction();
+        assert!(changed(&d) && look(&d) == before);
+        d.commit_transaction();
+        changed(&d);
+        assert!(d.replace_material("wood", "brick") > 0);
+        assert!(changed(&d) && look(&d) != before);
+        assert!(d.undo().is_some());
+        assert!(changed(&d) && look(&d) == before);
     }
 
     #[test]

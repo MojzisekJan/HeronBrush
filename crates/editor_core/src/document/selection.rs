@@ -438,7 +438,7 @@ impl Document {
     pub fn used_face_colors(&self) -> Vec<map_model::brush_face::FaceColor> {
         use map_model::brush_face::{FaceColor, Rgb};
         let mut colors = std::collections::BTreeSet::new();
-        for brush in node::brushes(&self.tree.world) {
+        node::visit_brushes(&self.tree.world, |_, brush, _| {
             for face in brush.faces() {
                 let Some(paint) = face.paint() else { continue };
                 let alpha = paint.alpha();
@@ -458,7 +458,7 @@ impl Document {
                     }
                 }
             }
-        }
+        });
         colors
             .into_iter()
             .map(|(r, g, b, alpha)| FaceColor::solid(Rgb::new(r, g, b)).with_alpha(alpha))
@@ -488,25 +488,16 @@ impl Document {
             let source = brush.source_face_index(0)?;
             return brush.faces().get(source);
         }
-        for (id, brush) in node::brushes_with_ids(&self.tree.world) {
-            let whole = self.selection.contains(&id);
+        node::find_in_brushes(&self.tree.world, |node, brush| {
+            let whole = self.selection.contains(&node);
             if !whole && self.face_selection.is_empty() {
-                continue;
+                return None;
             }
-            for index in 0..brush.geometry().face_count() {
-                if whole
-                    || self.is_face_selected(FaceRef {
-                        node: id,
-                        face: index,
-                    })
-                {
-                    if let Some(source) = brush.source_face_index(index) {
-                        return brush.faces().get(source);
-                    }
-                }
-            }
-        }
-        None
+            (0..brush.geometry().face_count())
+                .filter(|&face| whole || self.is_face_selected(FaceRef { node, face }))
+                .find_map(|face| brush.source_face_index(face))
+                .and_then(|source| brush.faces().get(source))
+        })
     }
 
     pub fn set_export_hidden_on(&mut self, faces: &[FaceRef], hidden: bool) -> usize {

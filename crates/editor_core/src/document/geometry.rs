@@ -391,11 +391,15 @@ impl Document {
 
     /// Every selected patch.
     pub fn selected_patches(&self) -> Vec<&map_model::io::map_reader::Patch> {
-        node::patches_by_layer(&self.tree.world)
-            .into_iter()
-            .filter(|(id, _, _)| self.selection.contains(id))
-            .map(|(_, patch, _)| patch)
-            .collect()
+        let mut selected = Vec::new();
+        if !self.selection.is_empty() {
+            node::visit_patches(&self.tree.world, |id, patch, _| {
+                if self.selection.contains(&id) {
+                    selected.push(patch);
+                }
+            });
+        }
+        selected
     }
 
     /// Moves the given control points by the given delta, across every selected patch.

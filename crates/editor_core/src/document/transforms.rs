@@ -392,6 +392,7 @@ impl Document {
         self.clear_leak_trace();
         self.note_modification();
         self.mark_nodes_changed([], brushes_only);
+        self.drag_step_count = self.drag_step_count.wrapping_add(1);
         if brushes_only {
             self.note_selected_geometry_only(staleness.0, staleness.1);
         }

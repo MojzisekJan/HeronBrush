@@ -1426,6 +1426,30 @@ pub fn visit_brushes<'a>(world: &'a World, mut visit: impl FnMut(NodeId, &'a Bru
     }
 }
 
+/// The first answer `look` gives for a brush, asked in the order of [`visit_brushes`];
+/// the brushes after it are not visited.
+pub fn find_in_brushes<'a, T>(
+    world: &'a World,
+    mut look: impl FnMut(NodeId, &'a Brush) -> Option<T>,
+) -> Option<T> {
+    fn walk<'a, T>(
+        nodes: &'a [Node],
+        look: &mut impl FnMut(NodeId, &'a Brush) -> Option<T>,
+    ) -> Option<T> {
+        nodes.iter().find_map(|node| match &node.kind {
+            NodeKind::Brush(brush) => look(node.id, brush),
+            NodeKind::Group(group) => walk(&group.children, look),
+            NodeKind::Entity(entity) => walk(&entity.children, look),
+            NodeKind::Layer(nested) => walk(&nested.children, look),
+            NodeKind::Patch(_) => None,
+        })
+    }
+    world
+        .layers
+        .iter()
+        .find_map(|layer| walk(&layer.children, &mut look))
+}
+
 /// [`visit_brushes`] for changing them.
 pub fn visit_brushes_mut<'a>(world: &'a mut World, mut visit: impl FnMut(NodeId, &'a mut Brush)) {
     fn walk<'a>(nodes: &'a mut [Node], visit: &mut impl FnMut(NodeId, &'a mut Brush)) {
