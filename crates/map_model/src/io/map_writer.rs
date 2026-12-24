@@ -550,24 +550,28 @@ fn push_eighths(out: &mut String, value: f64, limit: f64) -> bool {
     if value.is_nan() || value.abs() >= limit || eighths != eighths.trunc() {
         return false;
     }
-    if value < 0.0 {
-        out.push('-');
-    }
+    const FRACTIONS: [&str; 8] = ["", ".125", ".25", ".375", ".5", ".625", ".75", ".875"];
+    let negative = value < 0.0;
     let eighths = eighths.abs() as u64;
     let mut whole = eighths / 8;
-    let mut digits = [b'0'; 20];
-    let mut start = digits.len();
+    // Put together from the end, so the text grows once a number.
+    let mut text = [0; 24];
+    let fraction = FRACTIONS[(eighths % 8) as usize].as_bytes();
+    let mut start = text.len() - fraction.len();
+    text[start..].copy_from_slice(fraction);
     loop {
         start -= 1;
-        digits[start] = b'0' + (whole % 10) as u8;
+        text[start] = b'0' + (whole % 10) as u8;
         whole /= 10;
         if whole == 0 {
             break;
         }
     }
-    out.extend(digits[start..].iter().map(|&digit| char::from(digit)));
-    const FRACTIONS: [&str; 8] = ["", ".125", ".25", ".375", ".5", ".625", ".75", ".875"];
-    out.push_str(FRACTIONS[(eighths % 8) as usize]);
+    if negative {
+        start -= 1;
+        text[start] = b'-';
+    }
+    out.push_str(std::str::from_utf8(&text[start..]).expect("only ASCII"));
     true
 }
 
@@ -599,19 +603,31 @@ struct MaterialWord<'a>(&'a str);
 
 impl std::fmt::Display for MaterialWord<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let bare = !self.0.is_empty()
-            && !self
-                .0
-                .chars()
-                .any(|c| c.is_whitespace() || matches!(c, '"' | '(' | ')' | '[' | ']' | '{' | '}'))
-            && !self.0.contains("//")
-            && !self.0.contains("/*")
-            && self.0.parse::<f64>().is_err();
-        if bare {
+        if is_bare_word(self.0) {
             f.write_str(self.0)
         } else {
             write!(f, "\"{}\"", escape(self.0, true))
         }
+    }
+}
+
+/// Whether `word` reads back as one name without quotes.
+fn is_bare_word(word: &str) -> bool {
+    let mut previous = ' ';
+    for c in word.chars() {
+        let ends_word = c.is_whitespace() || matches!(c, '"' | '(' | ')' | '[' | ']' | '{' | '}');
+        if ends_word || (previous == '/' && matches!(c, '/' | '*')) {
+            return false;
+        }
+        previous = c;
+    }
+    // Only these can start what parses as a number, `inf` and `nan` included.
+    match word.as_bytes().first() {
+        None => false,
+        Some(b'0'..=b'9' | b'+' | b'-' | b'.' | b'i' | b'I' | b'n' | b'N') => {
+            word.parse::<f64>().is_err()
+        }
+        Some(_) => true,
     }
 }
 
@@ -684,6 +700,42 @@ mod coordinate_tests {
             appended.clear();
             push_uv_scalar(&mut appended, value as f32);
             assert_eq!(appended, UvScalar(value as f32).to_string());
+        }
+    }
+
+    #[test]
+    fn a_name_is_quoted_when_it_would_not_read_back_as_one_word() {
+        for bare in [
+            "crate", "a/b*c", "a*/b", "/", "*water1", "+0button", "-", "ink", "nanite", "č/ď",
+            "1x", "e5",
+        ] {
+            assert!(is_bare_word(bare), "{bare}");
+        }
+        for quoted in [
+            "",
+            "a b",
+            "a\u{a0}b",
+            "a\u{b}b",
+            "a//b",
+            "a/*b",
+            "///",
+            "a\"b",
+            "(a",
+            "a)",
+            "[",
+            "a]",
+            "{",
+            "}",
+            "12",
+            "-1.5e3",
+            ".5",
+            "+7",
+            "inf",
+            "-Infinity",
+            "NaN",
+            "nan",
+        ] {
+            assert!(!is_bare_word(quoted), "{quoted}");
         }
     }
 
