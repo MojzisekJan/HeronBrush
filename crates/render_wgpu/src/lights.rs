@@ -77,6 +77,9 @@ pub(crate) struct CubeShadows {
     faces: Vec<wgpu::TextureView>,
     uniform: wgpu::Buffer,
     pub uniform_group: wgpu::BindGroup,
+    /// What `uniform` holds, and the part of it that is newer here.
+    matrices: Vec<u8>,
+    unsent: std::ops::Range<usize>,
     /// What each (slot, face) last drew.
     cache: Vec<Option<u64>>,
     pub textures: Vec<crate::scene::ShadowTextures>,
@@ -138,6 +141,8 @@ impl CubeShadows {
             faces,
             uniform,
             uniform_group,
+            matrices: vec![0; FACE_STRIDE as usize * 6 * slots],
+            unsent: 0..0,
             cache: vec![None; 6 * slots],
             textures: vec![Default::default(); 6 * slots],
         }
@@ -153,27 +158,31 @@ impl CubeShadows {
         &self.faces[slot * 6 + face]
     }
 
-    /// Whether a face must be drawn again for `key`; if so writes its matrix and
-    /// remembers the key.
-    pub fn claim(
-        &mut self,
-        queue: &wgpu::Queue,
-        slot: usize,
-        face: usize,
-        key: u64,
-        matrix: &[[f32; 4]; 4],
-    ) -> bool {
+    /// Whether a face must be drawn again for `key`; if so remembers the key and the
+    /// matrix, for [`Self::send_matrices`].
+    pub fn claim(&mut self, slot: usize, face: usize, key: u64, matrix: &[[f32; 4]; 4]) -> bool {
         let entry = &mut self.cache[slot * 6 + face];
         if *entry == Some(key) {
             return false;
         }
         *entry = Some(key);
-        queue.write_buffer(
-            &self.uniform,
-            u64::from(Self::offset(slot, face)),
-            bytemuck::cast_slice(matrix),
-        );
+        let at = Self::offset(slot, face) as usize;
+        let matrix: &[u8] = bytemuck::cast_slice(matrix);
+        self.matrices[at..at + matrix.len()].copy_from_slice(matrix);
+        self.unsent = match self.unsent.is_empty() {
+            true => at..at + matrix.len(),
+            false => self.unsent.start.min(at)..self.unsent.end.max(at + matrix.len()),
+        };
         true
+    }
+
+    /// Sends the matrices written since the last time, in one go.
+    pub fn send_matrices(&mut self, queue: &wgpu::Queue) {
+        let unsent = std::mem::take(&mut self.unsent);
+        if !unsent.is_empty() {
+            let bytes = &self.matrices[unsent.clone()];
+            queue.write_buffer(&self.uniform, unsent.start as u64, bytes);
+        }
     }
 }
 
