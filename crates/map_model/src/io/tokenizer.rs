@@ -129,7 +129,8 @@ pub(super) struct Tokenizer<'a> {
     source: &'a str,
     position: usize,
     line: usize,
-    column: usize,
+    /// Where the current line starts, which a column is counted from.
+    line_start: usize,
     literal_strings: bool,
 }
 
@@ -140,7 +141,7 @@ impl<'a> Tokenizer<'a> {
             source,
             position: 0,
             line: 1,
-            column: 1,
+            line_start: 0,
             literal_strings: false,
         }
     }
@@ -160,18 +161,21 @@ impl<'a> Tokenizer<'a> {
         // per byte is exact.
         if c == b'\n' {
             self.line += 1;
-            self.column = 1;
-        } else {
-            self.column += 1;
+            self.line_start = self.position;
         }
         Some(c)
+    }
+
+    /// The 1-based column of the next byte.
+    fn column(&self) -> usize {
+        self.position - self.line_start + 1
     }
 
     fn error(&self, message: impl Into<String>) -> TokenizeError {
         TokenizeError {
             message: message.into(),
             line: self.line,
-            column: self.column,
+            column: self.column(),
         }
     }
 
@@ -207,7 +211,7 @@ impl<'a> Tokenizer<'a> {
                 continue;
             }
 
-            let (line, column, start) = (self.line, self.column, self.position);
+            let (line, column, start) = (self.line, self.column(), self.position);
             let token = match c {
                 b'{' => {
                     self.advance();
@@ -305,9 +309,8 @@ impl<'a> Tokenizer<'a> {
         self.advance();
         self.advance();
         let start = self.position;
-        while !matches!(self.peek(), Some(b'\n') | None) {
-            self.advance();
-        }
+        let rest = &self.bytes[start..];
+        self.position += rest.iter().position(|&c| c == b'\n').unwrap_or(rest.len());
         Token::Comment(&self.source[start..self.position])
     }
 
@@ -348,7 +351,6 @@ impl<'a> Tokenizer<'a> {
         while let Some(&c) = self.bytes.get(end) {
             if c.is_ascii_whitespace() && end != digits {
                 self.position = end;
-                self.column += end - start;
                 let value = f64::from(value);
                 return Token::Number(if negative { -value } else { value });
             }
@@ -358,8 +360,6 @@ impl<'a> Tokenizer<'a> {
             value = value * 10 + u32::from(c - b'0');
             end += 1;
         }
-        // A word never includes whitespace, so every consumed byte advances
-        // the column without changing the line (also for UTF-8 material names).
         while let Some(&c) = self.bytes.get(end) {
             if c.is_ascii_whitespace()
                 || matches!(c, b'{' | b'}' | b'(' | b')' | b'[' | b']' | b'"')
@@ -369,9 +369,17 @@ impl<'a> Tokenizer<'a> {
             }
             end += 1;
         }
-        self.column += end - start;
         self.position = end;
         let text = &self.source[start..self.position];
+        // Only these can start a number, `inf` and `nan` included, and trying to read every
+        // material name as one takes longer than finding its end.
+        let first = self.bytes[start];
+        if !matches!(
+            first,
+            b'0'..=b'9' | b'+' | b'-' | b'.' | b'i' | b'I' | b'n' | b'N'
+        ) {
+            return Token::Word(text);
+        }
         match text.parse::<f64>() {
             Ok(number) => Token::Number(number),
             Err(_) => Token::Word(text),
@@ -404,6 +412,14 @@ mod integer_tests {
             "123456789ext",
             "-12/brick",
             "123.4.5",
+            "inf",
+            "Infinity",
+            "-inf",
+            "NaN",
+            "nan",
+            "ink",
+            "e5",
+            "č5",
         ] {
             for suffix in ["", " ", "\t", "\r\n", "]", "// tail"] {
                 let text = format!("{raw}{suffix}");
