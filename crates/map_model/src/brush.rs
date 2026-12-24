@@ -724,19 +724,22 @@ impl Brush {
     pub fn put_back(&mut self, original: &Self) {
         if !Arc::ptr_eq(&self.faces, &original.faces) {
             match Arc::get_mut(&mut self.faces) {
-                Some(faces) if faces.len() == original.faces.len() => {
+                Some(faces) => {
+                    faces.truncate(original.faces.len());
                     for (face, was) in faces.iter_mut().zip(original.faces.iter()) {
                         face.put_back(was);
                     }
+                    let kept = faces.len();
+                    faces.extend_from_slice(&original.faces[kept..]);
                 }
-                _ => self.faces = original.faces.clone(),
+                None => self.faces = original.faces.clone(),
             }
         }
-        if !Arc::ptr_eq(&self.geometry, &original.geometry)
-            && !Arc::get_mut(&mut self.geometry)
-                .is_some_and(|own| own.place_like(&original.geometry))
-        {
-            self.geometry = original.geometry.clone();
+        if !Arc::ptr_eq(&self.geometry, &original.geometry) {
+            match Arc::get_mut(&mut self.geometry) {
+                Some(geometry) => geometry.copy_from(&original.geometry),
+                None => self.geometry = original.geometry.clone(),
+            }
         }
         self.face_of_geometry.clone_from(&original.face_of_geometry);
     }
@@ -869,6 +872,21 @@ impl Brush {
         uv_lock: bool,
         material_size: impl Fn(&str) -> Vec2f,
     ) -> Result<Self, VertexError> {
+        self.move_vertices_in(None, positions, delta, epsilon, uv_lock, material_size)
+    }
+
+    /// [`Self::move_vertices_with_uv_lock`], writing the moved brush into the buffers of
+    /// `spare`, a brush that is no longer needed. Each step of a drag gives it a brush
+    /// from an earlier step.
+    pub fn move_vertices_in(
+        &self,
+        spare: Option<Self>,
+        positions: &[Vec3d],
+        delta: Vec3d,
+        epsilon: f64,
+        uv_lock: bool,
+        material_size: impl Fn(&str) -> Vec2f,
+    ) -> Result<Self, VertexError> {
         if delta == Vec3d::zero() {
             return Ok(self.clone());
         }
@@ -895,8 +913,17 @@ impl Brush {
             return Err(VertexError::NoVerticesMatched);
         }
 
-        let geometry =
-            Polyhedron::from_points(&updated, f64::ALMOST_ZERO).map_err(VertexError::Collapsed)?;
+        let (faces, mut geometry) = match spare {
+            Some(spare) => (spare.faces, Some(spare.geometry)),
+            None => (Arc::default(), None),
+        };
+        let geometry = match geometry.as_mut().and_then(Arc::get_mut) {
+            Some(own) => own
+                .rebuild_from_points(&updated, f64::ALMOST_ZERO)
+                .map(|()| geometry.expect("its buffers were just written")),
+            None => Polyhedron::from_points(&updated, f64::ALMOST_ZERO).map(Arc::new),
+        }
+        .map_err(VertexError::Collapsed)?;
 
         let pairs: SmallVec<[(Vec3d, Vec3d); 16]> = if uv_lock {
             self.geometry
@@ -909,7 +936,8 @@ impl Brush {
             SmallVec::new()
         };
 
-        Ok(self.rebuilt_with_uv_lock(geometry, &pairs, material_size))
+        let source_of = |_, plane: &Plane3d| self.best_matching_face_index(plane);
+        Ok(self.rebuilt_in(faces, geometry, source_of, &pairs, material_size))
     }
 
     /// Returns this brush with one of its faces drawn in and pushed along its normal.
@@ -1510,7 +1538,25 @@ impl Brush {
         moved: &[(Vec3d, Vec3d)],
         material_size: impl Fn(&str) -> Vec2f,
     ) -> Self {
-        let mut faces = Vec::with_capacity(geometry.face_count());
+        let geometry = Arc::new(geometry);
+        self.rebuilt_in(Arc::default(), geometry, source_of, moved, material_size)
+    }
+
+    /// [`Self::rebuilt_from`], with a list for the faces that nothing else may need.
+    fn rebuilt_in(
+        &self,
+        mut buffer: Arc<Vec<BrushFace>>,
+        geometry: Arc<Polyhedron<f64>>,
+        source_of: impl Fn(usize, &Plane3d) -> usize,
+        moved: &[(Vec3d, Vec3d)],
+        material_size: impl Fn(&str) -> Vec2f,
+    ) -> Self {
+        if Arc::get_mut(&mut buffer).is_none() {
+            buffer = Arc::default();
+        }
+        let faces = Arc::get_mut(&mut buffer).expect("nothing else has this list");
+        faces.clear();
+        faces.reserve_exact(geometry.face_count());
         for index in 0..geometry.face_count() {
             let face_id = FaceId(index as u32);
             let plane = geometry.face_plane(face_id);
@@ -1562,8 +1608,8 @@ impl Brush {
         }
 
         Self {
-            faces: Arc::new(faces),
-            geometry: Arc::new(geometry),
+            faces: buffer,
+            geometry,
             face_of_geometry: FaceMap::default(),
         }
     }

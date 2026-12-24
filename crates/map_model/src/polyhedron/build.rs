@@ -5,9 +5,10 @@
 //! opposite directions are paired into an edge. A closed convex polyhedron pairs up
 //! exactly, which is what [`Polyhedron::from_faces`] checks.
 
+use std::hash::BuildHasher;
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use geometry_math::bbox::Bbox;
 use geometry_math::plane;
@@ -104,6 +105,18 @@ impl<T: Float> Polyhedron<T> {
     where
         P: ExactSizeIterator<Item = Vector<T, 3>>,
     {
+        Self::from_polygons_in(Buffers::default(), faces, epsilon)
+    }
+
+    /// [`Self::from_polygons`] in the buffers of a solid that is no longer needed.
+    pub(super) fn from_polygons_in<P>(
+        buffers: Buffers<T>,
+        faces: impl ExactSizeIterator<Item = P> + Clone,
+        epsilon: T,
+    ) -> Result<Self, BuildError>
+    where
+        P: ExactSizeIterator<Item = Vector<T, 3>>,
+    {
         if faces.len() < 4 {
             return Err(BuildError::NotEnoughFaces { given: faces.len() });
         }
@@ -115,7 +128,7 @@ impl<T: Float> Polyhedron<T> {
             .take(face_count)
             .map(|p| p.len().min(64))
             .sum();
-        let mut builder = Builder::new(epsilon, face_count, corners);
+        let mut builder = Builder::new(buffers, epsilon, face_count, corners);
         for (index, face) in faces.enumerate() {
             builder.add_face(index, face)?;
         }
@@ -135,7 +148,7 @@ impl<T: Float> Polyhedron<T> {
         epsilon: T,
     ) -> Result<(Self, Vec<usize>), BuildError> {
         let corners = kept.iter().map(Vec::len).sum::<usize>() + cap.len();
-        let mut builder = Builder::new(epsilon, kept.len() + 1, corners);
+        let mut builder = Builder::new(Buffers::default(), epsilon, kept.len() + 1, corners);
         let mut sources = Vec::with_capacity(kept.len());
         for (index, face) in kept.iter().enumerate() {
             let vertices = builder.vertices.len();
@@ -171,6 +184,21 @@ impl<T: Float> Polyhedron<T> {
     }
 }
 
+/// The lists a solid keeps for itself.
+pub(super) struct Buffers<T> {
+    pub(super) vertices: Vec<Vertex<T>>,
+    pub(super) faces: Vec<Face<T>>,
+}
+
+impl<T> Default for Buffers<T> {
+    fn default() -> Self {
+        Self {
+            vertices: Vec::new(),
+            faces: Vec::new(),
+        }
+    }
+}
+
 /// Lists a builder leaves for the next one on its thread: a drag builds every dragged
 /// solid again on each step.
 #[derive(Default)]
@@ -180,9 +208,9 @@ struct Tables {
     /// Maps a directed vertex pair to the half-edge running along it, so a half-edge can
     /// find the one facing it.
     directed: FxHashMap<(u32, u32), HalfEdgeId>,
-    /// How the corners of the last few solids were joined, the oldest first. Most solids
-    /// of a map are boxes, and all of them share one copy.
-    joined: Vec<Joined>,
+    /// How the corners of recent solids were joined, by a hash of the half-edges. Most
+    /// solids of a map are boxes, and all of them share one copy.
+    joined: FxHashMap<u64, Joined>,
 }
 
 type Joined = (Arc<[HalfEdge]>, Arc<[Edge]>);
@@ -191,22 +219,21 @@ impl Tables {
     /// The half-edges and edges of the solid just built, shared with an earlier one that
     /// has the same. The half-edges name their edges, so comparing them is enough.
     fn shared(&mut self) -> Joined {
-        let known = self
-            .joined
-            .iter()
-            .find(|(half_edges, _)| **half_edges == *self.half_edges);
-        if let Some(known) = known {
-            return known.clone();
+        let hash = FxBuildHasher.hash_one(self.half_edges.as_slice());
+        if let Some(known) = self.joined.get(&hash) {
+            if *known.0 == *self.half_edges {
+                return known.clone();
+            }
         }
         let new: Joined = (
             self.half_edges.as_slice().into(),
             self.edges.as_slice().into(),
         );
         if self.half_edges.len() <= KEPT_CORNERS {
-            if self.joined.len() == 8 {
-                self.joined.remove(0);
+            if self.joined.len() == KEPT_JOINED {
+                self.joined.clear();
             }
-            self.joined.push(new.clone());
+            self.joined.insert(hash, new.clone());
         }
         new
     }
@@ -214,6 +241,9 @@ impl Tables {
 
 /// Tables larger than this are not kept, since emptying one takes as long as its size.
 const KEPT_CORNERS: usize = 512;
+
+/// How many ways of joining corners a thread remembers.
+const KEPT_JOINED: usize = 256;
 
 thread_local! {
     static TABLES: std::cell::Cell<Tables> = std::cell::Cell::default();
@@ -233,10 +263,18 @@ struct Builder<T> {
 const UNPAIRED: EdgeId = EdgeId(u32::MAX);
 
 impl<T: Float> Builder<T> {
-    fn new(epsilon: T, faces: usize, corners: usize) -> Self {
+    fn new(buffers: Buffers<T>, epsilon: T, faces: usize, corners: usize) -> Self {
         // Euler's formula for a closed convex hull. Duplicate points can
         // change the count, so these are only capacity hints.
-        let vertices = (corners / 2 + 2).saturating_sub(faces);
+        let vertex_count = (corners / 2 + 2).saturating_sub(faces);
+        let Buffers {
+            mut vertices,
+            faces: mut face_list,
+        } = buffers;
+        vertices.clear();
+        vertices.reserve_exact(vertex_count);
+        face_list.clear();
+        face_list.reserve_exact(faces);
         let mut tables = TABLES.take();
         tables.half_edges.clear();
         tables.half_edges.reserve(corners);
@@ -245,8 +283,8 @@ impl<T: Float> Builder<T> {
         tables.directed.reserve(corners);
         Self {
             epsilon,
-            vertices: Vec::with_capacity(vertices),
-            faces: Vec::with_capacity(faces),
+            vertices,
+            faces: face_list,
             tables,
             near: NearPoints::default(),
         }

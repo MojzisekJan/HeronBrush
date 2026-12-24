@@ -1696,9 +1696,9 @@ mod sync_tests {
         let mut faces = brush.faces().to_vec();
         faces[0].export_hidden = true;
         let stale = brush.with_exact_face_attributes(&faces).unwrap();
-        node::replace_nodes_owned(
+        node::swap_nodes(
             &mut d.tree.world,
-            vec![Node::with_id(ids[1], NodeKind::Brush(stale))],
+            &mut [Node::with_id(ids[1], NodeKind::Brush(stale))],
         );
         let (count, Some(Edit::Changed { before, after })) =
             d.linked_sync_plan(&d.selection, None, None, &mut Vec::new())

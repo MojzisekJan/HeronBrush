@@ -17,6 +17,7 @@ use geometry_math::plane::{self, Plane3d};
 use geometry_math::scalar::Float;
 use geometry_math::vec::{self, Vec3d};
 
+use super::build::Buffers;
 use super::near::NearPoints;
 use super::{BuildError, Polyhedron};
 
@@ -70,14 +71,38 @@ impl Polyhedron<f64> {
     /// hull are dropped. Coplanar faces are merged, so the hull of a cube's eight corners
     /// has six quadrilateral faces rather than twelve triangles.
     pub fn from_points(points: &[Vec3d], epsilon: f64) -> Result<Self, HullError> {
+        Self::from_points_in(Buffers::default(), points, epsilon)
+    }
+
+    /// Becomes the convex hull of the given points, written into the buffers it has.
+    /// Nothing is left of the solid when that fails.
+    pub(crate) fn rebuild_from_points(
+        &mut self,
+        points: &[Vec3d],
+        epsilon: f64,
+    ) -> Result<(), HullError> {
+        let buffers = Buffers {
+            vertices: std::mem::take(&mut self.vertices),
+            faces: std::mem::take(&mut self.faces),
+        };
+        *self = Self::from_points_in(buffers, points, epsilon)?;
+        Ok(())
+    }
+
+    fn from_points_in(
+        buffers: Buffers<f64>,
+        points: &[Vec3d],
+        epsilon: f64,
+    ) -> Result<Self, HullError> {
         let mut lists = LISTS.take();
-        let built = Self::from_points_in(&mut lists, points, epsilon);
+        let built = Self::from_points_with(&mut lists, buffers, points, epsilon);
         LISTS.set(lists);
         built
     }
 
-    fn from_points_in(
+    fn from_points_with(
         lists: &mut Lists,
+        buffers: Buffers<f64>,
         points: &[Vec3d],
         epsilon: f64,
     ) -> Result<Self, HullError> {
@@ -101,7 +126,7 @@ impl Polyhedron<f64> {
         merge_coplanar(points, triangles, epsilon, groups, faces, rings);
 
         let polygons = (0..faces.ends.len()).map(|at| faces.ring(at).iter().map(|&i| points[i]));
-        Polyhedron::from_polygons(polygons, epsilon).map_err(HullError::Degenerate)
+        Polyhedron::from_polygons_in(buffers, polygons, epsilon).map_err(HullError::Degenerate)
     }
 }
 

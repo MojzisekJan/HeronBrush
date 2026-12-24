@@ -7959,7 +7959,7 @@ fn patch_picking_handles_origins_inside_bounds_and_zero_thickness_patches() {
             for point in &mut patch.control_points {
                 point.position[2] = 0.0;
             }
-            node::replace_nodes_owned(&mut document.tree.world, vec![patch_node(id, patch)]);
+            node::swap_nodes(&mut document.tree.world, &mut [patch_node(id, patch)]);
         }
         for (height, direction) in [(256.0, -1.0), (48.0, -1.0), (-16.0, 1.0)] {
             let ray = Ray3d::new(

@@ -106,7 +106,7 @@ pub struct Vertex<T> {
 ///
 /// The half-edges of a face form a cycle through `next`, wound clockwise when the face is
 /// seen from outside the polyhedron. See the module documentation on winding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HalfEdge {
     /// The vertex this half-edge starts at.
     pub origin: VertexId,
@@ -196,18 +196,13 @@ impl<T: Float> Polyhedron<T> {
         Some(corners.fold(Bbox::new(first, first), |all, at| all.merged_with_point(at)))
     }
 
-    /// Takes the place of `other`, another position of this same solid, without giving up
-    /// its own buffers. Returns whether it is the same solid; nothing changes if not.
-    pub(crate) fn place_like(&mut self, other: &Self) -> bool {
-        if !Arc::ptr_eq(&self.half_edges, &other.half_edges)
-            || !Arc::ptr_eq(&self.edges, &other.edges)
-        {
-            return false;
-        }
+    /// Becomes a copy of `other` without giving up its own buffers.
+    pub(crate) fn copy_from(&mut self, other: &Self) {
+        self.half_edges.clone_from(&other.half_edges);
+        self.edges.clone_from(&other.edges);
         self.vertices.clone_from(&other.vertices);
         self.faces.clone_from(&other.faces);
         self.bounds = other.bounds;
-        true
     }
 
     /// Moves the solid bodily, without rebuilding it.

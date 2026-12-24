@@ -472,6 +472,9 @@ pub struct Document {
     /// A drag rolls back and reapplies changes from its original state, then commits the entire
     /// gesture as one undo step.
     transaction: Option<Vec<Node>>,
+    /// The brushes an earlier step of the open transaction replaced. The next step writes
+    /// into their buffers.
+    spare_nodes: Vec<Node>,
     transaction_was_modified: bool,
     // A copy drag is provisional until the pointer is released.
     pending_duplicate: Option<(Edit, SelectionSnapshot)>,
@@ -1607,6 +1610,7 @@ impl Document {
             open_group: None,
             materials_revision: 0,
             transaction: None,
+            spare_nodes: Vec::new(),
             transaction_was_modified: false,
             pending_duplicate: None,
             pending_slabs: None,

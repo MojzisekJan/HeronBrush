@@ -259,6 +259,7 @@ impl Document {
     }
 
     pub fn commit_entity_transaction(&mut self) -> bool {
+        self.spare_nodes = Vec::new();
         let Some(before) = self.transaction.take() else {
             return false;
         };
@@ -374,6 +375,7 @@ impl Document {
     ///
     /// Returns whether anything actually changed.
     pub fn commit_transaction(&mut self) -> bool {
+        self.spare_nodes = Vec::new();
         let Some(before) = self.transaction.take() else {
             return false;
         };
@@ -435,6 +437,7 @@ impl Document {
         }
         self.roll_back(false);
         self.transaction = None;
+        self.spare_nodes = Vec::new();
         self.cancel_copy_preview();
         self.modified = self.transaction_was_modified;
     }
@@ -530,16 +533,20 @@ impl Document {
     /// [`Document::apply`] for an edit nobody keeps (a step of a drag inside a
     /// transaction): its new nodes are moved into the tree rather than copied.
     fn apply_owned(&mut self, edit: Edit) {
-        let Edit::Changed { after, .. } = edit else {
-            self.apply(&edit);
-            return;
-        };
+        match edit {
+            Edit::Changed { mut after, .. } => self.swap_in(&mut after),
+            edit => self.apply(&edit),
+        }
+    }
+
+    /// Swaps changed nodes into the tree, which leaves the ones they replace in `after`.
+    pub(super) fn swap_in(&mut self, after: &mut [Node]) {
         let staleness = self.edge_staleness();
         let selected_only = after.iter().all(|node| {
             matches!(node.kind, super::NodeKind::Brush(_)) && self.selection.contains(&node.id)
         });
-        let touched = super::ids_under(&after);
-        node::replace_nodes_owned(&mut self.tree.world, after);
+        let touched = super::ids_under(after);
+        node::swap_nodes(&mut self.tree.world, after);
         self.clear_leak_trace();
         self.note_modification();
         self.mark_nodes_changed(touched, selected_only);
@@ -802,6 +809,7 @@ impl Document {
     pub fn adopt_world(&mut self, world: node::World) {
         // The snapshot belongs to the previous world and must never roll back this one.
         self.transaction = None;
+        self.spare_nodes = Vec::new();
         self.pending_duplicate = None;
         self.pending_slabs = None;
         self.gesture_repeat.clear();
@@ -1215,6 +1223,62 @@ mod adopt_tests {
         assert!(!same_node(&was, &nested("a", "100", &reshaped)));
         let renumbered = Node::new(leaf.kind.clone());
         assert!(!same_node(&was, &nested("a", "100", &renumbered)));
+    }
+
+    #[test]
+    fn vertex_drag_steps_in_kept_buffers_match_one_step_from_the_start() {
+        let mut d = Document::new(Default::default());
+        let originals: Vec<_> = (0..70)
+            .map(|at| {
+                let min = Vec3d::new(at as f64 * 64.0, 0.0, 0.0);
+                let bounds = Bbox3d::new(min, min + Vec3d::fill(32.0));
+                map_model::shapes::create_cuboid(&d.world_bounds(), &bounds, "stone").unwrap()
+            })
+            .collect();
+        d.add_brushes(originals.clone());
+        let nodes = &d.tree_world().layers[0].children;
+        let ids: Vec<NodeId> = nodes.iter().map(|node| node.id).collect();
+        // One upper corner of each: lifting it splits faces, so the corners are joined in
+        // another way than they were.
+        let handles: Vec<Vec3d> = originals.iter().map(|brush| brush.bounds().max).collect();
+        d.select_all();
+        d.begin_transaction();
+        let state = |brush: &map_model::brush::Brush| format!("{brush:?}");
+        for (step, delta) in [
+            Vec3d::new(0.0, 0.0, 8.0),
+            Vec3d::new(4.0, 0.0, 0.0),
+            Vec3d::new(0.0, 0.0, -8.0),
+            Vec3d::new(4.0, 4.0, 4.0),
+            Vec3d::new(0.0, 0.0, 16.0),
+            Vec3d::new(-8.0, -8.0, 0.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            d.rollback_transaction();
+            for (id, original) in ids.iter().zip(&originals) {
+                assert_eq!(state(d.brush(*id).unwrap()), state(original), "step {step}");
+            }
+            assert!(d.move_handles(&handles, delta));
+            for ((id, original), handle) in ids.iter().zip(&originals).zip(&handles) {
+                let expected = original
+                    .move_vertices(&[*handle], delta, crate::handle_tool::DRAG_EPSILON)
+                    .unwrap();
+                let moved = d.brush(*id).unwrap();
+                assert_eq!(
+                    moved.geometry().face_count(),
+                    expected.geometry().face_count()
+                );
+                assert_eq!(moved.faces(), expected.faces(), "step {step}");
+                moved.geometry().check_invariant().unwrap();
+            }
+        }
+        assert!(d.commit_transaction());
+        assert!(d.spare_nodes.is_empty());
+        d.undo();
+        for (id, original) in ids.iter().zip(&originals) {
+            assert_eq!(state(d.brush(*id).unwrap()), state(original));
+        }
     }
 
     #[test]

@@ -2126,27 +2126,19 @@ pub fn replace_nodes(world: &mut World, replacements: &[Node]) -> usize {
     found
 }
 
-/// [`replace_nodes`], moving the replacements into the tree rather than copying them:
-/// what a drag applies on every pointer move and then throws away.
-pub fn replace_nodes_owned(world: &mut World, replacements: Vec<Node>) -> usize {
-    if replacements.len() <= 1 {
-        return usize::from(
-            replacements
-                .into_iter()
-                .next()
-                .is_some_and(|node| replace_node(world, node)),
-        );
-    }
+/// [`replace_nodes`], swapping the replacements into the tree rather than copying them:
+/// what a drag applies on every pointer move. The nodes that were in the tree are left in
+/// their places in `replacements`.
+pub fn swap_nodes(world: &mut World, replacements: &mut [Node]) -> usize {
     let wanted: rustc_hash::FxHashMap<NodeId, usize> = replacements
         .iter()
         .enumerate()
         .map(|(index, node)| (node.id, index))
         .collect();
-    let mut slots: Vec<Option<Node>> = replacements.into_iter().map(Some).collect();
 
     fn walk(
         nodes: &mut [Node],
-        slots: &mut [Option<Node>],
+        replacements: &mut [Node],
         wanted: &rustc_hash::FxHashMap<NodeId, usize>,
         floor: Option<usize>,
         found: &mut usize,
@@ -2155,17 +2147,21 @@ pub fn replace_nodes_owned(world: &mut World, replacements: Vec<Node>) -> usize 
             let mut floor = floor;
             if let Some(&index) = wanted.get(&node.id) {
                 if floor.is_none_or(|ancestor| index > ancestor) {
-                    if let Some(replacement) = slots[index].take() {
-                        *node = replacement;
-                        *found += 1;
-                        floor = Some(index);
-                    }
+                    std::mem::swap(node, &mut replacements[index]);
+                    *found += 1;
+                    floor = Some(index);
                 }
             }
             match &mut node.kind {
-                NodeKind::Group(group) => walk(&mut group.children, slots, wanted, floor, found),
-                NodeKind::Entity(entity) => walk(&mut entity.children, slots, wanted, floor, found),
-                NodeKind::Layer(layer) => walk(&mut layer.children, slots, wanted, floor, found),
+                NodeKind::Group(group) => {
+                    walk(&mut group.children, replacements, wanted, floor, found);
+                }
+                NodeKind::Entity(entity) => {
+                    walk(&mut entity.children, replacements, wanted, floor, found);
+                }
+                NodeKind::Layer(layer) => {
+                    walk(&mut layer.children, replacements, wanted, floor, found);
+                }
                 NodeKind::Brush(_) | NodeKind::Patch(_) => {}
             }
         }
@@ -2173,7 +2169,7 @@ pub fn replace_nodes_owned(world: &mut World, replacements: Vec<Node>) -> usize 
 
     let mut found = 0;
     for layer in &mut world.layers {
-        walk(&mut layer.children, &mut slots, &wanted, None, &mut found);
+        walk(&mut layer.children, replacements, &wanted, None, &mut found);
     }
     found
 }

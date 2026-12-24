@@ -749,19 +749,28 @@ impl Document {
             .into_iter()
             .filter(|(id, _)| self.selection.contains(id))
             .collect();
-        let moved = |brush: &Brush| {
+        let mut spares: Vec<Option<Brush>> = std::mem::take(&mut self.spare_nodes)
+            .into_iter()
+            .map(|node| match node.kind {
+                super::NodeKind::Brush(brush) => Some(brush),
+                _ => None,
+            })
+            .collect();
+        spares.resize_with(selected.len(), || None);
+        let moved = |(spare, (_, brush)): (Option<Brush>, &(NodeId, &Brush))| {
             let handles = near(brush);
             if handles.is_empty() {
                 return Err(map_model::brush::VertexError::NoVerticesMatched);
             }
-            brush.move_vertices_with_uv_lock(&handles, delta, epsilon, uv_lock, |name| {
+            brush.move_vertices_in(spare, &handles, delta, epsilon, uv_lock, |name| {
                 super::transforms::material_size_in(materials, name)
             })
         };
         let results: Vec<_> = if selected.len() >= 64 {
-            selected.par_iter().map(|(_, brush)| moved(brush)).collect()
+            let spares = spares.into_par_iter();
+            spares.zip(selected.par_iter()).map(moved).collect()
         } else {
-            selected.iter().map(|(_, brush)| moved(brush)).collect()
+            spares.into_iter().zip(&selected).map(moved).collect()
         };
 
         // Inside a transaction only the new state is applied, so the old is not copied.
@@ -786,6 +795,11 @@ impl Document {
 
         if after.is_empty() {
             return false;
+        }
+        if !record {
+            self.swap_in(&mut after);
+            self.spare_nodes = after;
+            return true;
         }
 
         self.apply_and_record(Edit::Changed { before, after })
