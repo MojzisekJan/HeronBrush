@@ -733,7 +733,7 @@ impl Scene<'_> {
                 let properties: serde_json::Map<String, Value> = e
                     .properties
                     .iter()
-                    .map(|(k, v)| (k.clone(), json!(v)))
+                    .map(|(k, v)| (k.as_str().into(), json!(v.as_str())))
                     .collect();
                 let class = e.classname().and_then(|name| self.classes.get(name));
                 let mut raw = std::collections::BTreeMap::new();
@@ -745,7 +745,7 @@ impl Scene<'_> {
                     }
                 }
                 for (name, value) in &e.properties {
-                    raw.insert(name.clone(), value.clone());
+                    raw.insert(name.as_str().into(), value.as_str().into());
                 }
                 let typed: serde_json::Map<String, Value> = raw
                     .iter()

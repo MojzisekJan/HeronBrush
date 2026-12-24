@@ -376,11 +376,11 @@ fn a_model_maps_scale_is_read_from_the_entitys_properties() {
 
     // A `scale` property: a number is uniform, `"x y z"` is per-axis.
     assert_eq!(
-        model.resolve_scale(&[("scale".to_string(), "2".to_string())], None),
+        model.resolve_scale(&[("scale".into(), "2".into())], None),
         Vec3d::new(2.0, 2.0, 2.0)
     );
     assert_eq!(
-        model.resolve_scale(&[("scale".to_string(), "1 2 3".to_string())], None),
+        model.resolve_scale(&[("scale".into(), "1 2 3".into())], None),
         Vec3d::new(1.0, 2.0, 3.0)
     );
 }

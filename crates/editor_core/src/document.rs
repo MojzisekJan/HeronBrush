@@ -3661,15 +3661,16 @@ impl Document {
         // export window starts on.
         let mut world = self.tree.world.clone();
         if !refs.is_empty() {
-            let rename = |properties: &mut Vec<(String, String)>| {
-                for (key, value) in properties {
-                    if key == "_heron_model" {
-                        if let Some(new) = refs.get(value) {
-                            *value = new.clone();
+            let rename =
+                |properties: &mut Vec<(map_model::PropertyText, map_model::PropertyText)>| {
+                    for (key, value) in properties {
+                        if key == "_heron_model" {
+                            if let Some(new) = refs.get(value.as_str()) {
+                                *value = new.as_str().into();
+                            }
                         }
                     }
-                }
-            };
+                };
             rename(&mut world.properties);
             node::visit_entities_mut(&mut world, |_, entity| rename(&mut entity.properties));
         }

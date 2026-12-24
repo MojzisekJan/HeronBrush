@@ -14,6 +14,7 @@ use map_model::node::Layer;
 use map_model::node::Node;
 use map_model::node::NodeId;
 use map_model::node::NodeKind;
+use map_model::PropertyText;
 
 use crate::i18n::{counted, fill, tr};
 
@@ -55,7 +56,7 @@ fn weigh_beside(nodes: &[Node], counted: &[Node]) -> usize {
         .sum()
 }
 
-fn properties_weight(properties: &[(String, String)]) -> usize {
+fn properties_weight(properties: &[(PropertyText, PropertyText)]) -> usize {
     std::mem::size_of_val(properties)
         + properties
             .iter()
@@ -190,9 +191,9 @@ pub enum Edit {
     /// Worldspawn's properties changed: the map's own keys, such as `wad` and `message`.
     WorldChanged {
         /// What they were.
-        before: Vec<(String, String)>,
+        before: Vec<(PropertyText, PropertyText)>,
         /// What they became.
-        after: Vec<(String, String)>,
+        after: Vec<(PropertyText, PropertyText)>,
     },
     /// Several edits that are one thing to the user.
     ///
@@ -618,8 +619,8 @@ mod tests {
         for value in 0..2000 {
             history.begin_group();
             history.record(Edit::WorldChanged {
-                before: vec![("value".into(), value.to_string())],
-                after: vec![("value".into(), (value + 1).to_string())],
+                before: vec![("value".into(), value.to_string().into())],
+                after: vec![("value".into(), (value + 1).to_string().into())],
             });
             history.end_group(mark);
         }
@@ -729,7 +730,7 @@ mod tests {
         history.undo();
         history.visit_nodes_mut(|node| {
             node.kind = NodeKind::Entity(map_model::node::EntityNode {
-                properties: vec![("name".into(), "m".repeat(4096))],
+                properties: vec![("name".into(), "m".repeat(4096).into())],
                 children: Vec::new(),
             })
         });
@@ -758,7 +759,8 @@ mod tests {
     #[test]
     fn moving_history_between_stacks_keeps_owned_payloads() {
         let mut history = History::new();
-        let before = vec![("key".to_owned(), "x".repeat(4096))];
+        let before: Vec<(PropertyText, PropertyText)> =
+            vec![("key".into(), "x".repeat(4096).into())];
         let pointer = before[0].1.as_ptr();
         history.record(Edit::WorldChanged {
             before,
@@ -1012,7 +1014,7 @@ mod tests {
     #[test]
     fn entity_property_payload_counts_towards_history_budget() {
         let node = Node::new(NodeKind::Entity(map_model::node::EntityNode {
-            properties: vec![("payload".into(), "x".repeat(4096))],
+            properties: vec![("payload".into(), "x".repeat(4096).into())],
             children: vec![],
         }));
         let edit = Edit::Changed {

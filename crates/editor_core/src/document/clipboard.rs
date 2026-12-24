@@ -76,8 +76,8 @@ impl Document {
 
         let world = map_model::node::World {
             properties: vec![(
-                map_model::entity_properties::keys::CLASSNAME.to_string(),
-                map_model::entity_properties::values::WORLDSPAWN.to_string(),
+                map_model::entity_properties::keys::CLASSNAME.into(),
+                map_model::entity_properties::values::WORLDSPAWN.into(),
             )],
             layers: vec![layer],
         };
@@ -282,8 +282,8 @@ impl Document {
         };
         let world = map_model::node::World {
             properties: vec![(
-                map_model::entity_properties::keys::CLASSNAME.to_string(),
-                map_model::entity_properties::values::WORLDSPAWN.to_string(),
+                map_model::entity_properties::keys::CLASSNAME.into(),
+                map_model::entity_properties::values::WORLDSPAWN.into(),
             )],
             layers: vec![layer],
         };

@@ -4,6 +4,7 @@ use crate::i18n::translation_key;
 use geometry_math::bbox::Bbox3d;
 use map_model::brush::Brush;
 use map_model::material::MaterialCollection;
+use map_model::PropertyText;
 
 /// [`Document::material_size`] from the collection alone, for work spread over threads.
 pub(super) fn material_size_in(
@@ -111,7 +112,7 @@ enum EntityChange {
         facing: Option<(&'static str, String)>,
     },
     /// All of its properties.
-    Properties(Vec<(String, String)>),
+    Properties(Vec<(PropertyText, PropertyText)>),
 }
 
 impl Default for EntityChange {

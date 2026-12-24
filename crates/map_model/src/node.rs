@@ -20,6 +20,7 @@ use crate::brush::{Brush, BrushError};
 use crate::entity_properties::{keys, values};
 use crate::io::map_reader::{Brush as RawBrush, Entity, Entity as RawEntity, MapFile, Patch};
 use crate::map_format::MapFormat;
+use crate::PropertyText;
 
 /// A handle to a node that stays valid while the node is edited.
 ///
@@ -99,7 +100,7 @@ pub enum NodeKind {
 #[derive(Debug, Clone)]
 pub struct World {
     /// The worldspawn's properties, with the editor's own ones removed.
-    pub properties: Vec<(String, String)>,
+    pub properties: Vec<(PropertyText, PropertyText)>,
     /// The layers, in their sort order. The first is the default layer.
     pub layers: Vec<Layer>,
 }
@@ -153,7 +154,7 @@ pub struct Group {
 #[derive(Debug, Clone)]
 pub struct EntityNode {
     /// The entity's properties, with the editor's own ones removed.
-    pub properties: Vec<(String, String)>,
+    pub properties: Vec<(PropertyText, PropertyText)>,
     /// The entity's brushes.
     pub children: Vec<Node>,
 }
@@ -194,7 +195,8 @@ impl EntityNode {
         let value = match own {
             Some((_, value)) => value,
             None => {
-                self.properties.push((keys::ORIGIN.into(), String::new()));
+                self.properties
+                    .push((keys::ORIGIN.into(), PropertyText::default()));
                 &mut self.properties.last_mut().expect("just added").1
             }
         };
@@ -208,11 +210,11 @@ impl EntityNode {
     ///
     /// `Entity::addOrUpdateProperty`. Adding at the end rather than in sorted order is
     /// what keeps a file's own property order when only one of them changes.
-    pub fn set_property(&mut self, key: &str, value: impl Into<String>) {
+    pub fn set_property(&mut self, key: &str, value: impl Into<PropertyText>) {
         let value = value.into();
         match self.properties.iter_mut().find(|(k, _)| k == key) {
             Some((_, existing)) => *existing = value,
-            None => self.properties.push((key.to_string(), value)),
+            None => self.properties.push((key.into(), value)),
         }
     }
 
@@ -1002,7 +1004,9 @@ fn built_brushes(
 /// them as well would mean two sources of truth that could disagree. The rest — the
 /// material collections, the definition file, an entity's protected properties — is data
 /// nothing here reads, and dropping it would lose it on the next save.
-fn game_properties(mut properties: Vec<(String, String)>) -> Vec<(String, String)> {
+fn game_properties(
+    mut properties: Vec<(PropertyText, PropertyText)>,
+) -> Vec<(PropertyText, PropertyText)> {
     properties.retain(|(key, _)| !crate::entity_properties::is_structural_property(key));
     properties
 }
@@ -1121,10 +1125,9 @@ fn flatten_with_faces<'a>(
         ..Entity::default()
     };
     if worldspawn.property(keys::CLASSNAME).is_none() {
-        worldspawn.properties.insert(
-            0,
-            (keys::CLASSNAME.to_string(), values::WORLDSPAWN.to_string()),
-        );
+        worldspawn
+            .properties
+            .insert(0, (keys::CLASSNAME.into(), values::WORLDSPAWN.into()));
     }
     if let Some(layer) = default_layer {
         set_layer_properties(&mut worldspawn.properties, layer);
@@ -1149,16 +1152,13 @@ fn flatten_with_faces<'a>(
 
         let mut entity = Entity {
             properties: vec![
+                (keys::CLASSNAME.into(), values::GROUP_CLASSNAME.into()),
+                (keys::TB_TYPE.into(), values::TYPE_LAYER.into()),
+                (keys::TB_NAME.into(), layer.name.as_str().into()),
+                (keys::TB_ID.into(), id.as_str().into()),
                 (
-                    keys::CLASSNAME.to_string(),
-                    values::GROUP_CLASSNAME.to_string(),
-                ),
-                (keys::TB_TYPE.to_string(), values::TYPE_LAYER.to_string()),
-                (keys::TB_NAME.to_string(), layer.name.clone()),
-                (keys::TB_ID.to_string(), id.clone()),
-                (
-                    keys::TB_LAYER_SORT_INDEX.to_string(),
-                    layer.sort_index.to_string(),
+                    keys::TB_LAYER_SORT_INDEX.into(),
+                    layer.sort_index.to_string().into(),
                 ),
             ],
             ..Entity::default()
@@ -1232,18 +1232,18 @@ pub fn merge_groups_and_layers(world: &World) -> World {
 ///
 /// The default layer is the worldspawn, so these go on that entity rather than one of its
 /// own; either way they are the same properties.
-fn set_layer_properties(properties: &mut Vec<(String, String)>, layer: &Layer) {
+fn set_layer_properties(properties: &mut Vec<(PropertyText, PropertyText)>, layer: &Layer) {
     for (key, set) in [
         (keys::TB_LAYER_HIDDEN, layer.hidden),
         (keys::TB_LAYER_LOCKED, layer.locked),
         (keys::TB_LAYER_OMIT_FROM_EXPORT, layer.omit_from_export),
     ] {
         if set {
-            properties.push((key.to_string(), values::TRUE.to_string()));
+            properties.push((key.into(), values::TRUE.into()));
         }
     }
     if let Some(color) = &layer.color {
-        properties.push((keys::TB_LAYER_COLOR.to_string(), color.clone()));
+        properties.push((keys::TB_LAYER_COLOR.into(), color.as_str().into()));
     }
 }
 
@@ -1302,25 +1302,22 @@ fn collect_children<'a>(
 
                 let mut written = Entity {
                     properties: vec![
-                        (
-                            keys::CLASSNAME.to_string(),
-                            values::GROUP_CLASSNAME.to_string(),
-                        ),
-                        (keys::TB_TYPE.to_string(), values::TYPE_GROUP.to_string()),
-                        (keys::TB_NAME.to_string(), group.name.clone()),
-                        (keys::TB_ID.to_string(), id.clone()),
+                        (keys::CLASSNAME.into(), values::GROUP_CLASSNAME.into()),
+                        (keys::TB_TYPE.into(), values::TYPE_GROUP.into()),
+                        (keys::TB_NAME.into(), group.name.as_str().into()),
+                        (keys::TB_ID.into(), id.as_str().into()),
                     ],
                     ..Entity::default()
                 };
                 if let Some(linked) = &group.linked_group_id {
                     written
                         .properties
-                        .push((keys::TB_LINKED_GROUP_ID.to_string(), linked.clone()));
+                        .push((keys::TB_LINKED_GROUP_ID.into(), linked.as_str().into()));
                 }
                 if let Some(transformation) = &group.transformation {
                     written.properties.push((
-                        keys::TB_GROUP_TRANSFORMATION.to_string(),
-                        transformation.clone(),
+                        keys::TB_GROUP_TRANSFORMATION.into(),
+                        transformation.as_str().into(),
                     ));
                 }
                 set_parent(&mut written, parent);
@@ -1366,7 +1363,7 @@ fn set_parent(entity: &mut Entity, parent: Option<Parent<'_>>) {
         Some(Parent::Group(id)) => (keys::TB_GROUP, id),
         None => return,
     };
-    entity.properties.push((key.to_string(), id.to_string()));
+    entity.properties.push((key.into(), id.to_string().into()));
 }
 
 /// Walks the tree and replaces every brush with the result of the given function.
@@ -1709,28 +1706,29 @@ pub fn siblings_of(world: &World, id: NodeId) -> Vec<NodeId> {
 
 /// Every brush, patch and entity among `nodes` and inside them, however deeply.
 pub fn contents_in(nodes: &[Node]) -> Vec<NodeId> {
-    fn collect(nodes: &[Node], out: &mut Vec<NodeId>) {
-        for node in nodes {
-            match &node.kind {
-                NodeKind::Brush(_) => out.push(node.id),
-                NodeKind::Entity(entity) => {
-                    out.push(node.id);
-                    collect(&entity.children, out);
-                }
-                NodeKind::Group(group) => collect(&group.children, out),
-                NodeKind::Layer(layer) => collect(&layer.children, out),
-                // A patch is content as much as a brush is. It was left out here once,
-                // which made a group holding only patches report itself empty -- so it
-                // had no outline, could not be selected by a click, and refused to be
-                // linked-duplicated.
-                NodeKind::Patch(_) => out.push(node.id),
+    let mut out = Vec::new();
+    visit_contents(nodes, &mut |id| out.push(id));
+    out
+}
+
+/// [`contents_in`], one at a time.
+pub fn visit_contents(nodes: &[Node], visit: &mut impl FnMut(NodeId)) {
+    for node in nodes {
+        match &node.kind {
+            NodeKind::Brush(_) => visit(node.id),
+            NodeKind::Entity(entity) => {
+                visit(node.id);
+                visit_contents(&entity.children, visit);
             }
+            NodeKind::Group(group) => visit_contents(&group.children, visit),
+            NodeKind::Layer(layer) => visit_contents(&layer.children, visit),
+            // A patch is content as much as a brush is. It was left out here once,
+            // which made a group holding only patches report itself empty -- so it
+            // had no outline, could not be selected by a click, and refused to be
+            // linked-duplicated.
+            NodeKind::Patch(_) => visit(node.id),
         }
     }
-
-    let mut out = Vec::new();
-    collect(nodes, &mut out);
-    out
 }
 
 /// Every brush, patch and entity inside the given node, however deeply. This looks for the
@@ -1999,8 +1997,8 @@ pub fn make_brush_entity(
 
     let entity = Node::new(NodeKind::Entity(EntityNode {
         properties: vec![(
-            crate::entity_properties::keys::CLASSNAME.to_string(),
-            classname.to_string(),
+            crate::entity_properties::keys::CLASSNAME.into(),
+            classname.into(),
         )],
         children: taken,
     }));

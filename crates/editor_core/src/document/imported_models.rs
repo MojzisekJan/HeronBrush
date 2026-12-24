@@ -56,7 +56,7 @@ impl Document {
         let mut entity = EntityNode {
             properties: vec![
                 ("classname".into(), "heron_model".into()),
-                (PROPERTY.into(), reference),
+                (PROPERTY.into(), reference.into()),
                 ("angles".into(), "0 0 0".into()),
                 (
                     "modelscale".into(),

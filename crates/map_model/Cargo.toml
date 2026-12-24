@@ -11,7 +11,7 @@ repository.workspace = true
 archive-bench = []
 # Serialize the plain-data map types (faces, patches, UV, node metadata), for the
 # live-editing wire format in `heron-brush`.
-serde = ["dep:serde", "geometry_math/serde"]
+serde = ["dep:serde", "geometry_math/serde", "compact_str/serde"]
 
 [dependencies]
 flate2 = "1"
@@ -29,6 +29,8 @@ geometry_math = { path = "../geometry_math" }
 rustc-hash = "2"
 rayon = "1"
 smallvec = "1"
+# The keys and values of entity properties.
+compact_str = "0.9"
 serde = { version = "1", features = ["derive"], optional = true }
 
 [dev-dependencies]

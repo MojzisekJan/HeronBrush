@@ -34,6 +34,7 @@ use geometry_math::vec;
 use crate::entity_properties::keys;
 use crate::io::map_reader::{read_map, Brush, Entity, MapFile, Patch, ReadError};
 use crate::io::map_writer::write_map;
+use crate::PropertyText;
 
 /// How an entity is identified across the three versions being merged. Everything but
 /// `Worldspawn` and `TbId` carries `nth`, the count of earlier entities in the same map
@@ -556,7 +557,7 @@ fn merge_properties(
     ours: &Entity,
     theirs: &Entity,
     conflicts: &mut Vec<Conflict>,
-) -> Vec<(String, String)> {
+) -> Vec<(PropertyText, PropertyText)> {
     if has_duplicate_keys(base) || has_duplicate_keys(ours) || has_duplicate_keys(theirs) {
         return match three_way(&base.properties, &ours.properties, &theirs.properties) {
             Ok(merged) => merged,
@@ -595,7 +596,7 @@ fn merge_properties(
             }
         };
         if let Some(value) = value {
-            result.push((k.to_owned(), value.to_owned()));
+            result.push((k.into(), value.into()));
         }
     }
     result

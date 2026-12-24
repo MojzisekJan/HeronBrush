@@ -35,7 +35,7 @@ pub fn prepare(
             properties: entity
                 .properties
                 .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
+                .map(|(k, v)| (k.as_str().into(), v.as_str().into()))
                 .collect(),
             children: vec![],
         };

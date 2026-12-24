@@ -5,6 +5,7 @@ use crate::{
 };
 use geometry_math::{bbox::Bbox3d, vec::Vec3d};
 use map_model::io::map_reader::{self, MapFile};
+use map_model::PropertyText;
 use std::collections::HashMap;
 
 #[derive(Debug)]
@@ -25,7 +26,7 @@ const CHANGED: [f32; 4] = [1.0, 0.8, 0.1, 1.0];
 enum Value {
     Brush(map_reader::Brush),
     Patch(map_reader::Patch),
-    Properties(Vec<(String, String)>),
+    Properties(Vec<(PropertyText, PropertyText)>),
 }
 struct Object {
     kind: u8,

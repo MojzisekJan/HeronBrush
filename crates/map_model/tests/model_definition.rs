@@ -183,9 +183,9 @@ fn scale() {
 #[test]
 fn one_evaluation_preserves_last_binding_scale_and_fallback() {
     let properties = [
-        ("model".to_string(), "obsolete".to_string()),
-        ("model".to_string(), "current".to_string()),
-        ("size".to_string(), "2, 3, 4".to_string()),
+        ("model".into(), "obsolete".into()),
+        ("model".into(), "current".into()),
+        ("size".into(), "2, 3, 4".into()),
     ];
     let fallback = make("5");
     for (expression, expected) in [

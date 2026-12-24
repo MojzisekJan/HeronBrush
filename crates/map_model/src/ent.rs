@@ -953,7 +953,7 @@ Target this entity with a misc_model.
         let model = switch.model.as_ref().expect("a model");
         assert_eq!(
             model
-                .resolve(&[("spawnflags".to_string(), "1".to_string())])
+                .resolve(&[("spawnflags".into(), "1".into())])
                 .unwrap()
                 .path,
             std::path::PathBuf::from("a.md3")
@@ -992,7 +992,7 @@ Target this entity with a misc_model.
     #[test]
     fn elements_nested_too_deeply_are_an_error() {
         // The document itself takes no level.
-        let nested = |depth: usize| "<a>".repeat(depth) + &"</a>".repeat(depth);
+        let nested = |depth: usize| ["<a>".repeat(depth), "</a>".repeat(depth)].concat();
         assert!(read_ent(&nested(64)).is_ok());
         for depth in [65, 200_000] {
             let error = read_ent(&nested(depth)).unwrap_err();

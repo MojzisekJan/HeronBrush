@@ -200,7 +200,10 @@ impl Document {
     /// Those the class defines with a default are written out, so the entity looks in
     /// the editor the way it will behave in the game, when the game profile asks for it
     /// (`setDefaultProperties`, which Half-Life's sets and the Quake lineage's do not).
-    pub(crate) fn new_entity_defaults(&self, classname: &str) -> Vec<(String, String)> {
+    pub(crate) fn new_entity_defaults(
+        &self,
+        classname: &str,
+    ) -> Vec<(map_model::PropertyText, map_model::PropertyText)> {
         if !self.writes_default_properties {
             return Vec::new();
         }
@@ -212,7 +215,7 @@ impl Document {
             .iter()
             .filter_map(|property| {
                 let default = property.default.as_ref().filter(|d| !d.is_empty())?;
-                Some((property.key.clone(), default.clone()))
+                Some((property.key.as_str().into(), default.as_str().into()))
             })
             .collect()
     }
@@ -246,8 +249,8 @@ impl Document {
     ) -> (NodeId, bool) {
         let mut entity = EntityNode {
             properties: vec![(
-                map_model::entity_properties::keys::CLASSNAME.to_string(),
-                classname.to_string(),
+                map_model::entity_properties::keys::CLASSNAME.into(),
+                classname.into(),
             )],
             children: Vec::new(),
         };
@@ -294,8 +297,8 @@ impl Document {
     pub fn set_entity_property(&mut self, id: NodeId, key: &str, value: &str) -> bool {
         self.change_entity(id, |entity| {
             match entity.properties.iter_mut().find(|(k, _)| k == key) {
-                Some((_, existing)) => *existing = value.to_string(),
-                None => entity.properties.push((key.to_string(), value.to_string())),
+                Some((_, existing)) => *existing = value.into(),
+                None => entity.properties.push((key.into(), value.into())),
             }
         })
     }
@@ -443,8 +446,8 @@ impl Document {
     /// Entity panel shows when nothing is selected.
     pub fn worldspawn(&self) -> EntityNode {
         let mut properties = vec![(
-            map_model::entity_properties::keys::CLASSNAME.to_string(),
-            map_model::entity_properties::values::WORLDSPAWN.to_string(),
+            map_model::entity_properties::keys::CLASSNAME.into(),
+            map_model::entity_properties::values::WORLDSPAWN.into(),
         )];
         properties.extend(
             self.tree
@@ -529,8 +532,8 @@ impl Document {
     pub fn set_entity_property_on(&mut self, ids: &[NodeId], key: &str, value: &str) -> bool {
         self.change_entities(ids, |entity| {
             match entity.properties.iter_mut().find(|(k, _)| k == key) {
-                Some((_, existing)) => *existing = value.to_string(),
-                None => entity.properties.push((key.to_string(), value.to_string())),
+                Some((_, existing)) => *existing = value.into(),
+                None => entity.properties.push((key.into(), value.into())),
             }
         })
     }
@@ -589,10 +592,10 @@ impl Document {
                 .unwrap_or(seed);
             let updated = if set { current | bit } else { current & !bit };
             match entity.properties.iter_mut().find(|(k, _)| k == key) {
-                Some((_, existing)) => *existing = updated.to_string(),
+                Some((_, existing)) => *existing = updated.to_string().into(),
                 None => entity
                     .properties
-                    .push((key.to_string(), updated.to_string())),
+                    .push((key.into(), updated.to_string().into())),
             }
         })
     }
@@ -613,7 +616,7 @@ impl Document {
         }) {return false;}
         self.change_entities(ids, |entity| {
             if let Some((key, _)) = entity.properties.iter_mut().find(|(k, _)| k == from) {
-                *key = to.to_string();
+                *key = to.into();
             }
             let mut protected = entity.protected_properties();
             if let Some(slot) = protected.iter_mut().find(|k| *k == from) {

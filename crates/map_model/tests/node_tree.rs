@@ -542,11 +542,8 @@ fn a_non_positive_grid_size_is_refused() {
 fn an_entity_reads_and_writes_its_protected_property_list() {
     let mut entity = map_model::node::EntityNode {
         properties: vec![
-            ("classname".to_string(), "light".to_string()),
-            (
-                "_tb_protected_properties".to_string(),
-                "targetname;angle".to_string(),
-            ),
+            ("classname".into(), "light".into()),
+            ("_tb_protected_properties".into(), "targetname;angle".into()),
         ],
         children: Vec::new(),
     };

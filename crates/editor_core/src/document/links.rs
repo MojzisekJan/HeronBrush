@@ -181,7 +181,7 @@ impl Document {
             graph.nodes.push(GraphNode {
                 id: *id,
                 classname: classname.to_string(),
-                name: first_name.cloned(),
+                name: first_name.map(|name| name.as_str().into()),
                 position,
                 selected: entity_touched(*id, &entity.children, &self.selection),
             });
@@ -193,8 +193,8 @@ impl Document {
                         graph.edges.push(GraphEdge {
                             from,
                             to,
-                            key: key.clone(),
-                            value: value.clone(),
+                            key: key.as_str().into(),
+                            value: value.as_str().into(),
                         });
                     }
                 }
@@ -225,7 +225,7 @@ impl Document {
             .properties
             .iter()
             .find(|(k, v)| keys.is_source(k) && !v.is_empty())
-            .map(|(_, v)| v.clone());
+            .map(|(_, v)| v.as_str().to_owned());
         let name = match existing {
             Some(name) => name,
             None => {

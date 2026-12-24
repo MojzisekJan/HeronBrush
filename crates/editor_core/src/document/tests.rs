@@ -4499,9 +4499,9 @@ fn the_automatic_linked_sync_is_part_of_the_same_undo_step() {
 fn put_a_light_in(document: &mut Document, group_id: NodeId) {
     let light = Node::new(NodeKind::Entity(map_model::node::EntityNode {
         properties: vec![
-            ("classname".to_string(), "light".to_string()),
-            ("origin".to_string(), "0 0 0".to_string()),
-            ("mangle".to_string(), "0 0 0".to_string()),
+            ("classname".into(), "light".into()),
+            ("origin".into(), "0 0 0".into()),
+            ("mangle".into(), "0 0 0".into()),
         ],
         children: Vec::new(),
     }));
@@ -5411,7 +5411,7 @@ fn renaming_a_property_keeps_its_place_in_the_list() {
         .1
         .properties
         .iter()
-        .map(|(k, _)| k.clone())
+        .map(|(k, _)| k.to_string())
         .collect();
 
     assert!(document.rename_entity_property_on(&[id], "b", "renamed"));
@@ -5421,7 +5421,7 @@ fn renaming_a_property_keeps_its_place_in_the_list() {
         .1
         .properties
         .iter()
-        .map(|(k, _)| k.clone())
+        .map(|(k, _)| k.to_string())
         .collect();
 
     // Same positions, one different name, so a saved file does not shuffle.

@@ -16,6 +16,7 @@ use super::tokenizer::{SpannedToken, Token, TokenizeError, Tokenizer};
 use crate::brush_face::{BrushFace, FaceColor, MaterialName, Rgb};
 use crate::map_format::MapFormat;
 use crate::uv::{SurfaceAttributes, UvAttributes, UvCoordSystem};
+use crate::PropertyText;
 
 /// A `.map` file as read from disk.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -38,7 +39,7 @@ pub struct MapFile {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Entity {
     /// The entity's properties, in file order.
-    pub properties: Vec<(String, String)>,
+    pub properties: Vec<(PropertyText, PropertyText)>,
     /// What this entity is, across saves and across editors. See [`Brush::id`].
     ///
     /// Written the same way, `// heron_brush id <hex>` on the line before the entity opens. A
@@ -785,7 +786,7 @@ impl<'a> Reader<'a> {
                     else {
                         unreachable!("the peek said it was a string")
                     };
-                    let key = self.string(key).into_owned();
+                    let key = PropertyText::from(&*self.string(key));
                     if self.literal_strings
                         && (key.eq_ignore_ascii_case("origin")
                             || key.eq_ignore_ascii_case("classname"))
@@ -800,7 +801,7 @@ impl<'a> Reader<'a> {
                             ..
                         }) => entity
                             .properties
-                            .push((key, self.string(value).into_owned())),
+                            .push((key, PropertyText::from(&*self.string(value)))),
                         Some(actual) => {
                             return Err(ReadError::Parse {
                                 message: format!(

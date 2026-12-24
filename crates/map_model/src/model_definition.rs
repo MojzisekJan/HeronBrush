@@ -13,6 +13,8 @@ use expression_lang::expression::ExpressionKind;
 use expression_lang::{EvaluationContext, ExpressionNode, ValueType, VariableStore, VariableTable};
 use geometry_math::vec::Vec3d;
 
+use crate::PropertyText;
+
 /// The keys a `model(...)` map may carry.
 pub mod keys {
     /// The model file.
@@ -121,12 +123,18 @@ impl ModelDefinition {
 
     /// [`ModelDefinition::model_specification`] against an entity's property list, so a
     /// caller need not build a variable store.
-    pub fn resolve(&self, properties: &[(String, String)]) -> Result<ModelSpecification, String> {
+    pub fn resolve(
+        &self,
+        properties: &[(PropertyText, PropertyText)],
+    ) -> Result<ModelSpecification, String> {
         Ok(self.evaluate(properties)?.specification())
     }
 
     /// Evaluates a model definition once for both file lookup and scale.
-    pub fn evaluate(&self, properties: &[(String, String)]) -> Result<EvaluatedModel, String> {
+    pub fn evaluate(
+        &self,
+        properties: &[(PropertyText, PropertyText)],
+    ) -> Result<EvaluatedModel, String> {
         let mut context = EvaluationContext::from_table(variable_table(properties));
         let value = self
             .expression
@@ -139,7 +147,7 @@ impl ModelDefinition {
     /// model map carries a `scale`, or `default_scale_expression` yields one.
     pub fn resolve_scale(
         &self,
-        properties: &[(String, String)],
+        properties: &[(PropertyText, PropertyText)],
         default_scale_expression: Option<&ExpressionNode>,
     ) -> Vec3d {
         self.evaluate(properties)
@@ -398,7 +406,7 @@ pub fn no_variables() -> VariableTable {
 
 /// An entity's properties as a variable table, every value a string -- which is what a
 /// `.map` file holds and what the model expression reads.
-fn variable_table(properties: &[(String, String)]) -> VariableTable {
+fn variable_table(properties: &[(PropertyText, PropertyText)]) -> VariableTable {
     properties
         .iter()
         .map(|(key, value)| (key.clone(), expression_lang::Value::string(value.clone())))

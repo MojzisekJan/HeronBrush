@@ -64,3 +64,7 @@ pub mod voxel;
 pub mod wal;
 
 pub mod hollow;
+
+/// A key or a value of an entity's properties. Up to 24 bytes, which most have, are stored in
+/// place and take no allocation (12 bytes in the browser).
+pub type PropertyText = compact_str::CompactString;

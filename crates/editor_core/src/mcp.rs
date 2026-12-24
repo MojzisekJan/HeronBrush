@@ -2425,7 +2425,7 @@ mod tests {
     #[test]
     fn edits_held_for_a_rejoin_say_when_they_grow_large() {
         let edit = |bytes: usize| {
-            let after = vec![("note".to_string(), "x".repeat(bytes))];
+            let after = vec![("note".into(), "x".repeat(bytes).into())];
             let edit = Edit::WorldChanged {
                 before: Vec::new(),
                 after,

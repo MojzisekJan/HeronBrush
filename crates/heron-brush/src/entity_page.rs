@@ -131,7 +131,7 @@ impl EntityPage {
         let pins = library.pins.get(&classname).unwrap_or(&empty);
         ui.menu_button(tr("Pinned properties"), |ui| {
             let mut keys: std::collections::BTreeSet<String> =
-                entity.properties.iter().map(|(k, _)| k.clone()).collect();
+                entity.properties.iter().map(|(k, _)| k.as_str().into()).collect();
             if let Some(definition) = &definition {
                 keys.extend(definition.properties.iter().map(|p| p.key.clone()));
             }
@@ -194,7 +194,7 @@ impl EntityPage {
             let columns = Columns::new(ui, in_linked_group);
             for (key, value) in &entity.properties {
                 // The `_tb_` keys are the editor's own and are managed elsewhere.
-                if map_model::entity_properties::is_editor_property(key) || pins.contains(key) {
+                if map_model::entity_properties::is_editor_property(key) || pins.contains(key.as_str()) {
                     continue;
                 }
                 ui.push_id(("property", key), |ui| {

@@ -12,6 +12,7 @@ use geometry_math::scalar::{self, Float as _};
 use geometry_math::vec::{self, Vec3d};
 
 use crate::entity_properties::keys;
+use crate::PropertyText;
 
 /// The key a spotlight's facing is written in.
 ///
@@ -75,7 +76,7 @@ pub struct EntityFacts<'a> {
 }
 
 /// Returns the value of the given property.
-fn property<'a>(properties: &'a [(String, String)], key: &str) -> Option<&'a str> {
+fn property<'a>(properties: &'a [(PropertyText, PropertyText)], key: &str) -> Option<&'a str> {
     properties
         .iter()
         .find(|(k, _)| k == key)
@@ -87,7 +88,7 @@ fn property<'a>(properties: &'a [(String, String)], key: &str) -> Option<&'a str
 ///
 /// `selectEntityRotationType`.
 fn select_rotation_type(
-    properties: &[(String, String)],
+    properties: &[(PropertyText, PropertyText)],
     facts: &EntityFacts<'_>,
     mapping: &[(&'static str, RotationType)],
 ) -> Option<(&'static str, RotationType)> {
@@ -107,7 +108,10 @@ fn select_rotation_type(
 /// Works out which property holds this entity's facing, and how.
 ///
 /// `entityRotationInfo`.
-pub fn rotation_info(properties: &[(String, String)], facts: &EntityFacts<'_>) -> RotationInfo {
+pub fn rotation_info(
+    properties: &[(PropertyText, PropertyText)],
+    facts: &EntityFacts<'_>,
+) -> RotationInfo {
     let mut kind = RotationType::None;
     let mut property_key = "";
     let mut usage = RotationUsage::Allowed;
@@ -170,7 +174,7 @@ pub fn rotation_info(properties: &[(String, String)], facts: &EntityFacts<'_>) -
 }
 
 /// Reads three angles out of a property, or zeroes if it holds nothing usable.
-fn angles(properties: &[(String, String)], key: &str) -> Vec3d {
+fn angles(properties: &[(PropertyText, PropertyText)], key: &str) -> Vec3d {
     let Some(value) = property(properties, key) else {
         return Vec3d::zero();
     };
@@ -190,7 +194,7 @@ fn angles(properties: &[(String, String)], key: &str) -> Vec3d {
 }
 
 /// Reads one angle out of a property, or zero if it holds nothing usable.
-fn angle(properties: &[(String, String)], key: &str) -> Option<f64> {
+fn angle(properties: &[(PropertyText, PropertyText)], key: &str) -> Option<f64> {
     let value = property(properties, key)?;
     if value.is_empty() {
         return None;
@@ -201,7 +205,7 @@ fn angle(properties: &[(String, String)], key: &str) -> Option<f64> {
 /// The rotation the entity's own property describes.
 ///
 /// `entityRotation`.
-pub fn rotation(properties: &[(String, String)], info: &RotationInfo) -> Mat4x4d {
+pub fn rotation(properties: &[(PropertyText, PropertyText)], info: &RotationInfo) -> Mat4x4d {
     match info.kind {
         RotationType::None => Mat4x4d::identity(),
         RotationType::Angle => match angle(properties, info.property_key) {
@@ -314,7 +318,7 @@ fn write_angles(angles: Vec3d) -> String {
 /// `applyEntityRotation`. Returns nothing when there is no facing to keep, or when
 /// keeping it would move the entity.
 pub fn apply_rotation(
-    properties: &[(String, String)],
+    properties: &[(PropertyText, PropertyText)],
     info: &RotationInfo,
     transformation: &Mat4x4d,
 ) -> Option<(&'static str, String)> {
@@ -385,10 +389,10 @@ mod tests {
         }
     }
 
-    fn properties(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    fn properties(pairs: &[(&str, &str)]) -> Vec<(PropertyText, PropertyText)> {
         pairs
             .iter()
-            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .map(|(key, value)| ((*key).into(), (*value).into()))
             .collect()
     }
 

@@ -12,6 +12,7 @@ use map_model::brush::Brush;
 use map_model::brush_face::BrushFace;
 use map_model::io::map_reader::Patch;
 use map_model::node::{EntityNode, Group, Layer, Node, NodeId, NodeKind};
+use map_model::PropertyText;
 use serde::{Deserialize, Serialize};
 
 use crate::history::Edit;
@@ -67,7 +68,7 @@ pub struct WireGroup {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireEntity {
-    properties: Vec<(String, String)>,
+    properties: Vec<(PropertyText, PropertyText)>,
     children: Vec<WireNode>,
 }
 
@@ -328,7 +329,7 @@ fn unwire_layer(layer: WireLayer, bounds: &Bbox3d) -> Result<Layer, WireError> {
 /// its own.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireWorld {
-    properties: Vec<(String, String)>,
+    properties: Vec<(PropertyText, PropertyText)>,
     layers: Vec<WireLayer>,
 }
 
@@ -524,9 +525,9 @@ pub enum WireEdit {
     /// Worldspawn's properties changed.
     WorldChanged {
         /// What they were.
-        before: Vec<(String, String)>,
+        before: Vec<(PropertyText, PropertyText)>,
         /// What they became.
-        after: Vec<(String, String)>,
+        after: Vec<(PropertyText, PropertyText)>,
     },
     /// Several edits that are one step.
     Batch(Vec<WireEdit>),

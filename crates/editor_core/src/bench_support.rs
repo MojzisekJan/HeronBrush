@@ -136,7 +136,7 @@ fn entity(properties: &[(&str, String)]) -> Entity {
     Entity {
         properties: properties
             .iter()
-            .map(|(k, v)| (k.to_string(), v.clone()))
+            .map(|(k, v)| ((*k).into(), v.as_str().into()))
             .collect(),
         ..Default::default()
     }
@@ -455,7 +455,8 @@ pub fn linked_map(copies: usize, per_copy: usize, loose: usize) -> String {
                 delta.x(),
                 delta.y(),
                 delta.z()
-            ),
+            )
+            .into(),
         ));
         for (i, at) in source.iter().enumerate() {
             g.brushes

@@ -267,7 +267,7 @@ mod tests {
         EntityNode {
             properties: properties
                 .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .map(|(k, v)| ((*k).into(), (*v).into()))
                 .collect(),
             children: Vec::new(),
         }

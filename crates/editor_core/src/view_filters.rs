@@ -8,6 +8,7 @@
 
 use crate::i18n::{counted, fill, tr, translation_key};
 use geometry_math::vec::Vec3d;
+use map_model::PropertyText;
 
 /// Which entity links are drawn.
 ///
@@ -177,9 +178,9 @@ pub struct EntityLink {
     /// `Transitive` keeps. A link that touches the selection reaches it too.
     pub reaches_selection: bool,
     /// The targeting key the link is made by (`target`, `killtarget2`, ...).
-    pub key: String,
+    pub key: PropertyText,
     /// The name it aims at.
-    pub name: String,
+    pub name: PropertyText,
 }
 
 impl EntityLink {

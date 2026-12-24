@@ -43,7 +43,7 @@ pub fn merge_properties<'a>(
                 if same {
                     value.clone()
                 } else {
-                    MULTIPLE_VALUES.to_owned()
+                    MULTIPLE_VALUES.into()
                 },
             ));
         }

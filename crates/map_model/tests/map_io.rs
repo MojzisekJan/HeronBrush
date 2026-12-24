@@ -219,7 +219,7 @@ fn a_hexen2_map_is_written_with_its_number_and_without_a_mapversion() {
     // Carried over from a Valve file, it would claim the wrong dialect.
     map.entities[0]
         .properties
-        .insert(0, ("mapversion".to_string(), "220".to_string()));
+        .insert(0, ("mapversion".into(), "220".into()));
     let written = write_map(&map);
     assert!(written.contains("// Format: Hexen2"), "{written}");
     assert!(!written.contains("mapversion"), "{written}");
@@ -727,7 +727,7 @@ fn backslashes_that_look_like_escapes_survive_a_round_trip() {
         let mut map = read_map("{\n\"classname\" \"worldspawn\"\n}\n", None).expect("it parses");
         map.entities[0]
             .properties
-            .push((key.to_string(), value.to_string()));
+            .push((key.into(), value.to_string().into()));
         let reread = read_map(&write_map(&map), None).expect("it parses again");
         assert_eq!(reread.entities[0].property(key), Some(value), "{key}");
     }
