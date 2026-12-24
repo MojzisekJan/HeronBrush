@@ -362,7 +362,8 @@ impl Document {
         if keep_buffers {
             let (selection, surfaces) = (&self.selection, self.surface_cache.get_mut());
             let mut selected_only = true;
-            let done = put_back_nodes(&mut self.tree.world, before, &mut |id, brush| {
+            let many = selection.len() >= SPREAD_FROM;
+            let done = put_back_nodes(&mut self.tree.world, before, many, &mut |id, brush| {
                 selected_only &= brush && selection.contains(&id);
                 surfaces.mark_dirty([id]);
             });
@@ -1047,23 +1048,40 @@ fn collect_before<'a>(edit: &'a Edit, into: &mut HashMap<NodeId, &'a Node>) {
     }
 }
 
+/// From this many selected nodes on, putting them back is shared between the cores.
+const SPREAD_FROM: usize = 1024;
+
 /// Puts brushes and entities back to an earlier state in the buffers they have. `before` is
 /// sorted by id, as [`Document::snapshot_roots`] leaves it. `changed` is told every brush,
 /// and with `false` every other node that was not as it had been.
 ///
 /// Returns `false` if there is a node in `before` this cannot do: the caller then has to
-/// replace them all.
+/// replace them all. With `many` the brushes are spread over the cores.
 fn put_back_nodes(
     world: &mut node::World,
     before: &[Node],
+    many: bool,
     changed: &mut impl FnMut(NodeId, bool),
 ) -> bool {
+    use map_model::brush::Brush;
     use node::NodeKind;
+    use rayon::prelude::*;
 
-    fn restore(now: &mut Node, was: &Node, changed: &mut impl FnMut(NodeId, bool)) -> bool {
+    /// Brushes left for the cores to put back, each with what it was.
+    type Later<'a> = Option<Vec<(&'a mut Brush, &'a Brush)>>;
+
+    fn restore<'a>(
+        now: &'a mut Node,
+        was: &'a Node,
+        later: &mut Later<'a>,
+        changed: &mut impl FnMut(NodeId, bool),
+    ) -> bool {
         match (&mut now.kind, &was.kind) {
             (NodeKind::Brush(brush), NodeKind::Brush(original)) => {
-                brush.put_back(original);
+                match later {
+                    Some(later) => later.push((brush, original)),
+                    None => brush.put_back(original),
+                }
                 changed(now.id, true);
                 true
             }
@@ -1079,7 +1097,7 @@ fn put_back_nodes(
                     }
                     changed(now.id, false);
                 }
-                restore_all(&mut entity.children, &original.children, changed)
+                restore_all(&mut entity.children, &original.children, later, changed)
             }
             (NodeKind::Group(group), NodeKind::Group(original)) => {
                 group.id.clone_from(&original.id);
@@ -1089,7 +1107,7 @@ fn put_back_nodes(
                     (Some(own), Some(was)) => own.clone_from(was),
                     (own, was) => own.clone_from(was),
                 }
-                restore_all(&mut group.children, &original.children, changed)
+                restore_all(&mut group.children, &original.children, later, changed)
             }
             (NodeKind::Patch(patch), NodeKind::Patch(original)) => {
                 let map_model::io::map_reader::Patch {
@@ -1114,18 +1132,24 @@ fn put_back_nodes(
         }
     }
 
-    fn restore_all(now: &mut [Node], was: &[Node], changed: &mut impl FnMut(NodeId, bool)) -> bool {
+    fn restore_all<'a>(
+        now: &'a mut [Node],
+        was: &'a [Node],
+        later: &mut Later<'a>,
+        changed: &mut impl FnMut(NodeId, bool),
+    ) -> bool {
         now.len() == was.len()
             && now
                 .iter_mut()
                 .zip(was)
-                .all(|(now, was)| now.id == was.id && restore(now, was, changed))
+                .all(|(now, was)| now.id == was.id && restore(now, was, later, changed))
     }
 
-    fn walk(
-        nodes: &mut [Node],
-        before: &[Node],
+    fn walk<'a>(
+        nodes: &'a mut [Node],
+        before: &'a [Node],
         found: &mut usize,
+        later: &mut Later<'a>,
         changed: &mut impl FnMut(NodeId, bool),
     ) -> bool {
         nodes.iter_mut().all(|node| {
@@ -1137,23 +1161,32 @@ fn put_back_nodes(
             };
             if let Ok(at) = at {
                 *found += 1;
-                return restore(node, &before[at], changed);
+                return restore(node, &before[at], later, changed);
             }
             match &mut node.kind {
-                NodeKind::Group(group) => walk(&mut group.children, before, found, changed),
-                NodeKind::Entity(entity) => walk(&mut entity.children, before, found, changed),
-                NodeKind::Layer(layer) => walk(&mut layer.children, before, found, changed),
+                NodeKind::Group(group) => walk(&mut group.children, before, found, later, changed),
+                NodeKind::Entity(entity) => {
+                    walk(&mut entity.children, before, found, later, changed)
+                }
+                NodeKind::Layer(layer) => walk(&mut layer.children, before, found, later, changed),
                 NodeKind::Brush(_) | NodeKind::Patch(_) => true,
             }
         })
     }
 
     let mut found = 0;
-    let layers = &mut world.layers;
-    layers
-        .iter_mut()
-        .all(|layer| walk(&mut layer.children, before, &mut found, changed))
-        && found == before.len()
+    let mut later = many.then(|| Vec::with_capacity(before.len()));
+    let mut layers = world.layers.iter_mut();
+    let done = layers
+        .all(|layer| walk(&mut layer.children, before, &mut found, &mut later, changed))
+        && found == before.len();
+    if done {
+        later
+            .unwrap_or_default()
+            .into_par_iter()
+            .for_each(|(brush, original)| brush.put_back(original));
+    }
+    done
 }
 
 /// Whether two snapshots of a node hold the same thing, everything under it included.

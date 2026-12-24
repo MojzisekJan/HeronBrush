@@ -1,6 +1,7 @@
 //! Document operations for transforms.
 
 use crate::i18n::translation_key;
+use geometry_math::bbox::Bbox3d;
 use map_model::brush::Brush;
 use map_model::material::MaterialCollection;
 
@@ -196,6 +197,26 @@ fn is_placed_whole(node: &Node, open: Option<NodeId>, selection: &HashSet<NodeId
         && super::groups::wholly_selected(node, selection)
 }
 
+/// Whether everything in `bounds` surely stays inside `world` after `transform`. `false`
+/// when it may not, or is so close that rounding could decide.
+fn stays_inside(world: &Bbox3d, bounds: &Bbox3d, transform: &Mat4x4d) -> bool {
+    const MARGIN: f64 = 1.0e-3;
+    let column = |at: usize| transform.v[at];
+    let affine = (0..4).all(|at| column(at)[3] == f64::from(at == 3));
+    if !affine || !mat_ext::is_orientation_preserving_transform(transform) {
+        return false;
+    }
+    let (center, half) = (bounds.center(), bounds.size() * 0.5);
+    (0..3).all(|row| {
+        let middle = (0..3).map(|at| column(at)[row] * center[at]).sum::<f64>() + column(3)[row];
+        let reach = (0..3)
+            .map(|at| column(at)[row].abs() * half[at])
+            .sum::<f64>()
+            + MARGIN;
+        middle - reach >= world.min[row] && middle + reach <= world.max[row]
+    })
+}
+
 impl Document {
     /// Moves everything selected by the given delta.
     ///
@@ -294,16 +315,23 @@ impl Document {
         if self.transaction.is_none() {
             return false;
         }
-        let (mut found, mut refused) = (0, false);
+        let (mut found, mut bounds) = (0, None::<Bbox3d>);
         node::visit_brushes(&self.tree.world, |id, brush, _| {
-            if !refused && self.selection.contains(&id) {
+            if self.selection.contains(&id) {
                 found += 1;
-                refused = !allowed(brush);
+                let own = brush.bounds();
+                bounds = Some(bounds.map_or(own, |all| all.merged(&own)));
             }
         });
-        if refused {
+        // Usually the box around all of them stays well inside the world, and then so does
+        // every one of them.
+        let clear = bounds.is_none_or(|all| stays_inside(&self.world_bounds, &all, transform));
+        let refusing =
+            |id, brush: &Brush| (self.selection.contains(&id) && !allowed(brush)).then_some(());
+        if !clear && node::find_in_brushes(&self.tree.world, refusing).is_some() {
             return false;
         }
+        let mut refused = false;
         let mut selected_entities = 0;
         let mut entities = Vec::new();
         node::visit_entities(&self.tree.world, |id, entity, _| {
@@ -1220,4 +1248,84 @@ fn duplicate_children(
         _ => unreachable!(),
     };
     Some(Some(Node::with_id(source.id, kind)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn boxes(count: usize) -> Document {
+        let mut document = Document::new(Default::default());
+        let bounds = document.world_bounds();
+        let brushes = (0..count).map(|i| {
+            let min = Vec3d::new((i % 40) as f64 * 32.0, (i / 40) as f64 * 32.0, 0.0);
+            let max = min + Vec3d::new(16.0, 24.0, 8.0);
+            map_model::shapes::create_cuboid(&bounds, &Bbox3d::new(min, max), "stone").unwrap()
+        });
+        document.add_brushes(brushes.collect());
+        document.select_all();
+        document
+    }
+
+    fn brushes(document: &Document) -> Vec<Brush> {
+        let mut all = Vec::new();
+        node::visit_brushes(&document.tree.world, |_, brush, _| all.push(brush.clone()));
+        all
+    }
+
+    #[test]
+    fn a_selection_spread_over_the_cores_goes_back_to_what_it_was() {
+        for count in [40, 1100] {
+            let mut document = boxes(count);
+            let before = brushes(&document);
+            document.begin_transaction();
+            for step in 1..4 {
+                document.rollback_transaction();
+                assert!(document.rotate_selection(Vec3d::new(0.0, 0.0, 1.0), 7.0 * step as f64));
+            }
+            let turned = brushes(&document);
+            assert!(before
+                .iter()
+                .zip(&turned)
+                .all(|(a, b)| a.faces() != b.faces()));
+            document.rollback_transaction();
+            for (was, now) in before.iter().zip(brushes(&document)) {
+                assert_eq!(was.faces(), now.faces());
+                assert_eq!(was.bounds(), now.bounds());
+            }
+        }
+    }
+
+    #[test]
+    fn a_box_said_to_stay_inside_has_every_corner_inside() {
+        let world = Bbox3d::new(
+            Vec3d::new(-100.0, -90.0, -80.0),
+            Vec3d::new(100.0, 90.0, 80.0),
+        );
+        let bounds = Bbox3d::new(Vec3d::new(10.0, -20.0, 5.0), Vec3d::new(40.0, 30.0, 25.0));
+        let (mut inside, mut outside) = (0, 0);
+        for step in 0..360 {
+            let turn = mat_ext::rotation_matrix_about_axis(
+                geometry_math::vec::normalize(Vec3d::new(1.0, step as f64 * 0.01, 0.4)),
+                geometry_math::scalar::to_radians(step as f64),
+            );
+            let shift = Vec3d::new((step % 7) as f64 * 12.0, 0.0, (step % 5) as f64 * 9.0);
+            let transform = mat_ext::translation_matrix(shift) * turn;
+            let fits = (0..8).all(|corner| {
+                let pick = |axis: usize| {
+                    if corner >> axis & 1 == 0 {
+                        bounds.min[axis]
+                    } else {
+                        bounds.max[axis]
+                    }
+                };
+                world.contains_point(transform * Vec3d::new(pick(0), pick(1), pick(2)))
+            });
+            assert_eq!(stays_inside(&world, &bounds, &transform), fits, "{step}");
+            *if fits { &mut inside } else { &mut outside } += 1;
+        }
+        assert!(inside > 50 && outside > 50, "{inside} {outside}");
+        let mirror = mat_ext::mirror_matrix::<f64>(Axis::X);
+        assert!(!stays_inside(&world, &bounds, &mirror));
+    }
 }
