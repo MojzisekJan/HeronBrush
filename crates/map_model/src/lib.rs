@@ -49,6 +49,7 @@ pub mod patch_edit;
 pub mod patch_mesh;
 pub mod pcx;
 pub mod pick;
+mod png_header;
 pub mod polyhedron;
 pub mod portal;
 pub mod shader;

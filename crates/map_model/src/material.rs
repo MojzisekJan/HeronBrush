@@ -948,10 +948,10 @@ impl MaterialCollection {
         // Keep headers by file, including lower-priority duplicate material names:
         // companion selection may choose a different file than the albedo picker.
         let mut headers = HashMap::with_capacity(paths.len());
-        for decoded in read_headers(root, &paths) {
+        for (path, decoded) in paths.iter().zip(read_headers(root, &paths)) {
             match decoded {
                 Ok(material) => {
-                    headers.insert(material.path.clone(), (material.width, material.height));
+                    headers.insert(path.as_path(), (material.width, material.height));
                     let rank = |path: &Path| {
                         EXTENSIONS
                             .iter()
@@ -1021,15 +1021,17 @@ impl MaterialCollection {
         }
 
         // Paired data textures belong to their material, not to the albedo picker.
-        collection
-            .materials
-            .retain(|m| !companions.contains(m.path.as_path()));
-        collection.by_name = collection
-            .materials
-            .iter()
-            .enumerate()
-            .map(|(i, m)| (m.name.to_lowercase(), i))
-            .collect();
+        if !companions.is_empty() {
+            collection
+                .materials
+                .retain(|m| !companions.contains(m.path.as_path()));
+            collection.by_name = collection
+                .materials
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (m.name.to_lowercase(), i))
+                .collect();
+        }
         Ok(collection)
     }
 
@@ -1332,6 +1334,12 @@ fn is_indexed(path: &Path) -> bool {
     is_wal(path) || is_m8(path)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn is_png(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+}
+
 fn is_pcx(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -1340,6 +1348,11 @@ fn is_pcx(path: &Path) -> bool {
 
 fn pcx_header(bytes: &[u8]) -> Result<(u32, u32, bool), String> {
     crate::pcx::dimensions(bytes).map(|(width, height)| (width, height, true))
+}
+
+/// Whether an image of this size takes at most 256 MiB as RGBA.
+fn fits_in_memory(width: u32, height: u32) -> bool {
+    u64::from(width) * u64::from(height) * 4 <= 256 << 20
 }
 
 /// Reads image dimensions and alpha availability without expanding pixels.
@@ -1371,6 +1384,14 @@ fn read_header(path: &Path) -> Result<(u32, u32, bool), String> {
         #[cfg(target_arch = "wasm32")]
         return header(&file_store::read(path).map_err(|error| error.to_string())?);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if is_png(path) {
+        let mut head = [0; crate::png_header::PREFIX];
+        let found = read_start(path, &mut head).map_err(|error| error.to_string())?;
+        if let Some(header) = crate::png_header::read(found).filter(|h| fits_in_memory(h.0, h.1)) {
+            return Ok(header);
+        }
+    }
     // The desktop reads only as far as the header; the web build has the file in memory.
     #[cfg(not(target_arch = "wasm32"))]
     let reader = image::ImageReader::open(path).map_err(|error| error.to_string())?;
@@ -1384,7 +1405,7 @@ fn read_header(path: &Path) -> Result<(u32, u32, bool), String> {
         .into_decoder()
         .map_err(|error| error.to_string())?;
     let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) * 4 > 256 << 20 {
+    if width == 0 || height == 0 || !fits_in_memory(width, height) {
         return Err("the image is empty".into());
     }
     Ok((width, height, decoder.color_type().has_alpha()))
@@ -1462,6 +1483,9 @@ fn image_header(name: &Path, bytes: &[u8]) -> Result<(u32, u32, bool), String> {
     if is_m8(name) {
         return crate::m8::header(bytes).map(|(w, h, _)| (w, h, false));
     }
+    if let Some(header) = crate::png_header::read(bytes).filter(|h| fits_in_memory(h.0, h.1)) {
+        return Ok(header);
+    }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
     if let Ok(format) = image::ImageFormat::from_path(name) {
         reader.set_format(format);
@@ -1472,7 +1496,7 @@ fn image_header(name: &Path, bytes: &[u8]) -> Result<(u32, u32, bool), String> {
         .into_decoder()
         .map_err(|e| e.to_string())?;
     let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 || (width as u64) * (height as u64) * 4 > 256 << 20 {
+    if width == 0 || height == 0 || !fits_in_memory(width, height) {
         return Err("invalid or oversized texture dimensions".into());
     }
     Ok((width, height, decoder.color_type().has_alpha()))
@@ -1598,6 +1622,23 @@ fn header_bytes(path: &Path, length: usize) -> Option<Vec<u8>> {
     }
 }
 
+/// Fills `buffer` from the start of a file and returns the part that was filled.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_start<'a>(path: &Path, buffer: &'a mut [u8]) -> std::io::Result<&'a [u8]> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match file.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(&buffer[..filled])
+}
+
 /// Up to the first `length` bytes of a file; fewer if the file is shorter.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_prefix(path: &Path, length: usize) -> std::io::Result<Vec<u8>> {
@@ -1675,10 +1716,15 @@ fn material_name(root: &Path, path: &Path) -> String {
     let relative = path.strip_prefix(root).unwrap_or(path);
     // `generic_string()`: the separator is `/` whatever the platform writes, so a map
     // built on Windows names the same material as one built anywhere else.
-    relative
-        .with_extension("")
-        .to_string_lossy()
-        .replace('\\', "/")
+    let name = relative.with_extension("").into_os_string();
+    let name = name
+        .into_string()
+        .unwrap_or_else(|name| name.to_string_lossy().into_owned());
+    if name.contains('\\') {
+        name.replace('\\', "/")
+    } else {
+        name
+    }
 }
 
 #[cfg(test)]
