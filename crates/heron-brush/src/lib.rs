@@ -60,6 +60,8 @@ mod idle;
 mod imaging_controls;
 mod inspector;
 mod ipad_shell;
+#[cfg(feature = "wgpu")]
+mod kept_lines;
 mod layout;
 mod map_page;
 mod material_page;
@@ -88,8 +90,6 @@ mod ui_tests;
 mod uv_panel;
 mod view2d;
 mod view3d;
-#[cfg(feature = "wgpu")]
-mod kept_lines;
 #[cfg(feature = "wgpu")]
 mod view3d_wgpu;
 #[cfg(target_arch = "wasm32")]
@@ -480,6 +480,8 @@ struct App {
     script: Option<script::Script>,
     /// The frame-time logger, while `HERON_BRUSH_PROFILE` is set.
     profiler: Option<profile::Profiler>,
+    /// How big the font's texture was after the last frame.
+    font_texture: [usize; 2],
     startup: bool,
     pending_map: Option<Option<PathBuf>>,
     /// The single operation, document version and dialog awaiting an answer.
@@ -652,6 +654,7 @@ impl App {
             ios_view: None,
             script: None,
             profiler: profile::Profiler::from_env(),
+            font_texture: [0; 2],
             startup: welcome,
             pending_map: None,
             leave_retry: None,
@@ -1228,10 +1231,12 @@ impl eframe::App for App {
         #[cfg(target_arch = "wasm32")]
         web::follow_cjk_fonts(ui.ctx());
         if self.profiler.is_none() {
-            return self.frame(ui);
+            self.frame(ui);
+            return self.follow_font_texture(ui.ctx());
         }
         self.profile_begin(ui.ctx(), frame.info().cpu_usage);
         self.frame(ui);
+        self.follow_font_texture(ui.ctx());
         if let Some(profiler) = &mut self.profiler {
             profiler.end();
             if profiler.orbit_finished() {
@@ -1319,6 +1324,16 @@ impl App {
     }
 
     /// One frame of the window: everything [`eframe::App::ui`] does, timed or not.
+    /// The flat views keep texts by where their glyphs are in the font's texture. When it
+    /// grew after one was drawn, another frame draws it anew.
+    fn follow_font_texture(&mut self, ctx: &egui::Context) {
+        let size = ctx.fonts(|fonts| fonts.font_image_size());
+        if self.font_texture != size {
+            self.font_texture = size;
+            ctx.request_repaint();
+        }
+    }
+
     fn frame(&mut self, ui: &mut egui::Ui) {
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
         if self.git_project.blocks_edits() {

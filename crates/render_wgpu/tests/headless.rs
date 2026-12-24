@@ -123,6 +123,7 @@ fn view<'a>(
         tonemapper,
         points: &[],
         guides: &[],
+        kept_points: None,
         kept_guides: None,
         kept_at: 0,
         world_bounds: None,
@@ -4600,6 +4601,19 @@ fn kept_guides_draw_as_the_others_do() {
         assert_eq!(picture, renderer.read_output().unwrap().2);
         assert_ne!(before, Some(picture.clone()), "another list shows");
         before = Some(picture);
+        // The same ends as points.
+        renderer.render(&ViewParams {
+            points: &others,
+            kept_points: Some(&kept),
+            ..base
+        });
+        let picture = renderer.read_output().unwrap().2;
+        let joined = [&kept.lines[..], &others].concat();
+        renderer.render(&ViewParams {
+            points: &joined,
+            ..base
+        });
+        assert_eq!(picture, renderer.read_output().unwrap().2);
     }
 }
 

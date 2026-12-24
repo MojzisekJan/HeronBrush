@@ -194,6 +194,7 @@ impl WgpuView {
                 mode,
                 tonemapper,
                 points: &frame.overlay.points,
+                kept_points: Some(&frame.overlay.kept_points),
                 guides: &guides,
                 kept_guides: Some(&frame.overlay.kept),
                 kept_at: frame.overlay.kept_at,

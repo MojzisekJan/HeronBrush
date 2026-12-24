@@ -89,7 +89,7 @@ pub fn turn_per_pixel() -> (f64, f64) {
 /// Two frames with the same key are of the same view, and may be averaged together; two
 /// with different keys may not. It covers the camera, the map, the filters, the size of
 /// the window and the tool's own overlay, since a handle that has moved is a different
-/// picture even when nothing else has changed. `kept` is the version of the
+/// picture even when nothing else has changed. `kept` is the versions of the
 /// [`KeptGuides`], which are too many to go through in every frame.
 #[allow(clippy::too_many_arguments)]
 pub fn frame_key(
@@ -100,7 +100,7 @@ pub fn frame_key(
     height: i32,
     points: &[(Vec3d, [f32; 4])],
     guides: &[(Vec3d, [f32; 4])],
-    kept: u64,
+    kept: [u64; 2],
 ) -> u64 {
     let mut key = 0xcbf2_9ce4_8422_2325u64;
     let mut mix = |value: u64| {
@@ -124,7 +124,7 @@ pub fn frame_key(
     mix(document.1);
     mix(width as u64);
     mix(height as u64);
-    mix(kept);
+    kept.into_iter().for_each(&mut mix);
     // The filters are small and comparable, so their debug form is a cheap way to take
     // all of them without listing each one and forgetting the next one added.
     for byte in format!("{filters:?}").into_bytes() {
@@ -1474,14 +1474,13 @@ fn still_outlines(
             }
         })
         .rgba_f32();
+        let replaced: rustc_hash::FxHashSet<*const map_model::brush::Brush> = replaced
+            .iter()
+            .filter_map(|id| document.brush(*id).map(std::ptr::from_ref))
+            .collect();
         for brush in document.selected_brushes() {
             // Do not draw the old sharp silhouette over its rounded replacement.
-            let is_replaced = |id: &map_model::node::NodeId| {
-                document
-                    .brush(*id)
-                    .is_some_and(|source| std::ptr::eq(source, brush))
-            };
-            if replaced.iter().any(is_replaced) {
+            if replaced.contains(&std::ptr::from_ref(brush)) {
                 continue;
             }
             for (from, to) in filters.visible_edges(brush) {
@@ -1493,7 +1492,8 @@ fn still_outlines(
 }
 
 /// Guide lines that stay the same between frames, as pairs of ends: the outlines of what is
-/// selected and of the entities drawn as boxes. A big selection has hundreds of thousands.
+/// selected and of the entities drawn as boxes. Or handles, one point for each. A big
+/// selection has hundreds of thousands.
 #[derive(Default)]
 pub struct KeptGuides {
     pub lines: Vec<(Vec3d, [f32; 4])>,
@@ -1512,10 +1512,15 @@ impl KeptGuides {
     }
 }
 
+/// The version of the handles and of the preferences, and [`overlay::handle_points`].
+type KeptHandles = ((u64, u64), Rc<KeptGuides>);
+
 /// The tools' overlay for one frame, from [`Scene3d::build_overlay`].
 pub struct FrameOverlay {
     /// Handles: where, and in what colour.
     pub points: Vec<(Vec3d, [f32; 4])>,
+    /// More of them, drawn before `points`.
+    pub kept_points: Rc<KeptGuides>,
     /// Guide lines, as pairs of ends.
     pub guides: Vec<(Vec3d, [f32; 4])>,
     /// More of them, drawn after the first `kept_at` ends of `guides`.
@@ -1526,8 +1531,10 @@ pub struct FrameOverlay {
 }
 
 impl FrameOverlay {
-    /// The kept lines moved into `guides`, for a renderer that takes one list.
+    /// The kept lines and points moved into the others, for a renderer that takes one list.
     fn joined(mut self) -> Self {
+        let kept = std::mem::take(&mut self.kept_points);
+        self.points.splice(0..0, kept.lines.iter().copied());
         let kept = std::mem::take(&mut self.kept);
         let at = self.kept_at..self.kept_at;
         self.guides.splice(at, kept.lines.iter().copied());
@@ -1633,6 +1640,8 @@ pub struct Scene3d {
     /// The outlines drawn last, with the filters, the revision of the models, the version
     /// of the preferences and whether a shape was previewed.
     outlines: Rc<crate::view2d::KeptSlot<(ViewFilters, u64, u64, bool), KeptGuides>>,
+    /// The handles drawn last, with their version and that of the preferences.
+    handle_points: Rc<RefCell<KeptHandles>>,
 }
 
 impl Scene3d {
@@ -1703,6 +1712,7 @@ impl Scene3d {
             handles_were_picked: Rc::new(Cell::new(false)),
             transfer_marks: Rc::new(Cell::new(None)),
             outlines: Rc::default(),
+            handle_points: Rc::default(),
         }
     }
 
@@ -2127,6 +2137,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            handle_points: _,
         } = self;
         // The renderer draws by what it is handed, not by reading the preference
         // store itself; this is the desktop frontend filling that in each frame.
@@ -2222,7 +2233,7 @@ impl Scene3d {
             playing,
             fillet_preview.as_deref(),
         );
-        let kept_version = overlay.kept.version;
+        let kept_version = [overlay.kept.version, overlay.kept_points.version];
         let FrameOverlay {
             points,
             guides,
@@ -2370,6 +2381,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            handle_points: _,
         } = self;
         let document = doc;
         let current_filters = *filters.borrow();
@@ -2404,7 +2416,6 @@ impl Scene3d {
         let (mut points, mut guides) = overlay::build(
             document,
             active,
-            &handles.borrow(),
             &rotate.borrow(),
             &clip.borrow(),
             &assemble.borrow(),
@@ -2471,8 +2482,16 @@ impl Scene3d {
         // the edge or the outline of the face a press would take hold of, and for the fillet the solid outline of its result.
         // Both are worked out from the brushes as they
         // are, so nothing is changed by looking.
+        let mut kept_points = Rc::default();
         if HandleKind::of(active).is_some() {
             let handles = handles.borrow();
+            let key = (handles.version(), crate::preferences::version());
+            let mut shown = self.handle_points.borrow_mut();
+            if shown.0 != key {
+                let points = KeptGuides::new(overlay::handle_points(&handles));
+                *shown = (key, Rc::new(points));
+            }
+            kept_points = Rc::clone(&shown.1);
             let hovered = if pointer_inside.get() {
                 let (px, py) = *pointer.borrow();
                 let ray = camera.borrow().ray_through(px, py, width, height);
@@ -2489,21 +2508,12 @@ impl Scene3d {
 
             // What a press would take hold of, said in numbers.
             if let Some(position) = hovered {
-                for (at, color) in &mut points {
-                    if *at == position {
-                        *color = pref(|p| p.selected_handle_color).rgba_f32();
-                    }
-                }
+                points.push((position, pref(|p| p.selected_handle_color).rgba_f32()));
                 world_labels.push((crate::size_labels::point_text(position), position));
             }
 
             let hover_colour = pref(|p| p.selected_handle_color).rgba_f32();
-            if let Some(handle) = hovered.and_then(|position| {
-                handles
-                    .handles()
-                    .iter()
-                    .find(|handle| geometry_math::vec::is_zero(handle.position - position, 0.001))
-            }) {
+            if let Some(handle) = hovered.and_then(|position| handles.at(position)) {
                 for (from, to) in handles.outline(handle) {
                     guides.push((from, hover_colour));
                     guides.push((to, hover_colour));
@@ -2945,6 +2955,7 @@ impl Scene3d {
         crate::profile::add_scene_build(overlay_started);
         FrameOverlay {
             points,
+            kept_points,
             guides,
             kept,
             kept_at,
@@ -3013,6 +3024,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            handle_points: _,
         } = self;
 
         *marquee.borrow_mut() = Some(document.borrow().selection_snapshot());
@@ -3455,6 +3467,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            handle_points: _,
         } = self;
 
         // A lasso is not a drag of anything, so it is followed before the rest. The
@@ -3661,6 +3674,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            handle_points: _,
         } = self;
 
         if let Some((from, to)) = lasso.borrow_mut().take() {
@@ -3884,6 +3898,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            handle_points: _,
         } = self;
 
         if lasso.borrow_mut().take().is_some() {
@@ -4036,6 +4051,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            handle_points: _,
         } = self;
 
         // Clicking the view takes the keyboard off whatever number field or entry
@@ -4287,6 +4303,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            handle_points: _,
         } = self;
 
         *stroke.borrow_mut() = None;
@@ -4404,6 +4421,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            handle_points: _,
         } = self;
 
         let mut stroke = stroke.borrow_mut();
@@ -4604,6 +4622,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            handle_points: _,
         } = self;
 
         let Some(stroke) = stroke.borrow_mut().take() else {
@@ -4673,6 +4692,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            handle_points: _,
         } = self;
 
         *pointer.borrow_mut() = (x, y);
@@ -4761,6 +4781,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            handle_points: _,
         } = self;
 
         if *hover_selected.borrow() {
@@ -4817,6 +4838,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            handle_points: _,
         } = self;
 
         // `CameraTool3D::moveSpeed`: the preference times twenty, over a wheel
@@ -4938,6 +4960,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            handle_points: _,
         } = self;
 
         let (x, y) = *pointer.borrow();
@@ -5683,7 +5706,7 @@ mod pick_tests {
         let read = scene.handles.borrow();
         let overlay =
             scene.build_overlay_with_preview(&document.borrow(), 800.0, 600.0, false, Some(&shown));
-        assert_eq!(overlay.points.len(), read.handles().len());
+        assert_eq!(overlay.kept_points.lines.len(), read.handles().len());
         drop(read);
         assert!(!overlay.guides.is_empty());
         let id = document.borrow().selectable_brushes()[0].0;
@@ -6616,7 +6639,16 @@ mod kept_frame_tests {
         size: (i32, i32),
         points: &[(Vec3d, [f32; 4])],
     ) -> u64 {
-        frame_key(camera, document, filters, size.0, size.1, points, &[], 0)
+        frame_key(
+            camera,
+            document,
+            filters,
+            size.0,
+            size.1,
+            points,
+            &[],
+            [0; 2],
+        )
     }
 
     #[test]

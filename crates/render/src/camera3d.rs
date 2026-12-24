@@ -53,13 +53,20 @@ impl Camera3d {
     /// Supply logical dimensions consistently for both picking and rendering;
     /// physical framebuffer pixels belong only to the GL viewport.
     pub fn world_units_per_pixel(&self, point: Vec3d, viewport_height: f64) -> f64 {
-        let depth = vec::dot(point - self.position, self.direction());
+        self.units_per_pixel(viewport_height)(point)
+    }
+
+    /// [`Self::world_units_per_pixel`] for many points.
+    pub fn units_per_pixel(&self, viewport_height: f64) -> impl Fn(Vec3d) -> f64 {
+        let (position, direction) = (self.position, self.direction());
         let (_, half_height) = self.half_extents(1.0, viewport_height);
         let focal = (viewport_height / 2.0) / half_height;
-        if focal <= 0.0 {
-            return 1.0;
+        move |point| {
+            if focal <= 0.0 {
+                return 1.0;
+            }
+            vec::dot(point - position, direction) / focal
         }
-        depth / focal
     }
 
     /// The vertical field of view, in degrees.

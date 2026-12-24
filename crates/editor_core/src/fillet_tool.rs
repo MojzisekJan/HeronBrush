@@ -231,9 +231,7 @@ pub fn edges_to_round(
         return Vec::new();
     };
     handles
-        .handles()
-        .iter()
-        .find(|handle| geometry_math::vec::is_zero(handle.position - hovered, 0.001))
+        .at(hovered)
         .filter(|handle| {
             handles.kind() == Some(crate::handle_tool::HandleKind::Edge)
                 || handle.vertices.len() == 2

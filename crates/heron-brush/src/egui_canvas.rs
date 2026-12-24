@@ -266,14 +266,13 @@ impl Capture {
 
     /// Everything a capture [of shapes](Self::of_shapes) recorded: untextured meshes,
     /// tessellated by egui clipped to `clip`, and the shapes drawn from the font's texture
-    /// as they are, since where a glyph or a disc is in it depends on how big the texture
-    /// is when it is painted.
+    /// as they are, since tessellated they hold only while it does not grow.
     pub fn into_picture(
         self,
         ctx: &egui::Context,
         clip: Rect,
         pixels_per_point: f32,
-    ) -> (Vec<egui::Mesh>, Vec<Shape>) {
+    ) -> (Vec<egui::Mesh>, Vec<egui::epaint::ClippedShape>) {
         let mut textured = Vec::new();
         let mut clipped = Vec::new();
         for layer in self.layers {
@@ -281,15 +280,18 @@ impl Capture {
                 continue;
             };
             for shape in shapes {
-                if matches!(shape, Shape::Text(_) | Shape::Circle(_) | Shape::Mesh(_)) {
-                    textured.push(shape);
+                let from_texture =
+                    matches!(shape, Shape::Text(_) | Shape::Circle(_) | Shape::Mesh(_));
+                let list = if from_texture {
+                    &mut textured
                 } else {
-                    clipped.push(egui::epaint::ClippedShape {
-                        clip_rect: clip,
-                        shape,
-                        transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
-                    });
-                }
+                    &mut clipped
+                };
+                list.push(egui::epaint::ClippedShape {
+                    clip_rect: clip,
+                    shape,
+                    transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
+                });
             }
         }
         let meshes = ctx
@@ -804,6 +806,17 @@ impl Canvas for EguiCanvas<'_> {
                 self.emit_one(Shape::line(points, Stroke::new(0.6, color)));
             }
         }
+    }
+    fn rimmed_disc(&mut self, x: f64, y: f64, radius: f64, fill: [f64; 3], rim: [f64; 3]) {
+        // Two discs, which egui has ready in its texture; a ring would be drawn point by
+        // point, and a map has tens of thousands of handles.
+        let (at, scale) = (self.map(x, y), self.mean_scale());
+        for (radius, [r, g, b]) in [(radius + 0.5, rim), (radius - 0.5, fill)] {
+            self.set_source_rgb(r, g, b);
+            let radius = (radius.max(0.0) * scale) as f32;
+            self.emit_one(Shape::circle_filled(at, radius, self.state.color));
+        }
+        self.new_path();
     }
     fn paint(&mut self) {
         self.emit_one(Shape::rect_filled(self.state.clip, 0.0, self.state.color));

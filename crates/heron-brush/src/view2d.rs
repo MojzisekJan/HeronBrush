@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use editor_core::camera2d::{Camera2d, ViewPlane};
-use editor_core::view2d::{DragState, FlatView, Modifiers, SelectAndMove, ViewportState};
+use editor_core::view2d::{DragState, FlatView, Modifiers, Picture, SelectAndMove, ViewportState};
 use eframe::egui;
 
 use crate::editor::Editor;
@@ -76,6 +76,8 @@ pub struct Pane2d {
     pub base: BaseCache,
     /// The edges of the selected brushes, kept the same way.
     pub selected: BaseCache,
+    /// The handles of the handle tools, kept the same way.
+    pub handles: BaseCache,
     /// The other pictures drawn over it, kept between frames too, by [`Picture`].
     pub pictures: [KeptPicture; 2],
 }
@@ -205,6 +207,7 @@ impl KeptPicture {
 struct KeepBase<'a> {
     cache: &'a mut BaseCache,
     selected: &'a mut BaseCache,
+    handles: &'a mut BaseCache,
     pictures: &'a mut [KeptPicture; 2],
     painter: &'a egui::Painter,
     rect: egui::Rect,
@@ -233,16 +236,26 @@ impl KeepBase<'_> {
 impl editor_core::view2d::BaseKeeper for KeepBase<'_> {
     fn picture(
         &mut self,
-        which: editor_core::view2d::Picture,
+        which: Picture,
         key: u64,
         draw: &dyn Fn(&mut dyn editor_core::canvas::Canvas),
     ) {
+        let ctx = self.painter.ctx();
         let key = self.placed(key);
-        if which == editor_core::view2d::Picture::SelectedBrushes {
+        if which == Picture::SelectedBrushes {
             self.selected.show(key, self.painter, self.rect, draw);
             return;
         }
-        let ctx = self.painter.ctx();
+        // Texts and discs come from the font's texture, and move in it as it grows.
+        let [width, height] = ctx.fonts(|fonts| fonts.font_image_size());
+        let key = key ^ ((width as u64) << 32 | height as u64);
+        match which {
+            Picture::Handles => {
+                self.handles.show(key, self.painter, self.rect, draw);
+                return;
+            }
+            Picture::Entities | Picture::BoundsAndLinks | Picture::SelectedBrushes => {}
+        }
         let kept = &mut self.pictures[which as usize];
         if kept.key != Some(key) || !kept.texts_are_current(ctx) {
             let mut canvas = EguiCanvas::capturing(self.painter, self.rect, Capture::of_shapes());
@@ -266,11 +279,15 @@ impl editor_core::view2d::BaseKeeper for KeepBase<'_> {
                 }
                 kept.shapes.push(egui::Shape::mesh(mesh));
             }
-            kept.shapes.extend(textured);
-            kept.text = kept.shapes.iter().find_map(|shape| match shape {
+            kept.text = textured.iter().find_map(|clipped| match &clipped.shape {
                 egui::Shape::Text(text) => Some(text.galley.clone()),
                 _ => None,
             });
+            for primitive in ctx.tessellate(textured, ctx.pixels_per_point()) {
+                if let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive {
+                    kept.shapes.push(egui::Shape::mesh(mesh));
+                }
+            }
             kept.key = Some(key);
             kept.rebuilds += 1;
         }
@@ -364,6 +381,7 @@ impl Pane2d {
             material_paste: None,
             base: BaseCache::default(),
             selected: BaseCache::default(),
+            handles: BaseCache::default(),
             pictures: Default::default(),
         }
     }
@@ -650,6 +668,7 @@ impl Pane2d {
         let mut keeper = KeepBase {
             cache: &mut self.base,
             selected: &mut self.selected,
+            handles: &mut self.handles,
             pictures: &mut self.pictures,
             painter: &painter,
             rect,
@@ -752,6 +771,7 @@ mod tests {
                     KeepBase {
                         cache: &mut Default::default(),
                         selected: &mut Default::default(),
+                        handles: &mut Default::default(),
                         pictures: &mut Default::default(),
                         painter: &painter,
                         rect,
@@ -908,5 +928,23 @@ mod tests {
         ctx.set_fonts(egui::FontDefinitions::default());
         check(&mut pane, "new fonts");
         assert!(pane.pictures[0].rebuilds > made || pane.pictures[0].text.is_none());
+
+        *editor.tool.borrow_mut() = editor_core::tool::Tool::Vertex;
+        check(&mut pane, "taking the vertex tool");
+        let made = pane.handles.rebuilds;
+        assert!(made > 0, "the handles are kept");
+        frame(&mut pane);
+        assert_eq!(pane.handles.rebuilds, made, "nothing changed");
+        let corner = editor.handles.borrow().handles()[0].position;
+        editor.handles.borrow_mut().select(corner, false);
+        check(&mut pane, "picking a corner");
+        editor.handles.borrow_mut().select_all();
+        check(&mut pane, "picking every corner");
+        editor.document.borrow_mut().translate_selection(at);
+        check(&mut pane, "moving what the handles are on");
+        *editor.tool.borrow_mut() = editor_core::tool::Tool::Face;
+        check(&mut pane, "taking the face tool");
+        ctx.set_fonts(egui::FontDefinitions::default());
+        check(&mut pane, "new fonts with handles");
     }
 }

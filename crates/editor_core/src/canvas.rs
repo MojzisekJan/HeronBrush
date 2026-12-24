@@ -129,6 +129,16 @@ pub trait Canvas {
         self.fill_preserve();
         self.new_path();
     }
+    /// Clears the path and draws a disc with a rim one unit wide, both opaque.
+    fn rimmed_disc(&mut self, x: f64, y: f64, radius: f64, fill: [f64; 3], rim: [f64; 3]) {
+        self.new_path();
+        self.arc(x, y, radius, 0.0, std::f64::consts::TAU);
+        self.set_source_rgb(fill[0], fill[1], fill[2]);
+        self.fill_preserve();
+        self.set_source_rgb(rim[0], rim[1], rim[2]);
+        self.set_line_width(1.0);
+        self.stroke();
+    }
     /// Fills the whole clip area with the current colour.
     fn paint(&mut self);
     /// Intersects the clip area with the current path, and clears the path.

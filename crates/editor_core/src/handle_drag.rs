@@ -248,6 +248,11 @@ pub fn pick_point_handle(
     handle_radius: f64,
 ) -> Option<f64> {
     let scaling = perspective_scaling_factor(camera, handle, viewport_height);
+    reached_handle(scaling, ray, handle, handle_radius)
+}
+
+/// [`pick_point_handle`] with the scaling known.
+fn reached_handle(scaling: f64, ray: &Ray3d, handle: Vec3d, handle_radius: f64) -> Option<f64> {
     if scaling <= 0.0 {
         // Behind the camera, where nothing can be picked.
         return None;
@@ -265,10 +270,11 @@ pub fn nearest_handle(
     handles: impl IntoIterator<Item = Vec3d>,
     handle_radius: f64,
 ) -> Option<Vec3d> {
+    let scaling = camera.units_per_pixel(viewport_height);
     handles
         .into_iter()
         .filter_map(|handle| {
-            pick_point_handle(camera, viewport_height, ray, handle, handle_radius)
+            reached_handle(scaling(handle), ray, handle, handle_radius)
                 .map(|distance| (handle, distance))
         })
         .min_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))

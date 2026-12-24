@@ -202,12 +202,31 @@ pub struct HandleManager {
     /// The positions of the selected handles, kept as positions rather than indices so
     /// they survive the brushes being rebuilt by a drag.
     selected: Vec<Vec3d>,
+    version: u64,
 }
 
 impl HandleManager {
     /// Creates a manager with nothing collected.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A number that changes whenever the handles or the selection of them do, for keeping
+    /// pictures of them. No two managers that hold any have the same one.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    fn changed(&mut self) {
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        self.version = 1 + LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The handle at the given position.
+    pub fn at(&self, position: Vec3d) -> Option<&Handle> {
+        self.handle_index
+            .find(position, self.handles.len(), |i| self.handles[i].position)
+            .map(|index| &self.handles[index])
     }
 
     /// Gathers the handles of what is selected in the document, unless they already are
@@ -234,6 +253,7 @@ impl HandleManager {
     /// Keeps whichever handles were selected before, matched by position, so that
     /// rebuilding mid-drag does not drop the selection.
     pub fn collect<'a>(&mut self, kind: HandleKind, brushes: impl Iterator<Item = &'a Brush>) {
+        self.changed();
         self.kind = Some(kind);
         self.source = None;
         self.handles.clear();
@@ -297,6 +317,7 @@ impl HandleManager {
         &mut self,
         patches: impl Iterator<Item = &'a map_model::io::map_reader::Patch>,
     ) {
+        self.changed();
         self.kind = Some(HandleKind::ControlPoint);
         self.source = None;
         self.handles.clear();
@@ -321,6 +342,7 @@ impl HandleManager {
                 .is_some()
         });
         if old_len != self.selected.len() {
+            self.changed();
             self.selection_index.rebuild(&self.selected);
         }
     }
@@ -376,6 +398,7 @@ impl HandleManager {
 
     /// Forgets everything, which is what leaving the tool does.
     pub fn clear(&mut self) {
+        self.changed();
         self.kind = None;
         self.source = None;
         self.handles.clear();
@@ -495,6 +518,7 @@ impl HandleManager {
         if behind.is_empty() {
             return;
         }
+        self.changed();
         self.selected.extend(behind);
         self.selection_index.rebuild(&self.selected);
     }
@@ -549,6 +573,7 @@ impl HandleManager {
     /// `VertexToolController`'s select part: a plain click replaces the selection, and
     /// shift adds to it, the same way clicking a brush does.
     pub fn select(&mut self, position: Vec3d, add: bool) {
+        self.changed();
         if !add {
             self.selected.clear();
             self.selection_index.clear();
@@ -578,12 +603,14 @@ impl HandleManager {
 
     /// Drops the selection.
     pub fn clear_selection(&mut self) {
+        self.changed();
         self.selected.clear();
         self.selection_index.clear();
     }
 
     /// Selects every handle a drag would move.
     pub fn select_all(&mut self) {
+        self.changed();
         self.selected = self.movable().map(|handle| handle.position).collect();
         self.selection_index.rebuild(&self.selected);
     }
@@ -602,7 +629,7 @@ impl HandleManager {
     /// Empty unless the handles are edges: a vertex or a face handle is not an edge, and
     /// what asks for this -- the fillet -- rounds edges.
     pub fn selected_edges(&self) -> Vec<(Vec3d, Vec3d)> {
-        if self.kind != Some(HandleKind::Edge) {
+        if self.kind != Some(HandleKind::Edge) || self.selected.is_empty() {
             return Vec::new();
         }
         self.handles
@@ -621,7 +648,7 @@ impl HandleManager {
     /// handles to be there at all -- so this is how a panel learns what the face tool has
     /// hold of.
     pub fn selected_face_centres(&self) -> Vec<Vec3d> {
-        if self.kind != Some(HandleKind::Face) {
+        if self.kind != Some(HandleKind::Face) || self.selected.is_empty() {
             return Vec::new();
         }
         self.handles
@@ -657,6 +684,7 @@ impl HandleManager {
     /// `m_dragHandlePosition = m_dragHandlePosition.transform(transform)`: the handles
     /// have to follow what they moved, or the next step of the drag picks up nothing.
     pub fn move_selection(&mut self, delta: Vec3d) {
+        self.changed();
         for position in &mut self.selected {
             *position += delta;
         }

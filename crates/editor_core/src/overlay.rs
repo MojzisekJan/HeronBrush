@@ -86,7 +86,29 @@ fn clip_preview_uncached(document: &Document, clip: &ClipTool) -> Vec<Marked> {
     lines
 }
 
-/// Everything the active tool wants drawn: the points to mark, and the lines to draw.
+/// The handles of the handle tools.
+pub fn handle_points(handles: &HandleManager) -> Vec<Marked> {
+    let selected = selected_color();
+    let plain = handle_color();
+    let marked = |handle: &crate::handle_tool::Handle| {
+        let mut color = if handles.is_selected(handle.position) {
+            selected
+        } else {
+            plain
+        };
+        // A handle that would add a corner rather than move one is drawn faint:
+        // the 3D view draws every point at one size, so the colour is what says
+        // which of the two it is.
+        if handle.splits {
+            color[3] *= 0.45;
+        }
+        (handle.position, color)
+    };
+    handles.handles().iter().map(marked).collect()
+}
+
+/// Everything the active tool wants drawn besides [`handle_points`]: the points to mark,
+/// and the lines to draw.
 ///
 /// The lines come out as pairs, one segment per two entries, which is what `GL_LINES`
 /// wants.
@@ -102,7 +124,6 @@ fn clip_preview_uncached(document: &Document, clip: &ClipTool) -> Vec<Marked> {
 pub fn build(
     document: &Document,
     tool: Tool,
-    handles: &HandleManager,
     rotate: &RotateTool,
     clip: &ClipTool,
     assemble: &AssembleBrushTool,
@@ -116,25 +137,8 @@ pub fn build(
     }
 
     match tool {
-        Tool::Vertex | Tool::Edge | Tool::Face | Tool::ControlPoint | Tool::Fillet => {
-            let selected = selected_color();
-            let plain = handle_color();
-            points.reserve(handles.handles().len());
-            for handle in handles.handles() {
-                let mut color = if handles.is_selected(handle.position) {
-                    selected
-                } else {
-                    plain
-                };
-                // A handle that would add a corner rather than move one is drawn faint:
-                // the 3D view draws every point at one size, so the colour is what says
-                // which of the two it is.
-                if handle.splits {
-                    color[3] *= 0.45;
-                }
-                points.push((handle.position, color));
-            }
-        }
+        // See `handle_points`.
+        Tool::Vertex | Tool::Edge | Tool::Face | Tool::ControlPoint | Tool::Fillet => {}
 
         Tool::Scale => {
             if let Some(bounds) = document.shown_selection_bounds() {
@@ -477,23 +481,17 @@ mod tests {
         }
     }
 
-    fn empty() -> (HandleManager, RotateTool, ClipTool, AssembleBrushTool) {
-        (
-            HandleManager::new(),
-            RotateTool::new(),
-            ClipTool::new(),
-            AssembleBrushTool::new(),
-        )
+    fn empty() -> (RotateTool, ClipTool, AssembleBrushTool) {
+        (RotateTool::new(), ClipTool::new(), AssembleBrushTool::new())
     }
 
     #[test]
     fn the_select_tool_draws_nothing() {
         let document = document_with_a_cube();
-        let (handles, rotate, clip, assemble) = empty();
+        let (rotate, clip, assemble) = empty();
         let (points, lines) = build(
             &document,
             Tool::Select,
-            &handles,
             &rotate,
             &clip,
             &assemble,
@@ -507,43 +505,24 @@ mod tests {
     #[test]
     fn a_handle_tool_draws_one_point_per_handle() {
         let document = document_with_a_cube();
-        let (mut handles, rotate, clip, assemble) = empty();
+        let mut handles = HandleManager::new();
         handles.collect(HandleKind::Vertex, document.selected_brushes().into_iter());
 
-        let (points, lines) = build(
-            &document,
-            Tool::Vertex,
-            &handles,
-            &rotate,
-            &clip,
-            &assemble,
-            &Default::default(),
-            64.0,
-        );
+        let points = handle_points(&handles);
         // Eight corners, and the middle of every edge and centre of every face beside
         // them, which are what a Shift-drag splits.
         assert_eq!(points.len(), 8 + 12 + 6);
-        assert!(lines.is_empty());
     }
 
     #[test]
     fn a_selected_handle_is_drawn_differently() {
         let document = document_with_a_cube();
-        let (mut handles, rotate, clip, assemble) = empty();
+        let mut handles = HandleManager::new();
         handles.collect(HandleKind::Vertex, document.selected_brushes().into_iter());
         let first = handles.handles()[0].position;
         handles.select(first, false);
 
-        let (points, _) = build(
-            &document,
-            Tool::Vertex,
-            &handles,
-            &rotate,
-            &clip,
-            &assemble,
-            &Default::default(),
-            64.0,
-        );
+        let points = handle_points(&handles);
         let selected = points
             .iter()
             .filter(|(_, color)| *color == selected_color())
@@ -554,12 +533,11 @@ mod tests {
     #[test]
     fn the_scale_tool_draws_its_handles_and_the_box_they_sit_on() {
         let document = document_with_a_cube();
-        let (handles, rotate, clip, assemble) = empty();
+        let (rotate, clip, assemble) = empty();
 
         let (points, lines) = build(
             &document,
             Tool::Scale,
-            &handles,
             &rotate,
             &clip,
             &assemble,
@@ -575,14 +553,13 @@ mod tests {
     #[test]
     fn the_rotate_tool_draws_a_ring_per_axis_around_its_centre() {
         let document = document_with_a_cube();
-        let (handles, mut rotate, clip, assemble) = empty();
+        let (mut rotate, clip, assemble) = empty();
         rotate.set_center(Vec3d::zero());
 
         let radius = 64.0;
         let (points, lines) = build(
             &document,
             Tool::Rotate,
-            &handles,
             &rotate,
             &clip,
             &assemble,
@@ -601,12 +578,11 @@ mod tests {
     #[test]
     fn the_shear_tool_draws_one_handle_per_face() {
         let document = document_with_a_cube();
-        let (handles, rotate, clip, assemble) = empty();
+        let (rotate, clip, assemble) = empty();
 
         let (points, lines) = build(
             &document,
             Tool::Shear,
-            &handles,
             &rotate,
             &clip,
             &assemble,
@@ -620,14 +596,13 @@ mod tests {
     #[test]
     fn the_clip_tool_draws_its_points_and_the_cut_between_them() {
         let document = document_with_a_cube();
-        let (handles, rotate, mut clip, assemble) = empty();
+        let (rotate, mut clip, assemble) = empty();
         let looking_down = vec![Vec3d::new(0.0, 0.0, -1.0)];
 
         clip.add_point(Vec3d::new(-32.0, 0.0, 0.0), looking_down.clone());
         let (points, lines) = build(
             &document,
             Tool::Clip,
-            &handles,
             &rotate,
             &clip,
             &assemble,
@@ -642,7 +617,6 @@ mod tests {
         let (points, lines) = build(
             &document,
             Tool::Clip,
-            &handles,
             &rotate,
             &clip,
             &assemble,
@@ -667,7 +641,7 @@ mod tests {
     fn the_clip_preview_needs_something_selected_to_outline() {
         let mut document = document_with_a_cube();
         document.clear_selection();
-        let (handles, rotate, mut clip, assemble) = empty();
+        let (rotate, mut clip, assemble) = empty();
         let looking_down = vec![Vec3d::new(0.0, 0.0, -1.0)];
         clip.add_point(Vec3d::new(-32.0, 0.0, 0.0), looking_down.clone());
         clip.add_point(Vec3d::new(32.0, 0.0, 0.0), looking_down);
@@ -675,7 +649,6 @@ mod tests {
         let (_, lines) = build(
             &document,
             Tool::Clip,
-            &handles,
             &rotate,
             &clip,
             &assemble,
@@ -703,14 +676,13 @@ mod tests {
             face: top,
         });
 
-        let (handles, rotate, clip, assemble) = empty();
+        let (rotate, clip, assemble) = empty();
 
         // With no transform, only the source is marked -- the destination sits on it.
         let idle = SweepInputs::default();
         let (points, _) = build(
             &document,
             Tool::Sweep,
-            &handles,
             &rotate,
             &clip,
             &assemble,
@@ -725,7 +697,6 @@ mod tests {
         let (points, lines) = build(
             &document,
             Tool::Sweep,
-            &handles,
             &rotate,
             &clip,
             &assemble,

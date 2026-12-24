@@ -334,6 +334,17 @@ fn picture_hasher(
     viewport: (f64, f64),
 ) -> std::collections::hash_map::DefaultHasher {
     use std::hash::Hash;
+    let mut h = view_hasher(state, viewport);
+    document.generation().hash(&mut h);
+    h
+}
+
+/// Where the view looks and the preferences.
+fn view_hasher(
+    state: &ViewportState,
+    viewport: (f64, f64),
+) -> std::collections::hash_map::DefaultHasher {
+    use std::hash::Hash;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let camera = &state.camera;
     (camera.plane as u8).hash(&mut h);
@@ -348,7 +359,6 @@ fn picture_hasher(
         v.to_bits().hash(&mut h);
     }
     crate::preferences::version().hash(&mut h);
-    document.generation().hash(&mut h);
     h
 }
 
@@ -373,6 +383,14 @@ fn selected_brushes_key(state: &ViewportState, document: &Document, viewport: (f
     let mut h = picture_hasher(state, document, viewport);
     document.revision().hash(&mut h);
     document.has_shape_preview().hash(&mut h);
+    h.finish()
+}
+
+/// [`entities_key`] for the picture of [`draw_handle_discs`].
+fn handles_key(state: &ViewportState, handles: &HandleManager, viewport: (f64, f64)) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = view_hasher(state, viewport);
+    handles.version().hash(&mut h);
     h.finish()
 }
 
@@ -742,12 +760,60 @@ pub fn pick_radius() -> f64 {
     handle_radius() + 2.0
 }
 
-/// Draws the handles the current handle tool offers.
+/// Draws one handle: a selected one red, the others yellow, and those that would add a
+/// corner smaller.
+fn draw_handle_disc(cr: &mut dyn Canvas, at: Vec2d, splits: bool, selected: bool, radius: f64) {
+    let colour = match selected {
+        true => pref(|p| p.selected_handle_color),
+        false => pref(|p| p.handle_color),
+    };
+    let (r, g, b, _) = colour.rgba_f64();
+    let radius = if splits { radius * 0.55 } else { radius };
+    cr.rimmed_disc(at.x(), at.y(), radius, [r, g, b], [0.1, 0.1, 0.12]);
+}
+
+/// Every handle as it looks when the pointer is not over it.
+fn draw_handle_discs(
+    state: &ViewportState,
+    handles: &HandleManager,
+    cr: &mut dyn Canvas,
+    viewport: (f64, f64),
+) {
+    // Along the view's own axis the corners of a map lie behind one another. Only the last
+    // of those that look the same is drawn, as it would cover the others.
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut discs = Vec::new();
+    let radius = pick_radius();
+    let margin = radius + 3.0;
+    for handle in handles.handles().iter().rev() {
+        let at = state
+            .camera
+            .plane_to_screen(state.camera.plane.project(handle.position), viewport);
+        let (x, y) = (at.x(), at.y());
+        if x < -margin || x > viewport.0 + margin || y < -margin || y > viewport.1 + margin {
+            continue;
+        }
+        // Half a unit apart is the same place. Both are at least zero here.
+        let [x_half, y_half] = [x, y].map(|v| ((v + margin) * 2.0) as u64);
+        let selected = handles.is_selected(handle.position);
+        let look = u64::from(selected) << 1 | u64::from(handle.splits);
+        if seen.insert(y_half << 34 | x_half << 2 | look) {
+            discs.push((at, handle.splits, selected));
+        }
+    }
+    for (at, splits, selected) in discs.into_iter().rev() {
+        draw_handle_disc(cr, at, splits, selected, radius);
+    }
+}
+
+/// Draws the handles the current handle tool offers. The keeper, when there is one, keeps
+/// those the pointer is not over.
 pub fn draw_handles(
     state: &ViewportState,
     handles: &HandleManager,
     hovered: Option<Vec3d>,
     cr: &mut dyn Canvas,
+    keeper: Option<&mut dyn BaseKeeper>,
     viewport: (f64, f64),
 ) {
     // The spikes out of the handle a drag has hold of, along the world axes:
@@ -774,12 +840,8 @@ pub fn draw_handles(
 
     // What the pointer is over, marked before the handles so the handles sit on top of
     // it: the edge or the face outline the handle stands for, in the picked colour.
-    if let Some(handle) = hovered.and_then(|position| {
-        handles
-            .handles()
-            .iter()
-            .find(|handle| vec::is_zero(handle.position - position, 0.001))
-    }) {
+    let over = hovered.and_then(|position| handles.at(position));
+    if let Some(handle) = over {
         set_colour(cr, pref(|p| p.selected_handle_color));
         cr.set_line_width(2.0);
         for (from, to) in handles.outline(handle) {
@@ -791,37 +853,21 @@ pub fn draw_handles(
         cr.stroke();
     }
 
-    for handle in handles.handles() {
-        let on_screen = state
+    match keeper {
+        Some(keeper) => {
+            let key = handles_key(state, handles, viewport);
+            keeper.picture(Picture::Handles, key, &|cr: &mut dyn Canvas| {
+                draw_handle_discs(state, handles, cr, viewport)
+            });
+        }
+        None => draw_handle_discs(state, handles, cr, viewport),
+    }
+    // A hovered handle grows to say it is what a press would take.
+    if let Some(handle) = over {
+        let at = state
             .camera
             .plane_to_screen(state.camera.plane.project(handle.position), viewport);
-
-        let over = hovered.is_some_and(|position| vec::is_zero(handle.position - position, 0.001));
-        if handles.is_selected(handle.position) || over {
-            set_colour(cr, pref(|p| p.selected_handle_color));
-        } else {
-            set_colour(cr, pref(|p| p.handle_color));
-        }
-        // Hovered handles grow to indicate the click target. Selected handles are red, unselected
-        // ones yellow, and vertex-insertion handles smaller.
-        let radius = if over {
-            pick_radius() + 1.5
-        } else {
-            pick_radius()
-        };
-        let radius = if handle.splits { radius * 0.55 } else { radius };
-        cr.new_sub_path();
-        cr.arc(
-            on_screen.x(),
-            on_screen.y(),
-            radius,
-            0.0,
-            std::f64::consts::TAU,
-        );
-        cr.fill_preserve();
-        cr.set_source_rgb(0.1, 0.1, 0.12);
-        cr.set_line_width(1.0);
-        cr.stroke();
+        draw_handle_disc(cr, at, handle.splits, true, pick_radius() + 1.5);
     }
     // The handle a press would take or a drag is moving, written out as its three
     // coordinates: `NodeHandleToolBase::renderHighlight`, which draws the position beside
@@ -2112,6 +2158,8 @@ pub enum Picture {
     /// [`draw_selected_brushes`]: only edges, maybe of the whole map, and a drag changes
     /// it in every frame.
     SelectedBrushes,
+    /// The handles of the handle tools, but the one under the pointer.
+    Handles,
 }
 
 /// Keeps the picture of a flat view's bottom layer ([`draw_base`]) and each [`Picture`]
@@ -4583,6 +4631,7 @@ impl FlatView {
                 }
                 None => draw_base(&state, &grid, &document, &filters, cr, viewport),
             }
+            let keeper = keeper.as_deref_mut().map(|keeper| keeper as _);
             draw_over_base(&state, &document, &filters, cr, keeper, viewport);
         }
         crate::animation_mode::draw(cr, &filters.borrow(), viewport.1);
@@ -4666,7 +4715,7 @@ impl FlatView {
                 .borrow()
                 .cursor
                 .and_then(|cursor| pick_handle(&state.borrow(), &handles, viewport, cursor));
-            draw_handles(&state.borrow(), &handles, hovered, cr, viewport);
+            draw_handles(&state.borrow(), &handles, hovered, cr, keeper, viewport);
             draw_handle_status(&handles, cr);
 
             // The fillet: the edge a press would round, marked, and a dashed outline

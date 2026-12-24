@@ -107,11 +107,14 @@ pub struct ViewParams<'a> {
     pub tonemapper: Tonemapper,
     /// Tool handles.
     pub points: &'a [(Vec3d, [f32; 4])],
+    /// More of them, drawn before `points` and sent to the GPU once for each `version`.
+    pub kept_points: Option<&'a KeptGuides>,
     /// Guide lines, as pairs.
     pub guides: &'a [(Vec3d, [f32; 4])],
     /// More of them, drawn after the first `kept_at` ends of `guides`, and sent to the GPU
     /// once for each `version`.
     pub kept_guides: Option<&'a KeptGuides>,
+    /// Where in `guides` the kept ones go.
     pub kept_at: usize,
     /// Draws the world axes across these bounds when the settings ask for axes.
     pub world_bounds: Option<&'a Bbox3d>,
@@ -329,9 +332,9 @@ pub struct Renderer {
     target_generation: u64,
     overlay_lines: Option<wgpu::Buffer>,
     overlay_points: Option<wgpu::Buffer>,
-    /// The kept guides, their version and how many ends they have.
-    overlay_kept: Option<wgpu::Buffer>,
-    overlay_kept_of: (u64, u32),
+    /// The kept guides and the kept points, with their versions and how many there are.
+    overlay_kept: [Option<wgpu::Buffer>; 2],
+    overlay_kept_of: [(u64, u32); 2],
     /// The overlay's vertices, rebuilt every frame in vectors kept across frames.
     overlay_scratch: (Vec<OverlayVertex>, Vec<OverlayVertex>),
     linear_sampler: wgpu::Sampler,
@@ -1422,8 +1425,8 @@ impl Renderer {
             target_generation: 0,
             overlay_lines: None,
             overlay_points: None,
-            overlay_kept: None,
-            overlay_kept_of: (0, 0),
+            overlay_kept: [None, None],
+            overlay_kept_of: [(0, 0); 2],
             overlay_scratch: (Vec::new(), Vec::new()),
             linear_sampler,
             shadow_sampler,
@@ -1958,22 +1961,25 @@ impl Renderer {
             color: *c,
         };
         let usage = wgpu::BufferUsages::VERTEX;
-        let version = view.kept_guides.map_or(0, |kept| kept.version);
-        if self.overlay_kept_of.0 != version {
-            let kept = view.kept_guides.map_or(&[][..], |kept| &kept.lines);
+        for (at, kept) in [view.kept_guides, view.kept_points].into_iter().enumerate() {
+            let version = kept.map_or(0, |kept| kept.version);
+            if self.overlay_kept_of[at].0 == version {
+                continue;
+            }
+            let kept = kept.map_or(&[][..], |kept| &kept.lines);
             lines.extend(kept.iter().map(to_vertex));
             write_vertices(
                 &self.device,
                 &self.queue,
-                &mut self.overlay_kept,
+                &mut self.overlay_kept[at],
                 bytemuck::cast_slice(&lines[axes as usize..]),
                 usage,
             );
             if kept.is_empty() {
-                self.overlay_kept = None;
+                self.overlay_kept[at] = None;
             }
             lines.truncate(axes as usize);
-            self.overlay_kept_of = (version, kept.len() as u32);
+            self.overlay_kept_of[at] = (version, kept.len() as u32);
         }
         lines.extend(view.guides.iter().map(to_vertex));
         points.extend(view.points.iter().map(to_vertex));
@@ -2859,8 +2865,8 @@ impl Renderer {
         // The overlay goes into the picture before FXAA in the shaded modes, so its lines
         // are smoothed as the GL renderer's are; straight into the output in wireframe.
         let draw_overlay = |encoder: &mut wgpu::CommandEncoder, into: &wgpu::TextureView| {
-            let kept_count = self.overlay_kept_of.1;
-            if line_count + point_count + kept_count == 0 {
+            let [kept_count, kept_points] = self.overlay_kept_of.map(|(_, count)| count);
+            if line_count + point_count + kept_count + kept_points == 0 {
                 return;
             }
             let mut rp = pass(
@@ -2878,7 +2884,7 @@ impl Renderer {
                 let before_kept = (axis_count + view.kept_at as u32).min(line_count);
                 for (buffer, ends) in [
                     (&self.overlay_lines, first..before_kept),
-                    (&self.overlay_kept, 0..kept_count),
+                    (&self.overlay_kept[0], 0..kept_count),
                     (&self.overlay_lines, before_kept..line_count),
                 ] {
                     if let (Some(buffer), false) = (buffer, ends.is_empty()) {
@@ -2887,10 +2893,15 @@ impl Renderer {
                         rp.draw(ends, 0..1);
                     }
                 }
-                if let (Some(buffer), true) = (&self.overlay_points, point_count > 0) {
-                    rp.set_pipeline(&p.points[pass_index]);
-                    rp.set_vertex_buffer(0, buffer.slice(..));
-                    rp.draw(0..6, 0..point_count);
+                for (buffer, count) in [
+                    (&self.overlay_kept[1], kept_points),
+                    (&self.overlay_points, point_count),
+                ] {
+                    if let (Some(buffer), true) = (buffer, count > 0) {
+                        rp.set_pipeline(&p.points[pass_index]);
+                        rp.set_vertex_buffer(0, buffer.slice(..));
+                        rp.draw(0..6, 0..count);
+                    }
                 }
             }
         };
