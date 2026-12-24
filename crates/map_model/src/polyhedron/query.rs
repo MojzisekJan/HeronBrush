@@ -31,8 +31,14 @@ impl<T: Float> Polyhedron<T> {
 
     /// Stream one face's vertices in winding order, without a scratch buffer.
     pub fn iter_face_positions(&self, face: FaceId) -> impl Iterator<Item = Vector<T, 3>> + '_ {
-        self.iter_face_half_edges(face)
-            .map(|edge| self.vertex(self.half_edge(edge).origin).position)
+        let (vertices, half_edges) = (self.vertices(), self.half_edges());
+        let first = self.face(face).first;
+        let mut next = Some(first);
+        std::iter::from_fn(move || {
+            let side = &half_edges[next?.index()];
+            next = (side.next != first).then_some(side.next);
+            Some(vertices[side.origin.index()].position)
+        })
     }
 
     /// Returns the positions of the vertices around the given face, in winding order.

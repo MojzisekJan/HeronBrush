@@ -55,6 +55,16 @@ impl FaceMap {
     }
 }
 
+/// The middle of the corners of a face.
+fn face_centre(geometry: &Polyhedron<f64>, face: usize) -> Vec3d {
+    let (sum, corners) = geometry
+        .iter_face_positions(FaceId(face as u32))
+        .fold((Vec3d::zero(), 0usize), |(sum, n), point| {
+            (sum + point, n + 1)
+        });
+    sum / corners as f64
+}
+
 /// The size a face's material is taken to be when there is none loaded.
 ///
 /// `BrushFace::textureSize` returns this too. It only decides how far an offset may drift
@@ -261,6 +271,14 @@ impl Brush {
     /// plane cuts nothing off are dropped, as they contribute no surface; that is a normal
     /// thing to find in a map file rather than an error.
     pub fn from_faces(world_bounds: &Bbox3d, faces: Vec<BrushFace>) -> Result<Self, BrushError> {
+        Self::from_shared_faces(world_bounds, Arc::new(faces))
+    }
+
+    /// [`Self::from_faces`] for faces that are in the buffer a brush keeps them in.
+    fn from_shared_faces(
+        world_bounds: &Bbox3d,
+        faces: Arc<Vec<BrushFace>>,
+    ) -> Result<Self, BrushError> {
         if faces.len() < 4 {
             return Err(BrushError::NotEnoughFaces { given: faces.len() });
         }
@@ -333,7 +351,7 @@ impl Brush {
         }
 
         Ok(Self {
-            faces: Arc::new(faces),
+            faces,
             geometry: Arc::new(geometry),
             face_of_geometry: FaceMap::new(&face_of_geometry),
         })
@@ -521,7 +539,7 @@ impl Brush {
         // Past the edge of the world it has to be clipped, and a mirror turns the
         // winding inside out: both build the solid again from its planes.
         moved.transform_faces(transform, lock_alignment, material_size);
-        Self::from_faces(world_bounds, Arc::unwrap_or_clone(moved.faces))
+        Self::from_shared_faces(world_bounds, moved.faces)
     }
 
     /// Whether [`Self::transform_in_place`] may carry this brush through `transform`: one
@@ -571,7 +589,8 @@ impl Brush {
     ) {
         let preserves_orientation = mat_ext::is_orientation_preserving_transform(transform);
         let shift = mat_ext::translation_of(transform);
-        for index in 0..self.faces.len() {
+        let (geometry, map) = (&*self.geometry, &self.face_of_geometry);
+        for (index, face) in Arc::make_mut(&mut self.faces).iter_mut().enumerate() {
             // The invariant is the point on the face whose UV must not move, and
             // working it out walks the face's geometry. Two ways out of that. With
             // the alignment lock off nothing reads it. And under a translation the
@@ -580,13 +599,13 @@ impl Brush {
             // costs a multiply where the centre of the face costs a walk.
             let invariant = match (lock_alignment, shift.is_some()) {
                 (false, _) => Vec3d::zero(),
-                (true, true) => {
-                    let plane = self.faces[index].plane;
-                    plane.normal * plane.distance
-                }
-                (true, false) => self.face_invariant(index),
+                (true, true) => face.plane.normal * face.plane.distance,
+                (true, false) => map
+                    .geometry_face(index, geometry.face_count())
+                    .map_or(face.plane.normal * face.plane.distance, |at| {
+                        face_centre(geometry, at)
+                    }),
             };
-            let face = &mut Arc::make_mut(&mut self.faces)[index];
             let mut points = face.points.map(|point| *transform * point);
             if !preserves_orientation {
                 points.swap(1, 2);
@@ -616,13 +635,7 @@ impl Brush {
             let plane = self.faces[index].plane;
             return plane.normal * plane.distance;
         };
-        let (sum, corners) = self
-            .geometry
-            .iter_face_positions(face)
-            .fold((Vec3d::zero(), 0usize), |(sum, n), point| {
-                (sum + point, n + 1)
-            });
-        sum / corners as f64
+        face_centre(&self.geometry, face.index())
     }
 
     /// Returns this brush moved by the given delta.
@@ -655,7 +668,7 @@ impl Brush {
         // Past the edge of the world it has to be clipped, which is what the long way
         // round is for.
         moved.translate_faces(delta, lock_alignment, material_size);
-        Self::from_faces(world_bounds, Arc::unwrap_or_clone(moved.faces))
+        Self::from_shared_faces(world_bounds, moved.faces)
     }
 
     /// Whether this brush moved by `delta` is still inside the world.
