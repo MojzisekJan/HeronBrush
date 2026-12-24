@@ -700,5 +700,75 @@ fn perf_egui_window_frames() {
             );
         }
     }
+    // The windows that open over the editor, each in an editor of its own.
+    use crate::app_actions::Action;
+    let path = scratch.0.join("windows.map");
+    std::fs::write(&path, bench::synthetic_map(&MapSpec::brushes(10_000))).unwrap();
+    for action in [
+        Action::Welcome,
+        Action::Session,
+        Action::EntityGraph,
+        Action::Animation,
+        Action::UvEditor,
+        Action::ShapeSettings,
+        Action::Text,
+        Action::Array,
+        Action::Preferences,
+        Action::Plugins,
+        Action::Export,
+        Action::Build,
+        Action::Manual,
+        Action::About,
+        Action::GoTo,
+        Action::SectionView,
+    ] {
+        if std::env::var("HERON_BENCH_MAP").is_ok_and(|only| only != "windows") {
+            break;
+        }
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(true);
+        crate::theme::install(&ctx);
+        let mut document =
+            editor_core::document::Document::open(&path, Default::default()).unwrap();
+        document.select_all();
+        let startup = crate::Startup {
+            opened: Some(document),
+            ..Default::default()
+        };
+        let gpu = crate::view3d::Gpu::Wgpu(state.clone());
+        let mut app = crate::App::build(&ctx, gpu, startup).unwrap();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
+        let mut time = 0.0;
+        let mut frame = |app: &mut crate::App| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(rect),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.frame(ui));
+            output.textures_delta.clear();
+            ctx.tessellate(output.shapes, 1.0).len()
+        };
+        for _ in 0..10 {
+            frame(&mut app);
+        }
+        app.window.borrow_mut().action = Some(action);
+        rows.push(bench::measure(
+            &format!("opening {action:?}"),
+            1,
+            || (),
+            |()| frame(&mut app),
+        ));
+        for _ in 0..5 {
+            frame(&mut app);
+        }
+        rows.push(bench::measure(
+            &format!("window {action:?} open"),
+            runs,
+            || (),
+            |()| frame(&mut app),
+        ));
+    }
     bench::print_table("egui whole window", &rows);
 }

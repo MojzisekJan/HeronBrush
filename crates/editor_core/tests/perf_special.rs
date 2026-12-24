@@ -988,10 +988,10 @@ fn perf_every_command() {
             d.hollow_selection(4.0);
         }),
         ("join brushes", |d| {
-            d.join_brushes();
+            let _ = d.join_brushes();
         }),
         ("merge columns", |d| {
-            d.merge_columns();
+            let _ = d.merge_columns();
         }),
         ("omit covered faces", |d| {
             d.omit_covered_faces();
