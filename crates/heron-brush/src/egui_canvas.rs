@@ -37,6 +37,8 @@ pub struct Capture {
     /// The meshes of the picture before, emptied, in its order. Drawn again after a small
     /// change a picture has about the same layers, so each finds its buffers here.
     spare: std::collections::VecDeque<egui::Mesh>,
+    /// Whether segments are recorded as shapes too.
+    shapes_only: bool,
 }
 
 /// The segments drawn so far in one colour and width. Only this test rounds to
@@ -254,6 +256,53 @@ impl Capture {
         }
     }
 
+    /// An empty capture that records everything as shapes.
+    pub fn of_shapes() -> Self {
+        Self {
+            shapes_only: true,
+            ..Default::default()
+        }
+    }
+
+    /// Everything a capture [of shapes](Self::of_shapes) recorded: untextured meshes,
+    /// tessellated by egui clipped to `clip`, and the shapes drawn from the font's texture
+    /// as they are, since where a glyph or a disc is in it depends on how big the texture
+    /// is when it is painted.
+    pub fn into_picture(
+        self,
+        ctx: &egui::Context,
+        clip: Rect,
+        pixels_per_point: f32,
+    ) -> (Vec<egui::Mesh>, Vec<Shape>) {
+        let mut textured = Vec::new();
+        let mut clipped = Vec::new();
+        for layer in self.layers {
+            let Captured::Shapes(shapes) = layer else {
+                continue;
+            };
+            for shape in shapes {
+                if matches!(shape, Shape::Text(_) | Shape::Circle(_) | Shape::Mesh(_)) {
+                    textured.push(shape);
+                } else {
+                    clipped.push(egui::epaint::ClippedShape {
+                        clip_rect: clip,
+                        shape,
+                        transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
+                    });
+                }
+            }
+        }
+        let meshes = ctx
+            .tessellate(clipped, pixels_per_point)
+            .into_iter()
+            .filter_map(|primitive| match primitive.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => (!mesh.is_empty()).then_some(mesh),
+                egui::epaint::Primitive::Callback(_) => None,
+            })
+            .collect();
+        (meshes, textured)
+    }
+
     /// Everything recorded, as meshes ready to paint in order: the shapes tessellated by
     /// egui clipped to `clip`, the segments as they are. Then which of the meshes are
     /// segments, and so have no texture.
@@ -411,7 +460,7 @@ impl<'a> EguiCanvas<'a> {
         let Some(capture) = &self.capture else {
             return false;
         };
-        if width > 2.5 * (1.0 / self.pixels_per_point) {
+        if width > 2.5 * (1.0 / self.pixels_per_point) || capture.borrow().shapes_only {
             return false;
         }
         // An entirely culled batch must not break up a run of ordinary shapes.

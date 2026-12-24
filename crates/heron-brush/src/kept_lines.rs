@@ -304,6 +304,9 @@ mod tests {
             editor_core::document::Document::open(&path, Default::default()).unwrap();
         let mut panes = [(); 2].map(|()| Pane2d::new(&editor, ViewPlane::Top));
         panes[1].base.keep_on(KeptLines::with_format(FORMAT));
+        for picture in &mut panes[1].pictures {
+            picture.gpu = Some(KeptLines::with_format(FORMAT));
+        }
         (editor, panes)
     }
 

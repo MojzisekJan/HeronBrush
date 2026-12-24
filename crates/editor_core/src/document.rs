@@ -2941,6 +2941,15 @@ impl Document {
             .wrapping_sub(self.brush_change_count)
     }
 
+    /// Changes when what the flat views draw of the point entities may have, the selection
+    /// included.
+    pub(crate) fn entity_picture_revision(&self) -> (u64, u64) {
+        (
+            self.revision.wrapping_sub(self.brush_change_count),
+            self.models_revision,
+        )
+    }
+
     /// Changes when the materials or the paint of faces may have, or which faces there
     /// are, so what is read from them can be kept while a selection is dragged.
     pub fn face_look_revision(&self) -> u64 {

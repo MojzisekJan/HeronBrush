@@ -74,6 +74,8 @@ pub struct Pane2d {
     pub material_paste: Option<editor_core::document::FaceRef>,
     /// The picture of the view's bottom layer, kept between frames.
     pub base: BaseCache,
+    /// The pictures drawn over it, kept between frames too, by [`Picture`].
+    pub pictures: [KeptPicture; 2],
 }
 
 /// A flat view's background, grid and unselected brush edges, tessellated once and
@@ -138,15 +140,41 @@ impl BaseCache {
     }
 }
 
-/// [`BaseCache`] seen by the core as the keeper of the bottom layer, for one frame.
+/// A part of a flat view as shapes to paint again until it or the view changes.
+#[derive(Default)]
+pub struct KeptPicture {
+    key: Option<u64>,
+    shapes: Vec<egui::Shape>,
+    /// One of the texts. egui lays it out anew once it has thrown its font texture away,
+    /// and then every kept text points at the wrong glyphs.
+    text: Option<std::sync::Arc<egui::Galley>>,
+    /// Where a big mesh is kept, when egui draws with wgpu.
+    #[cfg(feature = "wgpu")]
+    pub gpu: Option<crate::kept_lines::KeptLines>,
+    /// How many times the picture was drawn afresh, for the tests.
+    pub rebuilds: usize,
+}
+
+impl KeptPicture {
+    fn texts_are_current(&self, ctx: &egui::Context) -> bool {
+        self.text.as_ref().is_none_or(|text| {
+            let again = ctx.fonts_mut(|fonts| fonts.layout_job((*text.job).clone()));
+            std::sync::Arc::ptr_eq(text, &again)
+        })
+    }
+}
+
+/// The pictures a flat view keeps, seen by the core as their keeper for one frame.
 struct KeepBase<'a> {
     cache: &'a mut BaseCache,
+    pictures: &'a mut [KeptPicture; 2],
     painter: &'a egui::Painter,
     rect: egui::Rect,
 }
 
-impl editor_core::view2d::BaseKeeper for KeepBase<'_> {
-    fn base(&mut self, key: u64, draw: &dyn Fn(&mut dyn editor_core::canvas::Canvas)) {
+impl KeepBase<'_> {
+    /// `key` with where on the screen the view is.
+    fn placed(&self, key: u64) -> u64 {
         use std::hash::{Hash, Hasher};
         let ppp = self.painter.ctx().pixels_per_point();
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -160,7 +188,56 @@ impl editor_core::view2d::BaseKeeper for KeepBase<'_> {
         ] {
             v.to_bits().hash(&mut h);
         }
-        let key = h.finish();
+        h.finish()
+    }
+}
+
+impl editor_core::view2d::BaseKeeper for KeepBase<'_> {
+    fn picture(
+        &mut self,
+        which: editor_core::view2d::Picture,
+        key: u64,
+        draw: &dyn Fn(&mut dyn editor_core::canvas::Canvas),
+    ) {
+        let key = self.placed(key);
+        let ctx = self.painter.ctx();
+        let kept = &mut self.pictures[which as usize];
+        if kept.key != Some(key) || !kept.texts_are_current(ctx) {
+            let mut canvas = EguiCanvas::capturing(self.painter, self.rect, Capture::of_shapes());
+            draw(&mut canvas);
+            let clip = self.painter.clip_rect();
+            let (meshes, textured) =
+                canvas
+                    .into_capture()
+                    .into_picture(ctx, clip, ctx.pixels_per_point());
+            kept.shapes.clear();
+            for mesh in meshes {
+                #[cfg(feature = "wgpu")]
+                if let Some(gpu) = kept.gpu.as_ref().filter(|_| {
+                    kept.shapes.is_empty()
+                        && clip.is_positive()
+                        && mesh.vertices.len() >= crate::kept_lines::WORTH_KEEPING
+                }) {
+                    gpu.replace(mesh, clip);
+                    kept.shapes.push(gpu.shape());
+                    continue;
+                }
+                kept.shapes.push(egui::Shape::mesh(mesh));
+            }
+            kept.shapes.extend(textured);
+            kept.text = kept.shapes.iter().find_map(|shape| match shape {
+                egui::Shape::Text(text) => Some(text.galley.clone()),
+                _ => None,
+            });
+            kept.key = Some(key);
+            kept.rebuilds += 1;
+        }
+        self.painter.extend(kept.shapes.iter().cloned());
+    }
+
+    fn base(&mut self, key: u64, draw: &dyn Fn(&mut dyn editor_core::canvas::Canvas)) {
+        let key = self.placed(key);
+        let ppp = self.painter.ctx().pixels_per_point();
         if self.cache.key != Some(key) {
             #[cfg(feature = "wgpu")]
             self.cache.take_back();
@@ -270,6 +347,7 @@ impl Pane2d {
             context_click: None,
             material_paste: None,
             base: BaseCache::default(),
+            pictures: Default::default(),
         }
     }
 
@@ -554,6 +632,7 @@ impl Pane2d {
         let mut canvas = EguiCanvas::new(&painter, rect);
         let mut keeper = KeepBase {
             cache: &mut self.base,
+            pictures: &mut self.pictures,
             painter: &painter,
             rect,
         };
@@ -612,17 +691,78 @@ mod tests {
         }
     }
 
-    fn picture(pane: &Pane2d) -> Vec<(Vec<egui::epaint::Vertex>, Vec<u32>)> {
-        pane.base
-            .meshes
-            .iter()
-            .map(|m| (m.vertices.clone(), m.indices.clone()))
+    fn triangles(
+        ctx: &egui::Context,
+        shapes: Vec<egui::epaint::ClippedShape>,
+    ) -> Vec<(Vec<egui::epaint::Vertex>, Vec<u32>)> {
+        ctx.tessellate(shapes, 1.0)
+            .into_iter()
+            .filter_map(|clipped| match clipped.primitive {
+                egui::epaint::Primitive::Mesh(m) => Some((m.vertices, m.indices)),
+                egui::epaint::Primitive::Callback(_) => None,
+            })
             .collect()
     }
 
-    /// The kept picture of a flat view's bottom layer is the one a fresh pane draws, after
-    /// every kind of change: a drag of the selection (which keeps it), selecting, an edit
-    /// of an unselected brush, undo and redo, hiding a layer and a colour preference.
+    /// Keeping a picture changes nothing about what is drawn but that the texts come last.
+    #[test]
+    fn a_kept_picture_has_the_triangles_of_a_drawn_one() {
+        use editor_core::view2d::{BaseKeeper, Picture};
+        editor_core::preferences::set_current(Default::default());
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let draw = |canvas: &mut dyn editor_core::canvas::Canvas| {
+            for (at, name) in [(100.0, "light"), (300.0, "info_player_start")] {
+                canvas.set_source_rgba(1.0, 0.5, 0.0, 1.0);
+                canvas.set_line_width(1.0);
+                canvas.rectangle(at, at, 40.0, 30.0);
+                canvas.stroke();
+                editor_core::entity_icons::draw(canvas, name, at, at, 20.0);
+                canvas.set_dash(&[4.0, 4.0], 0.0);
+                canvas.rectangle(at - 9.0, at - 9.0, 60.0, 60.0);
+                canvas.stroke();
+                canvas.set_dash(&[], 0.0);
+                canvas.move_to(at, at - 3.0);
+                canvas.show_text(name, 10.0);
+            }
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let sorted = |kept: bool| {
+            let output = ctx.run_ui(input(), |ui| {
+                let painter = ui.painter_at(rect);
+                if kept {
+                    KeepBase {
+                        cache: &mut Default::default(),
+                        pictures: &mut Default::default(),
+                        painter: &painter,
+                        rect,
+                    }
+                    .picture(Picture::Entities, 1, &draw);
+                } else {
+                    draw(&mut EguiCanvas::new(&painter, rect));
+                }
+            });
+            let mut corners: Vec<_> = triangles(&ctx, output.shapes)
+                .iter()
+                .flat_map(|(vertices, indices)| indices.iter().map(|i| vertices[*i as usize]))
+                .map(|v| {
+                    let place = [v.pos.x, v.pos.y, v.uv.x, v.uv.y].map(f32::to_bits);
+                    (place, v.color.to_array())
+                })
+                .collect();
+            corners.sort_unstable();
+            corners
+        };
+        sorted(false);
+        let drawn = sorted(false);
+        assert!(drawn.len() > 500);
+        assert!(drawn == sorted(true));
+    }
+
+    /// A flat view that keeps its pictures draws what a fresh pane draws, after every kind
+    /// of change: a drag of the selection (which keeps the bottom layer), selecting, an
+    /// edit of an unselected brush, undo and redo, hiding a layer, a colour preference,
+    /// edits of entities and groups, and new fonts.
     #[test]
     fn the_kept_flat_view_picture_is_never_stale() {
         editor_core::preferences::set_current(Default::default());
@@ -640,16 +780,16 @@ mod tests {
         let frame = |pane: &mut Pane2d| {
             let mut output = ctx.run_ui(input(), |ui| pane.show(ui, rect));
             output.textures_delta.clear();
+            triangles(&ctx, output.shapes)
         };
         let check = |pane: &mut Pane2d, what: &str| {
-            frame(pane);
+            let kept = frame(pane);
             let mut fresh = Pane2d::new(&editor, ViewPlane::Top);
             fresh.flat.state.borrow_mut().camera = pane.flat.state.borrow().camera;
             fresh.flat.state.borrow_mut().framed_generation =
                 pane.flat.state.borrow().framed_generation;
-            frame(&mut fresh);
             assert!(
-                picture(pane) == picture(&fresh),
+                kept == frame(&mut fresh),
                 "the kept picture is stale after {what}"
             );
         };
@@ -698,5 +838,49 @@ mod tests {
         check(&mut pane, "changing the edge colour");
         editor.grid.borrow_mut().increase();
         check(&mut pane, "changing the grid");
+
+        let at = geometry_math::vec::Vec3d::new(64.0, 32.0, 0.0);
+        let light = editor
+            .document
+            .borrow_mut()
+            .create_point_entity("light", at);
+        check(&mut pane, "adding an entity");
+        let button = editor
+            .document
+            .borrow_mut()
+            .create_point_entity("info_null", geometry_math::vec::Vec3d::zero());
+        editor.document.borrow_mut().select_only(light);
+        check(&mut pane, "selecting an entity");
+        let made = pane.pictures[0].rebuilds;
+        frame(&mut pane);
+        assert_eq!(pane.pictures[0].rebuilds, made, "nothing changed");
+        editor.document.borrow_mut().translate_selection(at);
+        check(&mut pane, "moving an entity");
+        editor
+            .document
+            .borrow_mut()
+            .set_entity_property(button, "target", "lamp");
+        editor
+            .document
+            .borrow_mut()
+            .set_entity_property(light, "targetname", "lamp");
+        check(&mut pane, "linking entities");
+        editor.document.borrow_mut().select_all();
+        editor.document.borrow_mut().group_selection("group");
+        check(&mut pane, "grouping");
+        editor.document.borrow_mut().translate_selection(at);
+        check(&mut pane, "moving a group");
+        editor.document.borrow_mut().undo();
+        check(&mut pane, "undoing the move of a group");
+        editor.filters.borrow_mut().show_group_bounds = false;
+        check(&mut pane, "hiding the outlines of groups");
+        editor.filters.borrow_mut().show_entity_classnames ^= true;
+        check(&mut pane, "showing or hiding the names of entities");
+        editor.filters.borrow_mut().show_entity_classnames ^= true;
+        frame(&mut pane);
+        let made = pane.pictures[0].rebuilds;
+        ctx.set_fonts(egui::FontDefinitions::default());
+        check(&mut pane, "new fonts");
+        assert!(pane.pictures[0].rebuilds > made || pane.pictures[0].text.is_none());
     }
 }

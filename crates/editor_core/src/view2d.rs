@@ -195,7 +195,7 @@ pub fn draw(
     viewport: (f64, f64),
 ) {
     draw_base(state, grid, document, filters, cr, viewport);
-    draw_over_base(state, document, filters, cr, viewport);
+    draw_over_base(state, document, filters, cr, None, viewport);
 }
 
 /// Whether the brushes are drawn the animation preview's way, posed or with hidden faces
@@ -283,6 +283,82 @@ pub fn base_key(
     h.finish()
 }
 
+/// What every kept picture over the bottom one depends on: where the view looks, the
+/// preferences and which map it is.
+fn picture_hasher(
+    state: &ViewportState,
+    document: &Document,
+    viewport: (f64, f64),
+) -> std::collections::hash_map::DefaultHasher {
+    use std::hash::Hash;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let camera = &state.camera;
+    (camera.plane as u8).hash(&mut h);
+    for v in [
+        camera.position.x(),
+        camera.position.y(),
+        camera.position.z(),
+        camera.zoom,
+        viewport.0,
+        viewport.1,
+    ] {
+        v.to_bits().hash(&mut h);
+    }
+    crate::preferences::version().hash(&mut h);
+    document.generation().hash(&mut h);
+    h
+}
+
+/// What the picture of the entities ([`draw_entities`]) depends on, as [`base_key`] is
+/// for the bottom.
+fn entities_key(
+    state: &ViewportState,
+    document: &Document,
+    filters: &ViewFilters,
+    viewport: (f64, f64),
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = picture_hasher(state, document, viewport);
+    document.entity_picture_revision().hash(&mut h);
+    filters.show_entity_classnames.hash(&mut h);
+    h.finish()
+}
+
+/// [`entities_key`] for the picture of [`draw_bounds_and_links`].
+fn bounds_and_links_key(
+    state: &ViewportState,
+    document: &Document,
+    filters: &ViewFilters,
+    viewport: (f64, f64),
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = picture_hasher(state, document, viewport);
+    document.revision().hash(&mut h);
+    filters.show_group_bounds.hash(&mut h);
+    filters.show_brush_entity_bounds.hash(&mut h);
+    (filters.entity_links as u8).hash(&mut h);
+    h.finish()
+}
+
+/// The outlines of the groups and the brush entities, and the lines between linked
+/// entities and groups.
+fn draw_bounds_and_links(
+    state: &ViewportState,
+    document: &Document,
+    filters: &ViewFilters,
+    cr: &mut dyn Canvas,
+    viewport: (f64, f64),
+) {
+    if filters.show_group_bounds {
+        draw_group_bounds(state, document, cr, viewport);
+    }
+    if filters.show_brush_entity_bounds {
+        draw_brush_entity_bounds(state, document, cr, viewport);
+    }
+    draw_entity_links(state, document, filters, cr, viewport);
+    draw_linked_group_links(state, document, cr, viewport);
+}
+
 /// The bottom of the picture, which only changes when [`base_key`] does: the background,
 /// the grid, the axes, the world's bounds and the edges of every brush that is not
 /// selected.
@@ -307,12 +383,14 @@ pub fn draw_base(
 }
 
 /// Everything [`draw`] puts over [`draw_base`]: the selection, the entities, bounds and
-/// links, the tool's own marks and the view's name.
+/// links, the tool's own marks and the view's name. Each [`Picture`] goes to `keeper`,
+/// when there is one, with what it depends on.
 pub fn draw_over_base(
     state: &ViewportState,
     document: &Document,
     filters: &ViewFilters,
     cr: &mut dyn Canvas,
+    mut keeper: Option<&mut dyn BaseKeeper>,
     viewport: (f64, f64),
 ) {
     document.animation_preview_time(filters.preview_motion && filters.animation_frame.is_none());
@@ -324,17 +402,26 @@ pub fn draw_over_base(
         }
     }
     if filters.show_point_entities {
-        draw_entities(state, document, filters, cr, viewport);
-    }
-    if filters.animation_frame.is_none() && filters.show_group_bounds {
-        draw_group_bounds(state, document, cr, viewport);
-    }
-    if filters.animation_frame.is_none() && filters.show_brush_entity_bounds {
-        draw_brush_entity_bounds(state, document, cr, viewport);
+        match keeper.as_deref_mut() {
+            Some(keeper) => {
+                let key = entities_key(state, document, filters, viewport);
+                keeper.picture(Picture::Entities, key, &|cr: &mut dyn Canvas| {
+                    draw_entities(state, document, filters, cr, viewport)
+                });
+            }
+            None => draw_entities(state, document, filters, cr, viewport),
+        }
     }
     if filters.animation_frame.is_none() {
-        draw_entity_links(state, document, filters, cr, viewport);
-        draw_linked_group_links(state, document, cr, viewport);
+        match keeper {
+            Some(keeper) => {
+                let key = bounds_and_links_key(state, document, filters, viewport);
+                keeper.picture(Picture::BoundsAndLinks, key, &|cr: &mut dyn Canvas| {
+                    draw_bounds_and_links(state, document, filters, cr, viewport)
+                });
+            }
+            None => draw_bounds_and_links(state, document, filters, cr, viewport),
+        }
     }
     if let Some(comparison) = document.revision_comparison() {
         cr.set_line_width(2.0);
@@ -1903,11 +1990,24 @@ pub fn draw_static_brushes(
     }
 }
 
-/// Keeps the picture of a flat view's bottom layer ([`draw_base`]) between frames.
+/// The parts drawn over the bottom layer that a view can keep between frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picture {
+    /// [`draw_entities`].
+    Entities,
+    /// The outlines of groups and brush entities and the lines between linked ones.
+    BoundsAndLinks,
+}
+
+/// Keeps the picture of a flat view's bottom layer ([`draw_base`]) and each [`Picture`]
+/// between frames.
 pub trait BaseKeeper {
     /// Puts the bottom layer down: what it kept, if `key` is the key it was drawn
     /// under, or else what `draw` draws now (keeping that).
     fn base(&mut self, key: u64, draw: &dyn Fn(&mut dyn Canvas));
+
+    /// The same for a part over the bottom layer.
+    fn picture(&mut self, which: Picture, key: u64, draw: &dyn Fn(&mut dyn Canvas));
 }
 
 /// Draws each point entity as the box it occupies.
@@ -1921,6 +2021,18 @@ pub fn draw_entities(
     document.visit_entity_boxes(|entity, classname| {
         let min = state.camera.world_to_screen(entity.bounds.min, viewport);
         let max = state.camera.world_to_screen(entity.bounds.max, viewport);
+
+        // The icon and the name reach past the box, the name by its length.
+        const MARGIN: f64 = 24.0;
+        let name = classname.filter(|_| filters.show_entity_classnames);
+        let right = MARGIN + name.map_or(0.0, |name| name.len() as f64 * 10.0);
+        if min.x().max(max.x()) < -right
+            || min.x().min(max.x()) > viewport.0 + MARGIN
+            || min.y().max(max.y()) < -MARGIN
+            || min.y().min(max.y()) > viewport.1 + MARGIN
+        {
+            return;
+        }
 
         if entity.selected {
             set_colour(cr, pref(|p| p.selected_edge_color));
@@ -1955,11 +2067,9 @@ pub fn draw_entities(
 
         // `ViewEditor`'s "Show entity classnames": with nothing but a box to go on, the
         // class is the only thing saying what an entity is.
-        if filters.show_entity_classnames {
-            if let Some(classname) = classname {
-                cr.move_to(min.x().min(max.x()), min.y().min(max.y()) - 3.0);
-                draw_text(cr, classname, 10.0);
-            }
+        if let Some(name) = name {
+            cr.move_to(min.x().min(max.x()), min.y().min(max.y()) - 3.0);
+            draw_text(cr, name, 10.0);
         }
     });
 }
@@ -4324,7 +4434,7 @@ impl FlatView {
     pub fn draw_keeping_base(
         &self,
         cr: &mut dyn Canvas,
-        keeper: Option<&mut dyn BaseKeeper>,
+        mut keeper: Option<&mut dyn BaseKeeper>,
         viewport: (f64, f64),
     ) {
         #[allow(unused_variables)]
@@ -4357,7 +4467,7 @@ impl FlatView {
         }
         {
             let (state, grid, filters) = (state.borrow(), grid.borrow(), filters.borrow());
-            match keeper {
+            match keeper.as_deref_mut() {
                 Some(keeper) => {
                     let key = base_key(&state, &grid, &document, &filters, viewport);
                     keeper.base(key, &|cr: &mut dyn Canvas| {
@@ -4366,7 +4476,7 @@ impl FlatView {
                 }
                 None => draw_base(&state, &grid, &document, &filters, cr, viewport),
             }
-            draw_over_base(&state, &document, &filters, cr, viewport);
+            draw_over_base(&state, &document, &filters, cr, keeper, viewport);
         }
         crate::animation_mode::draw(cr, &filters.borrow(), viewport.1);
         if filters.borrow().animation_frame.is_some() {

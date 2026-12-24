@@ -633,6 +633,9 @@ impl App {
         if let Gpu::Wgpu(state) = &gpu {
             for pane in &mut flat {
                 pane.base.keep_on(kept_lines::KeptLines::new(state));
+                for picture in &mut pane.pictures {
+                    picture.gpu = Some(kept_lines::KeptLines::new(state));
+                }
             }
         }
         let window = Rc::new(RefCell::new(WindowState::default()));
