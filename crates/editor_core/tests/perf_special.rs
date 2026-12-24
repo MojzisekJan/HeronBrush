@@ -906,9 +906,15 @@ fn perf_every_command() {
         ("select all", |d| d.select_all()),
         ("clear the selection", |d| d.clear_selection()),
         ("invert the selection", |d| d.invert_selection()),
-        ("select touching", |d| drop(d.select_touching())),
-        ("select inside", |d| drop(d.select_inside())),
-        ("select tall", |d| drop(d.select_tall(2))),
+        ("select touching", |d| {
+            d.select_touching();
+        }),
+        ("select inside", |d| {
+            d.select_inside();
+        }),
+        ("select tall", |d| {
+            d.select_tall(2);
+        }),
         ("select siblings", |d| d.select_siblings()),
         ("select linked groups", |d| d.select_linked_groups()),
         ("select by class", |d| {
@@ -981,8 +987,12 @@ fn perf_every_command() {
         ("hollow", |d| {
             d.hollow_selection(4.0);
         }),
-        ("join brushes", |d| drop(d.join_brushes())),
-        ("merge columns", |d| drop(d.merge_columns())),
+        ("join brushes", |d| {
+            d.join_brushes();
+        }),
+        ("merge columns", |d| {
+            d.merge_columns();
+        }),
         ("omit covered faces", |d| {
             d.omit_covered_faces();
         }),
