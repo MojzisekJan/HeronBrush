@@ -196,7 +196,7 @@ impl WgpuView {
                 points: &frame.overlay.points,
                 kept_points: Some(&frame.overlay.kept_points),
                 guides: &guides,
-                kept_guides: Some(&frame.overlay.kept),
+                kept_guides: frame.overlay.kept.each_ref().map(|kept| Some(&**kept)),
                 kept_at: frame.overlay.kept_at,
                 world_bounds: Some(&frame.world_bounds),
                 outline_width: ((outline as f32) * factor).round() as u32,

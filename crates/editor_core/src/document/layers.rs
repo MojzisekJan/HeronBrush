@@ -33,12 +33,22 @@ impl Document {
     }
 
     /// How many objects sit on each layer.
-    fn counts_per_layer(&self) -> Vec<usize> {
-        let mut counts = vec![0usize; self.tree.world.layers.len()];
-        node::visit_brushes(&self.tree.world, |_, _, layer| counts[layer] += 1);
-        node::visit_patches(&self.tree.world, |_, _, layer| counts[layer] += 1);
-        node::visit_point_entities(&self.tree.world, |_, _, layer| counts[layer] += 1);
-        counts
+    fn counts_per_layer(&self) -> std::rc::Rc<Vec<usize>> {
+        thread_local! {
+            static COUNTS: crate::view2d::KeptSlot<(), Vec<usize>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        let world = &self.tree.world;
+        let count = || {
+            let mut counts = vec![0usize; world.layers.len()];
+            node::visit_brushes(world, |_, _, layer| counts[layer] += 1);
+            node::visit_patches(world, |_, _, layer| counts[layer] += 1);
+            node::visit_point_entities(world, |_, _, layer| counts[layer] += 1);
+            counts
+        };
+        COUNTS.with(|counts| {
+            crate::view2d::kept_while(counts, self, self.entity_revision(), (), count)
+        })
     }
 
     /// Which layer a newly drawn brush goes onto.

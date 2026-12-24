@@ -277,6 +277,7 @@ impl Document {
         ) {
             for node in nodes {
                 match &node.kind {
+                    NodeKind::Entity(e) if e.children.is_empty() => {}
                     NodeKind::Entity(e) => {
                         let matches = class_match
                             || e.classname()

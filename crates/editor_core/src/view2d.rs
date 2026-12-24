@@ -166,7 +166,19 @@ pub(crate) fn kept_in<K: PartialEq, V>(
     also: K,
     make: impl FnOnce() -> V,
 ) -> Rc<V> {
-    let key = (document.generation(), document.revision(), also);
+    kept_while(slot, document, document.revision(), also, make)
+}
+
+/// [`kept_in`] for what stays the same as long as `revision`, one of the document's
+/// counters.
+pub(crate) fn kept_while<K: PartialEq, V>(
+    slot: &KeptSlot<K, V>,
+    document: &Document,
+    revision: u64,
+    also: K,
+    make: impl FnOnce() -> V,
+) -> Rc<V> {
+    let key = (document.generation(), revision, also);
     let ready = slot
         .borrow()
         .as_ref()
@@ -181,11 +193,15 @@ pub(crate) fn kept_in<K: PartialEq, V>(
 
 /// [`Document::entity_links`], kept while the document stays the same.
 pub(crate) fn entity_links(document: &Document) -> Rc<Vec<crate::view_filters::EntityLink>> {
+    // A brush entity's end of a link is the middle of its brushes.
+    type Boxes = Rc<Vec<(Bbox3d, bool)>>;
     thread_local! {
-        static LINKS: KeptSlot<(), Vec<crate::view_filters::EntityLink>> =
+        static LINKS: KeptSlot<Boxes, Vec<crate::view_filters::EntityLink>> =
             const { RefCell::new(None) };
     }
-    kept(&LINKS, document, (), || document.entity_links())
+    let (revision, _) = document.entity_picture_revision();
+    let boxes = brush_entity_bounds(document);
+    LINKS.with(|links| kept_while(links, document, revision, boxes, || document.entity_links()))
 }
 
 /// [`Document::entity_box_outlines`], kept while the document, its models and the filters
@@ -198,9 +214,11 @@ pub(crate) fn entity_box_outlines(
         static BOXES: KeptSlot<(ViewFilters, u64), Vec<crate::document::EntityBox>> =
             const { RefCell::new(None) };
     }
-    let also = (*filters, document.entity_picture_revision().1);
-    kept(&BOXES, document, also, || {
-        document.entity_box_outlines(filters)
+    let (revision, models) = document.entity_picture_revision();
+    BOXES.with(|boxes| {
+        kept_while(boxes, document, revision, (*filters, models), || {
+            document.entity_box_outlines(filters)
+        })
     })
 }
 

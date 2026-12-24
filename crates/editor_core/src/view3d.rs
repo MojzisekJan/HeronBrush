@@ -100,7 +100,7 @@ pub fn frame_key(
     height: i32,
     points: &[(Vec3d, [f32; 4])],
     guides: &[(Vec3d, [f32; 4])],
-    kept: [u64; 2],
+    kept: [u64; 3],
 ) -> u64 {
     let mut key = 0xcbf2_9ce4_8422_2325u64;
     let mut mix = |value: u64| {
@@ -1435,14 +1435,9 @@ impl Hud {
     }
 }
 
-/// The outlines of the point entities drawn as boxes and of the selected brushes but those
-/// in `replaced`, as pairs of ends.
-fn still_outlines(
-    document: &Document,
-    filters: &ViewFilters,
-    replaced: &[map_model::node::NodeId],
-    lines: &mut Vec<(Vec3d, [f32; 4])>,
-) {
+/// The outlines of the point entities drawn as boxes, as pairs of ends.
+fn entity_outlines(document: &Document, filters: &ViewFilters) -> Vec<(Vec3d, [f32; 4])> {
+    let mut lines = Vec::new();
     // Point entities drawn as boxes: their edges in the class's colour, or the
     // selection's, over the see-through fill, as the flat views outline them.
     for entity in crate::view2d::entity_box_outlines(document, filters).iter() {
@@ -1457,7 +1452,16 @@ fn still_outlines(
             lines.push((to, colour));
         }
     }
+    lines
+}
 
+/// The outlines of the selected brushes but those in `replaced`, as pairs of ends.
+fn selection_outlines(
+    document: &Document,
+    filters: &ViewFilters,
+    replaced: &[map_model::node::NodeId],
+    lines: &mut Vec<(Vec3d, [f32; 4])>,
+) {
     // The outline round what is selected: its edges, drawn over the surface and
     // faintly through it, so the selection reads however the light falls on the
     // faces. Blender draws the silhouette; the edges are what
@@ -1524,20 +1528,25 @@ pub struct FrameOverlay {
     /// Guide lines, as pairs of ends.
     pub guides: Vec<(Vec3d, [f32; 4])>,
     /// More of them, drawn after the first `kept_at` ends of `guides`.
-    pub kept: Rc<KeptGuides>,
+    pub kept: [Rc<KeptGuides>; 2],
     pub kept_at: usize,
     /// Whether the HUD changed and has to be drawn again.
     pub hud_changed: bool,
 }
 
 impl FrameOverlay {
+    pub(crate) fn kept_versions(&self) -> [u64; 3] {
+        let [boxes, selection] = &self.kept;
+        [boxes, selection, &self.kept_points].map(|kept| kept.version)
+    }
+
     /// The kept lines and points moved into the others, for a renderer that takes one list.
     fn joined(mut self) -> Self {
         let kept = std::mem::take(&mut self.kept_points);
         self.points.splice(0..0, kept.lines.iter().copied());
         let kept = std::mem::take(&mut self.kept);
-        let at = self.kept_at..self.kept_at;
-        self.guides.splice(at, kept.lines.iter().copied());
+        let kept = kept.iter().flat_map(|kept| kept.lines.iter().copied());
+        self.guides.splice(self.kept_at..self.kept_at, kept);
         self
     }
 }
@@ -1637,9 +1646,12 @@ pub struct Scene3d {
     /// Where the history stood before and after the last attribute sweep was applied, so
     /// an Alt double click that follows folds the single-face copy into its own.
     pub transfer_marks: Rc<Cell<Option<(usize, usize)>>>,
-    /// The outlines drawn last, with the filters, the revision of the models, the version
-    /// of the preferences and whether a shape was previewed.
-    outlines: Rc<crate::view2d::KeptSlot<(ViewFilters, u64, u64, bool), KeptGuides>>,
+    /// The outlines of the selection drawn last, with the filters, the version of the
+    /// preferences and whether a shape was previewed.
+    outlines: Rc<crate::view2d::KeptSlot<(ViewFilters, u64, bool), KeptGuides>>,
+    /// The outlines of the entities, with the filters, the revision of the models and the
+    /// version of the preferences.
+    entity_outlines: Rc<crate::view2d::KeptSlot<(ViewFilters, u64, u64), KeptGuides>>,
     /// The handles drawn last, with their version and that of the preferences.
     handle_points: Rc<RefCell<KeptHandles>>,
 }
@@ -1712,6 +1724,7 @@ impl Scene3d {
             handles_were_picked: Rc::new(Cell::new(false)),
             transfer_marks: Rc::new(Cell::new(None)),
             outlines: Rc::default(),
+            entity_outlines: Rc::default(),
             handle_points: Rc::default(),
         }
     }
@@ -2137,6 +2150,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            entity_outlines: _,
             handle_points: _,
         } = self;
         // The renderer draws by what it is handed, not by reading the preference
@@ -2233,7 +2247,7 @@ impl Scene3d {
             playing,
             fillet_preview.as_deref(),
         );
-        let kept_version = [overlay.kept.version, overlay.kept_points.version];
+        let kept_version = overlay.kept_versions();
         let FrameOverlay {
             points,
             guides,
@@ -2381,6 +2395,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            entity_outlines: _,
             handle_points: _,
         } = self;
         let document = doc;
@@ -2632,21 +2647,23 @@ impl Scene3d {
         // changes with the pointer.
         let kept_at = guides.len();
         let replaced = fillet_preview.map_or(&[][..], |preview| &preview.brushes);
-        let kept = if replaced.is_empty() {
-            let also = (
-                current_filters,
-                document.entity_picture_revision().1,
-                crate::preferences::version(),
-                document.has_shape_preview(),
-            );
+        let preferences = crate::preferences::version();
+        let (revision, models) = document.entity_picture_revision();
+        let also = (current_filters, models, preferences);
+        let boxes = &self.entity_outlines;
+        let boxes = crate::view2d::kept_while(boxes, document, revision, also, || {
+            KeptGuides::new(entity_outlines(document, &current_filters))
+        });
+        let selection = if replaced.is_empty() {
+            let also = (current_filters, preferences, document.has_shape_preview());
             crate::view2d::kept_in(&self.outlines, document, also, || {
                 let mut lines = Vec::new();
-                still_outlines(document, &current_filters, &[], &mut lines);
+                selection_outlines(document, &current_filters, &[], &mut lines);
                 KeptGuides::new(lines)
             })
         } else {
             let replaced: Vec<_> = replaced.iter().map(|(id, _)| *id).collect();
-            still_outlines(document, &current_filters, &replaced, &mut guides);
+            selection_outlines(document, &current_filters, &replaced, &mut guides);
             Rc::default()
         };
 
@@ -2957,7 +2974,7 @@ impl Scene3d {
             points,
             kept_points,
             guides,
-            kept,
+            kept: [boxes, selection],
             kept_at,
             hud_changed,
         }
@@ -3024,6 +3041,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            entity_outlines: _,
             handle_points: _,
         } = self;
 
@@ -3467,6 +3485,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            entity_outlines: _,
             handle_points: _,
         } = self;
 
@@ -3674,6 +3693,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            entity_outlines: _,
             handle_points: _,
         } = self;
 
@@ -3898,6 +3918,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            entity_outlines: _,
             handle_points: _,
         } = self;
 
@@ -4051,6 +4072,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            entity_outlines: _,
             handle_points: _,
         } = self;
 
@@ -4303,6 +4325,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            entity_outlines: _,
             handle_points: _,
         } = self;
 
@@ -4421,6 +4444,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            entity_outlines: _,
             handle_points: _,
         } = self;
 
@@ -4622,6 +4646,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            entity_outlines: _,
             handle_points: _,
         } = self;
 
@@ -4692,6 +4717,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            entity_outlines: _,
             handle_points: _,
         } = self;
 
@@ -4781,6 +4807,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            entity_outlines: _,
             handle_points: _,
         } = self;
 
@@ -4838,6 +4865,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            entity_outlines: _,
             handle_points: _,
         } = self;
 
@@ -4960,6 +4988,7 @@ impl Scene3d {
             handles_were_picked,
             transfer_marks,
             outlines: _,
+            entity_outlines: _,
             handle_points: _,
         } = self;
 
@@ -6647,7 +6676,7 @@ mod kept_frame_tests {
             size.1,
             points,
             &[],
-            [0; 2],
+            [0; 3],
         )
     }
 

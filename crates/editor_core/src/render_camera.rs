@@ -549,7 +549,7 @@ fn camera_cache(doc: &Document) -> Rc<CameraCache> {
     thread_local! {
         static CACHE: RefCell<Option<Rc<CameraCache>>> = const { RefCell::new(None) };
     }
-    let key = (doc.generation(), doc.content_revision());
+    let key = (doc.generation(), doc.entity_revision());
     CACHE.with(|cache| {
         if let Some(cached) = cache.borrow().as_ref().filter(|c| c.key == key) {
             return Rc::clone(cached);

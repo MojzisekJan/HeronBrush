@@ -502,7 +502,7 @@ impl RenderPage {
             points: &[],
             guides: &[],
             kept_points: None,
-            kept_guides: None,
+            kept_guides: [None; 2],
             kept_at: 0,
             world_bounds: None,
             outline_width: 0,

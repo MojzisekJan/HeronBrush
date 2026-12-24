@@ -124,7 +124,7 @@ fn view<'a>(
         points: &[],
         guides: &[],
         kept_points: None,
-        kept_guides: None,
+        kept_guides: [None; 2],
         kept_at: 0,
         world_bounds: None,
         outline_width: 2,
@@ -4576,6 +4576,13 @@ fn kept_guides_draw_as_the_others_do() {
     for (at, lines) in lists.into_iter().enumerate() {
         let version = if lines.is_empty() { 0 } else { at as u64 + 1 };
         let kept = editor_core::view3d::KeptGuides { lines, version };
+        // Two lists of them, either of which may be empty.
+        let list = |lines: &[_], version| editor_core::view3d::KeptGuides {
+            lines: lines.to_vec(),
+            version: if lines.is_empty() { 0 } else { version },
+        };
+        let (first, second) = kept.lines.split_at(kept.lines.len() / 4 * 2);
+        let (first, second) = (list(first, 10 + version), list(second, 20 + version));
         let base = view(
             &camera,
             &settings,
@@ -4586,7 +4593,7 @@ fn kept_guides_draw_as_the_others_do() {
         for _ in 0..2 {
             renderer.render(&ViewParams {
                 guides: &others,
-                kept_guides: Some(&kept),
+                kept_guides: [Some(&first), Some(&second)],
                 kept_at: 2,
                 ..base
             });

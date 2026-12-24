@@ -576,7 +576,7 @@ impl Scene3d {
             h,
             &overlay.points,
             &overlay.guides,
-            [overlay.kept.version, overlay.kept_points.version],
+            overlay.kept_versions(),
         );
         // Include temporary surface changes even when map revision and guide lines match.
         if let Some(epoch) = tracker.epoch {
