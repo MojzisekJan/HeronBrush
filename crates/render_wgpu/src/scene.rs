@@ -205,6 +205,8 @@ pub struct Chunk {
     /// draws it in one call too, its normals being the geometry's own.
     pub(crate) plain: std::ops::Range<u32>,
     pub(crate) wire_count: u32,
+    /// Whether the wire buffer is older than the chunk; see [`RenderScene::build_wire`].
+    wire_stale: bool,
     pub(crate) bounds: ([f32; 3], [f32; 3]),
     /// Changes whenever the chunk's geometry is rebuilt, so a cached shadow cascade can
     /// tell whether what it drew is still what the chunk holds.
@@ -937,6 +939,7 @@ impl RenderScene {
             single_sided_opaque: false,
             plain: 0..0,
             wire_count: 0,
+            wire_stale: false,
             bounds: ([0.0; 3], [0.0; 3]),
             generation: 0,
             dirty: true,
@@ -1004,6 +1007,35 @@ impl RenderScene {
         }
     }
 
+    /// Makes the lines of the triangles of every chunk that changed since the last
+    /// wireframe frame. No other mode draws them.
+    pub(crate) fn build_wire(&mut self) {
+        let wire = &mut self.staging.wire;
+        for chunk in self.chunks.values_mut().filter(|c| c.wire_stale) {
+            wire.clear();
+            let mut base = 0;
+            for object in chunk.objects.iter().filter_map(|k| self.objects.get(k)) {
+                for (_, indices) in &object.batches {
+                    for tri in indices.as_chunks::<3>().0 {
+                        let [a, b, c] = tri.map(|index| index + base);
+                        wire.extend_from_slice(&[a, b, b, c, c, a]);
+                    }
+                }
+                base += object.vertices.len() as u32;
+            }
+            upload(
+                &self.device,
+                &self.queue,
+                &mut chunk.wire_buffer,
+                bytemuck::cast_slice(wire),
+                wgpu::BufferUsages::INDEX,
+                "chunk wire",
+            );
+            chunk.wire_count = wire.len() as u32;
+            chunk.wire_stale = false;
+        }
+    }
+
     fn rebuild_chunk(&mut self, key: ChunkKey) -> usize {
         let Some(chunk) = self.chunks.get(&key) else {
             return 0;
@@ -1021,7 +1053,6 @@ impl RenderScene {
             vertices,
             previous,
             indices,
-            wire,
             grouped,
             spare_lists,
             ..
@@ -1032,8 +1063,6 @@ impl RenderScene {
         previous.reserve(if moving { vertex_count } else { 0 });
         indices.clear();
         indices.reserve(index_count);
-        wire.clear();
-        wire.reserve(index_count * 2);
         // Sort material-independent opaque prepass draws together. Imported face rules
         // need their own material slot even when they have no normal map.
         let mut refractive = Vec::new();
@@ -1099,10 +1128,6 @@ impl RenderScene {
                     });
                     let out = &mut grouped[at].1;
                     out.extend(indices.iter().map(|i| i + base));
-                }
-                for tri in indices.as_chunks::<3>().0 {
-                    let [a, b, c] = [tri[0] + base, tri[1] + base, tri[2] + base];
-                    wire.extend_from_slice(&[a, b, b, c, c, a]);
                 }
             }
         }
@@ -1178,14 +1203,6 @@ impl RenderScene {
             wgpu::BufferUsages::INDEX,
             "chunk indices",
         );
-        bytes += upload(
-            &device,
-            &queue,
-            &mut chunk.wire_buffer,
-            bytemuck::cast_slice(wire),
-            wgpu::BufferUsages::INDEX,
-            "chunk wire",
-        );
         if moving {
             bytes += upload(
                 &device,
@@ -1202,7 +1219,7 @@ impl RenderScene {
         chunk.opaque = opaque;
         chunk.single_sided_opaque = single_sided_opaque;
         chunk.plain = plain;
-        chunk.wire_count = staging.wire.len() as u32;
+        chunk.wire_stale = true;
         chunk.bounds = (lo, hi);
         self.next_generation += 1;
         chunk.generation = self.next_generation;

@@ -2017,6 +2017,9 @@ impl Renderer {
         if self.scene.sync_epoch == self.rendered_epoch {
             self.scene.settle();
         }
+        if view.mode == DisplayMode::Wireframe {
+            self.scene.build_wire();
+        }
         let scene_change = if shaded
             && (self.ibl.needs_update(s) || self.probes.needs_update(s.probes.as_deref()))
         {
@@ -2583,7 +2586,7 @@ impl Renderer {
                         materials,
                     );
                     let layer = slot * 6 + face;
-                    if !cubes.claim(&self.queue, slot, face, key, &matrix)
+                    if !cubes.claim(slot, face, key, &matrix)
                         && cubes.textures[layer].matches(&self.scene)
                     {
                         cubes.textures[layer].pin(&mut self.used_materials);
@@ -2663,6 +2666,7 @@ impl Renderer {
                     cubes.textures[layer] = deps;
                 }
             }
+            cubes.send_matrices(&self.queue);
         }
 
         stats.light_shadow_draws = stats.draws - stats.sun_shadow_draws;

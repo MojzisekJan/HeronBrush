@@ -4542,6 +4542,45 @@ fn cavity_distinguishes_ridges_from_valleys() {
     );
 }
 
+/// The lines are only made for wireframe frames, so edits made in between must show.
+#[test]
+fn wireframe_follows_edits_made_in_another_mode() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut document = open("assets/crate.map");
+    let filters = ViewFilters::default();
+    let settings = single_frame_settings();
+    let mut camera = Camera3d::default();
+    camera.frame(&document.bounds().unwrap());
+    let picture = |renderer: &mut Renderer, mode| {
+        renderer.render(&view(&camera, &settings, mode, Tonemapper::Agx, (320, 200)));
+        renderer.read_output().unwrap().2
+    };
+    let mut kept = Renderer::new(&device, &queue);
+    let mut tracker = SceneTracker::new();
+    tracker.sync(&document, &filters, None, Pose::Rest, &mut kept.scene);
+    let mut before = picture(&mut kept, DisplayMode::Wireframe);
+    for step in 0..3 {
+        let id = document.selectable_brushes()[0].0;
+        document.select_only(id);
+        if step == 2 {
+            document.delete_selection();
+        } else {
+            document.translate_selection(geometry_math::vec::Vec3d::new(0., 0., 24.));
+            document.clear_selection();
+        }
+        tracker.sync(&document, &filters, None, Pose::Rest, &mut kept.scene);
+        picture(&mut kept, DisplayMode::Solid);
+        let after = picture(&mut kept, DisplayMode::Wireframe);
+        assert_ne!(before, after, "step {step} shows");
+        let mut fresh = Renderer::new(&device, &queue);
+        SceneTracker::new().sync(&document, &filters, None, Pose::Rest, &mut fresh.scene);
+        assert_eq!(after, picture(&mut fresh, DisplayMode::Wireframe));
+        before = after;
+    }
+}
+
 #[test]
 fn viewport_inspection_matcap_presets_are_independent_of_scene_lighting() {
     let Some((device, queue)) = device() else {
