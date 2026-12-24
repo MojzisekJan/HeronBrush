@@ -894,3 +894,185 @@ fn perf_material_folders() {
     ));
     bench::print_table("Material folders", &rows);
 }
+
+/// Every command that takes no more than the selection, once on each kind of map with a
+/// tenth of it and with all of it selected, and its undo: a command that takes long on a
+/// big map stands out. `HERON_BENCH_ONLY` picks the commands.
+#[test]
+#[ignore = "a benchmark"]
+fn perf_every_command() {
+    type Command = (&'static str, fn(&mut Document));
+    let commands: &[Command] = &[
+        ("select all", |d| d.select_all()),
+        ("clear the selection", |d| d.clear_selection()),
+        ("invert the selection", |d| d.invert_selection()),
+        ("select touching", |d| drop(d.select_touching())),
+        ("select inside", |d| drop(d.select_inside())),
+        ("select tall", |d| drop(d.select_tall(2))),
+        ("select siblings", |d| d.select_siblings()),
+        ("select linked groups", |d| d.select_linked_groups()),
+        ("select by class", |d| {
+            d.select_entities_with_classname("light");
+        }),
+        ("select brushes by material", |d| {
+            d.select_brushes_with_material(&bench::material_name(1))
+        }),
+        ("select faces by material", |d| {
+            d.select_faces_with_material(&bench::material_name(1));
+        }),
+        ("select the faces", |d| {
+            d.convert_selection_to_faces();
+        }),
+        ("copy", |d| {
+            std::hint::black_box(d.copy_selection());
+        }),
+        ("cut", |d| {
+            std::hint::black_box(d.cut_selection());
+        }),
+        ("delete", |d| {
+            d.delete_selection();
+        }),
+        ("duplicate", |d| {
+            d.duplicate_selection(16.0);
+        }),
+        ("duplicate linked", |d| {
+            d.create_linked_duplicate(16.0);
+        }),
+        ("move", |d| {
+            d.translate_selection(Vec3d::new(16.0, 0.0, 0.0));
+        }),
+        ("group", |d| {
+            d.group_selection("group");
+        }),
+        ("ungroup", |d| {
+            d.ungroup_selection();
+        }),
+        ("merge groups", |d| {
+            d.merge_selected_groups();
+        }),
+        ("rename groups", |d| {
+            d.rename_selected_groups("other");
+        }),
+        ("separate linked groups", |d| {
+            d.separate_selected_linked_groups();
+        }),
+        ("make a brush entity", |d| {
+            d.create_brush_entity("func_door");
+        }),
+        ("make structural", |d| {
+            d.make_structural();
+        }),
+        ("hide", |d| {
+            d.hide_selection();
+        }),
+        ("isolate", |d| {
+            d.isolate_selection();
+        }),
+        ("show all", |d| {
+            d.show_all();
+        }),
+        ("move to a new layer", |d| {
+            let layer = d.add_layer("new");
+            d.move_selection_to_layer(layer);
+        }),
+        ("snap vertices", |d| {
+            d.snap_vertices_to_grid(16.0);
+        }),
+        ("hollow", |d| {
+            d.hollow_selection(4.0);
+        }),
+        ("join brushes", |d| drop(d.join_brushes())),
+        ("merge columns", |d| drop(d.merge_columns())),
+        ("omit covered faces", |d| {
+            d.omit_covered_faces();
+        }),
+        ("fit materials", |d| {
+            d.fit_materials_to_selection(geometry_math::vec::Vec2f::new(64.0, 64.0))
+        }),
+        ("apply a material", |d| {
+            d.set_current_material(bench::material_name(2));
+            d.apply_current_material();
+        }),
+        ("layers of the selection", |d| {
+            std::hint::black_box(d.layers_of_selection());
+        }),
+        ("entity graph", |d| {
+            std::hint::black_box(d.entity_graph());
+        }),
+        ("materials in use", |d| {
+            std::hint::black_box(d.materials_in_use());
+        }),
+        ("face colours in use", |d| {
+            std::hint::black_box(d.used_face_colors());
+        }),
+        ("sync linked groups", |d| {
+            d.sync_linked_groups();
+        }),
+        ("copy and paste", |d| {
+            if let Some(text) = d.copy_selection() {
+                d.paste_at(&text, None);
+            }
+        }),
+        ("replace a material", |d| {
+            d.replace_material(&bench::material_name(1), &bench::material_name(2));
+        }),
+        ("set a property of the entities", |d| {
+            let ids: Vec<_> = d.selected_entities().iter().map(|(id, _)| *id).collect();
+            d.set_entity_property_on(&ids, "delay", "2");
+        }),
+        ("rename a property of the entities", |d| {
+            let ids: Vec<_> = d.selected_entities().iter().map(|(id, _)| *id).collect();
+            d.rename_entity_property_on(&ids, "classname", "kind");
+        }),
+        ("set the default properties", |d| {
+            d.set_default_properties(editor_core::document::DefaultProperties::Missing);
+        }),
+        ("clear protected properties", |d| {
+            d.clear_protected_properties();
+        }),
+    ];
+    let scratch = Scratch::new("every-command");
+    let only = std::env::var("HERON_BENCH_ONLY").ok();
+    let n = 10_000;
+    let groups = bench::GroupSpec {
+        small_groups: n / 4,
+        big_group: n / 4,
+        ..Default::default()
+    };
+    for (map, text) in [
+        ("brushes", bench::synthetic_map(&MapSpec::brushes(n))),
+        ("entities", bench::point_entity_map(n, n / 4)),
+        ("linked entities", bench::targeting_map(n, n / 4)),
+        ("layers", bench::layered_map(200, n)),
+        ("groups", bench::grouped_map(&groups)),
+        ("linked groups", bench::linked_map(200, 25, n / 2)),
+    ] {
+        let path = write(&scratch.0, "map.map", text);
+        for part in [10, 1] {
+            for (name, command) in commands {
+                if only
+                    .as_ref()
+                    .is_some_and(|only| !name.contains(only.as_str()))
+                {
+                    continue;
+                }
+                let mut document = open(&path);
+                document.select_all();
+                let mut all: Vec<_> = document.selection_ids().iter().copied().collect();
+                all.sort_unstable();
+                all.truncate(all.len() / part);
+                document.select_nodes(&all).unwrap();
+                let started = std::time::Instant::now();
+                command(&mut document);
+                let took = started.elapsed();
+                let started = std::time::Instant::now();
+                document.undo();
+                println!(
+                    "| {:.3} | {:.3} | {map}, 1/{part} selected: {name} |",
+                    bench::ms(took),
+                    bench::ms(started.elapsed()),
+                );
+            }
+        }
+    }
+}
