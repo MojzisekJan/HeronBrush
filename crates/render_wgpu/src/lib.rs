@@ -78,10 +78,6 @@ const REFLECTIVITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm
 /// At most this many bloom mips.
 const BLOOM_LEVELS: u32 = 6;
 
-/// The TonyMcMapface LUT (48³, RGB9E5), from <https://github.com/h3r2tic/tony-mc-mapface>,
-/// MIT or Apache-2.0; see `assets/README.md`.
-const TONY_MC_MAPFACE: &[u8] = include_bytes!("../assets/tony_mc_mapface_48.rgb9e5");
-
 /// How the scene is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplayMode {
@@ -1344,7 +1340,7 @@ impl Renderer {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            TONY_MC_MAPFACE,
+            render::color::TONY_MC_MAPFACE,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(48 * 4),

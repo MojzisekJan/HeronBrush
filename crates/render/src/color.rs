@@ -73,6 +73,11 @@ impl ColorGrading {
         gain
     }
 }
+/// The TonyMcMapface LUT (48³, RGB9E5), from <https://github.com/h3r2tic/tony-mc-mapface>,
+/// MIT or Apache-2.0; see `render_wgpu/assets/README.md`.
+pub static TONY_MC_MAPFACE: &[u8] =
+    include_bytes!("../../render_wgpu/assets/tony_mc_mapface_48.rgb9e5");
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -36,9 +36,8 @@ pub(super) fn enhance(
     env["shadows"] = json!(settings.shadows);
     env["display"] = json!({"exposure":settings.exposure,"white_balance":grading.white_balance(),"contrast":grading.contrast,"saturation":grading.saturation,"tone_map":match mapper {render::color::ToneMap::Aces=>"aces",render::color::ToneMap::Agx=>"agx",render::color::ToneMap::KhronosNeutral=>"neutral",render::color::ToneMap::TonyMcMapface=>"tony"}});
     if mapper == render::color::ToneMap::TonyMcMapface {
-        env["display"]["tony_lut"] = json!(scene_export::encode_base64(include_bytes!(
-            "../../render_wgpu/assets/tony_mc_mapface_48.rgb9e5"
-        )));
+        env["display"]["tony_lut"] =
+            json!(scene_export::encode_base64(render::color::TONY_MC_MAPFACE));
     }
     let source = crate::environment::settings(document);
     if !source.path.as_os_str().is_empty() {
