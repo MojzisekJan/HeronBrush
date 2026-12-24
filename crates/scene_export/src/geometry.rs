@@ -3,6 +3,7 @@
 //! Each face starts as an oversized quad on its own plane and is clipped by
 //! every other plane in the brush.
 
+use crate::grouping::Groups;
 use crate::map::{Brush, Entity, Face, UvFormat};
 use crate::math::{self, Aabb, Plane, Vec2, Vec3, VERTEX_EPSILON};
 use crate::settings::{CollisionKind, OriginKind, Settings};
@@ -404,23 +405,18 @@ fn merge_coplanar_faces(brushes: &mut [BrushWinding], settings: &Settings) -> us
 
     // Texture, plane and alignment: faces agreeing on all three can be joined.
     type SurfaceKey<'a> = (&'a str, [i64; 4], [i64; 12]);
-    type Group = SmallVec<[(usize, usize); 1]>;
-    let mut groups: HashMap<SurfaceKey, Group> = HashMap::default();
-    for (bi, fi) in live.iter().copied() {
+    let groups = Groups::by_key(live.iter().map(|&(bi, fi)| {
         let face = &brushes[bi].faces[fi];
-        groups
-            .entry((face.texture, plane_key(&face.plane), uv_key(&face.uv)))
-            .or_default()
-            .push((bi, fi));
-    }
+        let key: SurfaceKey = (face.texture, plane_key(&face.plane), uv_key(&face.uv));
+        (key, (bi, fi))
+    }));
 
     // Groups are worked out on every core: no two of them touch the same face,
     // so the only part that has to happen in order is writing the answers back.
-    let groups: Vec<Group> = groups.into_values().collect();
     let done: Vec<(usize, Vec<Change>)> = if groups.len() >= 8 {
-        groups
-            .par_iter()
-            .map(|g| join_one_group(g, brushes))
+        (0..groups.len())
+            .into_par_iter()
+            .map(|g| join_one_group(groups.get(g), brushes))
             .collect()
     } else {
         groups.iter().map(|g| join_one_group(g, brushes)).collect()
@@ -617,21 +613,18 @@ fn weld_stray_corners(brushes: &mut [BrushWinding], settings: &Settings) -> usiz
 
     // By plane, which carries the direction the face looks. Two faces back to
     // back never crack against each other.
-    let mut by_plane: HashMap<[i64; 4], SmallVec<[usize; 2]>> = HashMap::default();
-    for (place, (bi, fi)) in live.iter().enumerate() {
-        by_plane
-            .entry(plane_key(&brushes[*bi].faces[*fi].plane))
-            .or_default()
-            .push(place);
-    }
+    let planes = Groups::by_key(
+        live.iter()
+            .enumerate()
+            .map(|(place, (bi, fi))| (plane_key(&brushes[*bi].faces[*fi].plane), place)),
+    );
 
     // Same again: planes do not share faces, so they can be welded all at once
     // and written back in order.
-    let planes: Vec<SmallVec<[usize; 2]>> = by_plane.into_values().collect();
     let done: Vec<Vec<(usize, usize, Vec<Vec3>)>> = if planes.len() >= 8 {
-        planes
-            .par_iter()
-            .map(|group| weld_one_plane(group, &live, brushes))
+        (0..planes.len())
+            .into_par_iter()
+            .map(|group| weld_one_plane(planes.get(group), &live, brushes))
             .collect()
     } else {
         planes
@@ -1199,23 +1192,21 @@ fn cull_interior_faces(brushes: &mut [BrushWinding], settings: &Settings) -> usi
     // Faces are keyed by their vertex set, which is identical for the two
     // halves of a shared boundary regardless of where each winding starts.
     type Shape = SmallVec<[[i64; 3]; 4]>;
-    let mut by_shape: HashMap<Shape, SmallVec<[(usize, usize); 1]>> = HashMap::default();
-    for (bi, brush) in brushes.iter().enumerate() {
-        if brush.is_origin {
-            continue;
-        }
-        for (fi, face) in brush.faces.iter().enumerate() {
-            if face.vertices.len() < 3 {
-                continue;
-            }
-            let mut key: Shape = face.vertices.iter().map(|v| quantize(*v)).collect();
-            key.sort_unstable();
-            by_shape.entry(key).or_default().push((bi, fi));
-        }
-    }
+    let solid = brushes.iter().enumerate().filter(|(_, b)| !b.is_origin);
+    let faces = solid.flat_map(|(bi, brush)| {
+        let faces = brush.faces.iter().enumerate();
+        faces
+            .filter(|(_, face)| face.vertices.len() >= 3)
+            .map(move |(fi, face)| {
+                let mut key: Shape = face.vertices.iter().map(|v| quantize(*v)).collect();
+                key.sort_unstable();
+                (key, (bi, fi))
+            })
+    });
+    let by_shape = Groups::by_key(faces);
 
     let mut culled = 0usize;
-    for group in by_shape.values() {
+    for group in by_shape.iter() {
         if group.len() < 2 {
             continue;
         }

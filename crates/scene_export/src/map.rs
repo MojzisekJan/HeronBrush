@@ -366,6 +366,8 @@ struct Parser<'a> {
     hexen2: bool,
     warnings: Vec<String>,
     textures: FxHashSet<Arc<str>>,
+    /// The faces of the brush being read.
+    faces: Vec<Face>,
 }
 
 impl<'a> Parser<'a> {
@@ -388,6 +390,7 @@ impl<'a> Parser<'a> {
             hexen2,
             warnings: Vec::new(),
             textures: FxHashSet::default(),
+            faces: Vec::new(),
         }
     }
 
@@ -665,17 +668,18 @@ impl<'a> Parser<'a> {
             }
         }
 
-        let mut brush = Brush::default();
         loop {
             match self.peek() {
                 None => return self.err("unterminated brush"),
                 Some(Tok::Punct('}')) => {
                     self.next();
-                    return Ok(Block::Brush(brush));
+                    let mut faces = Vec::with_capacity(self.faces.len());
+                    faces.append(&mut self.faces);
+                    return Ok(Block::Brush(Brush { faces }));
                 }
                 Some(Tok::Punct('(')) => {
                     if let Some(face) = self.parse_face()? {
-                        brush.faces.push(face);
+                        self.faces.push(face);
                     }
                 }
                 Some(t) => {

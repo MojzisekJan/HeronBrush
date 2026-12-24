@@ -26,6 +26,7 @@ pub mod classdb;
 pub mod fgd;
 pub mod gameconfig;
 pub mod geometry;
+mod grouping;
 pub mod hidden;
 pub mod instancing;
 pub mod level;

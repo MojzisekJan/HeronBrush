@@ -3,10 +3,10 @@
 //! Within one solid they are thrown away. Across solids they are only reported:
 //! whether the cover ever moves is something only the mapper knows.
 
+use crate::grouping::Groups;
 use crate::map::{Brush, Entity};
 use crate::math::{self, base_winding_around_into, clip_polygon_in_place, Plane, Vec3};
 use rayon::prelude::*;
-use rustc_hash::FxHashMap as HashMap;
 use smallvec::SmallVec;
 
 /// One face that has something flat against it.
@@ -279,9 +279,8 @@ fn inside(points: &[Vec3], brush: &Brush) -> bool {
 }
 
 fn shapes_of<'a>(brushes: &'a [Brush], entity: usize, classname: &'a str) -> Vec<FaceShape<'a>> {
-    let one_brush = |(brush_index, brush): (usize, &'a Brush)| -> Vec<FaceShape<'a>> {
+    let add_brush = |out: &mut Vec<FaceShape<'a>>, brush_index: usize, brush: &'a Brush| {
         let planes = brush.planes();
-        let mut out = Vec::with_capacity(brush.faces.len());
         crate::math::with_cutting_lists(|points, scratch| {
             for (face_index, face) in brush.faces.iter().enumerate() {
                 winding_of(&planes, face_index, points, scratch);
@@ -301,18 +300,24 @@ fn shapes_of<'a>(brushes: &'a [Brush], entity: usize, classname: &'a str) -> Vec
                 });
             }
         });
+    };
+    let several = |first: usize, brushes: &'a [Brush]| {
+        let mut out = Vec::with_capacity(brushes.iter().map(|brush| brush.faces.len()).sum());
+        for (at, brush) in brushes.iter().enumerate() {
+            add_brush(&mut out, first + at, brush);
+        }
         out
     };
     // Cutting each face out of its brush is the expensive part and one brush
     // knows nothing of the next, so a big level does it on every core.
     if brushes.len() >= 64 {
         brushes
-            .par_iter()
+            .par_chunks(64)
             .enumerate()
-            .flat_map_iter(one_brush)
+            .flat_map_iter(|(chunk, brushes)| several(chunk * 64, brushes))
             .collect()
     } else {
-        brushes.iter().enumerate().flat_map(one_brush).collect()
+        several(0, brushes)
     }
 }
 
@@ -323,17 +328,14 @@ fn pairs(
 ) -> Vec<(usize, usize)> {
     // Only faces sharing a surface can hide each other. Two faces of one surface
     // facing opposite ways have the same key.
-    let mut by_surface: HashMap<[i64; 4], SmallVec<[usize; 2]>> = HashMap::default();
-    for (i, shape) in shapes.iter().enumerate() {
-        by_surface
-            .entry(surface_key(&shape.plane))
-            .or_default()
-            .push(i);
-    }
+    let shape_indices = shapes.iter().enumerate();
+    let mut by_surface =
+        Groups::by_key(shape_indices.map(|(i, shape)| (surface_key(&shape.plane), i)));
 
     let mut found = Vec::new();
     let (mut forward, mut backward) = (Vec::new(), Vec::new());
-    for group in by_surface.values_mut() {
+    for group in 0..by_surface.len() {
+        let group = by_surface.get_mut(group);
         if group.len() < 2 {
             continue;
         }
