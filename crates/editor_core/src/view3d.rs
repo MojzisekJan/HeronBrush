@@ -84,6 +84,29 @@ pub fn turn_per_pixel() -> (f64, f64) {
     (horizontal, vertical)
 }
 
+/// A key made by mixing in one value after another.
+struct KeyMix(u64);
+
+impl KeyMix {
+    fn mix(&mut self, value: u64) {
+        self.0 ^= value;
+        self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+
+    /// Mixes in the debug form of `value`, without writing it to a string first.
+    fn mix_debug(&mut self, value: &impl std::fmt::Debug) {
+        use std::fmt::Write;
+        write!(self, "{value:?}").expect("mixing cannot fail");
+    }
+}
+
+impl std::fmt::Write for KeyMix {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        text.bytes().for_each(|byte| self.mix(u64::from(byte)));
+        Ok(())
+    }
+}
+
 /// What the frame about to be drawn is of.
 ///
 /// Two frames with the same key are of the same view, and may be averaged together; two
@@ -102,12 +125,7 @@ pub fn frame_key(
     guides: &[(Vec3d, [f32; 4])],
     kept: [u64; 3],
 ) -> u64 {
-    let mut key = 0xcbf2_9ce4_8422_2325u64;
-    let mut mix = |value: u64| {
-        key ^= value;
-        key = key.wrapping_mul(0x0000_0100_0000_01b3);
-    };
-
+    let mut key = KeyMix(0xcbf2_9ce4_8422_2325);
     for part in [
         camera.position.x(),
         camera.position.y(),
@@ -118,30 +136,28 @@ pub fn frame_key(
         camera.near,
         camera.far,
     ] {
-        mix(part.to_bits());
+        key.mix(part.to_bits());
     }
-    mix(document.0);
-    mix(document.1);
-    mix(width as u64);
-    mix(height as u64);
-    kept.into_iter().for_each(&mut mix);
+    key.mix(document.0);
+    key.mix(document.1);
+    key.mix(width as u64);
+    key.mix(height as u64);
+    kept.into_iter().for_each(|version| key.mix(version));
     // The filters are small and comparable, so their debug form is a cheap way to take
     // all of them without listing each one and forgetting the next one added.
-    for byte in format!("{filters:?}").into_bytes() {
-        mix(u64::from(byte));
-    }
+    key.mix_debug(filters);
     for marks in [points, guides] {
-        mix(marks.len() as u64);
+        key.mix(marks.len() as u64);
         for (position, colour) in marks {
             for part in [position.x(), position.y(), position.z()] {
-                mix(part.to_bits());
+                key.mix(part.to_bits());
             }
             for channel in colour {
-                mix(u64::from(channel.to_bits()));
+                key.mix(u64::from(channel.to_bits()));
             }
         }
     }
-    key
+    key.0
 }
 
 /// What picture a frame of `frame` (its [`frame_key`]) comes out as: the frame, and what
@@ -151,17 +167,11 @@ pub fn frame_key(
 /// A frontend whose framebuffer keeps its contents between frames can show the last
 /// picture again while this stays the same, rather than drawing it again.
 pub fn picture_key(frame: u64, settings: &render::RenderSettings, materials_revision: u64) -> u64 {
-    let mut key = frame ^ 0x9e37_79b9_7f4a_7c15;
-    let mut mix = |value: u64| {
-        key ^= value;
-        key = key.wrapping_mul(0x0000_0100_0000_01b3);
-    };
-    mix(materials_revision);
+    let mut key = KeyMix(frame ^ 0x9e37_79b9_7f4a_7c15);
+    key.mix(materials_revision);
     // As with the filters in `frame_key`: every knob, without listing each one.
-    for byte in format!("{settings:?}").into_bytes() {
-        mix(u64::from(byte));
-    }
-    key
+    key.mix_debug(settings);
+    key.0
 }
 
 /// Whether a kept framebuffer that holds the picture `drawn` has to be drawn again to
