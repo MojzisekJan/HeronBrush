@@ -622,7 +622,7 @@ fn perf_egui_window_frames() {
             camera.borrow_mut().position[0] += 1.0;
             None
         });
-        for count in [1, 100] {
+        for count in [1, 100, n] {
             {
                 let mut document = document.borrow_mut();
                 let brushes = document.selectable_brushes();

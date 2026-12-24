@@ -133,16 +133,30 @@ impl Document {
     /// carries flags.
     pub fn can_enable_tag(&self, tag: &crate::games::Tag) -> bool {
         match tag.rule {
-            crate::games::TagRule::Material => self
-                .materials
-                .materials()
-                .iter()
-                .any(|m| tag.matches_name(&m.name)),
+            crate::games::TagRule::Material => self.some_material_matches(tag),
             crate::games::TagRule::SurfaceFlag | crate::games::TagRule::ContentFlag => {
                 self.tag_flag_bits(tag).is_some()
             }
             _ => false,
         }
+    }
+
+    /// Whether a material has a name `tag` matches. The inspector asks for every tag in
+    /// every frame, and a game may have thousands of materials.
+    fn some_material_matches(&self, tag: &crate::games::Tag) -> bool {
+        let mut kept = self.matched_tag_patterns.borrow_mut();
+        let (revision, matched) = &mut *kept;
+        if *revision != self.materials_revision {
+            *revision = self.materials_revision;
+            matched.clear();
+        }
+        if let Some((_, matches)) = matched.iter().find(|(p, _)| *p == tag.pattern) {
+            return *matches;
+        }
+        let mut materials = self.materials.materials().iter();
+        let matches = materials.any(|m| tag.matches_name(&m.name));
+        matched.push((tag.pattern.clone(), matches));
+        matches
     }
 
     /// Whether `Turn selection off <tag>` can act -- `SmartTag::canDisable`. Only a flag

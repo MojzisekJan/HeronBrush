@@ -3503,6 +3503,25 @@ fn turning_the_selection_into_a_material_tag_puts_that_material_on_it() {
 }
 
 #[test]
+fn a_material_tag_can_be_used_once_its_material_is_loaded() {
+    let mut document = one_box();
+    let tag = crate::games::Tag {
+        name: "Clip".to_string(),
+        rule: crate::games::TagRule::Material,
+        pattern: "*only_in_this_folder".to_string(),
+        transparent: true,
+    };
+    assert!(!document.can_enable_tag(&tag));
+    let folder = std::env::temp_dir().join(format!("heron-tag-material-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let image = crate::assets::encode_png(1, 1, &[0, 0, 0, 255]).unwrap();
+    std::fs::write(folder.join("only_in_this_folder.png"), image).unwrap();
+    document.load_materials(&folder).unwrap();
+    assert!(document.can_enable_tag(&tag));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
 fn hiding_a_tag_takes_its_faces_and_brushes_out_of_what_is_drawn() {
     use crate::games::{Tag, TagRule};
 

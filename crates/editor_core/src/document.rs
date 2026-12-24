@@ -469,6 +469,8 @@ pub struct Document {
     open_group: Option<NodeId>,
     /// Bumped whenever the collection is replaced, so the renderer knows to re-upload.
     materials_revision: u64,
+    /// Whether a material matches each tag pattern asked about, at a `materials_revision`.
+    matched_tag_patterns: RefCell<(u64, Vec<(String, bool)>)>,
     /// The brushes as they were when the open transaction began.
     ///
     /// A drag rolls back and reapplies changes from its original state, then commits the entire
@@ -1616,6 +1618,7 @@ impl Document {
             current_layer: 0,
             open_group: None,
             materials_revision: 0,
+            matched_tag_patterns: RefCell::default(),
             transaction: None,
             spare_nodes: Vec::new(),
             transaction_was_modified: false,
