@@ -557,6 +557,11 @@ impl Document {
             .collect()
     }
 
+    /// How many groups the document has.
+    pub fn group_count(&self) -> usize {
+        node::groups_with_content_counts(&self.tree.world).len()
+    }
+
     /// Which group is open, if any.
     ///
     /// `EditorContext::currentGroup`. While a group is open, clicking something inside it
@@ -739,15 +744,15 @@ impl Document {
         if ids.len() <= 2 {
             return ids.iter().flat_map(|id| self.selection_for(*id)).collect();
         }
-        let (outermost, contents) = node::outermost_groups(&self.tree.world, self.open_group);
+        let outermost = node::outermost_groups(&self.tree.world, self.open_group);
         let mut taken: HashSet<NodeId> = HashSet::default();
         let mut out: HashSet<NodeId> =
             HashSet::with_capacity_and_hasher(ids.len(), Default::default());
         for id in ids {
-            match outermost.get(id).copied() {
+            match outermost.group_of(*id) {
                 Some(group) => {
                     if taken.insert(group) {
-                        out.extend(contents.get(&group).into_iter().flatten().copied());
+                        out.extend(outermost.contents(group));
                     }
                 }
                 None => {

@@ -717,17 +717,17 @@ fn one_walk_group_queries_match_the_per_node_ones() {
         .unwrap()
         .0;
     for open in [None, Some(inner)] {
-        let (outermost, contents) = outermost_groups(&world, open);
+        let outermost = outermost_groups(&world, open);
         for id in all_node_ids(&world) {
             let expected = outermost_group_of(&world, id, open);
             assert_eq!(
-                outermost.get(&id).copied(),
+                outermost.group_of(id),
                 expected,
                 "outermost group of {id:?}"
             );
             if let Some(group) = expected {
                 let mut want = contents_of(&world, group);
-                let mut got = contents[&group].clone();
+                let mut got = outermost.contents(group).to_vec();
                 want.sort();
                 got.sort();
                 assert_eq!(got, want);

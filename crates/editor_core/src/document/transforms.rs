@@ -816,10 +816,10 @@ impl Document {
                 })
                 .collect()
         } else {
-            let (outermost, _) = node::outermost_groups(&self.tree.world, self.open_group);
+            let outermost = node::outermost_groups(&self.tree.world, self.open_group);
             self.selection
                 .iter()
-                .map(|id| outermost.get(id).copied().unwrap_or(*id))
+                .map(|id| outermost.group_of(*id).unwrap_or(*id))
                 .collect()
         };
         // A duplicate of selected brushes gets a separate entity owner. Restrict

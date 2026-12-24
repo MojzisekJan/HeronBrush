@@ -472,33 +472,34 @@ pub fn build_tree(map: &MapFile, world_bounds: &Bbox3d) -> Tree {
 
 /// Consumes parsed geometry instead of copying every face and patch on map open.
 pub fn build_tree_owned(mut map: MapFile, world_bounds: &Bbox3d) -> Tree {
-    let parsed: Vec<_> = map
-        .entities
-        .iter_mut()
-        .map(|entity| std::mem::take(&mut entity.brushes))
-        .collect();
+    // The brushes of every entity in one list, since most entities have only a few.
+    let counts: Vec<usize> = map.entities.iter().map(|e| e.brushes.len()).collect();
+    let mut parsed = Vec::with_capacity(counts.iter().sum());
+    for entity in &mut map.entities {
+        parsed.append(&mut entity.brushes);
+    }
     let build = |brush: RawBrush| {
         let built = Brush::from_faces(world_bounds, brush.faces);
         (brush.id, brush.line, built)
     };
     // Finding a brush's corners needs nothing from the other brushes. Ids are given out
     // below, in file order.
-    let built: Vec<Vec<_>> = if parsed.iter().map(Vec::len).sum::<usize>() >= PARALLEL_BUILDS {
+    let mut built: Vec<Option<_>> = if parsed.len() >= PARALLEL_BUILDS {
         use rayon::prelude::*;
-        parsed
-            .into_par_iter()
-            .map(|brushes| brushes.into_par_iter().with_min_len(8).map(build).collect())
-            .collect()
+        let parsed = parsed.into_par_iter().with_min_len(8);
+        parsed.map(|brush| Some(build(brush))).collect()
     } else {
-        parsed
-            .into_iter()
-            .map(|brushes| brushes.into_iter().map(build).collect())
-            .collect()
+        parsed.into_iter().map(|brush| Some(build(brush))).collect()
     };
-    let mut geometry: Vec<_> = built
+    let mut first = 0;
+    let mut geometry: Vec<_> = counts
         .into_iter()
         .zip(&mut map.entities)
-        .map(|(brushes, entity)| Some((brushes, std::mem::take(&mut entity.patches))))
+        .map(|(count, entity)| {
+            let brushes = first..first + count;
+            first = brushes.end;
+            Some((brushes, std::mem::take(&mut entity.patches)))
+        })
         .collect();
     let entities = Cow::Owned(map.entities);
     build_tree_with(entities, world_bounds, |index, _, _, warnings| {
@@ -512,7 +513,7 @@ pub fn build_tree_owned(mut map: MapFile, world_bounds: &Bbox3d) -> Tree {
                 None => Node::new(NodeKind::Patch(patch)),
             });
         }
-        for (id, line, built) in brushes {
+        for (id, line, built) in built[brushes].iter_mut().filter_map(Option::take) {
             match built {
                 Ok(brush) => nodes.push(match id {
                     Some(id) => Node::with_id(NodeId(id), NodeKind::Brush(brush)),
@@ -1829,64 +1830,72 @@ pub fn groups_with_contents(world: &World) -> Vec<GroupEntry<'_>> {
     out
 }
 
+/// What [`outermost_groups`] finds.
+#[derive(Default)]
+pub struct OutermostGroups {
+    group_of: rustc_hash::FxHashMap<NodeId, NodeId>,
+    /// The contents of the groups, one after another.
+    contents: Vec<NodeId>,
+    /// Where the contents of each group are.
+    ranges: rustc_hash::FxHashMap<NodeId, std::ops::Range<usize>>,
+}
+
+impl OutermostGroups {
+    /// The outermost closed group the node is in: [`outermost_group_of`].
+    pub fn group_of(&self, id: NodeId) -> Option<NodeId> {
+        self.group_of.get(&id).copied()
+    }
+
+    /// What such a group holds: [`contents_of`].
+    pub fn contents(&self, group: NodeId) -> &[NodeId] {
+        self.ranges
+            .get(&group)
+            .map_or(&[], |range| &self.contents[range.clone()])
+    }
+}
+
 /// For every object inside a closed group, the outermost closed group it is in, and for
-/// each of those groups its contents ([`contents_of`]): [`outermost_group_of`] and
-/// [`contents_of`] for the whole tree in one walk, for selecting many objects at once.
-/// `open` is transparent, as there.
-pub fn outermost_groups(
-    world: &World,
-    open: Option<NodeId>,
-) -> (
-    rustc_hash::FxHashMap<NodeId, NodeId>,
-    rustc_hash::FxHashMap<NodeId, Vec<NodeId>>,
-) {
+/// each of those groups its contents, in one walk of the tree, for selecting many objects
+/// at once. `open` is transparent, as in [`outermost_group_of`].
+pub fn outermost_groups(world: &World, open: Option<NodeId>) -> OutermostGroups {
     fn walk(
         nodes: &[Node],
         open: Option<NodeId>,
         outermost: Option<NodeId>,
-        members: &mut rustc_hash::FxHashMap<NodeId, NodeId>,
-        contents: &mut rustc_hash::FxHashMap<NodeId, Vec<NodeId>>,
+        out: &mut OutermostGroups,
     ) {
         for node in nodes {
+            if let (Some(group), false) = (outermost, matches!(node.kind, NodeKind::Layer(_))) {
+                out.group_of.insert(node.id, group);
+            }
             match &node.kind {
-                NodeKind::Group(group) => {
-                    let inner = if outermost.is_none() && Some(node.id) != open {
-                        Some(node.id)
-                    } else {
-                        outermost
-                    };
-                    if let Some(g) = outermost {
-                        members.insert(node.id, g);
-                    }
-                    if inner.is_some() && outermost.is_none() {
-                        contents.entry(node.id).or_default();
-                    }
-                    walk(&group.children, open, inner, members, contents);
+                NodeKind::Group(group) if outermost.is_none() && Some(node.id) != open => {
+                    let start = out.contents.len();
+                    walk(&group.children, open, Some(node.id), out);
+                    out.ranges.insert(node.id, start..out.contents.len());
                 }
+                NodeKind::Group(group) => walk(&group.children, open, outermost, out),
+                NodeKind::Layer(layer) => walk(&layer.children, open, outermost, out),
                 NodeKind::Entity(entity) => {
-                    if let Some(g) = outermost {
-                        members.insert(node.id, g);
-                        contents.entry(g).or_default().push(node.id);
+                    if outermost.is_some() {
+                        out.contents.push(node.id);
                     }
-                    walk(&entity.children, open, outermost, members, contents);
+                    walk(&entity.children, open, outermost, out);
                 }
-                NodeKind::Layer(layer) => walk(&layer.children, open, outermost, members, contents),
                 NodeKind::Brush(_) | NodeKind::Patch(_) => {
-                    if let Some(g) = outermost {
-                        members.insert(node.id, g);
-                        contents.entry(g).or_default().push(node.id);
+                    if outermost.is_some() {
+                        out.contents.push(node.id);
                     }
                 }
             }
         }
     }
 
-    let mut members = rustc_hash::FxHashMap::default();
-    let mut contents = rustc_hash::FxHashMap::default();
+    let mut out = OutermostGroups::default();
     for layer in &world.layers {
-        walk(&layer.children, open, None, &mut members, &mut contents);
+        walk(&layer.children, open, None, &mut out);
     }
-    (members, contents)
+    out
 }
 
 /// Every group in the world, with its id.

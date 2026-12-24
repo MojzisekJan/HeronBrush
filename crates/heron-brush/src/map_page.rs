@@ -447,7 +447,7 @@ impl MapPage {
             type Run = fn(&mut Document, &str);
             let buttons: [(&str, &str, bool, Run); 11] = [
                 (translation_key("Group"), "", has_selection, |d, _| {
-                    let count = d.groups().len();
+                    let count = d.group_count();
                     if d.group_selection(format!("Group {}", count + 1)).is_some() {
                         editor_core::say!("{}", tr("Grouped the selection"));
                     }

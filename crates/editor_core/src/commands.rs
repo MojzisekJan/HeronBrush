@@ -525,7 +525,7 @@ impl Commands {
                     crate::say!("{}", fill("Ungrouped {}", &[&counted(dissolved, "group")]));
                 }
                 Key::Letter('g') if ctrl => {
-                    let count = document.borrow().groups().len();
+                    let count = document.borrow().group_count();
                     if document
                         .borrow_mut()
                         .group_selection(format!("Group {}", count + 1))
