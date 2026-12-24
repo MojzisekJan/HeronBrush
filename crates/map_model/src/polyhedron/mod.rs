@@ -106,7 +106,7 @@ pub struct Vertex<T> {
 ///
 /// The half-edges of a face form a cycle through `next`, wound clockwise when the face is
 /// seen from outside the polyhedron. See the module documentation on winding.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HalfEdge {
     /// The vertex this half-edge starts at.
     pub origin: VertexId,
@@ -144,6 +144,7 @@ pub struct Polyhedron<T> {
     vertices: Vec<Vertex<T>>,
     // How the corners are joined never changes once the solid is built, so a solid moved
     // or turned, and every step of a drag is one, shares these with the one it came from.
+    // A solid built from faces shares them with a recent one joined the same way.
     half_edges: Arc<[HalfEdge]>,
     edges: Arc<[Edge]>,
     faces: Vec<Face<T>>,

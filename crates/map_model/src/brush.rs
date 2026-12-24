@@ -26,7 +26,33 @@ pub struct Brush {
     faces: Arc<Vec<BrushFace>>,
     geometry: Arc<Polyhedron<f64>>,
     /// For each face of [`Brush::geometry`], which of [`Brush::faces`] it came from.
-    face_of_geometry: Arc<[usize]>,
+    face_of_geometry: FaceMap,
+}
+
+/// For each face of a geometry, the index of the brush face it came from. `None` where
+/// both are in the same order, which is so for nearly every brush.
+#[derive(Debug, Clone, Default)]
+struct FaceMap(Option<Arc<[usize]>>);
+
+impl FaceMap {
+    fn new(sources: &[usize]) -> Self {
+        let in_order = sources.iter().enumerate().all(|(at, source)| at == *source);
+        Self((!in_order).then(|| sources.into()))
+    }
+
+    fn source(&self, geometry_face: usize) -> usize {
+        self.0
+            .as_ref()
+            .map_or(geometry_face, |sources| sources[geometry_face])
+    }
+
+    /// The face of a geometry with `count` faces that came from the given brush face.
+    fn geometry_face(&self, source: usize, count: usize) -> Option<usize> {
+        match &self.0 {
+            Some(sources) => sources.iter().position(|from| *from == source),
+            None => (source < count).then_some(source),
+        }
+    }
 }
 
 /// The size a face's material is taken to be when there is none loaded.
@@ -283,7 +309,7 @@ impl Brush {
         // Match each face of the built geometry back to the brush face whose plane
         // produced it. Matching by plane rather than by clip order is what makes this
         // robust to the geometry builder reordering or dropping faces.
-        let mut face_of_geometry = Vec::with_capacity(geometry.face_count());
+        let mut face_of_geometry = SmallVec::<[usize; 16]>::with_capacity(geometry.face_count());
         for geometry_face in geometry.faces() {
             let matched = faces
                 .iter()
@@ -309,7 +335,7 @@ impl Brush {
         Ok(Self {
             faces: Arc::new(faces),
             geometry: Arc::new(geometry),
-            face_of_geometry: face_of_geometry.into(),
+            face_of_geometry: FaceMap::new(&face_of_geometry),
         })
     }
 
@@ -341,7 +367,8 @@ impl Brush {
     /// no geometry.
     #[inline]
     pub fn source_face_index(&self, geometry_face: usize) -> Option<usize> {
-        self.face_of_geometry.get(geometry_face).copied()
+        (geometry_face < self.geometry.face_count())
+            .then(|| self.face_of_geometry.source(geometry_face))
     }
 
     /// Returns each surface of the brush: its face, and the polygon it covers.
@@ -352,7 +379,7 @@ impl Brush {
     pub fn geometry_faces(&self) -> impl Iterator<Item = (&BrushFace, Vec<Vec3d>)> + '_ {
         (0..self.geometry.face_count()).map(move |index| {
             let face_id = FaceId(index as u32);
-            let face = &self.faces[self.face_of_geometry[index]];
+            let face = &self.faces[self.face_of_geometry.source(index)];
             (face, self.geometry.face_positions(face_id))
         })
     }
@@ -371,7 +398,11 @@ impl Brush {
         for index in 0..self.geometry.face_count() {
             polygon.clear();
             polygon.extend(self.geometry.iter_face_positions(FaceId(index as u32)));
-            visit(index, &self.faces[self.face_of_geometry[index]], polygon);
+            visit(
+                index,
+                &self.faces[self.face_of_geometry.source(index)],
+                polygon,
+            );
         }
     }
 
@@ -445,11 +476,10 @@ impl Brush {
             });
         }
 
-        let face_of_geometry: Vec<_> = (0..geometry.face_count()).collect();
         Self {
             faces: Arc::new(faces),
             geometry: Arc::new(geometry),
-            face_of_geometry: face_of_geometry.into(),
+            face_of_geometry: FaceMap::default(),
         }
     }
 
@@ -526,7 +556,9 @@ impl Brush {
         let geometry = Arc::make_mut(&mut self.geometry);
         match mat_ext::translation_of(transform) {
             Some(by) => geometry.translate(by),
-            None => geometry.transform(transform, |at| self.faces[self.face_of_geometry[at]].plane),
+            None => geometry.transform(transform, |at| {
+                self.faces[self.face_of_geometry.source(at)].plane
+            }),
         }
     }
 
@@ -706,9 +738,7 @@ impl Brush {
         {
             self.geometry = original.geometry.clone();
         }
-        if !Arc::ptr_eq(&self.face_of_geometry, &original.face_of_geometry) {
-            self.face_of_geometry = original.face_of_geometry.clone();
-        }
+        self.face_of_geometry.clone_from(&original.face_of_geometry);
     }
 
     /// Returns this brush cut by the given plane, keeping the part behind it.
@@ -739,7 +769,7 @@ impl Brush {
                 // What is left of a face keeps its own attributes. Only the face of the
                 // cut has to look for the most similar one.
                 let source_of = |index: usize, plane: &Plane3d| match sources.get(index) {
-                    Some(face) => self.face_of_geometry[face.index()],
+                    Some(face) => self.face_of_geometry.source(face.index()),
                     None => self.best_matching_face_index(plane),
                 };
                 ClipOutcome::Clipped(
@@ -1175,11 +1205,8 @@ impl Brush {
     /// The geometry is what has vertices; a brush face is a plane, and which part of the
     /// geometry it bounds is the mapping this looks through.
     pub fn face_polygon(&self, face_index: usize) -> Option<Vec<Vec3d>> {
-        let geometry_face = self
-            .face_of_geometry
-            .iter()
-            .position(|source| *source == face_index)?;
-        Some(self.geometry.face_positions(FaceId(geometry_face as u32)))
+        let geometry_face = self.geometry_face_of(face_index)?;
+        Some(self.geometry.face_positions(geometry_face))
     }
 
     /// [`Self::face_polygon`] into a list the caller keeps, which is left empty when the
@@ -1194,8 +1221,7 @@ impl Brush {
     /// Returns which face of the geometry the face at the given index bounds.
     pub fn geometry_face_of(&self, face_index: usize) -> Option<FaceId> {
         self.face_of_geometry
-            .iter()
-            .position(|source| *source == face_index)
+            .geometry_face(face_index, self.geometry.face_count())
             .map(|index| FaceId(index as u32))
     }
 
@@ -1535,11 +1561,10 @@ impl Brush {
             });
         }
 
-        let face_of_geometry: Vec<_> = (0..geometry.face_count()).collect();
         Self {
             faces: Arc::new(faces),
             geometry: Arc::new(geometry),
-            face_of_geometry: face_of_geometry.into(),
+            face_of_geometry: FaceMap::default(),
         }
     }
 
@@ -1894,10 +1919,7 @@ mod bevel_tests {
         );
         assert_eq!(changed.faces(), borrowed.faces());
         assert!(Arc::ptr_eq(&changed.geometry, &snapshot.geometry));
-        assert!(Arc::ptr_eq(
-            &changed.face_of_geometry,
-            &snapshot.face_of_geometry
-        ));
+        assert_eq!(changed.face_of_geometry.0, snapshot.face_of_geometry.0);
         assert!(Arc::ptr_eq(&snapshot.faces, &original.faces));
         assert_eq!(snapshot.faces()[0].material_name, "stone");
         assert!(!snapshot.faces()[1].export_hidden);
@@ -1939,10 +1961,7 @@ mod bevel_tests {
         assert_eq!(saved.faces()[0].material_name.as_str(), "stone");
         let delta = Vec3d::fill(8.0);
         let moved = painted.translate(&world(), delta).unwrap();
-        assert!(Arc::ptr_eq(
-            &moved.face_of_geometry,
-            &saved.face_of_geometry
-        ));
+        assert_eq!(moved.face_of_geometry.0, saved.face_of_geometry.0);
         assert_eq!(moved.faces()[0].material_name.as_str(), "paint");
         assert_eq!(moved.bounds().min, saved.bounds().min + delta);
         assert_eq!(saved.bounds(), bounds);

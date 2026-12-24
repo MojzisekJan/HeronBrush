@@ -5,6 +5,8 @@
 //! opposite directions are paired into an edge. A closed convex polyhedron pairs up
 //! exactly, which is what [`Polyhedron::from_faces`] checks.
 
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 
 use geometry_math::bbox::Bbox;
@@ -178,6 +180,36 @@ struct Tables {
     /// Maps a directed vertex pair to the half-edge running along it, so a half-edge can
     /// find the one facing it.
     directed: FxHashMap<(u32, u32), HalfEdgeId>,
+    /// How the corners of the last few solids were joined, the oldest first. Most solids
+    /// of a map are boxes, and all of them share one copy.
+    joined: Vec<Joined>,
+}
+
+type Joined = (Arc<[HalfEdge]>, Arc<[Edge]>);
+
+impl Tables {
+    /// The half-edges and edges of the solid just built, shared with an earlier one that
+    /// has the same. The half-edges name their edges, so comparing them is enough.
+    fn shared(&mut self) -> Joined {
+        let known = self
+            .joined
+            .iter()
+            .find(|(half_edges, _)| **half_edges == *self.half_edges);
+        if let Some(known) = known {
+            return known.clone();
+        }
+        let new: Joined = (
+            self.half_edges.as_slice().into(),
+            self.edges.as_slice().into(),
+        );
+        if self.half_edges.len() <= KEPT_CORNERS {
+            if self.joined.len() == 8 {
+                self.joined.remove(0);
+            }
+            self.joined.push(new.clone());
+        }
+        new
+    }
 }
 
 /// Tables larger than this are not kept, since emptying one takes as long as its size.
@@ -317,6 +349,7 @@ impl<T: Float> Builder<T> {
             half_edges,
             edges,
             directed,
+            ..
         } = &mut tables;
 
         edges.reserve(half_edges.len() / 2);
@@ -346,14 +379,15 @@ impl<T: Float> Builder<T> {
         let bounds = Bbox::merge_all(vertices.iter().map(|v| v.position))
             .expect("a polyhedron with four faces has vertices");
 
+        let (half_edges, edges) = tables.shared();
         let mesh = Polyhedron {
             vertices,
-            half_edges: half_edges.as_slice().into(),
-            edges: edges.as_slice().into(),
+            half_edges,
+            edges,
             faces,
             bounds,
         };
-        if directed.capacity() <= KEPT_CORNERS {
+        if tables.directed.capacity() <= KEPT_CORNERS {
             TABLES.set(tables);
         }
         Ok(mesh)
