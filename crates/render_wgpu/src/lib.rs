@@ -2560,6 +2560,7 @@ impl Renderer {
         if let Some(cubes) = self.lights.shadows.as_mut() {
             let hidden = self.scene.hidden_generation;
             let materials = self.scene.materials_generation;
+            let mut near = Vec::new();
             for &(slot, index) in &self.lights.shadowed {
                 let light = &self.scene.lights[index];
                 let position = [
@@ -2567,6 +2568,17 @@ impl Renderer {
                     light.position.y() as f32,
                     light.position.z() as f32,
                 ];
+                // The six faces together see no further than the box round the light.
+                let reach = light.range.max(2.0 * lights::SHADOW_NEAR);
+                near.clear();
+                near.extend(self.scene.chunks.iter().filter(|(_, c)| {
+                    let (lo, hi) = c.bounds;
+                    c.vertex_buffer.is_some()
+                        && (0..3).all(|axis| {
+                            lo[axis] <= position[axis] + reach
+                                && hi[axis] >= position[axis] - reach
+                        })
+                }));
                 for face in 0..6 {
                     if !lights::face_reached(face, light.spot) {
                         continue;
@@ -2574,9 +2586,9 @@ impl Renderer {
                     let matrix = lights::face_matrix(face, position, light.range);
                     let face_planes = frustum_planes(&matrix);
                     let casters = || {
-                        self.scene.chunks.iter().filter(|(_, c)| {
-                            c.vertex_buffer.is_some() && !outside(&face_planes, c.bounds)
-                        })
+                        near.iter()
+                            .copied()
+                            .filter(|(_, c)| !outside(&face_planes, c.bounds))
                     };
                     let key = lights::face_key(
                         light,
