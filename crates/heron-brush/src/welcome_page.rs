@@ -103,8 +103,9 @@ pub struct WelcomePage {
     last_card: usize,
     /// The grid shows the examples rather than the recent maps.
     examples: bool,
-    /// The render behind the banner, and the banner as last drawn and for what.
-    source: Option<crate::welcome_banner::Source>,
+    /// The render behind the banner, read when the page is first shown, and the banner as
+    /// last drawn and for what.
+    source: std::cell::OnceCell<Option<crate::welcome_banner::Source>>,
     banner: Option<(crate::welcome_banner::Layout, egui::TextureHandle)>,
     /// A banner size other than the drawn one, and when the page took it.
     banner_size: Option<([usize; 2], Instant)>,
@@ -155,7 +156,7 @@ impl Default for WelcomePage {
             last_button: 0,
             last_card: 0,
             examples: false,
-            source: crate::welcome_banner::Source::bundled(),
+            source: Default::default(),
             banner: None,
             banner_size: None,
             refreshed: None,
@@ -616,7 +617,10 @@ impl WelcomePage {
             logo,
             page: theme::bg(),
         };
-        if let Some(source) = &self.source {
+        if let Some(source) = self
+            .source
+            .get_or_init(crate::welcome_banner::Source::bundled)
+        {
             let drawn = self.banner.as_ref().map(|(drawn, _)| *drawn);
             let resizing = drawn.is_some_and(|drawn| {
                 drawn.size != layout.size
