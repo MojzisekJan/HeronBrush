@@ -527,3 +527,117 @@ fn perf_egui_entity_tab() {
     }
     bench::print_table("egui Entity tab", &rows);
 }
+
+/// Whole frames of the editor window, every panel and view in it, on a map of brushes:
+/// with nothing happening, with the pointer moving over it, while the 3D camera moves
+/// and while brushes are dragged. Needs a GPU, as the 3D view draws.
+#[cfg(feature = "wgpu")]
+#[test]
+#[ignore]
+fn perf_egui_window_frames() {
+    use eframe::egui_wgpu::{wgpu, RenderState, Renderer, RendererOptions};
+    let preferences = editor_core::preferences::Preferences {
+        recovery_enabled: false,
+        ..Default::default()
+    };
+    editor_core::preferences::set_current(preferences);
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: adapter.limits(),
+        ..Default::default()
+    }))
+    .unwrap();
+    let target_format = wgpu::TextureFormat::Rgba8Unorm;
+    let renderer = Renderer::new(&device, target_format, RendererOptions::default());
+    let state = RenderState {
+        adapter,
+        available_adapters: Vec::new(),
+        instance,
+        device,
+        queue,
+        target_format,
+        renderer: std::sync::Arc::new(egui::mutex::RwLock::new(renderer)),
+    };
+    let scratch = Scratch::new("egui-window");
+    let runs = std::env::var("HERON_BENCH_RUNS")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(30);
+    let mut rows: Vec<Stats> = Vec::new();
+    for n in sizes() {
+        let path = scratch.0.join(format!("m{n}.map"));
+        std::fs::write(&path, bench::synthetic_map(&MapSpec::brushes(n))).unwrap();
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(true);
+        crate::theme::install(&ctx);
+        let startup = crate::Startup {
+            opened: Some(editor_core::document::Document::open(&path, Default::default()).unwrap()),
+            ..Default::default()
+        };
+        let gpu = crate::view3d::Gpu::Wgpu(state.clone());
+        let mut app = crate::App::build(&ctx, gpu, startup).unwrap();
+        let document = app.editor.document.clone();
+        let camera = app.editor.camera.clone();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
+        let mut time = 0.0;
+        let mut frame = |pointer: Option<egui::Pos2>| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(rect),
+                time: Some(time),
+                events: pointer.map(egui::Event::PointerMoved).into_iter().collect(),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.frame(ui));
+            output.textures_delta.clear();
+            ctx.tessellate(output.shapes, 1.0).len()
+        };
+        for _ in 0..10 {
+            frame(None);
+        }
+        let mut measure = |name: &str, change: &mut dyn FnMut() -> Option<egui::Pos2>| {
+            for _ in 0..3 {
+                let pointer = change();
+                frame(pointer);
+            }
+            rows.push(bench::measure(
+                &format!("{n}: window, {name}"),
+                runs,
+                || (),
+                |()| {
+                    let pointer = change();
+                    frame(pointer)
+                },
+            ));
+        };
+        measure("nothing happening", &mut || None);
+        let mut step = 0.0;
+        measure("pointer moving", &mut || {
+            step += 1.0;
+            Some(egui::pos2(300.0 + step * 3.0, 300.0 + step))
+        });
+        measure("3D camera moving", &mut || {
+            camera.borrow_mut().position[0] += 1.0;
+            None
+        });
+        for count in [1, 100] {
+            {
+                let mut document = document.borrow_mut();
+                let brushes = document.selectable_brushes();
+                let caught: Vec<_> = brushes.iter().take(count).map(|(id, _)| *id).collect();
+                document.select_nodes(&caught).unwrap();
+            }
+            measure(&format!("{count} selected"), &mut || None);
+            document.borrow_mut().begin_transaction();
+            measure(&format!("dragging {count}"), &mut || {
+                let step = geometry_math::vec::Vec3d::new(0.0, 0.0, 8.0);
+                document.borrow_mut().translate_selection(step);
+                None
+            });
+            document.borrow_mut().commit_transaction();
+        }
+    }
+    bench::print_table("egui whole window", &rows);
+}
