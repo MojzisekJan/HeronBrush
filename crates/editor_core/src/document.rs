@@ -65,7 +65,6 @@ use geometry_math::vec::{self, Vec2f, Vec3d};
 use map_model::brush::Brush;
 use map_model::csg;
 use map_model::io::map_reader::{read_map, MapFile};
-use map_model::io::map_writer::write_map;
 use map_model::map_format::MapFormat;
 use map_model::material::MaterialCollection;
 use map_model::node::{self, remove_nodes, EntityNode, Group, Node, NodeId, NodeKind, Tree};
@@ -3311,7 +3310,7 @@ impl Document {
     /// [`Self::set_merge_groups_on_export`].
     pub fn export_map_text(&self, format: map_model::map_format::MapFormat) -> String {
         let world = self.world_for_export();
-        write_map(&node::flatten_tree(&world, format, self.game.clone()))
+        node::write_tree_with_prefix(&world, format, self.game.clone(), String::new())
     }
 
     /// The tree as an export writes it: the layers marked as left out are emptied, and

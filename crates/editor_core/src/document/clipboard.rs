@@ -81,11 +81,12 @@ impl Document {
             )],
             layers: vec![layer],
         };
-        Some(map_model::io::map_writer::write_map(&node::flatten_tree(
+        Some(node::write_tree_with_prefix(
             &world,
             map_model::map_format::MapFormat::LOSSLESS,
             None,
-        )))
+            String::new(),
+        ))
     }
 
     /// Reads `.map` text and adds what it holds to the current layer, selecting it.
