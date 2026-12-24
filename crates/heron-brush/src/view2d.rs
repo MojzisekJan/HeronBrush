@@ -75,7 +75,7 @@ pub struct Pane2d {
     /// The picture of the view's bottom layer, kept between frames.
     pub base: BaseCache,
     /// The pictures drawn over it, kept between frames too, by [`Picture`].
-    pub pictures: [KeptPicture; 2],
+    pub pictures: [KeptPicture; editor_core::view2d::Picture::COUNT],
 }
 
 /// A flat view's background, grid and unselected brush edges, tessellated once and
@@ -144,6 +144,8 @@ impl BaseCache {
 #[derive(Default)]
 pub struct KeptPicture {
     key: Option<u64>,
+    /// The key of a picture that was only drawn, not kept.
+    passing: Option<u64>,
     shapes: Vec<egui::Shape>,
     /// One of the texts. egui lays it out anew once it has thrown its font texture away,
     /// and then every kept text points at the wrong glyphs.
@@ -167,7 +169,7 @@ impl KeptPicture {
 /// The pictures a flat view keeps, seen by the core as their keeper for one frame.
 struct KeepBase<'a> {
     cache: &'a mut BaseCache,
-    pictures: &'a mut [KeptPicture; 2],
+    pictures: &'a mut [KeptPicture; editor_core::view2d::Picture::COUNT],
     painter: &'a egui::Painter,
     rect: egui::Rect,
 }
@@ -203,6 +205,14 @@ impl editor_core::view2d::BaseKeeper for KeepBase<'_> {
         let ctx = self.painter.ctx();
         let kept = &mut self.pictures[which as usize];
         if kept.key != Some(key) || !kept.texts_are_current(ctx) {
+            // The selection is kept once it has stayed still for a frame, as a drag would
+            // throw every picture away.
+            if which == editor_core::view2d::Picture::SelectedBrushes
+                && kept.passing.replace(key) != Some(key)
+            {
+                draw(&mut EguiCanvas::new(self.painter, self.rect));
+                return;
+            }
             let mut canvas = EguiCanvas::capturing(self.painter, self.rect, Capture::of_shapes());
             draw(&mut canvas);
             let clip = self.painter.clip_rect();
@@ -783,7 +793,9 @@ mod tests {
             triangles(&ctx, output.shapes)
         };
         let check = |pane: &mut Pane2d, what: &str| {
+            let drawn = frame(pane);
             let kept = frame(pane);
+            assert!(drawn == kept, "keeping the picture changes it after {what}");
             let mut fresh = Pane2d::new(&editor, ViewPlane::Top);
             fresh.flat.state.borrow_mut().camera = pane.flat.state.borrow().camera;
             fresh.flat.state.borrow_mut().framed_generation =
@@ -854,6 +866,13 @@ mod tests {
         let made = pane.pictures[0].rebuilds;
         frame(&mut pane);
         assert_eq!(pane.pictures[0].rebuilds, made, "nothing changed");
+        editor.document.borrow_mut().select_all();
+        check(&mut pane, "selecting everything");
+        let made = pane.pictures[2].rebuilds;
+        assert!(made > 0, "the selection is kept while it stays still");
+        frame(&mut pane);
+        assert_eq!(pane.pictures[2].rebuilds, made, "nothing changed");
+        editor.document.borrow_mut().select_only(light);
         editor.document.borrow_mut().translate_selection(at);
         check(&mut pane, "moving an entity");
         editor

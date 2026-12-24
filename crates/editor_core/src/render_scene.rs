@@ -560,6 +560,8 @@ impl Scene3d {
         if playing {
             overlay.points.clear();
             overlay.guides.clear();
+            overlay.kept = Default::default();
+            overlay.kept_at = 0;
         }
         let (w, h) = (
             (width * f64::from(scale)).round() as i32,
@@ -573,6 +575,7 @@ impl Scene3d {
             h,
             &overlay.points,
             &overlay.guides,
+            overlay.kept.version,
         );
         // Include temporary surface changes even when map revision and guide lines match.
         if let Some(epoch) = tracker.epoch {

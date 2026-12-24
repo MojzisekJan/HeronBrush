@@ -123,6 +123,8 @@ fn view<'a>(
         tonemapper,
         points: &[],
         guides: &[],
+        kept_guides: None,
+        kept_at: 0,
         world_bounds: None,
         outline_width: 2,
         sample: None,
@@ -4540,6 +4542,65 @@ fn cavity_distinguishes_ridges_from_valleys() {
         solid, solid_cavity,
         "cavity also works in the solid viewport"
     );
+}
+
+/// Lines kept on the GPU draw what the same lines sent with the frame do, in the same place
+/// among the others.
+#[test]
+fn kept_guides_draw_as_the_others_do() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut renderer = Renderer::new(&device, &queue);
+    let settings = single_frame_settings();
+    let mut camera = Camera3d::default();
+    camera.frame(&geometry_math::bbox::Bbox3d::new(
+        geometry_math::vec::Vec3d::new(-64., -64., -64.),
+        geometry_math::vec::Vec3d::new(64., 64., 64.),
+    ));
+    let line = |z: f64, colour: [f32; 4]| {
+        let end = |x| (geometry_math::vec::Vec3d::new(x, 0., z), colour);
+        [end(-60.), end(60.)]
+    };
+    // The kept ones lie under one of the others and over the other.
+    let (red, green) = ([1., 0., 0., 1.], [0., 1., 0., 1.]);
+    let blue = [0., 0., 1., 1.];
+    let others = [line(0., red), line(20., blue)].concat();
+    let lists = [
+        [line(0., green), line(20., green)].concat(),
+        line(-20., green).to_vec(),
+        Vec::new(),
+    ];
+    let mut before = None;
+    for (at, lines) in lists.into_iter().enumerate() {
+        let version = if lines.is_empty() { 0 } else { at as u64 + 1 };
+        let kept = editor_core::view3d::KeptGuides { lines, version };
+        let base = view(
+            &camera,
+            &settings,
+            DisplayMode::Wireframe,
+            Tonemapper::Agx,
+            (320, 200),
+        );
+        for _ in 0..2 {
+            renderer.render(&ViewParams {
+                guides: &others,
+                kept_guides: Some(&kept),
+                kept_at: 2,
+                ..base
+            });
+        }
+        let picture = renderer.read_output().unwrap().2;
+        let mut joined = others.clone();
+        joined.splice(2..2, kept.lines.iter().copied());
+        renderer.render(&ViewParams {
+            guides: &joined,
+            ..base
+        });
+        assert_eq!(picture, renderer.read_output().unwrap().2);
+        assert_ne!(before, Some(picture.clone()), "another list shows");
+        before = Some(picture);
+    }
 }
 
 /// The lines are only made for wireframe frames, so edits made in between must show.

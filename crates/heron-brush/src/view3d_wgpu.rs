@@ -195,6 +195,8 @@ impl WgpuView {
                 tonemapper,
                 points: &frame.overlay.points,
                 guides: &guides,
+                kept_guides: Some(&frame.overlay.kept),
+                kept_at: frame.overlay.kept_at,
                 world_bounds: Some(&frame.world_bounds),
                 outline_width: ((outline as f32) * factor).round() as u32,
                 sample: None,

@@ -501,6 +501,8 @@ impl RenderPage {
             tonemapper: tone_mapper(),
             points: &[],
             guides: &[],
+            kept_guides: None,
+            kept_at: 0,
             world_bounds: None,
             outline_width: 0,
             sample,

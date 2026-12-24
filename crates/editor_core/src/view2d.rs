@@ -156,15 +156,25 @@ pub(crate) fn kept<K: PartialEq, V>(
     also: K,
     make: impl FnOnce() -> V,
 ) -> Rc<V> {
+    slot.with(|slot| kept_in(slot, document, also, make))
+}
+
+/// [`kept`] for a value of one view.
+pub(crate) fn kept_in<K: PartialEq, V>(
+    slot: &KeptSlot<K, V>,
+    document: &Document,
+    also: K,
+    make: impl FnOnce() -> V,
+) -> Rc<V> {
     let key = (document.generation(), document.revision(), also);
-    let ready = slot.with_borrow(|slot| {
-        slot.as_ref()
-            .filter(|(old, _)| *old == key)
-            .map(|(_, value)| Rc::clone(value))
-    });
+    let ready = slot
+        .borrow()
+        .as_ref()
+        .filter(|(old, _)| *old == key)
+        .map(|(_, value)| Rc::clone(value));
     ready.unwrap_or_else(|| {
         let value = Rc::new(make());
-        slot.set(Some((key, Rc::clone(&value))));
+        *slot.borrow_mut() = Some((key, Rc::clone(&value)));
         value
     })
 }
@@ -357,6 +367,15 @@ fn entities_key(
     h.finish()
 }
 
+/// [`entities_key`] for the picture of [`draw_selected_brushes`].
+fn selected_brushes_key(state: &ViewportState, document: &Document, viewport: (f64, f64)) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = picture_hasher(state, document, viewport);
+    document.revision().hash(&mut h);
+    document.has_shape_preview().hash(&mut h);
+    h.finish()
+}
+
 /// [`entities_key`] for the picture of [`draw_bounds_and_links`].
 fn bounds_and_links_key(
     state: &ViewportState,
@@ -483,7 +502,15 @@ pub fn draw_over_base(
         if animated_brushes(filters) {
             draw_animation_brushes(state, document, filters, cr, viewport);
         } else {
-            draw_selected_brushes(state, document, cr, viewport);
+            match keeper.as_deref_mut() {
+                Some(keeper) => {
+                    let key = selected_brushes_key(state, document, viewport);
+                    keeper.picture(Picture::SelectedBrushes, key, &|cr: &mut dyn Canvas| {
+                        draw_selected_brushes(state, document, cr, viewport)
+                    });
+                }
+                None => draw_selected_brushes(state, document, cr, viewport),
+            }
         }
     }
     if filters.show_point_entities {
@@ -2082,6 +2109,13 @@ pub enum Picture {
     Entities,
     /// The outlines of groups and brush entities and the lines between linked ones.
     BoundsAndLinks,
+    /// [`draw_selected_brushes`]. A drag changes it in every frame.
+    SelectedBrushes,
+}
+
+impl Picture {
+    /// How many there are.
+    pub const COUNT: usize = Self::SelectedBrushes as usize + 1;
 }
 
 /// Keeps the picture of a flat view's bottom layer ([`draw_base`]) and each [`Picture`]

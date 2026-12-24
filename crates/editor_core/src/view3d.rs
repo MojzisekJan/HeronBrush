@@ -89,7 +89,9 @@ pub fn turn_per_pixel() -> (f64, f64) {
 /// Two frames with the same key are of the same view, and may be averaged together; two
 /// with different keys may not. It covers the camera, the map, the filters, the size of
 /// the window and the tool's own overlay, since a handle that has moved is a different
-/// picture even when nothing else has changed.
+/// picture even when nothing else has changed. `kept` is the version of the
+/// [`KeptGuides`], which are too many to go through in every frame.
+#[allow(clippy::too_many_arguments)]
 pub fn frame_key(
     camera: &Camera3d,
     document: (u64, u64),
@@ -98,6 +100,7 @@ pub fn frame_key(
     height: i32,
     points: &[(Vec3d, [f32; 4])],
     guides: &[(Vec3d, [f32; 4])],
+    kept: u64,
 ) -> u64 {
     let mut key = 0xcbf2_9ce4_8422_2325u64;
     let mut mix = |value: u64| {
@@ -121,6 +124,7 @@ pub fn frame_key(
     mix(document.1);
     mix(width as u64);
     mix(height as u64);
+    mix(kept);
     // The filters are small and comparable, so their debug form is a cheap way to take
     // all of them without listing each one and forgetting the next one added.
     for byte in format!("{filters:?}").into_bytes() {
@@ -1431,14 +1435,104 @@ impl Hud {
     }
 }
 
+/// The outlines of the point entities drawn as boxes and of the selected brushes but those
+/// in `replaced`, as pairs of ends.
+fn still_outlines(
+    document: &Document,
+    filters: &ViewFilters,
+    replaced: &[map_model::node::NodeId],
+    lines: &mut Vec<(Vec3d, [f32; 4])>,
+) {
+    // Point entities drawn as boxes: their edges in the class's colour, or the
+    // selection's, over the see-through fill, as the flat views outline them.
+    for entity in crate::view2d::entity_box_outlines(document, filters).iter() {
+        let colour = if entity.selected {
+            pref(|p| p.selected_edge_color).rgba_f32()
+        } else {
+            let [r, g, b] = entity.color.map(|channel| f32::from(channel) / 255.0);
+            [r, g, b, 1.0]
+        };
+        for (from, to) in entity.bounds.edges() {
+            lines.push((from, colour));
+            lines.push((to, colour));
+        }
+    }
+
+    // The outline round what is selected: its edges, drawn over the surface and
+    // faintly through it, so the selection reads however the light falls on the
+    // faces. Blender draws the silhouette; the edges are what
+    // this renderer already has a way to draw, and on a brush they come to the
+    // same thing.
+    if filters.animation_frame.is_none()
+        && (pref(|p| p.selection_outline) || document.has_shape_preview())
+    {
+        let colour = pref(|p| {
+            if document.has_shape_preview() {
+                p.resize_handle_color
+            } else {
+                p.selected_edge_color
+            }
+        })
+        .rgba_f32();
+        for brush in document.selected_brushes() {
+            // Do not draw the old sharp silhouette over its rounded replacement.
+            let is_replaced = |id: &map_model::node::NodeId| {
+                document
+                    .brush(*id)
+                    .is_some_and(|source| std::ptr::eq(source, brush))
+            };
+            if replaced.iter().any(is_replaced) {
+                continue;
+            }
+            for (from, to) in filters.visible_edges(brush) {
+                lines.push((from, colour));
+                lines.push((to, colour));
+            }
+        }
+    }
+}
+
+/// Guide lines that stay the same between frames, as pairs of ends: the outlines of what is
+/// selected and of the entities drawn as boxes. A big selection has hundreds of thousands.
+#[derive(Default)]
+pub struct KeptGuides {
+    pub lines: Vec<(Vec3d, [f32; 4])>,
+    /// A number no other list has; 0 for the empty one.
+    pub version: u64,
+}
+
+impl KeptGuides {
+    fn new(lines: Vec<(Vec3d, [f32; 4])>) -> Self {
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let version = match lines.is_empty() {
+            true => 0,
+            false => 1 + LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        };
+        Self { lines, version }
+    }
+}
+
 /// The tools' overlay for one frame, from [`Scene3d::build_overlay`].
 pub struct FrameOverlay {
     /// Handles: where, and in what colour.
     pub points: Vec<(Vec3d, [f32; 4])>,
     /// Guide lines, as pairs of ends.
     pub guides: Vec<(Vec3d, [f32; 4])>,
+    /// More of them, drawn after the first `kept_at` ends of `guides`.
+    pub kept: Rc<KeptGuides>,
+    pub kept_at: usize,
     /// Whether the HUD changed and has to be drawn again.
     pub hud_changed: bool,
+}
+
+impl FrameOverlay {
+    /// The kept lines moved into `guides`, for a renderer that takes one list.
+    fn joined(mut self) -> Self {
+        let kept = std::mem::take(&mut self.kept);
+        let at = self.kept_at..self.kept_at;
+        self.guides.splice(at, kept.lines.iter().copied());
+        self
+    }
 }
 
 /// What a 3D view shares with the rest of the editor, handed to [`Scene3d::new`].
@@ -1536,6 +1630,9 @@ pub struct Scene3d {
     /// Where the history stood before and after the last attribute sweep was applied, so
     /// an Alt double click that follows folds the single-face copy into its own.
     pub transfer_marks: Rc<Cell<Option<(usize, usize)>>>,
+    /// The outlines drawn last, with the filters, the revision of the models, the version
+    /// of the preferences and whether a shape was previewed.
+    outlines: Rc<crate::view2d::KeptSlot<(ViewFilters, u64, u64, bool), KeptGuides>>,
 }
 
 impl Scene3d {
@@ -1605,6 +1702,7 @@ impl Scene3d {
             press: Rc::new(Cell::new((0.0, 0.0))),
             handles_were_picked: Rc::new(Cell::new(false)),
             transfer_marks: Rc::new(Cell::new(None)),
+            outlines: Rc::default(),
         }
     }
 
@@ -2028,6 +2126,7 @@ impl Scene3d {
             press,
             handles_were_picked,
             transfer_marks,
+            outlines: _,
         } = self;
         // The renderer draws by what it is handed, not by reading the preference
         // store itself; this is the desktop frontend filling that in each frame.
@@ -2116,17 +2215,20 @@ impl Scene3d {
             }
         }
 
-        let FrameOverlay {
-            points,
-            guides,
-            hud_changed,
-        } = self.build_overlay_with_preview(
+        let overlay = self.build_overlay_with_preview(
             &document,
             width,
             height,
             playing,
             fillet_preview.as_deref(),
         );
+        let kept_version = overlay.kept.version;
+        let FrameOverlay {
+            points,
+            guides,
+            hud_changed,
+            ..
+        } = overlay.joined();
         // Editing guides refer to the saved geometry, so hide them during playback.
         if playing {
             renderer.upload_overlay(&[], &[]);
@@ -2149,6 +2251,7 @@ impl Scene3d {
             height,
             &points,
             &guides,
+            kept_version,
         ) ^ surface_epoch.rotate_left(29);
         if *last_frame.borrow() != Some(frame) {
             renderer.restart_accumulating();
@@ -2209,6 +2312,7 @@ impl Scene3d {
     ) -> FrameOverlay {
         let preview = self.fillet_surface_preview(doc, width, height);
         self.build_overlay_with_preview(doc, width, height, playing, preview.as_deref())
+            .joined()
     }
 
     /// The frame already gathered fillet handles and surfaces for the solid pass.
@@ -2265,6 +2369,7 @@ impl Scene3d {
             press,
             handles_were_picked,
             transfer_marks,
+            outlines: _,
         } = self;
         let document = doc;
         let current_filters = *filters.borrow();
@@ -2513,54 +2618,27 @@ impl Scene3d {
             }
         }
 
-        // Point entities drawn as boxes: their edges in the class's colour, or the
-        // selection's, over the see-through fill, as the flat views outline them.
-        for entity in crate::view2d::entity_box_outlines(document, &current_filters).iter() {
-            let colour = if entity.selected {
-                pref(|p| p.selected_edge_color).rgba_f32()
-            } else {
-                let [r, g, b] = entity.color.map(|channel| f32::from(channel) / 255.0);
-                [r, g, b, 1.0]
-            };
-            for (from, to) in entity.bounds.edges() {
-                guides.push((from, colour));
-                guides.push((to, colour));
-            }
-        }
-
-        // The outline round what is selected: its edges, drawn over the surface and
-        // faintly through it, so the selection reads however the light falls on the
-        // faces. Blender draws the silhouette; the edges are what
-        // this renderer already has a way to draw, and on a brush they come to the
-        // same thing.
-        if current_filters.animation_frame.is_none()
-            && (pref(|p| p.selection_outline) || document.has_shape_preview())
-        {
-            let colour = pref(|p| {
-                if document.has_shape_preview() {
-                    p.resize_handle_color
-                } else {
-                    p.selected_edge_color
-                }
+        // The outlines that only change with the document. A fillet hides some of them, and
+        // changes with the pointer.
+        let kept_at = guides.len();
+        let replaced = fillet_preview.map_or(&[][..], |preview| &preview.brushes);
+        let kept = if replaced.is_empty() {
+            let also = (
+                current_filters,
+                document.entity_picture_revision().1,
+                crate::preferences::version(),
+                document.has_shape_preview(),
+            );
+            crate::view2d::kept_in(&self.outlines, document, also, || {
+                let mut lines = Vec::new();
+                still_outlines(document, &current_filters, &[], &mut lines);
+                KeptGuides::new(lines)
             })
-            .rgba_f32();
-            for brush in document.selected_brushes() {
-                // Do not draw the old sharp silhouette over its rounded replacement.
-                if fillet_preview.is_some_and(|preview| {
-                    preview.brushes.iter().any(|(id, _)| {
-                        document
-                            .brush(*id)
-                            .is_some_and(|source| std::ptr::eq(source, brush))
-                    })
-                }) {
-                    continue;
-                }
-                for (from, to) in current_filters.visible_edges(brush) {
-                    guides.push((from, colour));
-                    guides.push((to, colour));
-                }
-            }
-        }
+        } else {
+            let replaced: Vec<_> = replaced.iter().map(|(id, _)| *id).collect();
+            still_outlines(document, &current_filters, &replaced, &mut guides);
+            Rc::default()
+        };
 
         // Every selected face needs a perimeter: texture detail can hide its tint.
         // Painted faces retain this cue even when selection outlines are disabled.
@@ -2868,6 +2946,8 @@ impl Scene3d {
         FrameOverlay {
             points,
             guides,
+            kept,
+            kept_at,
             hud_changed,
         }
     }
@@ -2932,6 +3012,7 @@ impl Scene3d {
             press,
             handles_were_picked,
             transfer_marks,
+            outlines: _,
         } = self;
 
         *marquee.borrow_mut() = Some(document.borrow().selection_snapshot());
@@ -3373,6 +3454,7 @@ impl Scene3d {
             press,
             handles_were_picked,
             transfer_marks,
+            outlines: _,
         } = self;
 
         // A lasso is not a drag of anything, so it is followed before the rest. The
@@ -3578,6 +3660,7 @@ impl Scene3d {
             press,
             handles_were_picked,
             transfer_marks,
+            outlines: _,
         } = self;
 
         if let Some((from, to)) = lasso.borrow_mut().take() {
@@ -3800,6 +3883,7 @@ impl Scene3d {
             press,
             handles_were_picked,
             transfer_marks,
+            outlines: _,
         } = self;
 
         if lasso.borrow_mut().take().is_some() {
@@ -3951,6 +4035,7 @@ impl Scene3d {
             press,
             handles_were_picked,
             transfer_marks,
+            outlines: _,
         } = self;
 
         // Clicking the view takes the keyboard off whatever number field or entry
@@ -4201,6 +4286,7 @@ impl Scene3d {
             press,
             handles_were_picked,
             transfer_marks,
+            outlines: _,
         } = self;
 
         *stroke.borrow_mut() = None;
@@ -4317,6 +4403,7 @@ impl Scene3d {
             press,
             handles_were_picked,
             transfer_marks,
+            outlines: _,
         } = self;
 
         let mut stroke = stroke.borrow_mut();
@@ -4516,6 +4603,7 @@ impl Scene3d {
             press,
             handles_were_picked,
             transfer_marks,
+            outlines: _,
         } = self;
 
         let Some(stroke) = stroke.borrow_mut().take() else {
@@ -4584,6 +4672,7 @@ impl Scene3d {
             press,
             handles_were_picked,
             transfer_marks,
+            outlines: _,
         } = self;
 
         *pointer.borrow_mut() = (x, y);
@@ -4671,6 +4760,7 @@ impl Scene3d {
             press,
             handles_were_picked,
             transfer_marks,
+            outlines: _,
         } = self;
 
         if *hover_selected.borrow() {
@@ -4726,6 +4816,7 @@ impl Scene3d {
             press,
             handles_were_picked,
             transfer_marks,
+            outlines: _,
         } = self;
 
         // `CameraTool3D::moveSpeed`: the preference times twenty, over a wheel
@@ -4846,6 +4937,7 @@ impl Scene3d {
             press,
             handles_were_picked,
             transfer_marks,
+            outlines: _,
         } = self;
 
         let (x, y) = *pointer.borrow();
@@ -6524,7 +6616,7 @@ mod kept_frame_tests {
         size: (i32, i32),
         points: &[(Vec3d, [f32; 4])],
     ) -> u64 {
-        frame_key(camera, document, filters, size.0, size.1, points, &[])
+        frame_key(camera, document, filters, size.0, size.1, points, &[], 0)
     }
 
     #[test]
