@@ -460,7 +460,9 @@ impl<'a> EguiCanvas<'a> {
         let Some(capture) = &self.capture else {
             return false;
         };
-        if width > 2.5 * (1.0 / self.pixels_per_point) || capture.borrow().shapes_only {
+        // Wide enough for the edges of the selection on a screen of two pixels a point.
+        // egui would also fade the ends, which shows on a wide line only.
+        if width > 4.5 * (1.0 / self.pixels_per_point) || capture.borrow().shapes_only {
             return false;
         }
         // An entirely culled batch must not break up a run of ordinary shapes.

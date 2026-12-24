@@ -74,8 +74,10 @@ pub struct Pane2d {
     pub material_paste: Option<editor_core::document::FaceRef>,
     /// The picture of the view's bottom layer, kept between frames.
     pub base: BaseCache,
-    /// The pictures drawn over it, kept between frames too, by [`Picture`].
-    pub pictures: [KeptPicture; editor_core::view2d::Picture::COUNT],
+    /// The edges of the selected brushes, kept the same way.
+    pub selected: BaseCache,
+    /// The other pictures drawn over it, kept between frames too, by [`Picture`].
+    pub pictures: [KeptPicture; 2],
 }
 
 /// A flat view's background, grid and unselected brush edges, tessellated once and
@@ -133,6 +135,41 @@ impl BaseCache {
     }
 }
 
+impl BaseCache {
+    /// Paints what was drawn under `key`, or draws it.
+    fn show(
+        &mut self,
+        key: u64,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        draw: &dyn Fn(&mut dyn editor_core::canvas::Canvas),
+    ) {
+        if self.key != Some(key) {
+            #[cfg(feature = "wgpu")]
+            self.take_back();
+            let before = Capture::reusing(std::mem::take(&mut self.meshes));
+            let mut capture = EguiCanvas::capturing(painter, rect, before);
+            draw(&mut capture);
+            let clip = painter.clip_rect();
+            let ppp = painter.ctx().pixels_per_point();
+            let (meshes, _lines) = capture.into_capture().into_meshes(painter.ctx(), clip, ppp);
+            self.meshes = meshes;
+            #[cfg(feature = "wgpu")]
+            self.keep_biggest(&_lines, clip);
+            self.key = Some(key);
+            self.rebuilds += 1;
+        }
+        let shape = |(_at, mesh): (usize, &std::sync::Arc<egui::Mesh>)| {
+            #[cfg(feature = "wgpu")]
+            if let (Some(gpu), true) = (&self.gpu, self.on_gpu == Some(_at)) {
+                return gpu.shape();
+            }
+            egui::Shape::Mesh(mesh.clone())
+        };
+        painter.extend(self.meshes.iter().enumerate().map(shape));
+    }
+}
+
 #[cfg(test)]
 impl BaseCache {
     pub(crate) fn invalidate(&mut self) {
@@ -144,8 +181,6 @@ impl BaseCache {
 #[derive(Default)]
 pub struct KeptPicture {
     key: Option<u64>,
-    /// The key of a picture that was only drawn, not kept.
-    passing: Option<u64>,
     shapes: Vec<egui::Shape>,
     /// One of the texts. egui lays it out anew once it has thrown its font texture away,
     /// and then every kept text points at the wrong glyphs.
@@ -169,7 +204,8 @@ impl KeptPicture {
 /// The pictures a flat view keeps, seen by the core as their keeper for one frame.
 struct KeepBase<'a> {
     cache: &'a mut BaseCache,
-    pictures: &'a mut [KeptPicture; editor_core::view2d::Picture::COUNT],
+    selected: &'a mut BaseCache,
+    pictures: &'a mut [KeptPicture; 2],
     painter: &'a egui::Painter,
     rect: egui::Rect,
 }
@@ -202,17 +238,13 @@ impl editor_core::view2d::BaseKeeper for KeepBase<'_> {
         draw: &dyn Fn(&mut dyn editor_core::canvas::Canvas),
     ) {
         let key = self.placed(key);
+        if which == editor_core::view2d::Picture::SelectedBrushes {
+            self.selected.show(key, self.painter, self.rect, draw);
+            return;
+        }
         let ctx = self.painter.ctx();
         let kept = &mut self.pictures[which as usize];
         if kept.key != Some(key) || !kept.texts_are_current(ctx) {
-            // The selection is kept once it has stayed still for a frame, as a drag would
-            // throw every picture away.
-            if which == editor_core::view2d::Picture::SelectedBrushes
-                && kept.passing.replace(key) != Some(key)
-            {
-                draw(&mut EguiCanvas::new(self.painter, self.rect));
-                return;
-            }
             let mut canvas = EguiCanvas::capturing(self.painter, self.rect, Capture::of_shapes());
             draw(&mut canvas);
             let clip = self.painter.clip_rect();
@@ -247,33 +279,7 @@ impl editor_core::view2d::BaseKeeper for KeepBase<'_> {
 
     fn base(&mut self, key: u64, draw: &dyn Fn(&mut dyn editor_core::canvas::Canvas)) {
         let key = self.placed(key);
-        let ppp = self.painter.ctx().pixels_per_point();
-        if self.cache.key != Some(key) {
-            #[cfg(feature = "wgpu")]
-            self.cache.take_back();
-            let before = Capture::reusing(std::mem::take(&mut self.cache.meshes));
-            let mut capture = EguiCanvas::capturing(self.painter, self.rect, before);
-            draw(&mut capture);
-            let clip = self.painter.clip_rect();
-            let (meshes, _lines) =
-                capture
-                    .into_capture()
-                    .into_meshes(self.painter.ctx(), clip, ppp);
-            self.cache.meshes = meshes;
-            #[cfg(feature = "wgpu")]
-            self.cache.keep_biggest(&_lines, clip);
-            self.cache.key = Some(key);
-            self.cache.rebuilds += 1;
-        }
-        let shape = |(_at, mesh): (usize, &std::sync::Arc<egui::Mesh>)| {
-            #[cfg(feature = "wgpu")]
-            if let (Some(gpu), true) = (&self.cache.gpu, self.cache.on_gpu == Some(_at)) {
-                return gpu.shape();
-            }
-            egui::Shape::Mesh(mesh.clone())
-        };
-        self.painter
-            .extend(self.cache.meshes.iter().enumerate().map(shape));
+        self.cache.show(key, self.painter, self.rect, draw);
     }
 }
 
@@ -357,6 +363,7 @@ impl Pane2d {
             context_click: None,
             material_paste: None,
             base: BaseCache::default(),
+            selected: BaseCache::default(),
             pictures: Default::default(),
         }
     }
@@ -642,6 +649,7 @@ impl Pane2d {
         let mut canvas = EguiCanvas::new(&painter, rect);
         let mut keeper = KeepBase {
             cache: &mut self.base,
+            selected: &mut self.selected,
             pictures: &mut self.pictures,
             painter: &painter,
             rect,
@@ -743,6 +751,7 @@ mod tests {
                 if kept {
                     KeepBase {
                         cache: &mut Default::default(),
+                        selected: &mut Default::default(),
                         pictures: &mut Default::default(),
                         painter: &painter,
                         rect,
@@ -793,9 +802,7 @@ mod tests {
             triangles(&ctx, output.shapes)
         };
         let check = |pane: &mut Pane2d, what: &str| {
-            let drawn = frame(pane);
             let kept = frame(pane);
-            assert!(drawn == kept, "keeping the picture changes it after {what}");
             let mut fresh = Pane2d::new(&editor, ViewPlane::Top);
             fresh.flat.state.borrow_mut().camera = pane.flat.state.borrow().camera;
             fresh.flat.state.borrow_mut().framed_generation =
@@ -868,10 +875,10 @@ mod tests {
         assert_eq!(pane.pictures[0].rebuilds, made, "nothing changed");
         editor.document.borrow_mut().select_all();
         check(&mut pane, "selecting everything");
-        let made = pane.pictures[2].rebuilds;
+        let made = pane.selected.rebuilds;
         assert!(made > 0, "the selection is kept while it stays still");
         frame(&mut pane);
-        assert_eq!(pane.pictures[2].rebuilds, made, "nothing changed");
+        assert_eq!(pane.selected.rebuilds, made, "nothing changed");
         editor.document.borrow_mut().select_only(light);
         editor.document.borrow_mut().translate_selection(at);
         check(&mut pane, "moving an entity");

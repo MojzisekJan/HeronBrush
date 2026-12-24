@@ -2109,13 +2109,9 @@ pub enum Picture {
     Entities,
     /// The outlines of groups and brush entities and the lines between linked ones.
     BoundsAndLinks,
-    /// [`draw_selected_brushes`]. A drag changes it in every frame.
+    /// [`draw_selected_brushes`]: only edges, maybe of the whole map, and a drag changes
+    /// it in every frame.
     SelectedBrushes,
-}
-
-impl Picture {
-    /// How many there are.
-    pub const COUNT: usize = Self::SelectedBrushes as usize + 1;
 }
 
 /// Keeps the picture of a flat view's bottom layer ([`draw_base`]) and each [`Picture`]
