@@ -711,8 +711,11 @@ impl Document {
         add_special_materials(&mut self.materials);
         // Alpha classes and average colours from earlier sessions' decodes, so the
         // renderer's placeholders and passes are right before anything is decoded.
-        if let Some(file) = material_info_file() {
-            map_model::material::InfoCache::load(&file).apply(self.materials.materials());
+        let waits = |m: &map_model::material::Material| m.is_lazy() && m.info().is_none();
+        if self.materials.materials().iter().any(waits) {
+            if let Some(file) = material_info_file() {
+                map_model::material::InfoCache::load(&file).apply(self.materials.materials());
+            }
         }
         self.resolve_brush_primitive_uv();
         self.mark_changed();
