@@ -103,8 +103,8 @@ never the context. The contexts in use: `colour scheme`, `language`, `tool mater
 2. A line in `LANGUAGES`: variant, BCP 47 code, the word the preferences file stores
    (never change one that has shipped), the name in the language itself, the locale
    prefixes it is picked for (lower case, `_`), the file's module, `complete: false`.
-3. `mod <code>;` in `../i18n.rs` and the file, copied from one with the same plural rule
-   with `TABLE` emptied.
+3. The file, copied from one with the same plural rule with `TABLE` emptied, and its name in
+   `files!` in `../i18n.rs` and in `languages!` in `build.rs`, which packs the tables.
 
 The language choosers in both frontends, the agent settings tool, the preferences file
 and locale matching all read `LANGUAGES`; nothing else needs to change. A script the

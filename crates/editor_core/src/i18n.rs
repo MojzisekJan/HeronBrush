@@ -12,41 +12,54 @@
 //!
 //! Each language lives in its own file beside this one (`i18n/<code>.rs`), with its table,
 //! its counted nouns and its plural rule, and is named once in [`LANGUAGES`]. Adding a
-//! language is a variant of [`Language`], a line there and its file; `i18n/README.md` says
+//! language is a variant of [`Language`], a line there, its file and its name in `build.rs`; `i18n/README.md` says
 //! how to translate one.
 
+use crate::bundle::{TRANSLATED, TRANSLATIONS};
 use crate::preferences;
+use std::sync::OnceLock;
 
-mod bg;
-mod cs;
-mod da;
-mod de;
-mod el;
-mod en;
-mod es;
-mod fi;
-mod fr;
-mod hr;
-mod hu;
-mod id;
-mod it;
-mod ja;
-mod ko;
-mod lt;
-mod nb;
-mod nl;
-mod pl;
-mod pt_br;
-mod ro;
-mod ru;
-mod sk;
-mod sl;
-mod sv;
-mod tr;
-mod uk;
-mod vi;
-mod zh;
-mod zh_tw;
+/// The files of the languages. Their `TABLE`s come from the bundle, which `build.rs` packs from
+/// the same files, so only the tests read them here.
+macro_rules! files {
+    ($($file:ident)*) => {
+        $(#[cfg_attr(not(test), allow(dead_code))]
+        mod $file;)*
+    };
+}
+
+files! {
+    bg
+    cs
+    da
+    de
+    el
+    en
+    es
+    fi
+    fr
+    hr
+    hu
+    id
+    it
+    ja
+    ko
+    lt
+    nb
+    nl
+    pl
+    pt_br
+    ro
+    ru
+    sk
+    sl
+    sv
+    tr
+    uk
+    vi
+    zh
+    zh_tw
+}
 
 /// Which language the editor's own text is in.
 ///
@@ -194,8 +207,8 @@ pub struct LanguageInfo {
     /// preferences or picked for the desktop's locale, and what it lacks shows in English;
     /// a complete one is held to every string by the tests.
     pub complete: bool,
-    /// English to the translation, sorted by the English.
-    pub table: &'static [(&'static str, &'static str)],
+    /// The name of its file, without the extension.
+    pub file: &'static str,
     /// How [`counted`] picks one of a noun's forms.
     pub plural: PluralRule,
     /// The nouns [`counted`] knows, by their English singular, each with
@@ -214,7 +227,7 @@ macro_rules! language {
             name: $name,
             locales: &[$($locale),*],
             complete: $complete,
-            table: $file::TABLE,
+            file: stringify!($file),
             plural: $file::PLURAL,
             nouns: &$file::NOUNS,
         }
@@ -255,6 +268,34 @@ pub const LANGUAGES: &[LanguageInfo] = &[
     language!(Slovenian, "sl", "slovenian", "Slovenščina", ["sl"], sl, complete: true),
     language!(Lithuanian, "lt", "lithuanian", "Lietuvių", ["lt"], lt, complete: true),
 ];
+
+impl LanguageInfo {
+    /// English to the translation, sorted by the English. Unpacked when the language is first
+    /// spoken.
+    pub fn table(&self) -> Table {
+        static TABLES: [OnceLock<Vec<(&str, &str)>>; LANGUAGES.len()] =
+            [const { OnceLock::new() }; LANGUAGES.len()];
+        // System, which opens the enum, has no line in LANGUAGES.
+        TABLES[self.language as usize - 1].get_or_init(|| {
+            let Some(packed) = TRANSLATIONS.iter().find(|t| t.name == self.file) else {
+                return Vec::new();
+            };
+            // A line for each key, empty where the language lacks it.
+            keys()
+                .iter()
+                .zip(packed.text().split('\0'))
+                .filter(|(_, translation)| !translation.is_empty())
+                .map(|(key, translation)| (*key, translation))
+                .collect()
+        })
+    }
+}
+
+/// Every string some language translates, sorted.
+fn keys() -> &'static [&'static str] {
+    static KEYS: OnceLock<Vec<&str>> = OnceLock::new();
+    KEYS.get_or_init(|| TRANSLATED[0].text().split('\0').collect())
+}
 
 impl Language {
     /// Following the desktop, then every language in [`LANGUAGES`], finished or not.
@@ -427,11 +468,11 @@ fn without_context(key: &str) -> &str {
 /// Where the string is written into a table and translated later, write the whole key,
 /// `translation_key("colour scheme|Light")`, and [`tr`] drops the context the same way.
 pub fn tr_ctx(context: &'static str, text: &'static str) -> &'static str {
-    look_up(speaking().table, &format!("{context}{CONTEXT}{text}")).unwrap_or(text)
+    look_up(speaking().table(), &format!("{context}{CONTEXT}{text}")).unwrap_or(text)
 }
 
 /// English to the translation, sorted by the English.
-type Table = &'static [(&'static str, &'static str)];
+pub type Table = &'static [(&'static str, &'static str)];
 
 /// The translation of `text` in `table`, if it has one.
 fn look_up(table: Table, text: &str) -> Option<&'static str> {
@@ -444,7 +485,7 @@ fn look_up(table: Table, text: &str) -> Option<&'static str> {
 
 /// The text in the language in force, or the English it was written in.
 pub fn tr(text: &'static str) -> &'static str {
-    tr_in(speaking().table, text)
+    tr_in(speaking().table(), text)
 }
 
 fn tr_in(table: Table, text: &'static str) -> &'static str {
@@ -454,15 +495,15 @@ fn tr_in(table: Table, text: &'static str) -> &'static str {
 /// [`tr`] for text that arrives at run time, such as an error message the core wrote
 /// with a [`translation_key`]. Text the tables do not know is returned as it is.
 pub fn tr_text(text: &str) -> String {
-    tr_text_in(speaking().table, text)
+    tr_text_in(speaking().table(), text)
 }
 
 fn tr_text_in(table: Table, text: &str) -> String {
     look_up(table, text)
         .unwrap_or_else(|| {
             // Dynamic errors can contain arbitrary input. Only strip context
-            // from a known key. The complete catalogs share cs::TABLE's keys.
-            if text.contains(CONTEXT) && look_up(cs::TABLE, text).is_some() {
+            // from a known key.
+            if text.contains(CONTEXT) && keys().binary_search(&text).is_ok() {
                 without_context(text)
             } else {
                 text
@@ -634,13 +675,13 @@ mod missing {
         let missing = |info: &LanguageInfo| -> Vec<&String> {
             wanted
                 .iter()
-                .filter(|key| look_up(info.table, key).is_none())
+                .filter(|key| look_up(info.table(), key).is_none())
                 .collect()
         };
         // Product names and loanwords may legitimately match. Surface these
         // separately so translators can review them without failing the build.
         let identical = |info: &LanguageInfo| -> Vec<&'static str> {
-            info.table
+            info.table()
                 .iter()
                 .filter_map(|&(key, value)| (key == value).then_some(key))
                 .collect()
@@ -691,7 +732,7 @@ mod missing {
             println!("// Same as English (review): {key:?}");
         }
         let stale: Vec<_> = info
-            .table
+            .table()
             .iter()
             .filter(|(key, _)| !wanted.contains(*key))
             .collect();
@@ -976,14 +1017,14 @@ mod tests {
             if info.complete {
                 let missing: Vec<_> = keys
                     .iter()
-                    .filter(|key| look_up(info.table, key).is_none())
+                    .filter(|key| look_up(info.table(), key).is_none())
                     .collect();
                 assert!(
                     missing.is_empty(),
                     "missing {language} translations: {missing:?}"
                 );
             }
-            for (key, translation) in info.table {
+            for (key, translation) in info.table() {
                 assert!(
                     same_placeholders(key, translation),
                     "placeholder mismatch in {language}: {key}"
@@ -992,11 +1033,26 @@ mod tests {
         }
     }
     #[test]
+    fn the_unpacked_tables_are_those_of_the_files() {
+        macro_rules! tables {
+            ($($file:ident)*) => { [$((stringify!($file), $file::TABLE)),*] };
+        }
+        let tables = tables! {
+            bg cs da de el en es fi fr hr hu id it ja ko lt nb nl pl pt_br ro ru sk sl sv tr uk vi zh zh_tw
+        };
+        assert_eq!(tables.len(), LANGUAGES.len());
+        for info in LANGUAGES {
+            let (_, table) = tables.iter().find(|(file, _)| *file == info.file).unwrap();
+            assert!(info.table() == *table, "{}", info.code);
+        }
+    }
+
+    #[test]
     fn the_tables_are_sorted_and_have_no_repeats() {
         // Sorted so a missing string is easy to find, and without repeats because the
         // first of two would win and the second would never be seen.
         for info in translations() {
-            let table = info.table;
+            let table = info.table();
             for &(key, value) in table {
                 assert_eq!(look_up(table, key), Some(value), "{}: {key}", info.code);
             }
@@ -1019,7 +1075,7 @@ mod tests {
         let czech: Vec<&str> = cs::TABLE.iter().map(|(english, _)| *english).collect();
         for info in translations() {
             let name = info.name;
-            let other: Vec<&str> = info.table.iter().map(|(english, _)| *english).collect();
+            let other: Vec<&str> = info.table().iter().map(|(english, _)| *english).collect();
             if info.complete {
                 assert_eq!(
                     czech, other,
@@ -1040,7 +1096,7 @@ mod tests {
     #[test]
     fn every_catalogue_translation_is_nonempty() {
         for info in translations() {
-            for (english, translated) in info.table {
+            for (english, translated) in info.table() {
                 assert!(
                     !translated.is_empty(),
                     "{english} has no {} translation",
@@ -1093,7 +1149,7 @@ mod tests {
                 .find(|(code, _)| *code == info.code)
                 .expect("every language has a limit");
             let same: Vec<_> = info
-                .table
+                .table()
                 .iter()
                 .filter_map(|(english, translated)| (english == translated).then_some(english))
                 .collect();

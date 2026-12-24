@@ -1154,7 +1154,7 @@ mod fallback_tests {
             }
             // Each character once: laying out whole tables takes most of a minute.
             let characters: std::collections::BTreeSet<char> = info
-                .table
+                .table()
                 .iter()
                 .flat_map(|(_, text)| text.chars())
                 .collect();
