@@ -160,6 +160,7 @@ mod tests {
     use crate::view2d::Pane2d;
     use editor_core::bench_support::{self as bench, MapSpec, Scratch};
     use editor_core::camera2d::ViewPlane;
+    use editor_core::tool::Tool;
 
     const SIZE: [u32; 2] = [800, 600];
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -331,6 +332,7 @@ mod tests {
             editor_core::document::Document::open(&path, Default::default()).unwrap();
         let mut panes = [(); 2].map(|()| Pane2d::new(&editor, ViewPlane::Top));
         panes[1].base.keep_on(KeptLines::with_format(FORMAT));
+        panes[1].selected.keep_on(KeptLines::with_format(FORMAT));
         for picture in &mut panes[1].pictures {
             picture.gpu = Some([(); 2].map(|()| KeptLines::with_format(FORMAT)));
         }
@@ -373,21 +375,31 @@ mod tests {
     /// pixel density.
     #[test]
     fn kept_edges_give_the_picture_egui_gives() {
-        kept_gives_what_egui_gives(bench::synthetic_map(&MapSpec::brushes(1000)));
+        kept_gives_what_egui_gives(bench::synthetic_map(&MapSpec::brushes(1000)), Tool::Select);
     }
 
     /// The same for the boxes and names of entities.
     #[test]
     fn kept_names_give_the_picture_egui_gives() {
-        kept_gives_what_egui_gives(bench::point_entity_map(1000, 100));
+        kept_gives_what_egui_gives(bench::point_entity_map(1000, 100), Tool::Select);
     }
 
-    fn kept_gives_what_egui_gives(map: String) {
+    /// The same for handles.
+    #[test]
+    fn kept_handles_give_the_picture_egui_gives() {
+        kept_gives_what_egui_gives(bench::synthetic_map(&MapSpec::brushes(1000)), Tool::Vertex);
+    }
+
+    fn kept_gives_what_egui_gives(map: String, tool: Tool) {
         let ctx = egui::Context::default();
         let Some(mut screen) = Screen::new(ctx.clone()) else {
             return;
         };
         let (editor, [mut plain, mut kept]) = panes(&ctx, map);
+        *editor.tool.borrow_mut() = tool;
+        if tool != Tool::Select {
+            editor.document.borrow_mut().select_all();
+        }
 
         let mut check = |what: &str, scale: f32, plain: &mut Pane2d, kept: &mut Pane2d| {
             for _ in 0..2 {
@@ -415,7 +427,11 @@ mod tests {
                 let id = document.selectable_brushes()[0].0;
                 document.select_only(id);
                 document.translate_selection(geometry_math::vec::Vec3d::new(8.0, 0.0, 0.0));
-                document.clear_selection();
+                if tool == Tool::Select {
+                    document.clear_selection();
+                } else {
+                    document.select_all();
+                }
             }
             check("edit", scale, &mut plain, &mut kept);
         }

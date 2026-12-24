@@ -76,10 +76,8 @@ pub struct Pane2d {
     pub base: BaseCache,
     /// The edges of the selected brushes, kept the same way.
     pub selected: BaseCache,
-    /// The handles of the handle tools, kept the same way.
-    pub handles: BaseCache,
     /// The other pictures drawn over it, kept between frames too, by [`Picture`].
-    pub pictures: [KeptPicture; 2],
+    pub pictures: [KeptPicture; 3],
 }
 
 /// A flat view's background, grid and unselected brush edges, tessellated once and
@@ -207,8 +205,7 @@ impl KeptPicture {
 struct KeepBase<'a> {
     cache: &'a mut BaseCache,
     selected: &'a mut BaseCache,
-    handles: &'a mut BaseCache,
-    pictures: &'a mut [KeptPicture; 2],
+    pictures: &'a mut [KeptPicture; 3],
     painter: &'a egui::Painter,
     rect: egui::Rect,
 }
@@ -249,13 +246,6 @@ impl editor_core::view2d::BaseKeeper for KeepBase<'_> {
         // Texts and discs come from the font's texture, and move in it as it grows.
         let [width, height] = ctx.fonts(|fonts| fonts.font_image_size());
         let key = key ^ ((width as u64) << 32 | height as u64);
-        match which {
-            Picture::Handles => {
-                self.handles.show(key, self.painter, self.rect, draw);
-                return;
-            }
-            Picture::Entities | Picture::BoundsAndLinks | Picture::SelectedBrushes => {}
-        }
         let kept = &mut self.pictures[which as usize];
         if kept.key != Some(key) || !kept.texts_are_current(ctx) {
             let mut canvas = EguiCanvas::capturing(self.painter, self.rect, Capture::of_shapes());
@@ -394,7 +384,6 @@ impl Pane2d {
             material_paste: None,
             base: BaseCache::default(),
             selected: BaseCache::default(),
-            handles: BaseCache::default(),
             pictures: Default::default(),
         }
     }
@@ -681,7 +670,6 @@ impl Pane2d {
         let mut keeper = KeepBase {
             cache: &mut self.base,
             selected: &mut self.selected,
-            handles: &mut self.handles,
             pictures: &mut self.pictures,
             painter: &painter,
             rect,
@@ -784,7 +772,6 @@ mod tests {
                     KeepBase {
                         cache: &mut Default::default(),
                         selected: &mut Default::default(),
-                        handles: &mut Default::default(),
                         pictures: &mut Default::default(),
                         painter: &painter,
                         rect,
@@ -944,10 +931,10 @@ mod tests {
 
         *editor.tool.borrow_mut() = editor_core::tool::Tool::Vertex;
         check(&mut pane, "taking the vertex tool");
-        let made = pane.handles.rebuilds;
+        let made = pane.pictures[2].rebuilds;
         assert!(made > 0, "the handles are kept");
         frame(&mut pane);
-        assert_eq!(pane.handles.rebuilds, made, "nothing changed");
+        assert_eq!(pane.pictures[2].rebuilds, made, "nothing changed");
         let corner = editor.handles.borrow().handles()[0].position;
         editor.handles.borrow_mut().select(corner, false);
         check(&mut pane, "picking a corner");

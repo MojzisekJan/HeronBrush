@@ -2173,11 +2173,11 @@ pub enum Picture {
     Entities,
     /// The outlines of groups and brush entities and the lines between linked ones.
     BoundsAndLinks,
+    /// The handles of the handle tools, but the one under the pointer.
+    Handles,
     /// [`draw_selected_brushes`]: only edges, maybe of the whole map, and a drag changes
     /// it in every frame.
     SelectedBrushes,
-    /// The handles of the handle tools, but the one under the pointer.
-    Handles,
 }
 
 /// Keeps the picture of a flat view's bottom layer ([`draw_base`]) and each [`Picture`]
