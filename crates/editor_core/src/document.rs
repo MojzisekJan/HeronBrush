@@ -320,6 +320,8 @@ pub struct Document {
     /// Whether everything that went stale since the last walk was the geometry of selected
     /// brushes, so only their edges need walking again.
     edges_stale_selected_only: Cell<bool>,
+    /// What [`Document::shown_selection_bounds`] found, and at which revision.
+    shown_selection_bounds: Cell<Option<(u64, Option<Bbox3d>)>>,
     /// The selection `last_selection_bounds` was taken from, so an edit that left the
     /// selection alone does not pay for the walk again.
     bounds_remembered_for: HashSet<NodeId>,
@@ -1563,6 +1565,7 @@ impl Document {
             surface_cache: RefCell::new(SurfaceCache::default()),
             edges_stale: Cell::new(true),
             edges_stale_selected_only: Cell::new(false),
+            shown_selection_bounds: Cell::new(None),
             bounds_remembered_for: HashSet::default(),
             leak_trace: None,
             point_file: None,

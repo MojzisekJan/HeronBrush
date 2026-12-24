@@ -137,7 +137,7 @@ pub fn build(
         }
 
         Tool::Scale => {
-            if let Some(bounds) = document.selection_bounds() {
+            if let Some(bounds) = document.shown_selection_bounds() {
                 for handle in scale_tool::handles() {
                     points.push((handle.position(&bounds), handle_color()));
                 }
@@ -181,7 +181,7 @@ pub fn build(
         }
 
         Tool::Shear => {
-            if let Some(bounds) = document.selection_bounds() {
+            if let Some(bounds) = document.shown_selection_bounds() {
                 for (_, center) in crate::shear_tool::handle_array(&bounds) {
                     points.push((center, handle_color()));
                 }

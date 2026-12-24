@@ -983,7 +983,7 @@ fn view(ui: &mut egui::Ui, document: &Rc<RefCell<Document>>, filters: &Rc<RefCel
         let center = || {
             document
                 .borrow()
-                .selection_bounds()
+                .shown_selection_bounds()
                 .or_else(|| document.borrow().bounds())
                 .map_or_else(geometry_math::vec::Vec3d::zero, |b| b.center())
         };

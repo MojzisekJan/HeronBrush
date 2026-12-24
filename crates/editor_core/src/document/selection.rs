@@ -1267,6 +1267,20 @@ impl Document {
         bounds
     }
 
+    /// [`Document::selection_bounds`] for the views, which ask several times a frame:
+    /// worked out once per revision. An edit that is not marked yet needs the other one.
+    pub fn shown_selection_bounds(&self) -> Option<Bbox3d> {
+        match self.shown_selection_bounds.get() {
+            Some((revision, bounds)) if revision == self.revision => bounds,
+            _ => {
+                let bounds = self.selection_bounds();
+                self.shown_selection_bounds
+                    .set(Some((self.revision, bounds)));
+                bounds
+            }
+        }
+    }
+
     /// Returns what the given ray hits first, whether a brush or a point entity.
     pub fn pick(&self, ray: &Ray3d) -> Option<Picked> {
         self.pick_first(ray, |_| true, None)

@@ -178,6 +178,23 @@ pub(crate) fn entity_links(document: &Document) -> Rc<Vec<crate::view_filters::E
     kept(&LINKS, document, (), || document.entity_links())
 }
 
+/// [`Document::group_bounds`], kept while the document stays the same.
+fn group_bounds(document: &Document) -> Rc<Vec<crate::document::GroupBounds>> {
+    thread_local! {
+        static BOUNDS: KeptSlot<(), Vec<crate::document::GroupBounds>> =
+            const { RefCell::new(None) };
+    }
+    kept(&BOUNDS, document, (), || document.group_bounds())
+}
+
+/// [`Document::brush_entity_bounds`], kept while the document stays the same.
+fn brush_entity_bounds(document: &Document) -> Rc<Vec<(Bbox3d, bool)>> {
+    thread_local! {
+        static BOUNDS: KeptSlot<(), Vec<(Bbox3d, bool)>> = const { RefCell::new(None) };
+    }
+    kept(&BOUNDS, document, (), || document.brush_entity_bounds())
+}
+
 /// [`Document::linked_group_links`], kept while the document stays the same.
 pub(crate) fn linked_group_links(document: &Document) -> Rc<Vec<(Vec3d, Vec3d)>> {
     thread_local! {
@@ -333,10 +350,41 @@ fn bounds_and_links_key(
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = picture_hasher(state, document, viewport);
-    document.revision().hash(&mut h);
-    filters.show_group_bounds.hash(&mut h);
-    filters.show_brush_entity_bounds.hash(&mut h);
-    (filters.entity_links as u8).hash(&mut h);
+    fn point(at: Vec3d, h: &mut impl Hasher) {
+        [at.x(), at.y(), at.z()].map(f64::to_bits).hash(h);
+    }
+    // What is drawn rather than the revision, as a drag of brushes in no group moves none
+    // of it.
+    if filters.show_group_bounds {
+        for group in group_bounds(document).iter() {
+            point(group.bounds.min, &mut h);
+            point(group.bounds.max, &mut h);
+            (group.selected, group.linked).hash(&mut h);
+        }
+    }
+    h.write_u8(0);
+    if filters.show_brush_entity_bounds {
+        for (bounds, selected) in brush_entity_bounds(document).iter() {
+            point(bounds.min, &mut h);
+            point(bounds.max, &mut h);
+            selected.hash(&mut h);
+        }
+    }
+    h.write_u8(0);
+    if filters.entity_links != EntityLinkMode::None {
+        for link in entity_links(document).iter() {
+            if filters.entity_links.shows(link) {
+                point(link.from, &mut h);
+                point(link.to, &mut h);
+                (link.touches_selection, &link.key, &link.name).hash(&mut h);
+            }
+        }
+    }
+    h.write_u8(0);
+    for (from, to) in linked_group_links(document).iter() {
+        point(*from, &mut h);
+        point(*to, &mut h);
+    }
     h.finish()
 }
 
@@ -573,7 +621,7 @@ pub fn draw_size_labels(
     cr: &mut dyn Canvas,
     viewport: (f64, f64),
 ) {
-    let Some(bounds) = document.selection_bounds() else {
+    let Some(bounds) = document.shown_selection_bounds() else {
         return;
     };
     let hovering_selected = !state.moving
@@ -1170,7 +1218,7 @@ pub fn clip_point_under_cursor(
     viewport: (f64, f64),
     cursor: Vec2d,
 ) -> Option<Vec3d> {
-    let center = document.selection_bounds()?.center();
+    let center = document.shown_selection_bounds()?.center();
     let on_plane = state.camera.screen_to_plane(cursor, viewport);
     let depth = center[state.camera.plane.depth_axis()];
     Some(grid.snap_point(state.camera.plane.unproject(on_plane, depth)))
@@ -2081,11 +2129,7 @@ pub fn draw_group_bounds(
     cr: &mut dyn Canvas,
     viewport: (f64, f64),
 ) {
-    thread_local! {
-        static BOUNDS: KeptSlot<(), Vec<crate::document::GroupBounds>> =
-            const { RefCell::new(None) };
-    }
-    for group in kept(&BOUNDS, document, (), || document.group_bounds()).iter() {
+    for group in group_bounds(document).iter() {
         let min = state.camera.world_to_screen(group.bounds.min, viewport);
         let max = state.camera.world_to_screen(group.bounds.max, viewport);
 
@@ -2120,11 +2164,7 @@ pub fn draw_brush_entity_bounds(
     cr: &mut dyn Canvas,
     viewport: (f64, f64),
 ) {
-    thread_local! {
-        static BOUNDS: KeptSlot<(), Vec<(Bbox3d, bool)>> = const { RefCell::new(None) };
-    }
-    for &(bounds, selected) in kept(&BOUNDS, document, (), || document.brush_entity_bounds()).iter()
-    {
+    for &(bounds, selected) in brush_entity_bounds(document).iter() {
         let min = state.camera.world_to_screen(bounds.min, viewport);
         let max = state.camera.world_to_screen(bounds.max, viewport);
 
@@ -2224,7 +2264,7 @@ pub fn draw_selection_bounds(
     if document.selection_count() < 2 {
         return;
     }
-    let Some(bounds) = document.selection_bounds() else {
+    let Some(bounds) = document.shown_selection_bounds() else {
         return;
     };
 
@@ -4529,13 +4569,13 @@ impl FlatView {
             draw_sweep(&state.borrow(), &document, &sweep.borrow(), cr, viewport);
         }
         if *tool.borrow() == Tool::Scale {
-            if let Some(box_) = document.selection_bounds() {
+            if let Some(box_) = document.shown_selection_bounds() {
                 let dragged = state.borrow().scaling;
                 draw_scale_handles(&state.borrow(), &box_, dragged, cr, viewport);
             }
         }
         if *tool.borrow() == Tool::Shear {
-            if let Some(box_) = document.selection_bounds() {
+            if let Some(box_) = document.shown_selection_bounds() {
                 draw_shear_handles(&state.borrow(), &box_, cr, viewport);
             }
         }

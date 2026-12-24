@@ -652,7 +652,7 @@ pub fn begin_drag(
         }
 
         Tool::Scale => {
-            let bounds = document.selection_bounds()?;
+            let bounds = document.shown_selection_bounds()?;
             let caught = handle_drag::nearest_handle(
                 camera,
                 viewport_height,
@@ -725,7 +725,7 @@ pub fn begin_drag(
         }
 
         Tool::Shear => {
-            let bounds = document.selection_bounds()?;
+            let bounds = document.shown_selection_bounds()?;
             let sides = shear_tool::handle_array(&bounds);
             let caught = handle_drag::nearest_handle(
                 camera,
@@ -1489,9 +1489,8 @@ pub struct Scene3d {
     pub focus: Rc<dyn Fn()>,
     /// The animation frame the buffers were last uploaded for.
     pub rendered_frame: Rc<Cell<Option<(u32, u32)>>>,
-    pub preview_motions: Rc<
-        RefCell<rustc_hash::FxHashMap<map_model::node::NodeId, crate::motion_preview::Motion>>,
-    >,
+    pub preview_motions:
+        Rc<RefCell<rustc_hash::FxHashMap<map_model::node::NodeId, crate::motion_preview::Motion>>>,
     pub preview_mesh: Rc<RefCell<crate::motion_preview::Mesh>>,
     pub fillet_surfaces: Rc<RefCell<crate::fillet_tool::PreviewCache>>,
     pub uploaded_surface_epoch: Rc<Cell<Option<u64>>>,
@@ -2827,7 +2826,7 @@ impl Scene3d {
                     ));
                 }
             }
-            if let Some(bounds) = document.selection_bounds() {
+            if let Some(bounds) = document.shown_selection_bounds() {
                 let (moving, rotating) = match drag.borrow().as_ref().map(|d| &d.what) {
                     Some(DragKind::MoveObjects { .. }) => (true, false),
                     Some(DragKind::Rotate { .. }) => (false, true),
