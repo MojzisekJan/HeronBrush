@@ -11,6 +11,7 @@ use indexmap::IndexMap;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap as HashMap;
 use smallvec::{smallvec, SmallVec};
+use std::ops::Range;
 
 /// Texture dimensions in pixels, needed to normalise UVs.
 #[derive(Debug, Default, Clone)]
@@ -143,9 +144,19 @@ struct FaceWinding<'a> {
     internal_collision: bool,
     plane: Plane,
     vertices: Ring,
+    /// One for each vertex once smoothing has bent them, empty while the face is flat.
     normals: Ring,
     texture: &'a str,
     uv: UvParams,
+}
+
+impl FaceWinding<'_> {
+    fn normal(&self, vertex: usize) -> Vec3 {
+        self.normals
+            .get(vertex)
+            .copied()
+            .unwrap_or(self.plane.normal)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -352,14 +363,13 @@ fn brush_windings<'a>(
             }
             math::sort_winding(winding, face.plane.normal);
 
-            let normals = smallvec![face.plane.normal; winding.len()];
             faces.push(FaceWinding {
                 culled: false,
                 internal_collision: false,
                 plane: face.plane,
                 // Keep both clipping buffers and store only this face's final vertices.
                 vertices: Ring::from_slice(winding),
-                normals,
+                normals: Ring::new(),
                 texture: &face.texture,
                 uv: UvParams::from_face(face),
             });
@@ -411,28 +421,31 @@ fn merge_coplanar_faces(brushes: &mut [BrushWinding], settings: &Settings) -> us
         (key, (bi, fi))
     }));
 
-    // Groups are worked out on every core: no two of them touch the same face,
-    // so the only part that has to happen in order is writing the answers back.
-    let done: Vec<(usize, Vec<Change>)> = if groups.len() >= 8 {
+    // Groups are worked out on every core: no two of them touch the same face, so the
+    // answers can be written back in any order.
+    let join = |mut joins: Joins, g: usize| {
+        join_one_group(groups.get(g), brushes, &mut joins);
+        joins
+    };
+    let done: Vec<Joins> = if groups.len() >= 8 {
         (0..groups.len())
             .into_par_iter()
-            .map(|g| join_one_group(groups.get(g), brushes))
+            .fold(Joins::default, join)
             .collect()
     } else {
-        groups.iter().map(|g| join_one_group(g, brushes)).collect()
+        vec![(0..groups.len()).fold(Joins::default(), join)]
     };
 
     let mut joined = 0usize;
-    for (count, changes) in done {
-        joined += count;
-        for change in changes {
-            match change.corners {
-                None => brushes[change.brush].faces[change.face].culled = true,
-                Some(vertices) => {
-                    let normal = brushes[change.brush].faces[change.face].plane.normal;
-                    brushes[change.brush].faces[change.face].normals =
-                        smallvec![normal; vertices.len()];
-                    brushes[change.brush].faces[change.face].vertices = vertices.into();
+    for joins in done {
+        joined += joins.joined;
+        for change in &joins.changes {
+            let face = &mut brushes[change.brush].faces[change.face];
+            match &change.corners {
+                None => face.culled = true,
+                Some(corners) => {
+                    face.normals.clear();
+                    face.vertices = Ring::from_slice(&joins.corners[corners.clone()]);
                 }
             }
         }
@@ -444,72 +457,100 @@ fn merge_coplanar_faces(brushes: &mut [BrushWinding], settings: &Settings) -> us
 struct Change {
     brush: usize,
     face: usize,
-    corners: Option<Vec<Vec3>>,
+    /// Where the new corners are in the list the change came with.
+    corners: Option<Range<usize>>,
+}
+
+/// What joining the faces of some groups came to, and the lists it works in.
+#[derive(Default)]
+struct Joins {
+    joined: usize,
+    changes: Vec<Change>,
+    corners: Vec<Vec3>,
+    /// Each face of the group laid out flat, with its bounds. `None` once another face
+    /// has taken it in.
+    shapes: Vec<Option<FlatShape>>,
+    grew: Vec<bool>,
+    order: Vec<usize>,
+    both: Vec<Vec2>,
+    sorted: Vec<Vec2>,
+    hull: Vec<Vec2>,
+}
+
+struct FlatShape {
+    points: SmallVec<[Vec2; 8]>,
+    min: Vec2,
+    max: Vec2,
+}
+
+impl FlatShape {
+    fn new(points: SmallVec<[Vec2; 8]>) -> Self {
+        let (min, max) = flat_bounds(&points);
+        Self { points, min, max }
+    }
 }
 
 /// Joins what can be joined among faces that share a plane, a texture and an
-/// alignment, and reports what to write back.
-fn join_one_group(group: &[(usize, usize)], brushes: &[BrushWinding]) -> (usize, Vec<Change>) {
-    let mut joined = 0usize;
+/// alignment, and adds what to write back to `joins`.
+fn join_one_group(group: &[(usize, usize)], brushes: &[BrushWinding], joins: &mut Joins) {
     if group.len() < 2 {
-        return (0, Vec::new());
+        return;
     }
+    let Joins {
+        joined,
+        changes,
+        corners,
+        shapes,
+        grew,
+        order,
+        both,
+        sorted,
+        hull,
+    } = joins;
     let plane = brushes[group[0].0].faces[group[0].1].plane;
     let (u, v) = plane_axes(plane.normal);
-    let flat = |p: Vec3| Vec2::new(p.dot(u), p.dot(v));
+    let flat = |p: &Vec3| Vec2::new(p.dot(u), p.dot(v));
 
     // Everything in the group laid out flat, kept here and updated in place
     // rather than read back out of the brushes every time.
-    let mut shapes: Vec<Option<SmallVec<[Vec2; 4]>>> = group
-        .iter()
-        .map(|(bi, fi)| {
-            Some(
-                brushes[*bi].faces[*fi]
-                    .vertices
-                    .iter()
-                    .map(|p| flat(*p))
-                    .collect(),
-            )
-        })
-        .collect();
+    shapes.clear();
+    shapes.extend(group.iter().map(|(bi, fi)| {
+        let vertices = &brushes[*bi].faces[*fi].vertices;
+        Some(FlatShape::new(vertices.iter().map(flat).collect()))
+    }));
+    grew.clear();
+    grew.resize(group.len(), false);
     // Sorted by where each face starts, so the sweep can stop early.
-    let mut grew = vec![false; group.len()];
-    let mut order: Vec<usize> = (0..group.len()).collect();
-    order.sort_by(|a, b| {
-        let (a_min, _) = flat_bounds(shapes[*a].as_ref().unwrap());
-        let (b_min, _) = flat_bounds(shapes[*b].as_ref().unwrap());
-        a_min
-            .x
-            .partial_cmp(&b_min.x)
+    order.clear();
+    order.extend(0..group.len());
+    let start = |face: usize| shapes[face].as_ref().map_or(0.0, |shape| shape.min.x);
+    order.sort_unstable_by(|&a, &b| {
+        start(a)
+            .partial_cmp(&start(b))
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.cmp(&b))
     });
 
-    let (mut both, mut sorted, mut hull) = (Vec::new(), Vec::new(), Vec::new());
     let mut again = true;
     while again {
         again = false;
         for oa in 0..order.len() {
             let a = order[oa];
-            if shapes[a].is_none() {
-                continue;
-            }
-            for &b in order.iter().skip(oa + 1) {
-                if shapes[b].is_none() {
-                    continue;
-                }
-                let (a_min, a_max) = flat_bounds(shapes[a].as_ref().unwrap());
-                let (b_min, b_max) = flat_bounds(shapes[b].as_ref().unwrap());
+            for &b in &order[oa + 1..] {
+                let Some(one) = &shapes[a] else { break };
+                let Some(two) = &shapes[b] else { continue };
                 // Past the end of this one, and so is everything after it.
-                if b_min.x > a_max.x + 0.05 {
+                if two.min.x > one.max.x + 0.05 {
                     break;
                 }
-                if b_max.x < a_min.x - 0.05 || b_max.y < a_min.y - 0.05 || b_min.y > a_max.y + 0.05
+                if two.max.x < one.min.x - 0.05
+                    || two.max.y < one.min.y - 0.05
+                    || two.min.y > one.max.y + 0.05
                 {
                     continue;
                 }
 
-                let one = shapes[a].as_ref().unwrap();
-                let two = shapes[b].as_ref().unwrap();
+                let (one, two) = (&one.points, &two.points);
                 // A convex join between adjacent convex faces needs a common
                 // edge. Equal windings traverse it in opposite directions.
                 // Otherwise overlap could cancel a dent in the area test.
@@ -526,25 +567,25 @@ fn join_one_group(group: &[(usize, usize)], brushes: &[BrushWinding]) -> (usize,
                 both.clear();
                 both.extend_from_slice(one);
                 both.extend_from_slice(two);
-                convex_hull_into(&both, &mut sorted, &mut hull);
+                convex_hull_into(both, sorted, hull);
                 if hull.len() < 3 {
                     continue;
                 }
                 // The hull walk always comes back counter-clockwise; a face pointing
                 // the other way has to be turned back round or it is drawn from behind.
-                if signed_area(&hull) * signed_area(one) < 0.0 {
+                if signed_area(hull) * signed_area(one) < 0.0 {
                     hull.reverse();
                 }
                 // The hull is bigger than the two faces together exactly when their
                 // union has a dent.
                 let together = polygon_area(one) + polygon_area(two);
-                if polygon_area(&hull) > together * (1.0 + 1e-9) + 1e-7 {
+                if polygon_area(hull) > together * (1.0 + 1e-9) + 1e-7 {
                     continue;
                 }
-                shapes[a] = Some(SmallVec::from_slice(&hull));
+                shapes[a] = Some(FlatShape::new(SmallVec::from_slice(hull)));
                 shapes[b] = None;
                 grew[a] = true;
-                joined += 1;
+                *joined += 1;
                 // No restart. This face carries on swallowing whatever else
                 // it touches, and the sweep moves on when it runs out.
                 again = true;
@@ -553,30 +594,24 @@ fn join_one_group(group: &[(usize, usize)], brushes: &[BrushWinding]) -> (usize,
     }
 
     // Groups never share a face, so only writing has to take turns.
-    let mut changes: Vec<Change> = Vec::new();
-    for (slot, (bi, fi)) in group.iter().enumerate() {
-        match &shapes[slot] {
-            None => changes.push(Change {
-                brush: *bi,
-                face: *fi,
-                corners: None,
-            }),
-            Some(points) => {
-                if !grew[slot] {
-                    continue;
-                }
-                let corner = brushes[*bi].faces[*fi].vertices[0];
+    for (slot, &(brush, face)) in group.iter().enumerate() {
+        let new_corners = match &shapes[slot] {
+            None => None,
+            Some(_) if !grew[slot] => continue,
+            Some(shape) => {
+                let corner = brushes[brush].faces[face].vertices[0];
                 let base = corner - u * corner.dot(u) - v * corner.dot(v);
-                let vertices: Vec<Vec3> = points.iter().map(|p| base + u * p.x + v * p.y).collect();
-                changes.push(Change {
-                    brush: *bi,
-                    face: *fi,
-                    corners: Some(vertices),
-                });
+                let first = corners.len();
+                corners.extend(shape.points.iter().map(|p| base + u * p.x + v * p.y));
+                Some(first..corners.len())
             }
-        }
+        };
+        changes.push(Change {
+            brush,
+            face,
+            corners: new_corners,
+        });
     }
-    (joined, changes)
 }
 
 fn flat_bounds(points: &[Vec2]) -> (Vec2, Vec2) {
@@ -620,30 +655,36 @@ fn weld_stray_corners(brushes: &mut [BrushWinding], settings: &Settings) -> usiz
     );
 
     // Same again: planes do not share faces, so they can be welded all at once
-    // and written back in order.
-    let done: Vec<Vec<(usize, usize, Vec<Vec3>)>> = if planes.len() >= 8 {
+    // and written back in any order.
+    let weld = |mut welds: Welds, group: usize| {
+        weld_one_plane(planes.get(group), &live, brushes, &mut welds);
+        welds
+    };
+    let done: Vec<Welds> = if planes.len() >= 8 {
         (0..planes.len())
             .into_par_iter()
-            .map(|group| weld_one_plane(planes.get(group), &live, brushes))
+            .fold(Welds::default, weld)
             .collect()
     } else {
-        planes
-            .iter()
-            .map(|group| weld_one_plane(group, &live, brushes))
-            .collect()
+        vec![(0..planes.len()).fold(Welds::default(), weld)]
     };
 
     let mut welded = 0usize;
-    for changes in done {
-        for (bi, fi, corners) in changes {
-            welded += corners.len() - brushes[bi].faces[fi].vertices.len();
-            let face = &mut brushes[bi].faces[fi];
+    for welds in done {
+        for (bi, fi, corners) in &welds.changes {
+            let corners = &welds.corners[corners.clone()];
+            let face = &mut brushes[*bi].faces[*fi];
+            welded += corners.len() - face.vertices.len();
+            if face.normals.is_empty() {
+                face.vertices = Ring::from_slice(corners);
+                continue;
+            }
             // weld_one_plane retains each original point in order and inserts
             // zero or more points after it. Preserve its smoothing and interpolate
             // only the normals of new points along the original edge.
             let mut edge = 0;
             let mut normals = Ring::with_capacity(corners.len());
-            for &point in &corners {
+            for &point in corners {
                 let next = (edge + 1) % face.vertices.len();
                 if point == face.vertices[next] {
                     edge = next;
@@ -663,41 +704,59 @@ fn weld_stray_corners(brushes: &mut [BrushWinding], settings: &Settings) -> usiz
                 }
             }
             face.normals = normals;
-            face.vertices = corners.into();
+            face.vertices = Ring::from_slice(corners);
         }
     }
     welded
 }
 
-/// Every face on one plane that needs corners put back, with its new corners.
+/// The faces of some planes that need corners put back, and the lists the search works in.
+#[derive(Default)]
+struct Welds {
+    /// The brush, the face, and where its new corners are in `corners`.
+    changes: Vec<(usize, usize, Range<usize>)>,
+    corners: Vec<Vec3>,
+    /// Every corner on the plane, with the face it belongs to and its rank.
+    on_plane: Vec<(Vec3, usize, usize)>,
+    found: Vec<(usize, Vec3)>,
+    sitting: Vec<Vec3>,
+}
+
+/// Adds every face on one plane that needs corners put back to `welds`.
 fn weld_one_plane(
     group: &[usize],
     live: &[(usize, usize)],
     brushes: &[BrushWinding],
-) -> Vec<(usize, usize, Vec<Vec3>)> {
-    let mut out = Vec::new();
+    welds: &mut Welds,
+) {
     if group.len() < 2 {
-        return out;
+        return;
     }
-    let mut corners: Vec<(Vec3, usize, usize)> = Vec::new();
+    let Welds {
+        changes,
+        corners: grown,
+        on_plane: corners,
+        found,
+        sitting,
+    } = welds;
+    corners.clear();
     for slot in group.iter() {
         let (bi, fi) = live[*slot];
-        corners.extend(
-            brushes[bi].faces[fi]
-                .vertices
-                .iter()
-                .map(|p| (*p, *slot, 0)),
-        );
+        for p in &brushes[bi].faces[fi].vertices {
+            corners.push((*p, *slot, corners.len()));
+        }
     }
+    // Corners level with each other stay in the order of their ranks.
     let sort_along = |corners: &mut [(Vec3, usize, usize)], axis: usize| {
-        corners.sort_by(|a, b| {
+        corners.sort_unstable_by(|a, b| {
             a.0[axis]
                 .partial_cmp(&b.0[axis])
                 .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.2.cmp(&b.2))
         });
     };
     // Of several corners at one place, the first along x is the one that is kept.
-    sort_along(&mut corners, 0);
+    sort_along(corners, 0);
     let mut low = Vec3::splat(f64::INFINITY);
     let mut high = Vec3::splat(f64::NEG_INFINITY);
     for (rank, corner) in corners.iter_mut().enumerate() {
@@ -716,16 +775,13 @@ fn weld_one_plane(
         2
     };
     if axis != 0 {
-        sort_along(&mut corners, axis);
+        sort_along(corners, axis);
     }
 
-    let mut grown: Vec<Vec3> = Vec::new();
-    let mut found: Vec<(usize, Vec3)> = Vec::new();
-    let mut sitting: Vec<Vec3> = Vec::new();
     for slot in group.iter() {
         let (bi, fi) = live[*slot];
         let mine = &brushes[bi].faces[fi].vertices;
-        grown.clear();
+        let first = grown.len();
 
         for corner in 0..mine.len() {
             let from = mine[corner];
@@ -734,9 +790,9 @@ fn weld_one_plane(
             let low = from.min(to) - Vec3::splat(VERTEX_EPSILON);
             let high = from.max(to) + Vec3::splat(VERTEX_EPSILON);
 
-            let first = corners.partition_point(|(p, _, _)| p[axis] < low[axis]);
+            let near = corners.partition_point(|(p, _, _)| p[axis] < low[axis]);
             found.clear();
-            for (p, owner, rank) in corners[first..].iter() {
+            for (p, owner, rank) in corners[near..].iter() {
                 if p[axis] > high[axis] {
                     break;
                 }
@@ -749,7 +805,7 @@ fn weld_one_plane(
             }
             found.sort_unstable_by_key(|(rank, _)| *rank);
             sitting.clear();
-            for &(_, p) in &found {
+            for &(_, p) in found.iter() {
                 if !sitting.iter().any(|q| q.distance_squared(p) < 1e-8) {
                     sitting.push(p);
                 }
@@ -759,14 +815,15 @@ fn weld_one_plane(
                     .partial_cmp(&from.distance_squared(*b))
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
-            grown.extend_from_slice(&sitting);
+            grown.extend_from_slice(sitting);
         }
 
-        if grown.len() != mine.len() {
-            out.push((bi, fi, grown.clone()));
+        if grown.len() - first == mine.len() {
+            grown.truncate(first);
+        } else {
+            changes.push((bi, fi, first..grown.len()));
         }
     }
-    out
 }
 
 /// Bends a patch into triangles and adds them to a surface.
@@ -1281,7 +1338,7 @@ fn smooth_normals(brushes: &mut [BrushWinding], angle_degrees: f64) {
         }
         let originals: Vec<Vec3> = members
             .iter()
-            .map(|(bi, fi, vi)| brushes[*bi].faces[*fi].normals[*vi])
+            .map(|(bi, fi, vi)| brushes[*bi].faces[*fi].normal(*vi))
             .collect();
 
         let mut smoothed = Vec::with_capacity(members.len());
@@ -1301,7 +1358,11 @@ fn smooth_normals(brushes: &mut [BrushWinding], angle_degrees: f64) {
         for (slot, (bi, fi, vi)) in members.iter().enumerate() {
             let n = smoothed[slot];
             if n != Vec3::ZERO {
-                brushes[*bi].faces[*fi].normals[*vi] = n;
+                let face = &mut brushes[*bi].faces[*fi];
+                if face.normals.is_empty() {
+                    face.normals = smallvec![face.plane.normal; face.vertices.len()];
+                }
+                face.normals[*vi] = n;
             }
         }
     }
@@ -1582,7 +1643,7 @@ pub fn build_solid(
                 for (i, v) in face.vertices.iter().enumerate() {
                     surface.vertices.push(Vertex {
                         position: to_local(*v),
-                        normal: math::to_godot(face.normals[i]),
+                        normal: math::to_godot(face.normal(i)),
                         uv: face_uv(*v, &face.plane, &face.uv, size),
                     });
                 }
@@ -3451,7 +3512,14 @@ concrete
             }
             let mut welded = 0;
             for group in planes.values().filter(|group| group.len() > 1) {
-                let found = weld_one_plane(group, &live, &brushes);
+                let mut welds = Welds::default();
+                weld_one_plane(group, &live, &brushes, &mut welds);
+                let corners = |range: &Range<usize>| welds.corners[range.clone()].to_vec();
+                let found: Welded = welds
+                    .changes
+                    .iter()
+                    .map(|(b, f, range)| (*b, *f, corners(range)))
+                    .collect();
                 assert_eq!(found, plain(group, &live, &brushes));
                 welded += found.len();
             }

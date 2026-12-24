@@ -61,10 +61,11 @@ struct Stream {
 }
 
 impl Stream {
-    fn with_room(room: usize) -> Self {
+    /// `line` is how long a line of the text usually is.
+    fn with_room(room: usize, line: usize) -> Self {
         Stream {
             keys: HashMap::with_capacity_and_hasher(room, BuildHasherDefault::default()),
-            text: String::new(),
+            text: String::with_capacity(room * line),
             count: 0,
         }
     }
@@ -98,58 +99,79 @@ pub(crate) fn write_surfaces(
     source_name: &str,
     options: ObjOptions,
 ) -> String {
-    // Sized up front: a mesh of a quarter million triangles would otherwise
-    // grow and rehash these a dozen times on the way.
-    let room: usize = surfaces.iter().map(|s| s.vertices.len()).sum();
-    let mut positions = Stream::with_room(room);
-    let mut uvs = Stream::with_room(room);
-    let mut normals = Stream::with_room(room);
-    let mut faces = String::new();
+    // An empty surface has no object in the file, and its vertices are not written.
+    let drawn = || surfaces.iter().filter(|s| !s.indices.is_empty());
+    let vertices = || drawn().flat_map(|s| &s.vertices);
+    let room: usize = drawn().map(|s| s.vertices.len()).sum();
 
-    for surface in surfaces {
-        if surface.indices.is_empty() {
-            continue;
-        }
+    // The three streams have nothing to do with each other. Each is a line for every
+    // different value and, for every vertex, the number of its line.
+    let positions = || {
+        let mut stream = Stream::with_room(room, 24);
+        let ids: Vec<u32> = vertices()
+            .map(|v| stream.intern("v", &[v.position.x, v.position.y, v.position.z]))
+            .collect();
+        (stream.text, ids)
+    };
+    let uvs = || {
+        let mut stream = Stream::with_room(room, 20);
+        let ids: Vec<u32> = vertices()
+            .map(|v| {
+                let uv_v = if options.flip_uv_v {
+                    1.0 - v.uv.y
+                } else {
+                    v.uv.y
+                };
+                stream.intern("vt", &[v.uv.x, uv_v])
+            })
+            .collect();
+        (stream.text, ids)
+    };
+    let normals = || {
+        // Few directions, however many vertices.
+        let mut stream = Stream::with_room(room.min(64), 32);
+        let ids: Vec<u32> = vertices()
+            .map(|v| stream.intern("vn", &[v.normal.x, v.normal.y, v.normal.z]))
+            .collect();
+        (stream.text, ids)
+    };
+    let ((positions, p), ((uvs, t), (normals, n))) = if room >= 4096 {
+        rayon::join(positions, || rayon::join(uvs, normals))
+    } else {
+        (positions(), (uvs(), normals()))
+    };
+
+    let triangles: usize = drawn().map(|s| s.indices.len() / 3).sum();
+    let mut faces = String::with_capacity(triangles * 44);
+    let mut base = 0;
+    for surface in drawn() {
         // The surface name doubles as the object name, so the surface order in
         // the imported mesh matches `mesh.surfaces`.
         let name = sanitize(&surface.texture);
         let _ = writeln!(faces, "o {name}");
         let _ = writeln!(faces, "usemtl {name}");
 
-        let mut refs: Vec<(u32, u32, u32)> = Vec::with_capacity(surface.vertices.len());
-        for v in &surface.vertices {
-            let p = positions.intern("v", &[v.position.x, v.position.y, v.position.z]);
-            let uv_v = if options.flip_uv_v {
-                1.0 - v.uv.y
-            } else {
-                v.uv.y
-            };
-            let t = uvs.intern("vt", &[v.uv.x, uv_v]);
-            let n = normals.intern("vn", &[v.normal.x, v.normal.y, v.normal.z]);
-            refs.push((p, t, n));
-        }
-
-        for tri in surface.indices.chunks(3) {
-            if tri.len() < 3 {
-                continue;
-            }
-            let order = if options.flip_faces {
-                [0usize, 1, 2]
-            } else {
-                [0usize, 2, 1]
-            };
+        let order = if options.flip_faces {
+            [0usize, 1, 2]
+        } else {
+            [0usize, 2, 1]
+        };
+        for tri in surface.indices.as_chunks::<3>().0 {
             faces.push('f');
             for slot in order {
-                let (p, t, n) = refs[tri[slot] as usize];
-                let _ = write!(faces, " {p}/{t}/{n}");
+                let vertex = base + tri[slot] as usize;
+                for (separator, ids) in [(' ', &p), ('/', &t), ('/', &n)] {
+                    faces.push(separator);
+                    push_count(&mut faces, ids[vertex]);
+                }
             }
             faces.push('\n');
         }
+        base += surface.vertices.len();
     }
 
-    let mut out = String::with_capacity(
-        positions.text.len() + uvs.text.len() + normals.text.len() + faces.len() + 256,
-    );
+    let mut out =
+        String::with_capacity(positions.len() + uvs.len() + normals.len() + faces.len() + 256);
     let _ = writeln!(out, "# generated by heron_brush from {source_name}");
     let _ = writeln!(
         out,
@@ -157,11 +179,26 @@ pub(crate) fn write_surfaces(
         surfaces.len(),
         surfaces.iter().map(|s| s.indices.len() / 3).sum::<usize>()
     );
-    out.push_str(&positions.text);
-    out.push_str(&uvs.text);
-    out.push_str(&normals.text);
+    out.push_str(&positions);
+    out.push_str(&uvs);
+    out.push_str(&normals);
     out.push_str(&faces);
     out
+}
+
+/// Appends a whole number without the formatter's detour.
+fn push_count(out: &mut String, mut value: u32) {
+    let mut digits = [0u8; 10];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    out.extend(digits[start..].iter().map(|&b| char::from(b)));
 }
 
 /// OBJ names cannot hold whitespace, and Godot uses them as surface names.

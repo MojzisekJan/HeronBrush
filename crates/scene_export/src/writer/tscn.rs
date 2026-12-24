@@ -1,6 +1,6 @@
 //! Godot text scene writer.
 
-use crate::scene::{escape_string, GdValue, Node, ResourceIds, Scene};
+use crate::scene::{Escaped, GdValue, Node, ResourceIds, Scene};
 use indexmap::IndexMap;
 use std::fmt::Write as _;
 
@@ -20,11 +20,8 @@ impl ExtResources {
 }
 
 impl ResourceIds for ExtResources {
-    fn ext_id(&self, _ty: &str, path: &str) -> String {
-        self.entries
-            .get(path)
-            .map(|(_, id)| id.clone())
-            .unwrap_or_else(|| path.to_string())
+    fn ext_id<'a>(&'a self, _ty: &str, path: &'a str) -> &'a str {
+        self.entries.get(path).map_or(path, |(_, id)| id)
     }
 }
 
@@ -63,7 +60,7 @@ pub fn write(scene: &Scene) -> String {
         let _ = writeln!(
             out,
             "[ext_resource type=\"{ty}\" path=\"{}\" id=\"{id}\"]",
-            escape_string(path)
+            Escaped(path)
         );
     }
     if !ext.entries.is_empty() {
@@ -80,16 +77,16 @@ pub fn write(scene: &Scene) -> String {
         out.push('\n');
     }
 
-    write_node(&scene.root, None, &ext, &mut out);
+    write_node(&scene.root, 0, &mut String::new(), &ext, &mut out);
 
     for c in &scene.connections {
         let _ = writeln!(
             out,
             "[connection signal=\"{}\" from=\"{}\" to=\"{}\" method=\"{}\"]",
-            escape_string(&c.signal),
-            escape_string(&c.from),
-            escape_string(&c.to),
-            escape_string(&c.method)
+            Escaped(&c.signal),
+            Escaped(&c.from),
+            Escaped(&c.to),
+            Escaped(&c.method)
         );
     }
     out
@@ -119,19 +116,25 @@ fn collect_value(value: &GdValue, ext: &mut ExtResources) {
     }
 }
 
-fn write_node(node: &Node, parent_path: Option<&str>, ext: &ExtResources, out: &mut String) {
-    let _ = write!(out, "[node name=\"{}\"", escape_string(&node.name));
+/// Writes a node and everything under it. `path` is where the parent of the node is, below
+/// the root of the scene, and `depth` how many nodes are above it.
+fn write_node(node: &Node, depth: usize, path: &mut String, ext: &ExtResources, out: &mut String) {
+    let _ = write!(out, "[node name=\"{}\"", Escaped(&node.name));
     if node.instance.is_none() && !node.class.is_empty() {
         let _ = write!(out, " type=\"{}\"", node.class);
     }
-    if let Some(parent) = parent_path {
-        let _ = write!(out, " parent=\"{parent}\"");
+    match depth {
+        0 => {}
+        1 => out.push_str(" parent=\".\""),
+        _ => {
+            let _ = write!(out, " parent=\"{path}\"");
+        }
     }
-    if let Some(path) = &node.instance {
+    if let Some(scene) = &node.instance {
         let _ = write!(
             out,
             " instance=ExtResource(\"{}\")",
-            ext.ext_id("PackedScene", path)
+            ext.ext_id("PackedScene", scene)
         );
     }
     if !node.groups.is_empty() {
@@ -140,17 +143,17 @@ fn write_node(node: &Node, parent_path: Option<&str>, ext: &ExtResources, out: &
             if i > 0 {
                 out.push_str(", ");
             }
-            let _ = write!(out, "\"{}\"", escape_string(g));
+            let _ = write!(out, "\"{}\"", Escaped(g));
         }
         out.push(']');
     }
     out.push_str("]\n");
 
-    if let Some(path) = &node.script {
+    if let Some(script) = &node.script {
         let _ = writeln!(
             out,
             "script = ExtResource(\"{}\")",
-            ext.ext_id("Script", path)
+            ext.ext_id("Script", script)
         );
     }
     for (key, value) in &node.properties {
@@ -165,14 +168,17 @@ fn write_node(node: &Node, parent_path: Option<&str>, ext: &ExtResources, out: &
     }
     out.push('\n');
 
-    let child_parent = match parent_path {
-        None => ".".to_string(),
-        Some(".") => node.name.clone(),
-        Some(p) => format!("{p}/{}", node.name),
-    };
-    for child in &node.children {
-        write_node(child, Some(&child_parent), ext, out);
+    let above = path.len();
+    if depth > 0 {
+        if depth > 1 {
+            path.push('/');
+        }
+        path.push_str(&node.name);
     }
+    for child in &node.children {
+        write_node(child, depth + 1, path, ext, out);
+    }
+    path.truncate(above);
 }
 
 #[cfg(test)]

@@ -190,30 +190,42 @@ pub(crate) fn swallowed_where(
     if brushes.len() < 2 {
         return Vec::new();
     }
-    let corners = |brush: &Brush| {
-        if eligible(brush) {
-            crate::overlap::corners_of(&brush.planes())
-        } else {
-            Vec::new()
+    // The corners of 64 brushes at a time in one list, with where those of each brush end.
+    const CHUNK: usize = 64;
+    let cut = |brushes: &[Brush]| {
+        let mut points = Vec::with_capacity(brushes.iter().map(|b| b.faces.len() * 4).sum());
+        let mut ends = [0; CHUNK];
+        for (brush, end) in brushes.iter().zip(&mut ends) {
+            if eligible(brush) {
+                crate::overlap::add_corners_of(&brush.planes(), &mut points);
+            }
+            *end = points.len();
         }
+        (points, ends)
     };
-    let corners: Vec<Vec<Vec3>> = if brushes.len() >= 64 {
-        brushes.par_iter().map(corners).collect()
+    let chunks: Vec<(Vec<Vec3>, [usize; CHUNK])> = if brushes.len() >= CHUNK {
+        brushes.par_chunks(CHUNK).map(cut).collect()
     } else {
-        brushes.iter().map(corners).collect()
+        vec![cut(brushes)]
     };
-    let boxes: Vec<(Vec3, Vec3)> = corners.iter().map(|points| bounds_of(points)).collect();
+    let corners = |brush: usize| {
+        let (points, ends) = &chunks[brush / CHUNK];
+        let at = brush % CHUNK;
+        let start = if at == 0 { 0 } else { ends[at - 1] };
+        &points[start..ends[at]]
+    };
+    let boxes: Vec<(Vec3, Vec3)> = (0..brushes.len()).map(|i| bounds_of(corners(i))).collect();
     // A brush left open on one side has no end there, so it encloses nothing.
     let closed: Vec<bool> = brushes
         .iter()
-        .zip(&corners)
-        .map(|(brush, points)| !crate::geometry::runs_off_open_brush(&brush.planes(), points))
+        .enumerate()
+        .map(|(i, brush)| !crate::geometry::runs_off_open_brush(&brush.planes(), corners(i)))
         .collect();
 
     // Swept, so brushes nowhere near each other are never compared. Without it
     // ten thousand brushes spend seconds asking every brush about every other.
     let mut order: Vec<usize> = (0..brushes.len())
-        .filter(|&i| corners[i].len() >= 4)
+        .filter(|&i| corners(i).len() >= 4)
         .collect();
     order.sort_by(|a, b| {
         boxes[*a]
@@ -232,8 +244,8 @@ pub(crate) fn swallowed_where(
             }
             // Both ways round: the sweep only says the two are near each other,
             // not which of them is the bigger.
-            let i_in_j = fits(boxes[i], boxes[j]) && inside(&corners[i], &brushes[j]);
-            let j_in_i = fits(boxes[j], boxes[i]) && inside(&corners[j], &brushes[i]);
+            let i_in_j = fits(boxes[i], boxes[j]) && inside(corners(i), &brushes[j]);
+            let j_in_i = fits(boxes[j], boxes[i]) && inside(corners(j), &brushes[i]);
             if i_in_j && j_in_i {
                 // The same brush drawn twice. One of them has to stay, or the
                 // wall disappears; the first one keeps its place.

@@ -92,7 +92,7 @@ fn push_millionths(out: &mut String, value: i64) {
     while end > 11 && text[end - 1] == b'0' {
         end -= 1;
     }
-    out.extend(text[start..end].iter().map(|&b| char::from(b)));
+    out.push_str(std::str::from_utf8(&text[start..end]).unwrap_or_default());
 }
 
 #[cfg(test)]
@@ -114,24 +114,32 @@ fn push_floats(out: &mut String, prefix: &str, values: &[f64]) {
     out.push(')');
 }
 
-pub fn escape_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            _ => out.push(c),
+/// Text as it stands between the quotes of a scene file.
+pub(crate) struct Escaped<'a>(pub &'a str);
+
+impl std::fmt::Display for Escaped<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut plain = 0;
+        for (at, byte) in self.0.bytes().enumerate() {
+            let escape = match byte {
+                b'"' => "\\\"",
+                b'\\' => "\\\\",
+                b'\n' => "\\n",
+                b'\t' => "\\t",
+                b'\r' => "\\r",
+                _ => continue,
+            };
+            f.write_str(&self.0[plain..at])?;
+            f.write_str(escape)?;
+            plain = at + 1;
         }
+        f.write_str(&self.0[plain..])
     }
-    out
 }
 
 /// Resolves an external resource path to the id the writer assigned it.
 pub trait ResourceIds {
-    fn ext_id(&self, ty: &str, path: &str) -> String;
+    fn ext_id<'a>(&'a self, ty: &str, path: &'a str) -> &'a str;
 }
 
 impl GdValue {
@@ -143,7 +151,7 @@ impl GdValue {
             }
             GdValue::Float(v) => push_float(out, *v),
             GdValue::Str(v) => {
-                let _ = write!(out, "\"{}\"", escape_string(v));
+                let _ = write!(out, "\"{}\"", Escaped(v));
             }
             GdValue::Vec2(v) => push_floats(out, "Vector2(", &[v.x, v.y]),
             GdValue::Vec3(v) => push_floats(out, "Vector3(", &[v.x, v.y, v.z]),
@@ -197,7 +205,7 @@ impl GdValue {
                 }
                 out.push_str("{\n");
                 for (i, (k, v)) in entries.iter().enumerate() {
-                    let _ = write!(out, "\"{}\": ", escape_string(k));
+                    let _ = write!(out, "\"{}\": ", Escaped(k));
                     v.write(out, ids);
                     if i + 1 < entries.len() {
                         out.push(',');
@@ -207,7 +215,7 @@ impl GdValue {
                 out.push('}');
             }
             GdValue::NodePath(p) => {
-                let _ = write!(out, "NodePath(\"{}\")", escape_string(p));
+                let _ = write!(out, "NodePath(\"{}\")", Escaped(p));
             }
             GdValue::ExtResource { ty, path } => {
                 let _ = write!(out, "ExtResource(\"{}\")", ids.ext_id(ty, path));
@@ -389,8 +397,8 @@ mod tests {
 
     struct NoIds;
     impl ResourceIds for NoIds {
-        fn ext_id(&self, _ty: &str, path: &str) -> String {
-            path.to_string()
+        fn ext_id<'a>(&'a self, _ty: &str, path: &'a str) -> &'a str {
+            path
         }
     }
 

@@ -85,7 +85,9 @@ pub fn find(entities: &[Entity], skip: impl Fn(&Entity, &Brush) -> bool) -> Vec<
         let entity = &entities[*entity_index];
         let planes = entity.brushes[*brush_index].planes();
         let mut edges = Vec::new();
-        let points = clipped_corners(&planes, Vec3::splat(-1.0e5), Vec3::splat(1.0e5), |face| {
+        let mut points = Vec::with_capacity(planes.len() * 4);
+        let far = Vec3::splat(1.0e5);
+        clipped_corners(&planes, -far, far, &mut points, |face| {
             for i in 0..face.len() {
                 let edge = face[(i + 1) % face.len()] - face[i];
                 if let Some(dir) = edge.try_normalize() {
@@ -170,20 +172,28 @@ pub fn corners_of(planes: &[Plane]) -> Vec<Vec3> {
 /// windings are sized to that box instead of to 100000 units, so a large merged plane
 /// set does not spend its time clipping enormous polygons down.
 pub fn corners_within(planes: &[Plane], min: Vec3, max: Vec3) -> Vec<Vec3> {
-    clipped_corners(planes, min, max, |_| {})
+    // Four corners to a face, which is what a box has.
+    let mut points = Vec::with_capacity(planes.len() * 4);
+    clipped_corners(planes, min, max, &mut points, |_| {});
+    points
+}
+
+/// Adds the [`corners_of`] a brush to `out`.
+pub(crate) fn add_corners_of(planes: &[Plane], out: &mut Vec<Vec3>) {
+    let far = Vec3::splat(1.0e5);
+    clipped_corners(planes, -far, far, out, |_| {});
 }
 
 fn clipped_corners(
     planes: &[Plane],
     min: Vec3,
     max: Vec3,
+    points: &mut Vec<Vec3>,
     mut visit: impl FnMut(&[Vec3]),
-) -> Vec<Vec3> {
+) {
     let around = (min + max) * 0.5;
     // Half the box diagonal, with room to spare, so the square always covers the face.
     let size = ((max - min).length() * 0.75).max(1.0);
-    // Four corners to a face, which is what a box has.
-    let mut points: Vec<Vec3> = Vec::with_capacity(planes.len() * 4);
     math::with_cutting_lists(|winding, scratch| {
         for (i, plane) in planes.iter().enumerate() {
             math::base_winding_around_into(winding, plane, around, size);
@@ -201,7 +211,6 @@ fn clipped_corners(
             points.extend_from_slice(winding);
         }
     });
-    points
 }
 
 /// Whether two convex brushes share space, and by how much.
