@@ -178,6 +178,22 @@ pub(crate) fn entity_links(document: &Document) -> Rc<Vec<crate::view_filters::E
     kept(&LINKS, document, (), || document.entity_links())
 }
 
+/// [`Document::entity_box_outlines`], kept while the document, its models and the filters
+/// stay the same.
+pub(crate) fn entity_box_outlines(
+    document: &Document,
+    filters: &ViewFilters,
+) -> Rc<Vec<crate::document::EntityBox>> {
+    thread_local! {
+        static BOXES: KeptSlot<(ViewFilters, u64), Vec<crate::document::EntityBox>> =
+            const { RefCell::new(None) };
+    }
+    let also = (*filters, document.entity_picture_revision().1);
+    kept(&BOXES, document, also, || {
+        document.entity_box_outlines(filters)
+    })
+}
+
 /// [`Document::group_bounds`], kept while the document stays the same.
 fn group_bounds(document: &Document) -> Rc<Vec<crate::document::GroupBounds>> {
     thread_local! {
@@ -350,11 +366,32 @@ fn bounds_and_links_key(
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = picture_hasher(state, document, viewport);
+    bounds_and_links_content(document, filters).hash(&mut h);
+    h.finish()
+}
+
+/// A hash of what [`draw_bounds_and_links`] draws rather than of the revision, as a drag of
+/// brushes in no group moves none of it. The views share it.
+fn bounds_and_links_content(document: &Document, filters: &ViewFilters) -> u64 {
+    thread_local! {
+        static CONTENT: KeptSlot<(bool, bool, u8), u64> = const { RefCell::new(None) };
+    }
+    let shown = (
+        filters.show_group_bounds,
+        filters.show_brush_entity_bounds,
+        filters.entity_links as u8,
+    );
+    *kept(&CONTENT, document, shown, || {
+        hash_bounds_and_links(document, filters)
+    })
+}
+
+fn hash_bounds_and_links(document: &Document, filters: &ViewFilters) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
     fn point(at: Vec3d, h: &mut impl Hasher) {
         [at.x(), at.y(), at.z()].map(f64::to_bits).hash(h);
     }
-    // What is drawn rather than the revision, as a drag of brushes in no group moves none
-    // of it.
     if filters.show_group_bounds {
         for group in group_bounds(document).iter() {
             point(group.bounds.min, &mut h);

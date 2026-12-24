@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Mutex, PoisonError};
 
 use editor_core::i18n::{tr, translation_key};
 use eframe::egui::{self, Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, Ui};
@@ -21,11 +22,20 @@ use crate::theme;
 pub use editor_core::tool::Tool;
 
 /// A tool's icon, as egui loads it.
-fn tool_icon(tool: Tool) -> (String, &'static [u8]) {
-    (
-        format!("bytes://tool-{}.svg", tool.name().replace(' ', "-")),
-        tool.icon_svg().as_bytes(),
-    )
+fn tool_icon(tool: Tool) -> (&'static str, &'static [u8]) {
+    static URIS: Mutex<Vec<(Tool, &'static str)>> = Mutex::new(Vec::new());
+    let mut uris = URIS.lock().unwrap_or_else(PoisonError::into_inner);
+    let uri = match uris.iter().find(|(of, _)| *of == tool) {
+        Some(&(_, uri)) => uri,
+        None => {
+            let name = tool.name().replace(' ', "-");
+            // One short text for each of the few tools, for as long as the program runs.
+            let uri: &'static str = format!("bytes://tool-{name}.svg").leak();
+            uris.push((tool, uri));
+            uri
+        }
+    };
+    (uri, tool.icon_svg().as_bytes())
 }
 
 const FLIP_HORIZONTAL: (&str, &[u8]) = (
@@ -1010,7 +1020,7 @@ impl Chrome {
             if response.clicked() {
                 self.document.borrow_mut().flip_selection(axis);
             }
-            paint_tool(ui, slot, (icon.0.to_string(), icon.1), &response, false);
+            paint_tool(ui, slot, icon, &response, false);
             x += step;
         }
         x = separator(ui, x, rect);
@@ -1543,7 +1553,7 @@ fn paint_flat(ui: &Ui, slot: Rect, response: &egui::Response, open: bool) {
 fn paint_tool(
     ui: &Ui,
     slot: Rect,
-    (uri, bytes): (String, &'static [u8]),
+    (uri, bytes): (&'static str, &'static [u8]),
     response: &egui::Response,
     active: bool,
 ) {

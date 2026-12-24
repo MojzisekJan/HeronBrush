@@ -2515,7 +2515,7 @@ impl Scene3d {
 
         // Point entities drawn as boxes: their edges in the class's colour, or the
         // selection's, over the see-through fill, as the flat views outline them.
-        for entity in document.entity_box_outlines(&current_filters) {
+        for entity in crate::view2d::entity_box_outlines(document, &current_filters).iter() {
             let colour = if entity.selected {
                 pref(|p| p.selected_edge_color).rgba_f32()
             } else {

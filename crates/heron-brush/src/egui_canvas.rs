@@ -567,7 +567,7 @@ impl<'a> EguiCanvas<'a> {
 
     fn font(&self, size: f64) -> egui::FontId {
         if self.state.bold {
-            let bold = egui::FontFamily::Name("bold".into());
+            let bold = crate::theme::bold();
             // The bold family exists once the theme has loaded its fonts; plain text
             // stands in before that.
             let loaded = self

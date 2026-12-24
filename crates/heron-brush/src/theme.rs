@@ -408,7 +408,9 @@ pub fn radius() -> u8 {
 
 /// The bold family, registered when the system has Ubuntu Bold.
 pub fn bold() -> FontFamily {
-    FontFamily::Name("bold".into())
+    static BOLD: std::sync::LazyLock<FontFamily> =
+        std::sync::LazyLock::new(|| FontFamily::Name("bold".into()));
+    BOLD.clone()
 }
 
 /// The welcome screen's heading face, Chakra Petch: `DISPLAY` semibold, `DISPLAY_BOLD`
