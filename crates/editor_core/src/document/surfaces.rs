@@ -143,7 +143,7 @@ pub struct SurfaceCache {
     nodes: FxHashMap<NodeId, NodeSurface>,
     order: Vec<NodeId>,
     /// Buffers of the surfaces a drag replaced, for its next step. At most one batch.
-    spare: Vec<(Vec<Triangle>, Vec<FaceRun>)>,
+    spare: Vec<SurfaceBuffers>,
     triangle_count: usize,
     motions: HashMap<NodeId, Motion>,
     walk: u64,
@@ -631,9 +631,19 @@ impl Document {
             // Keep at most one batch of output buffers. When a surface
             // compares equal, its temporary storage can serve the next batch.
             // A drag builds the same surfaces again on its next step, so a small batch stays.
-            let mut built = std::mem::take(&mut cache.spare);
+            let mut spare = std::mem::take(&mut cache.spare);
+            let one_batch = jobs.len() <= batch_size;
             for jobs in jobs.chunks(batch_size) {
-                built.resize_with(jobs.len(), Default::default);
+                let mut built = if one_batch {
+                    let mut same = std::mem::take(&mut spare);
+                    same.resize_with(jobs.len(), Default::default);
+                    same
+                } else {
+                    let corners = |job: &(_, &map_model::brush::Brush, _, _, _)| {
+                        job.1.geometry().vertex_count()
+                    };
+                    buffers_by_size(&mut spare, jobs.iter().map(corners))
+                };
                 if jobs.len() >= PARALLEL_BUILDS && self.hidden_tags.is_empty() {
                     use rayon::prelude::*;
                     jobs.par_iter().zip(&mut built).for_each(
@@ -691,10 +701,12 @@ impl Document {
                         *buffers = (triangles, faces);
                     }
                 }
+                spare.append(&mut built);
+                spare.truncate(SURFACE_BATCH);
             }
 
             if patch_only && self.transaction.is_some() {
-                cache.spare = built;
+                cache.spare = spare;
             }
             if !patch_only {
                 // Whatever the walk did not reach is no longer drawn: drop it, freeing its memory.
@@ -902,6 +914,51 @@ impl Document {
 const PARALLEL_BUILDS: usize = 64;
 const SURFACE_BATCH: usize = 4096;
 
+/// Triangles and face runs to build a brush's surface in.
+type SurfaceBuffers = (Vec<Triangle>, Vec<FaceRun>);
+
+/// How many triangles a brush with this many corners has before paint.
+fn unpainted_triangles(corners: usize) -> usize {
+    corners.saturating_sub(2) * 2
+}
+
+/// Whether a buffer is worth using again for this many items. A much larger one would keep
+/// the memory of a subdivided face for a simple brush.
+fn fits(capacity: usize, needed: usize) -> bool {
+    capacity <= needed.saturating_mul(2)
+}
+
+/// Takes a buffer of a fitting size out of `spare` for each brush, given by its number of
+/// corners, or a new one where there is none. A selection built in several batches gets
+/// the buffers of other brushes, and theirs are of other sizes.
+fn buffers_by_size(
+    spare: &mut Vec<SurfaceBuffers>,
+    corners: impl Iterator<Item = usize>,
+) -> Vec<SurfaceBuffers> {
+    let mut needs: Vec<(usize, usize)> = corners.map(unpainted_triangles).zip(0..).collect();
+    needs.sort_unstable();
+    spare.sort_unstable_by_key(|(triangles, _)| triangles.capacity());
+    let mut out: Vec<SurfaceBuffers> = Vec::new();
+    out.resize_with(needs.len(), Default::default);
+    let mut next = 0;
+    for (needed, at) in needs {
+        while spare
+            .get(next)
+            .is_some_and(|(triangles, _)| triangles.capacity() < needed)
+        {
+            next += 1;
+        }
+        if let Some(buffers) = spare.get_mut(next) {
+            if fits(buffers.0.capacity(), needed) {
+                out[at] = std::mem::take(buffers);
+                next += 1;
+            }
+        }
+    }
+    spare.retain(|(triangles, _)| triangles.capacity() != 0);
+    out
+}
+
 /// What building a brush's surface reads from the document, in a form worker threads
 /// can share.
 struct BrushInputs<'a> {
@@ -974,7 +1031,7 @@ fn brush_surface(
     see_through: bool,
     clip: Option<&ClipTool>,
     hidden_by_tag: impl Fn(&map_model::brush_face::BrushFace) -> bool,
-    (result, runs): &mut (Vec<Triangle>, Vec<FaceRun>),
+    (result, runs): &mut SurfaceBuffers,
 ) {
     let filters = &inputs.filters;
     let skip_material = |face: &map_model::brush_face::BrushFace| {
@@ -985,7 +1042,7 @@ fn brush_surface(
     };
     // A convex brush with V vertices has 2V-4 triangles before paint.
     // Count subdivided faces only on brushes that actually have radial paint.
-    let mut capacity = brush.geometry().vertex_count().saturating_sub(2) * 2;
+    let mut capacity = unpainted_triangles(brush.geometry().vertex_count());
     if brush.faces().iter().any(|f| {
         matches!(
             f.color.as_deref(),
@@ -1004,13 +1061,12 @@ fn brush_surface(
             ));
         });
     }
-    // Avoid retaining a subdivided face's large buffer on a later simple brush.
     fn prepare<T>(buffer: &mut Vec<T>, needed: usize) {
-        if buffer.capacity() > needed.saturating_mul(2) {
-            *buffer = Vec::with_capacity(needed);
-        } else {
+        if fits(buffer.capacity(), needed) {
             buffer.clear();
             buffer.reserve_exact(needed);
+        } else {
+            *buffer = Vec::with_capacity(needed);
         }
     }
     prepare(result, capacity.min(65536));
@@ -1170,6 +1226,22 @@ mod tests {
                 assert!(ids.iter().all(|id| cache.nodes[id].triangles.len() == 12));
             });
         }
+    }
+
+    #[test]
+    fn surfaces_get_spare_buffers_of_their_size() {
+        let buffers = |sizes: &[usize]| -> Vec<SurfaceBuffers> {
+            let made = sizes.iter().map(|size| (Vec::with_capacity(*size), vec![]));
+            made.collect()
+        };
+        let sizes = |buffers: &[SurfaceBuffers]| -> Vec<usize> {
+            buffers.iter().map(|buffers| buffers.0.capacity()).collect()
+        };
+        // Boxes have 8 corners and 12 triangles, the prism 32 and 60.
+        let mut spare = buffers(&[60, 12, 500, 4, 13]);
+        let taken = buffers_by_size(&mut spare, [8, 32, 8, 8].into_iter());
+        assert_eq!(sizes(&taken), [12, 60, 13, 0]);
+        assert_eq!(sizes(&spare), [4, 500]);
     }
 
     #[test]
