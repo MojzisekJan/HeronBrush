@@ -19,12 +19,14 @@ struct Picture {
     renderer: Option<Renderer>,
     /// The one mesh, as the renderer wants it.
     job: [epaint::ClippedPrimitive; 1],
+    /// The font's texture the mesh was made for, and whether it is on the GPU.
+    texture: Option<(egui::ColorImage, bool)>,
     /// The window size and pixel density the buffers were written for, or `None` when
     /// the mesh is newer.
     written: Option<([u32; 2], f32)>,
 }
 
-/// One untextured mesh on the GPU.
+/// One mesh on the GPU, untextured or drawn from the font's texture.
 #[derive(Clone)]
 pub struct KeptLines(Arc<Mutex<Picture>>);
 
@@ -41,6 +43,7 @@ impl KeptLines {
                 clip_rect: egui::Rect::NOTHING,
                 primitive: epaint::Primitive::Mesh(egui::Mesh::default()),
             }],
+            texture: None,
             written: None,
         })))
     }
@@ -63,6 +66,20 @@ impl KeptLines {
                 ..
             }] => mesh,
             _ => egui::Mesh::default(),
+        }
+    }
+
+    /// [`Self::replace`] for a mesh drawn from `texture`, the font's as it is now. The copy
+    /// stays right when egui's own grows.
+    pub fn replace_texts(&self, mesh: egui::Mesh, clip: egui::Rect, texture: egui::ColorImage) {
+        self.replace(mesh, clip);
+        let mut picture = self.picture();
+        if picture
+            .texture
+            .as_ref()
+            .is_none_or(|(old, _)| *old != texture)
+        {
+            picture.texture = Some((texture, false));
         }
     }
 
@@ -92,6 +109,7 @@ impl egui_wgpu::CallbackTrait for KeptLines {
             format,
             renderer,
             job,
+            texture,
             ..
         } = &mut *picture;
         let renderer = renderer.get_or_insert_with(|| {
@@ -107,6 +125,15 @@ impl egui_wgpu::CallbackTrait for KeptLines {
             );
             renderer
         });
+        if let Some((texture, sent @ false)) = texture {
+            *sent = true;
+            renderer.update_texture(
+                device,
+                queue,
+                egui::TextureId::default(),
+                &epaint::ImageDelta::full(texture.clone(), egui::TextureOptions::LINEAR),
+            );
+        }
         renderer.update_buffers(device, queue, encoder, job, screen)
     }
 
@@ -293,19 +320,19 @@ mod tests {
 
     /// An editor with a generated map, and two views of it: one that hands its edges to
     /// egui and one that keeps them.
-    fn panes(ctx: &egui::Context, brushes: usize) -> (crate::editor::Editor, [Pane2d; 2]) {
+    fn panes(ctx: &egui::Context, map: String) -> (crate::editor::Editor, [Pane2d; 2]) {
         editor_core::preferences::set_current(Default::default());
         crate::theme::install(ctx);
         let scratch = Scratch::new("kept-lines");
         let path = scratch.0.join("map.map");
-        std::fs::write(&path, bench::synthetic_map(&MapSpec::brushes(brushes))).unwrap();
+        std::fs::write(&path, map).unwrap();
         let editor = crate::editor::Editor::open(ctx, None);
         *editor.document.borrow_mut() =
             editor_core::document::Document::open(&path, Default::default()).unwrap();
         let mut panes = [(); 2].map(|()| Pane2d::new(&editor, ViewPlane::Top));
         panes[1].base.keep_on(KeptLines::with_format(FORMAT));
         for picture in &mut panes[1].pictures {
-            picture.gpu = Some(KeptLines::with_format(FORMAT));
+            picture.gpu = Some([(); 2].map(|()| KeptLines::with_format(FORMAT)));
         }
         (editor, panes)
     }
@@ -319,7 +346,7 @@ mod tests {
         let Some(mut screen) = Screen::new(ctx.clone()) else {
             return;
         };
-        let (_editor, mut panes) = panes(&ctx, 10_000);
+        let (_editor, mut panes) = panes(&ctx, bench::synthetic_map(&MapSpec::brushes(10_000)));
         let mut rows = Vec::new();
         for (pane, name) in panes.iter_mut().zip(["handed to egui", "kept"]) {
             for (pan, what) in [(0.0, "nothing changed"), (3.0, "panning")] {
@@ -346,11 +373,21 @@ mod tests {
     /// pixel density.
     #[test]
     fn kept_edges_give_the_picture_egui_gives() {
+        kept_gives_what_egui_gives(bench::synthetic_map(&MapSpec::brushes(1000)));
+    }
+
+    /// The same for the boxes and names of entities.
+    #[test]
+    fn kept_names_give_the_picture_egui_gives() {
+        kept_gives_what_egui_gives(bench::point_entity_map(1000, 100));
+    }
+
+    fn kept_gives_what_egui_gives(map: String) {
         let ctx = egui::Context::default();
         let Some(mut screen) = Screen::new(ctx.clone()) else {
             return;
         };
-        let (editor, [mut plain, mut kept]) = panes(&ctx, 1000);
+        let (editor, [mut plain, mut kept]) = panes(&ctx, map);
 
         let mut check = |what: &str, scale: f32, plain: &mut Pane2d, kept: &mut Pane2d| {
             for _ in 0..2 {

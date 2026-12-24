@@ -187,9 +187,9 @@ pub struct KeptPicture {
     /// One of the texts. egui lays it out anew once it has thrown its font texture away,
     /// and then every kept text points at the wrong glyphs.
     text: Option<std::sync::Arc<egui::Galley>>,
-    /// Where a big mesh is kept, when egui draws with wgpu.
+    /// Where a big mesh of lines and one of texts are kept, when egui draws with wgpu.
     #[cfg(feature = "wgpu")]
-    pub gpu: Option<crate::kept_lines::KeptLines>,
+    pub gpu: Option<[crate::kept_lines::KeptLines; 2]>,
     /// How many times the picture was drawn afresh, for the tests.
     pub rebuilds: usize,
 }
@@ -268,7 +268,7 @@ impl editor_core::view2d::BaseKeeper for KeepBase<'_> {
             kept.shapes.clear();
             for mesh in meshes {
                 #[cfg(feature = "wgpu")]
-                if let Some(gpu) = kept.gpu.as_ref().filter(|_| {
+                if let Some([gpu, _]) = kept.gpu.as_ref().filter(|_| {
                     kept.shapes.is_empty()
                         && clip.is_positive()
                         && mesh.vertices.len() >= crate::kept_lines::WORTH_KEEPING
@@ -283,10 +283,23 @@ impl editor_core::view2d::BaseKeeper for KeepBase<'_> {
                 egui::Shape::Text(text) => Some(text.galley.clone()),
                 _ => None,
             });
+            #[cfg(feature = "wgpu")]
+            let mut gpu = kept.gpu.as_ref().filter(|_| clip.is_positive());
             for primitive in ctx.tessellate(textured, ctx.pixels_per_point()) {
-                if let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive {
-                    kept.shapes.push(egui::Shape::mesh(mesh));
+                let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive else {
+                    continue;
+                };
+                #[cfg(feature = "wgpu")]
+                if mesh.texture_id == egui::TextureId::default()
+                    && mesh.vertices.len() >= crate::kept_lines::WORTH_KEEPING
+                {
+                    if let Some([_, gpu]) = gpu.take() {
+                        gpu.replace_texts(mesh, clip, ctx.fonts(|fonts| fonts.image()));
+                        kept.shapes.push(gpu.shape());
+                        continue;
+                    }
                 }
+                kept.shapes.push(egui::Shape::mesh(mesh));
             }
             kept.key = Some(key);
             kept.rebuilds += 1;
