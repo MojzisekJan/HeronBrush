@@ -131,7 +131,10 @@ pub fn parse_release_list(
     }))
 }
 fn client() -> Result<reqwest::blocking::Client, String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Deprecated for its lack of post-quantum key exchange, which GitHub does not require.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let _ = provider.install_default();
     reqwest::blocking::Client::builder()
         .https_only(true)
         .timeout(std::time::Duration::from_secs(120))
