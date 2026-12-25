@@ -766,7 +766,7 @@ mod tests {
         };
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         let sorted = |kept: bool| {
-            let output = ctx.run_ui(input(), |ui| {
+            let mut output = ctx.run_ui(input(), |ui| {
                 let painter = ui.painter_at(rect);
                 if kept {
                     KeepBase {
@@ -781,6 +781,7 @@ mod tests {
                     draw(&mut EguiCanvas::new(&painter, rect));
                 }
             });
+            output.textures_delta.clear();
             let mut corners: Vec<_> = triangles(&ctx, output.shapes)
                 .iter()
                 .flat_map(|(vertices, indices)| indices.iter().map(|i| vertices[*i as usize]))
