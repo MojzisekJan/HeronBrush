@@ -565,7 +565,9 @@ pub fn game_dropdown(
         }
         let loaded = editor_core::files::read(path)
             .ok()
-            .and_then(|bytes| image::load_from_memory(&bytes).ok())
+            .and_then(|bytes| {
+                editor_core::files::guarded_image(&bytes, || image::load_from_memory(&bytes)).ok()
+            })
             .map(|image| {
                 let image = image.thumbnail(64, 64).to_rgba8();
                 ui.ctx().load_texture(

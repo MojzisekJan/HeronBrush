@@ -317,7 +317,9 @@ fn first_texture(bytes: &[u8]) -> Option<String> {
 
 /// An image file as a skin.
 fn decode(bytes: &[u8]) -> Option<Skin> {
-    let image = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let image = file_store::guarded_image(bytes, || image::load_from_memory(bytes))
+        .ok()?
+        .into_rgba8();
     Some(Skin {
         width: image.width(),
         height: image.height(),
@@ -328,6 +330,15 @@ fn decode(bytes: &[u8]) -> Option<Skin> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_skin_with_a_damaged_palette_is_left_out() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend([0, 0, 0, 1, 0, 0, 0, 1, 8, 3, 0, 0, 0, 0, 0, 0, 0]);
+        png.extend(b"\0\0\0\x04PLTE");
+        png.extend([0; 8]);
+        assert_eq!(decode(&png), None);
+    }
 
     /// A unit square as two triangles, with texture coordinates.
     const SQUARE: &str = "\

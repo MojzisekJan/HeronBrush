@@ -47,7 +47,9 @@ fn decode_skin(name: &str, bytes: Vec<u8>) -> Option<Skin> {
     } else if lowercase.ends_with(".pcx") {
         crate::pcx::read(&bytes).ok()
     } else {
-        let image = image::load_from_memory(&bytes).ok()?.into_rgba8();
+        let image = file_store::guarded_image(&bytes, || image::load_from_memory(&bytes))
+            .ok()?
+            .into_rgba8();
         Some(Skin {
             width: image.width(),
             height: image.height(),

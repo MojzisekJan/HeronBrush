@@ -661,11 +661,19 @@ pub(crate) fn prepare_albedos(
 
 fn image_format(bytes: &[u8]) -> Option<(&'static str, bool)> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-        let mut reader = decoder.read_info().ok()?;
-        let mut decoded = vec![0; reader.output_buffer_size()?];
-        let info = reader.next_frame(&mut decoded).ok()?;
+        let read = || -> Result<_, png::DecodingError> {
+            let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+            decoder
+                .set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+            let mut reader = decoder.read_info()?;
+            let size = reader
+                .output_buffer_size()
+                .ok_or(png::DecodingError::LimitsExceeded)?;
+            let mut decoded = vec![0; size];
+            let info = reader.next_frame(&mut decoded)?;
+            Ok((decoded, info))
+        };
+        let (decoded, info) = file_store::guarded_image(bytes, read).ok()?;
         let pixels = &decoded[..info.buffer_size()];
         let alpha = match info.color_type {
             png::ColorType::Rgba => pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255),
@@ -1114,8 +1122,12 @@ fn companion_pbr(
     let mut read = |slot: &str| -> Option<image::RgbaImage> {
         let (_, path) = maps.iter().find(|(key, _)| *key == slot)?;
         let path = res_to_fs(root, path);
-        let image = image::ImageFormat::from_path(&path)
-            .and_then(|format| image::load_from_memory_with_format(&std::fs::read(&path)?, format));
+        let image = image::ImageFormat::from_path(&path).and_then(|format| {
+            let bytes = std::fs::read(&path)?;
+            file_store::guarded_image(&bytes, || {
+                image::load_from_memory_with_format(&bytes, format)
+            })
+        });
         match image {
             Ok(image) => Some(image.to_rgba8()),
             Err(e) => {

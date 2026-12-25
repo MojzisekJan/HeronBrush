@@ -130,7 +130,9 @@ fn decode(path: &Path) -> Result<EnvironmentImage, String> {
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
-    let pixels = reader.decode().map_err(|e| e.to_string())?.into_rgba32f();
+    let pixels = crate::files::guarded_image(&bytes, || reader.decode())
+        .map_err(|e| e.to_string())?
+        .into_rgba32f();
     let (width, height) = pixels.dimensions();
     EnvironmentImage::from_rgba(width, height, pixels.into_raw())
 }

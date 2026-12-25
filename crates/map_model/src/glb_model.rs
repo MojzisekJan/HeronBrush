@@ -251,12 +251,12 @@ impl Images<'_> {
 
     fn decode(&mut self, source: usize) -> Result<Skin, String> {
         let data = image_bytes(self.root, self.bin, source)?;
-        let (width, height) = image_reader(data)?
-            .into_dimensions()
+        let reader = image_reader(data)?;
+        let (width, height) = file_store::guarded_image(data, || reader.into_dimensions())
             .map_err(|e| e.to_string())?;
         self.reserve(width, height)?;
-        let decoded = image_reader(data)?
-            .decode()
+        let reader = image_reader(data)?;
+        let decoded = file_store::guarded_image(data, || reader.decode())
             .map_err(|e| e.to_string())?
             .into_rgba8();
         Ok(Skin {

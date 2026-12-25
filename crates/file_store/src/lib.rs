@@ -10,8 +10,10 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod batch;
+mod image_guard;
 #[cfg(not(target_arch = "wasm32"))]
 pub use batch::{write_batch_atomic, write_batch_atomic_parts};
+pub use image_guard::guarded as guarded_image;
 
 /// Takes an exclusive lock, trying again for up to 50 ms before reporting it as held.
 ///

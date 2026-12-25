@@ -147,7 +147,9 @@ pub fn thumbnail_sized(prefab: &Path, size: i32) -> Option<Rgba> {
     for candidate in thumbnail_candidates(prefab) {
         if let Ok(image) = crate::files::read(&candidate)
             .map_err(image::ImageError::IoError)
-            .and_then(|bytes| image::load_from_memory(&bytes))
+            .and_then(|bytes| {
+                crate::files::guarded_image(&bytes, || image::load_from_memory(&bytes))
+            })
         {
             let image = image
                 .resize(
@@ -195,7 +197,9 @@ pub fn thumbnail_cached_sized(prefab: &Path, cache: &Path, size: i32) -> Option<
     }
     let entry = cache.join(format!("{which}{:016x}.png", h.finish()));
     let kept = fs::read(&entry).ok();
-    if let Some(Ok(image)) = kept.map(|bytes| image::load_from_memory(&bytes)) {
+    if let Some(Ok(image)) =
+        kept.map(|bytes| crate::files::guarded_image(&bytes, || image::load_from_memory(&bytes)))
+    {
         let image = image.to_rgba8();
         return Some(Rgba {
             width: image.width(),

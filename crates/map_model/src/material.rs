@@ -302,10 +302,13 @@ impl Pixels {
         } else if is_pcx(path) {
             crate::pcx::read(&encoded).ok()?
         } else {
+            let by_name = |format| image::load_from_memory_with_format(&encoded, format);
             let decoded = image::ImageFormat::from_path(path)
                 .ok()
-                .and_then(|format| image::load_from_memory_with_format(&encoded, format).ok())
-                .or_else(|| image::load_from_memory(&encoded).ok())?;
+                .and_then(|format| file_store::guarded_image(&encoded, || by_name(format)).ok())
+                .or_else(|| {
+                    file_store::guarded_image(&encoded, || image::load_from_memory(&encoded)).ok()
+                })?;
             crate::entity_model::Skin {
                 width: decoded.width(),
                 height: decoded.height(),
@@ -1483,11 +1486,9 @@ fn image_header(name: &Path, bytes: &[u8]) -> Result<(u32, u32, bool), String> {
     if let Ok(format) = image::ImageFormat::from_path(name) {
         reader.set_format(format);
     }
-    let decoder = reader
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?
-        .into_decoder()
-        .map_err(|e| e.to_string())?;
+    let reader = reader.with_guessed_format().map_err(|e| e.to_string())?;
+    let decoder =
+        file_store::guarded_image(bytes, || reader.into_decoder()).map_err(|e| e.to_string())?;
     let (width, height) = decoder.dimensions();
     if width == 0 || height == 0 || !fits_in_memory(width, height) {
         return Err("invalid or oversized texture dimensions".into());
@@ -1965,6 +1966,69 @@ mod tests {
         }
         let image = image::RgbaImage::from_pixel(width, height, image::Rgba(color));
         image.save(path).expect("a written png");
+    }
+
+    /// A PNG of one pixel drawn from a palette of `palette` bytes.
+    fn palette_png(palette: usize) -> Vec<u8> {
+        let mut pixels = flate2::write::ZlibEncoder::new(Vec::new(), Default::default());
+        std::io::Write::write_all(&mut pixels, &[0, 0]).unwrap();
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        for (name, data) in [
+            (b"IHDR", vec![0, 0, 0, 1, 0, 0, 0, 1, 8, 3, 0, 0, 0]),
+            (b"PLTE", vec![200; palette]),
+            (b"IDAT", pixels.finish().unwrap()),
+            (b"IEND", Vec::new()),
+        ] {
+            let named = [name.as_slice(), &data].concat();
+            out.extend((data.len() as u32).to_be_bytes());
+            out.extend(&named);
+            out.extend(crc32fast::hash(&named).to_be_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn a_damaged_palette_leaves_the_texture_without_pixels() {
+        let root = temp_dir("damaged-palette");
+        for (length, read) in [
+            (3, true),
+            (4, false),
+            (5, false),
+            (770, false),
+            (771, false),
+        ] {
+            let path = root.join(format!("p{length}.png"));
+            std::fs::write(&path, palette_png(length)).unwrap();
+            let pixels = read_material(&root, &path).ok().and_then(|m| m.pixels());
+            assert_eq!(pixels.is_some(), read, "{length}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn damaged_jpegs_are_read_or_turned_down() {
+        let gradient =
+            image::RgbImage::from_fn(24, 16, |x, y| image::Rgb([x as u8 * 10, y as u8 * 15, 90]));
+        let mut whole = std::io::Cursor::new(Vec::new());
+        gradient
+            .write_to(&mut whole, image::ImageFormat::Jpeg)
+            .unwrap();
+        let whole = whole.into_inner();
+        let read =
+            |bytes: &[u8]| file_store::guarded_image(bytes, || image::load_from_memory(bytes)).ok();
+        let decoded = read(&whole).unwrap().into_rgb8();
+        let off = decoded.as_raw().iter().zip(gradient.as_raw());
+        assert!(off.clone().all(|(a, b)| a.abs_diff(*b) < 40));
+        for end in 0..whole.len() {
+            read(&whole[..end]);
+        }
+        for at in 2..whole.len() {
+            for value in [0, 0x7f, 0xff] {
+                let mut bytes = whole.clone();
+                bytes[at] = value;
+                read(&bytes);
+            }
+        }
     }
 
     fn temp_dir(name: &str) -> PathBuf {

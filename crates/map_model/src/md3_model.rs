@@ -58,7 +58,7 @@ fn texture(name: &str, resource: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Opt
         limits.max_image_width = Some(8192);
         limits.max_image_height = Some(8192);
         reader.limits(limits);
-        if let Ok(image) = reader.decode() {
+        if let Ok(image) = file_store::guarded_image(&bytes, || reader.decode()) {
             // A grayscale decoder may fit its limit while RGBA conversion would
             // quadruple it. Bound the eventual skin before allocating RGBA.
             if u64::from(image.width()) * u64::from(image.height()) > 16_777_216 {
